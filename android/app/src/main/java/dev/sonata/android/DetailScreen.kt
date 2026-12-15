@@ -9,7 +9,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import dev.sonata.android.ui.components.DragHandleSide
-import dev.sonata.android.ui.components.LazyListDragReorderState
 import dev.sonata.android.ui.components.buildStableOccurrenceKeys
 import dev.sonata.android.ui.components.lazyListDragReorder
 import dev.sonata.android.ui.components.rememberLazyListDragReorderState
@@ -40,11 +39,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,12 +52,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -757,12 +750,12 @@ internal fun DetailScreen(
                         val activeId = activeTrackId
                         val current = activeId != null && track.id == activeId
                         if (effectiveReordering) {
+                            val rowKey = stableTrackKeys[idx]
                             ReorderableDetailTrackRow(
-                                stableKey = stableTrackKeys[idx],
                                 track = track,
                                 isCurrent = current,
-                                isDragging = reorderState.isItemDragging(stableTrackKeys[idx]),
-                                dragOffsetYProvider = { reorderState.offsetForItem(stableTrackKeys[idx]) },
+                                isDragging = reorderState.isItemDragging(rowKey),
+                                dragOffsetYProvider = { reorderState.offsetForItem(rowKey) },
                                 accentColor = palette.accent,
                                 primaryInk = if (themeTokens.isDark) Color.White else MaterialTheme.colorScheme.onBackground,
                                 secondaryInk = if (themeTokens.isDark) Color.White.copy(alpha = 0.72f) else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -833,7 +826,6 @@ internal fun DetailScreen(
 
 @Composable
 internal fun ReorderableDetailTrackRow(
-    stableKey: String,
     track: AndroidTrack,
     isCurrent: Boolean,
     isDragging: Boolean,

@@ -227,9 +227,7 @@ export function PlayerDock({ compact = false }: PlayerDockProps) {
         </div>
       )}
 
-      {/* Deezer-proportioned 80px 3-zone persistent bottom bar */}
       <div className="grid h-[78px] min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 @[720px]:grid-cols-[minmax(0,30%)_minmax(0,42%)_minmax(0,28%)]">
-        {/* Left Zone (~30%): 48px Artwork + Track Metadata + Inline Heart & Quick-Add */}
         <div className="flex min-w-0 items-center gap-3">
           <button
             type="button"
@@ -284,11 +282,7 @@ export function PlayerDock({ compact = false }: PlayerDockProps) {
                     : "text-[var(--md-on-surface-variant)] hover:bg-[var(--bg-hover)] hover:text-[var(--md-on-surface)]",
                 )}
               >
-                {liked ? (
-                  <Heart className="size-4 fill-current" />
-                ) : (
-                  <Heart className="size-4" />
-                )}
+                <Heart className={cn("size-4", liked && "fill-current")} />
               </button>
               <button
                 type="button"
@@ -302,7 +296,6 @@ export function PlayerDock({ compact = false }: PlayerDockProps) {
           )}
         </div>
 
-        {/* Center Zone (~42%): Stacked 5-button Transport + Inline Scrubber with Timestamps */}
         <div className="flex min-w-0 flex-col items-center justify-center gap-0.5">
           <div className="flex items-center gap-1.5">
             <button
@@ -380,7 +373,6 @@ export function PlayerDock({ compact = false }: PlayerDockProps) {
           </div>
         </div>
 
-        {/* Right Zone (~28%): Lyrics, Queue, Volume, Audio Quality Popover (Screenshot 08) */}
         <div className="hidden items-center justify-end gap-1 @[720px]:flex">
           <button
             type="button"
@@ -433,7 +425,6 @@ export function PlayerDock({ compact = false }: PlayerDockProps) {
             />
           </div>
 
-          {/* Floating Audio Quality Popover anchored above Audio Settings icon (Screenshot 08) */}
           <div ref={audioPopoverRef} className="relative">
             <button
               type="button"

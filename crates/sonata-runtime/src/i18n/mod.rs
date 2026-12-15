@@ -417,7 +417,6 @@ pub struct UiStrings {
     pub mini_mode_hint: &'static str,
     pub full_mode: &'static str,
     pub hyprland_opacity_locked_msg: &'static str,
-    pub tui_opacity_locked: &'static str,
     pub tui_search_heading_prompt: &'static str,
     pub tui_search_hint_wide: &'static str,
     pub tui_search_hint_medium: &'static str,

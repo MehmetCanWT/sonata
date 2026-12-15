@@ -1,11 +1,9 @@
 package dev.sonata.android.playback
 
-import android.os.Handler
 import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.compose.runtime.Immutable
-import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Metadata
@@ -119,37 +117,32 @@ fun computeCrossfadeGain(
 }
 
 /**
- * Host callbacks connecting [DualDeckCrossfadeController] to `PlaybackService` deck lifecycle
- * and audio bridge state.
+ * Active ExoPlayer + DSP processor pair managed as a single deck handle.
  */
-internal interface DualDeckHost {
-    fun getActivePlayer(): ExoPlayer?
-    fun getActiveDsp(): SonataDspAudioProcessor?
-    fun promoteActiveDeck(newPlayer: ExoPlayer, newDsp: SonataDspAudioProcessor)
-    fun buildStandbyDeck(): Pair<ExoPlayer, SonataDspAudioProcessor>
-    fun getPlayerHandler(): Handler?
-    fun postOnPlayer(block: () -> Unit)
-    fun isDestroyed(): Boolean
-    fun isVideoModeActive(): Boolean
-    fun isGaplessEnabled(): Boolean
-    fun getMusicAudioAttributes(): AudioAttributes
-    fun currentPlaybackSpeed(): Float
-    fun isSkipSilenceEnabled(): Boolean
-    fun currentEqEnabled(): Boolean
-    fun currentEqBandsDb(): List<Float>
-    fun currentEqualizerState(): EqualizerState
-    fun currentNormalizationMode(): NormalizationMode
-    fun currentSleepFadeMultiplier(): Float
-    fun currentStagedNext(): StagedCrossfadeNext?
-    fun clearStagedIfMatches(trackId: String)
-    fun shouldAutoAdvanceOnEnd(): Boolean
-    fun onTrackEndedFallback()
-    fun onCrossfadeCommitted(trackId: String)
-    fun onMixingStateChanged(state: MixingVisualState)
-    fun clearMixingState()
+@OptIn(UnstableApi::class)
+internal data class DeckHandle(
+    val player: ExoPlayer,
+    val dsp: SonataDspAudioProcessor,
+)
+
+/**
+ * Narrow deck lifecycle port connecting [DualDeckCrossfadeController] to `PlaybackService`.
+ */
+@OptIn(UnstableApi::class)
+internal interface DeckPort {
+    fun activeDeck(): DeckHandle?
+    fun buildStandbyDeck(): DeckHandle
+    fun promoteActiveDeck(newDeck: DeckHandle, outgoingPlayer: ExoPlayer?)
+    fun onPromotedMediaItem(
+        newPlayer: ExoPlayer,
+        promotedItem: MediaItem,
+        preserveActiveTempo: Boolean,
+        cachedTags: ParsedReplayGainTags?,
+    )
+
     fun onEndedTransitionTriggeredByFallback()
-    fun clearEndedTransitionGuard()
-    fun onPromotedMediaItem(newPlayer: ExoPlayer, promotedItem: MediaItem, preserveActiveTempo: Boolean, cachedTags: ParsedReplayGainTags?)
+    fun postOnPlayer(block: () -> Unit)
+    fun scheduleMonitor(runnable: Runnable, delayMs: Long?)
 }
 
 /**
@@ -157,7 +150,8 @@ internal interface DualDeckHost {
  */
 @OptIn(UnstableApi::class)
 internal class DualDeckCrossfadeController(
-    private val host: DualDeckHost,
+    private val deckPort: DeckPort,
+    private val coordinator: AudioPipelineCoordinator,
     private val findSelectedAudioFormat: (Tracks) -> androidx.media3.common.Format?,
 ) {
     private var outgoingPlayer: ExoPlayer? = null
@@ -201,9 +195,9 @@ internal class DualDeckCrossfadeController(
     private val crossfadeMonitorRunnable = object : Runnable {
         override fun run() {
             crossfadeMonitorScheduled = false
-            if (host.isDestroyed()) return
+            if (deckPort.activeDeck() == null) return
             stepCrossfadeMonitor()
-            if (!host.isDestroyed() && shouldRunCrossfadeMonitor()) {
+            if (deckPort.activeDeck() != null && shouldRunCrossfadeMonitor()) {
                 scheduleCrossfadeMonitor()
             }
         }
@@ -220,8 +214,8 @@ internal class DualDeckCrossfadeController(
         val clamped = clampCrossfadeSeconds(seconds)
         crossfadeEnabledFlag = enabled && clamped > 0
         crossfadeDurationMs = clamped.coerceAtLeast(1) * 1_000L
-        host.postOnPlayer {
-            if (!crossfadeEnabledFlag || host.isVideoModeActive()) {
+        deckPort.postOnPlayer {
+            if (!crossfadeEnabledFlag || coordinator.engineConfig.value.videoModeActive) {
                 resetCrossfadeState()
             } else {
                 maybeScheduleCrossfadeMonitor()
@@ -257,7 +251,7 @@ internal class DualDeckCrossfadeController(
     }
 
     fun onStagedCrossfadeNextUpdated(next: StagedCrossfadeNext?) {
-        host.postOnPlayer {
+        deckPort.postOnPlayer {
             val sbTrackId = standbyPreparedTrackId
             if (sbTrackId != null && (next == null || next.bypassed || next.trackId != sbTrackId)) {
                 releaseStandbyDeck()
@@ -272,22 +266,22 @@ internal class DualDeckCrossfadeController(
     }
 
     fun cancelActiveCrossfade() {
-        host.postOnPlayer {
+        deckPort.postOnPlayer {
             cancelActiveOverlap()
             if (!pendingCrossfadeFadeIn && crossfadeFadeOutTriggeredToken == crossfadeActiveItemToken) {
                 crossfadeFadeOutTriggeredToken = -1
                 crossfadeAdvanceDispatchedToken = -1
                 crossfadeFadeOutStartRemainingMs = 0L
-                host.getActiveDsp()?.setCrossfadeMultiplier(1f)
+                deckPort.activeDeck()?.dsp?.setCrossfadeMultiplier(1f)
             }
         }
     }
 
     fun clearEndedTransitionSuppression() {
-        host.postOnPlayer {
+        deckPort.postOnPlayer {
             pendingCrossfadeFadeIn = false
             crossfadeFadeInDurationMs = 0L
-            host.getActiveDsp()?.setCrossfadeMultiplier(1f)
+            deckPort.activeDeck()?.dsp?.setCrossfadeMultiplier(1f)
         }
     }
 
@@ -300,7 +294,7 @@ internal class DualDeckCrossfadeController(
     }
 
     fun handleOverlapPause() {
-        host.postOnPlayer {
+        deckPort.postOnPlayer {
             if (outgoingPlayer != null) {
                 runCatching { outgoingPlayer?.pause() }
                 activeOverlapOutgoingPaused = true
@@ -313,7 +307,7 @@ internal class DualDeckCrossfadeController(
     }
 
     fun handleOverlapPlay() {
-        host.postOnPlayer {
+        deckPort.postOnPlayer {
             if (outgoingPlayer != null && activeOverlapOutgoingPaused) {
                 runCatching { outgoingPlayer?.play() }
                 activeOverlapOutgoingPaused = false
@@ -329,7 +323,7 @@ internal class DualDeckCrossfadeController(
         releaseStandbyDeck()
         standbyFailedTrackId = null
         if (hadOverlap) {
-            host.getActiveDsp()?.setCrossfadeMultiplier(1f)
+            deckPort.activeDeck()?.dsp?.setCrossfadeMultiplier(1f)
         }
     }
 
@@ -343,7 +337,7 @@ internal class DualDeckCrossfadeController(
         crossfadeFadeOutStartRemainingMs = 0L
         pendingCrossfadeFadeIn = false
         crossfadeFadeInDurationMs = 0L
-        host.getActiveDsp()?.setCrossfadeMultiplier(1f)
+        deckPort.activeDeck()?.dsp?.setCrossfadeMultiplier(1f)
     }
 
     fun releaseOnDestroy() {
@@ -358,10 +352,14 @@ internal class DualDeckCrossfadeController(
         crossfadeFadeOutTriggeredToken = -1
         crossfadeAdvanceDispatchedToken = -1
         crossfadeFadeOutStartRemainingMs = 0L
-        if (!pendingCrossfadeFadeIn || !crossfadeEnabledFlag || host.isVideoModeActive() || mediaItem == null) {
+        if (!pendingCrossfadeFadeIn ||
+            !crossfadeEnabledFlag ||
+            coordinator.engineConfig.value.videoModeActive ||
+            mediaItem == null
+        ) {
             pendingCrossfadeFadeIn = false
             crossfadeFadeInDurationMs = 0L
-            host.getActiveDsp()?.setCrossfadeMultiplier(1f)
+            deckPort.activeDeck()?.dsp?.setCrossfadeMultiplier(1f)
         }
     }
 
@@ -430,7 +428,7 @@ internal class DualDeckCrossfadeController(
                 releaseStandbyDeck()
             }
             if (outgoingPlayer == null && crossfadeFadeOutTriggeredToken != crossfadeActiveItemToken) {
-                host.getActiveDsp()?.setCrossfadeMultiplier(1f)
+                deckPort.activeDeck()?.dsp?.setCrossfadeMultiplier(1f)
             }
         }
     }
@@ -457,16 +455,16 @@ internal class DualDeckCrossfadeController(
     }
 
     fun onSeekKeepStandby() {
-        host.postOnPlayer {
+        deckPort.postOnPlayer {
             if (outgoingPlayer != null) {
                 releaseOutgoingDeck()
-                host.getActiveDsp()?.setCrossfadeMultiplier(1f)
+                deckPort.activeDeck()?.dsp?.setCrossfadeMultiplier(1f)
             }
             if (crossfadeFadeOutTriggeredToken == crossfadeActiveItemToken) {
                 crossfadeFadeOutTriggeredToken = -1
                 crossfadeAdvanceDispatchedToken = -1
                 crossfadeFadeOutStartRemainingMs = 0L
-                host.getActiveDsp()?.setCrossfadeMultiplier(1f)
+                deckPort.activeDeck()?.dsp?.setCrossfadeMultiplier(1f)
             }
             standbyFailedTrackId = null
             // Re-evaluate immediately so seeking near the end triggers standby prebuffer / Automix right away.
@@ -497,9 +495,9 @@ internal class DualDeckCrossfadeController(
     }
 
     private fun shouldRunCrossfadeMonitor(): Boolean {
-        val player = host.getActivePlayer() ?: return false
+        val player = deckPort.activeDeck()?.player ?: return false
         return crossfadeEnabledFlag &&
-            !host.isVideoModeActive() &&
+            !coordinator.engineConfig.value.videoModeActive &&
             (player.isPlaying || pendingCrossfadeFadeIn || standbyPlayer != null) &&
             player.playbackState == Player.STATE_READY
     }
@@ -511,41 +509,42 @@ internal class DualDeckCrossfadeController(
     }
 
     private fun scheduleCrossfadeMonitor() {
-        if (host.isDestroyed() || crossfadeMonitorScheduled) return
-        val handler = host.getPlayerHandler() ?: return
+        if (deckPort.activeDeck() == null || crossfadeMonitorScheduled) return
         val intervalMs = if (outgoingPlayer != null || standbyPlayer != null || nearTriggerWindowActive) {
             CROSSFADE_OVERLAP_POLL_INTERVAL_MS
         } else {
             CROSSFADE_POLL_INTERVAL_MS
         }
         crossfadeMonitorScheduled = true
-        handler.postDelayed(crossfadeMonitorRunnable, intervalMs)
+        deckPort.scheduleMonitor(crossfadeMonitorRunnable, intervalMs)
     }
 
     private fun cancelCrossfadeMonitor() {
         if (crossfadeMonitorScheduled) {
-            host.getPlayerHandler()?.removeCallbacks(crossfadeMonitorRunnable)
+            deckPort.scheduleMonitor(crossfadeMonitorRunnable, null)
             crossfadeMonitorScheduled = false
         }
     }
 
     private fun maybeStartCrossfadeFadeIn() {
         if (!pendingCrossfadeFadeIn) return
-        if (!crossfadeEnabledFlag || host.isVideoModeActive()) {
+        if (!crossfadeEnabledFlag || coordinator.engineConfig.value.videoModeActive) {
             pendingCrossfadeFadeIn = false
-            host.getActiveDsp()?.setCrossfadeMultiplier(1f)
+            deckPort.activeDeck()?.dsp?.setCrossfadeMultiplier(1f)
             return
         }
         if (crossfadeFadeInDurationMs <= 0L) {
             crossfadeFadeInStartMs = SystemClock.elapsedRealtime()
             crossfadeFadeInDurationMs = (crossfadeDurationMs / 2L).coerceIn(300L, 1_500L)
-            host.getActiveDsp()?.setCrossfadeMultiplier(0f)
+            deckPort.activeDeck()?.dsp?.setCrossfadeMultiplier(0f)
         }
     }
 
     private fun stepCrossfadeMonitor() {
-        val player = host.getActivePlayer() ?: return
-        if (!crossfadeEnabledFlag || host.isVideoModeActive()) {
+        val activeDeck = deckPort.activeDeck() ?: return
+        val player = activeDeck.player
+        val cfg = coordinator.engineConfig.value
+        if (!crossfadeEnabledFlag || cfg.videoModeActive) {
             resetCrossfadeState()
             return
         }
@@ -587,9 +586,9 @@ internal class DualDeckCrossfadeController(
                 durationMs = overlapDuration,
             )
             outgoingDspProcessor?.setCrossfadeMultiplier(outGain)
-            host.getActiveDsp()?.setCrossfadeMultiplier(inGain)
+            activeDeck.dsp.setCrossfadeMultiplier(inGain)
             val progress = (activeOverlapElapsedMs.toFloat() / overlapDuration.toFloat()).coerceIn(0f, 1f)
-            host.onMixingStateChanged(
+            coordinator.updateMixingState(
                 MixingVisualState(
                     active = true,
                     kind = activeOverlapKind,
@@ -616,13 +615,13 @@ internal class DualDeckCrossfadeController(
                 phase = CrossfadePhase.FADE_IN,
                 elapsedMs = elapsed,
                 durationMs = crossfadeFadeInDurationMs.coerceAtLeast(1L),
-                videoModeActive = host.isVideoModeActive(),
+                videoModeActive = cfg.videoModeActive,
             )
-            host.getActiveDsp()?.setCrossfadeMultiplier(gain)
+            activeDeck.dsp.setCrossfadeMultiplier(gain)
             if (elapsed >= crossfadeFadeInDurationMs.coerceAtLeast(1L)) {
                 pendingCrossfadeFadeIn = false
                 crossfadeFadeInDurationMs = 0L
-                host.getActiveDsp()?.setCrossfadeMultiplier(1f)
+                activeDeck.dsp.setCrossfadeMultiplier(1f)
             }
         }
 
@@ -641,7 +640,7 @@ internal class DualDeckCrossfadeController(
             .coerceAtMost((duration * CrossfadePolicy.MAX_TRACK_OVERLAP_FRACTION).toLong())
             .coerceAtLeast(CrossfadePolicy.MIN_OVERLAP_DURATION_MS)
 
-        val staged = host.currentStagedNext()
+        val staged = cfg.stagedCrossfadeNext
 
         // If staged track is explicitly bypassed (e.g. consecutive same album), let Media3 transition naturally.
         if (staged?.bypassed == true) {
@@ -651,7 +650,7 @@ internal class DualDeckCrossfadeController(
             ) {
                 crossfadeFadeOutTriggeredToken = -1
                 crossfadeFadeOutStartRemainingMs = 0L
-                host.getActiveDsp()?.setCrossfadeMultiplier(1f)
+                activeDeck.dsp.setCrossfadeMultiplier(1f)
             }
             return
         }
@@ -691,16 +690,17 @@ internal class DualDeckCrossfadeController(
             ) {
                 crossfadeFadeOutTriggeredToken = -1
                 crossfadeFadeOutStartRemainingMs = 0L
-                host.getActiveDsp()?.setCrossfadeMultiplier(1f)
+                activeDeck.dsp.setCrossfadeMultiplier(1f)
             }
             return
         }
 
+        val canAutoAdvance = coordinator.queueCallbacks.shouldAutoAdvanceOnEnd()
         if (position < triggerThresholdPosMs) {
             // Phase 1 pre-buffering: prepare standby player muted before triggerThresholdPosMs arrives.
             if (staged != null &&
                 standbyFailedTrackId != staged.trackId &&
-                host.shouldAutoAdvanceOnEnd()
+                canAutoAdvance
             ) {
                 val currentStandby = standbyPlayer
                 if (currentStandby == null || standbyPreparedTrackId != staged.trackId) {
@@ -709,7 +709,7 @@ internal class DualDeckCrossfadeController(
             }
             return
         }
-        if (!host.shouldAutoAdvanceOnEnd()) {
+        if (!canAutoAdvance) {
             releaseStandbyDeck()
             return
         }
@@ -720,7 +720,7 @@ internal class DualDeckCrossfadeController(
             if (currentStandby == null || standbyPreparedTrackId != staged.trackId) {
                 prepareStandbyDeck(staged, playWhenReady = true)
                 standbyTriggerWaitStartedMs = SystemClock.elapsedRealtime()
-                host.getActiveDsp()?.setCrossfadeMultiplier(1f)
+                activeDeck.dsp.setCrossfadeMultiplier(1f)
                 return
             }
 
@@ -733,7 +733,7 @@ internal class DualDeckCrossfadeController(
 
             if (currentStandby.playbackState == Player.STATE_READY && currentStandby.isPlaying) {
                 promoteStandbyDeck(
-                    oldPlayer = player,
+                    oldDeck = activeDeck,
                     newPlayer = currentStandby,
                     staged = staged,
                     remainingMs = remainingMs,
@@ -750,7 +750,7 @@ internal class DualDeckCrossfadeController(
             val waitElapsedMs = (SystemClock.elapsedRealtime() - waitRefMs).coerceAtLeast(0L)
             if (waitElapsedMs <= STANDBY_BUFFER_TIMEOUT_MS) {
                 // Keep outgoing track at full 1f gain while standby finishes buffering so zero silence occurs.
-                host.getActiveDsp()?.setCrossfadeMultiplier(1f)
+                activeDeck.dsp.setCrossfadeMultiplier(1f)
                 return
             }
 
@@ -761,12 +761,13 @@ internal class DualDeckCrossfadeController(
         }
 
         // 4. Single-deck equal-power fallback when staged == null (or standby failed).
-        stepSingleDeckCrossfadeFallback(remainingMs = remainingMs)
+        stepSingleDeckCrossfadeFallback(activeDeck = activeDeck, remainingMs = remainingMs)
     }
 
     private fun prepareStandbyDeck(staged: StagedCrossfadeNext, playWhenReady: Boolean) {
         releaseStandbyDeck()
-        val (sbPlayer, sbProcessor) = host.buildStandbyDeck()
+        val cfg = coordinator.engineConfig.value
+        val (sbPlayer, sbProcessor) = deckPort.buildStandbyDeck()
         standbyPlayer = sbPlayer
         standbyDspProcessor = sbProcessor
         standbyPreparedTrackId = staged.trackId
@@ -774,21 +775,21 @@ internal class DualDeckCrossfadeController(
         standbyTriggerWaitStartedMs = if (playWhenReady) standbyPrepareStartedMs else 0L
         standbyReplayGainTags = null
 
-        sbProcessor.updateEqualizer(host.currentEqualizerState())
+        sbProcessor.updateEqualizer(cfg.equalizerState)
         sbProcessor.updateNormalization(
-            host.currentNormalizationMode(),
+            cfg.normalizationMode,
             1.0f,
         )
-        sbProcessor.setSleepFadeMultiplier(host.currentSleepFadeMultiplier())
+        sbProcessor.setSleepFadeMultiplier(cfg.sleepFadeMultiplier)
         sbProcessor.setCrossfadeMultiplier(0f)
 
-        val baseSpeed = host.currentPlaybackSpeed().coerceIn(0.5f, 2.0f)
+        val baseSpeed = cfg.playbackSpeed.coerceIn(0.5f, 2.0f)
         if (baseSpeed != 1.0f) {
             runCatching { sbPlayer.playbackParameters = PlaybackParameters(baseSpeed, 1.0f) }
         }
-        sbPlayer.skipSilenceEnabled = if (host.isVideoModeActive()) false else host.isSkipSilenceEnabled()
+        sbPlayer.skipSilenceEnabled = if (cfg.videoModeActive) false else cfg.skipSilenceEnabled
         sbPlayer.repeatMode = Player.REPEAT_MODE_OFF
-        sbPlayer.pauseAtEndOfMediaItems = !host.isGaplessEnabled()
+        sbPlayer.pauseAtEndOfMediaItems = !cfg.gaplessEnabled
 
         if (staged.inCueMs >= 50L) {
             sbPlayer.setMediaItem(staged.mediaItem, staged.inCueMs)
@@ -804,24 +805,18 @@ internal class DualDeckCrossfadeController(
     }
 
     private fun promoteStandbyDeck(
-        oldPlayer: ExoPlayer,
+        oldDeck: DeckHandle,
         newPlayer: ExoPlayer,
         staged: StagedCrossfadeNext,
         remainingMs: Long,
         windowMs: Long,
     ) {
-        val oldDsp = host.getActiveDsp()
         val newDsp = standbyDspProcessor ?: return
         val cachedTags = standbyReplayGainTags
-        val musicAttrs = host.getMusicAudioAttributes()
-
-        // Transfer audio focus cleanly from outgoing deck to incoming deck.
-        runCatching { oldPlayer.setAudioAttributes(musicAttrs, false) }
-        runCatching { newPlayer.setAudioAttributes(musicAttrs, true) }
 
         newPlayer.repeatMode = Player.REPEAT_MODE_OFF
-        oldPlayer.repeatMode = Player.REPEAT_MODE_OFF
-        runCatching { oldPlayer.clearVideoSurface() }
+        oldDeck.player.repeatMode = Player.REPEAT_MODE_OFF
+        runCatching { oldDeck.player.clearVideoSurface() }
 
         standbyPlayer = null
         standbyDspProcessor = null
@@ -831,9 +826,9 @@ internal class DualDeckCrossfadeController(
         standbyFailedTrackId = null
         standbyReplayGainTags = null
 
-        outgoingPlayer = oldPlayer
-        outgoingDspProcessor = oldDsp
-        host.promoteActiveDeck(newPlayer, newDsp)
+        outgoingPlayer = oldDeck.player
+        outgoingDspProcessor = oldDeck.dsp
+        deckPort.promoteActiveDeck(DeckHandle(newPlayer, newDsp), oldDeck.player)
 
         crossfadeActiveItemToken += 1
         crossfadeFadeOutTriggeredToken = -1
@@ -841,7 +836,6 @@ internal class DualDeckCrossfadeController(
         crossfadeFadeOutStartRemainingMs = 0L
         pendingCrossfadeFadeIn = false
         crossfadeFadeInDurationMs = 0L
-        host.clearEndedTransitionGuard()
 
         activeOverlapDurationMs = remainingMs
             .coerceIn(CrossfadePolicy.MIN_OVERLAP_DURATION_MS, windowMs.coerceAtLeast(CrossfadePolicy.MIN_OVERLAP_DURATION_MS))
@@ -860,7 +854,7 @@ internal class DualDeckCrossfadeController(
         activeOverlapInBpm = staged.inBpm
         activeOverlapLoopBars = staged.loopBars
 
-        host.onMixingStateChanged(
+        coordinator.updateMixingState(
             MixingVisualState(
                 active = true,
                 kind = activeOverlapKind,
@@ -874,22 +868,22 @@ internal class DualDeckCrossfadeController(
             ),
         )
 
-        oldDsp?.setCrossfadeMultiplier(1f)
+        oldDeck.dsp.setCrossfadeMultiplier(1f)
         newDsp.setCrossfadeMultiplier(0f)
 
-        host.clearStagedIfMatches(staged.trackId)
+        coordinator.clearStagedCrossfadeIfMatches(staged.trackId)
 
         val promotedItem = newPlayer.currentMediaItem ?: staged.mediaItem
-        host.onPromotedMediaItem(
+        deckPort.onPromotedMediaItem(
             newPlayer = newPlayer,
             promotedItem = promotedItem,
             preserveActiveTempo = activeOverlapTempoRatio != 1.0f,
             cachedTags = cachedTags,
         )
-        host.onCrossfadeCommitted(staged.trackId)
+        coordinator.queueCallbacks.onCrossfadeCommitted(staged.trackId)
     }
 
-    private fun stepSingleDeckCrossfadeFallback(remainingMs: Long) {
+    private fun stepSingleDeckCrossfadeFallback(activeDeck: DeckHandle, remainingMs: Long) {
         if (crossfadeFadeOutTriggeredToken != crossfadeActiveItemToken) {
             crossfadeFadeOutTriggeredToken = crossfadeActiveItemToken
             crossfadeFadeOutStartRemainingMs = remainingMs.coerceAtLeast(300L)
@@ -901,9 +895,9 @@ internal class DualDeckCrossfadeController(
             phase = CrossfadePhase.FADE_OUT,
             elapsedMs = elapsedInWindow,
             durationMs = totalFadeOutMs,
-            videoModeActive = host.isVideoModeActive(),
+            videoModeActive = coordinator.engineConfig.value.videoModeActive,
         )
-        host.getActiveDsp()?.setCrossfadeMultiplier(fadeOutGain)
+        activeDeck.dsp.setCrossfadeMultiplier(fadeOutGain)
 
         if ((remainingMs <= CROSSFADE_TAIL_MS || elapsedInWindow >= totalFadeOutMs) &&
             crossfadeAdvanceDispatchedToken != crossfadeActiveItemToken
@@ -911,8 +905,8 @@ internal class DualDeckCrossfadeController(
             crossfadeAdvanceDispatchedToken = crossfadeActiveItemToken
             pendingCrossfadeFadeIn = true
             crossfadeFadeInDurationMs = 0L
-            host.onEndedTransitionTriggeredByFallback()
-            host.onTrackEndedFallback()
+            deckPort.onEndedTransitionTriggeredByFallback()
+            coordinator.queueCallbacks.onTrackEnded()
         }
     }
 
@@ -953,18 +947,18 @@ internal class DualDeckCrossfadeController(
         if (activeOverlapTempoRatio != 1.0f) {
             activeOverlapTempoRatio = 1.0f
             runCatching {
-                host.getActivePlayer()?.playbackParameters = PlaybackParameters(
-                    host.currentPlaybackSpeed().coerceIn(0.5f, 2.0f),
+                deckPort.activeDeck()?.player?.playbackParameters = PlaybackParameters(
+                    coordinator.engineConfig.value.playbackSpeed.coerceIn(0.5f, 2.0f),
                     1.0f,
                 )
             }
         }
-        host.clearMixingState()
+        coordinator.clearMixingState()
     }
 
     private fun finishActiveOverlap() {
         releaseOutgoingDeck()
-        host.getActiveDsp()?.setCrossfadeMultiplier(1f)
+        deckPort.activeDeck()?.dsp?.setCrossfadeMultiplier(1f)
     }
 
     private companion object {

@@ -5,7 +5,6 @@ import { Badge } from "@/components/ui/badge";
 import { ArtworkImage } from "@/components/ArtworkImage";
 import { ExtensionsSettingsSection } from "@/components/ExtensionsSettingsSection";
 import {
-  getCatalogProviderLabel,
   ProviderBrandIcon,
   StreamingPlatformPicker,
 } from "@/components/StreamingPlatformPicker";
@@ -42,6 +41,7 @@ import {
   resolveEqPresetDisplayLabel,
 } from "@/lib/audioPipeline";
 import { getStrings } from "@/i18n";
+import { resolveActiveProviderSession } from "@/lib/providerSession";
 import { createLeadingTrailingThrottle } from "@/lib/timing";
 import { cn } from "@/lib/utils";
 import { useSonataStore } from "@/store/useSonataStore";
@@ -581,6 +581,29 @@ export function SettingsView() {
   );
   const configuredDevice = snapshot.config.audio_device || "auto";
   const outputDevices = buildOutputDevices(configuredDevice, snapshot.audio_devices, t);
+  const bitPerfectState = resolveBitPerfectState(
+    snapshot.audio_pipeline,
+    snapshot.bit_transparent_dsp,
+  );
+  const {
+    provider: activeProvider,
+    signedIn: activeSignedIn,
+    profile: activeProfile,
+    avatar: activeAvatar,
+    label: activeLabel,
+  } = resolveActiveProviderSession({
+    providerState: snapshot.provider_state,
+    signedInBrowser: snapshot.signed_in_browser,
+    userProfile: snapshot.user_profile,
+    userAvatarPath: snapshot.user_avatar_path,
+  });
+  const sessionDesc = activeSignedIn
+    ? activeProfile?.name?.trim()
+      ? `${activeProfile.name.trim()} · ${activeLabel}`
+      : activeProvider === "you_tube_music" && snapshot.signed_in_browser
+        ? `${t.signedInVia} ${snapshot.signed_in_browser}`
+        : `${t.connectedLabel} · ${activeLabel}`
+    : t.notSignedIn;
 
   return (
     <div className="sonata-scroll h-full overflow-y-auto px-5 @md:px-8 pt-5 pb-36">
@@ -592,7 +615,7 @@ export function SettingsView() {
           </p>
         </div>
 
-        {/* Streaming Platforms (pinned at top, matching Android v1.1.8) */}
+        {/* Streaming Platforms */}
         <section className="space-y-3 rounded-[24px] border border-[var(--border-hairline)] bg-[var(--md-surface-container-low)] px-5 py-4">
           <div>
             <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
@@ -700,7 +723,7 @@ export function SettingsView() {
             </Select>
           </SettingRow>
 
-          {(snapshot.provider_state?.active_provider ?? "you_tube_music") === "you_tube_music" && (
+          {activeProvider === "you_tube_music" && (
             <>
               <SettingRow
                 label={t.hiFiSubstitution}
@@ -840,7 +863,6 @@ export function SettingsView() {
             />
           </SettingRow>
 
-          {/* One-Click Bit-Perfect DAC Hero Card (Material 3 Expressive) */}
           <div
             data-testid="bit-perfect-one-click-card"
             className="my-3 flex flex-col justify-between gap-3 rounded-[20px] bg-[var(--md-primary-container)]/30 p-4 @sm:flex-row @sm:items-center"
@@ -852,16 +874,12 @@ export function SettingsView() {
                 </span>
                 <Badge
                   className={
-                    resolveBitPerfectState(snapshot.audio_pipeline, snapshot.bit_transparent_dsp) ===
-                    "active"
+                    bitPerfectState === "active"
                       ? "bg-[var(--md-success-container)] text-[var(--md-on-success-container)] normal-case tracking-normal"
                       : "bg-[var(--md-secondary-container)] text-[var(--md-on-secondary-container)] normal-case tracking-normal"
                   }
                 >
-                  {formatBitPerfectStateLabel(
-                    resolveBitPerfectState(snapshot.audio_pipeline, snapshot.bit_transparent_dsp),
-                    t,
-                  )}
+                  {formatBitPerfectStateLabel(bitPerfectState, t)}
                 </Badge>
               </div>
               <p className="text-xs text-[var(--md-on-surface-variant)]">
@@ -1424,72 +1442,46 @@ export function SettingsView() {
           <h2 className="py-3 text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
             {t.accountsAndSync}
           </h2>
-          {(() => {
-            const activeProvider = snapshot.provider_state?.active_provider ?? "you_tube_music";
-            const activeAccount = snapshot.provider_state?.accounts.find(
-              (a) => a.provider === activeProvider,
-            );
-            const activeSignedIn = Boolean(
-              activeAccount?.signed_in ||
-                (activeProvider === "you_tube_music" && snapshot.signed_in_browser),
-            );
-            const activeProfile = activeSignedIn
-              ? (snapshot.user_profile ?? activeAccount?.profile ?? null)
-              : null;
-            const activeAvatar = activeSignedIn
-              ? snapshot.user_avatar_path || activeProfile?.avatar_url || null
-              : null;
-            const activeLabel = getCatalogProviderLabel(activeProvider);
-            const sessionDesc = activeSignedIn
-              ? activeProfile?.name?.trim()
-                ? `${activeProfile.name.trim()} · ${activeLabel}`
-                : activeProvider === "you_tube_music" && snapshot.signed_in_browser
-                  ? `${t.signedInVia} ${snapshot.signed_in_browser}`
-                  : `${t.connectedLabel} · ${activeLabel}`
-              : t.notSignedIn;
-            return (
-              <SettingRow
-                label={t.platformSessionLabel.replace("{platform}", activeLabel)}
-                description={sessionDesc}
-              >
-                <div className="flex items-center gap-2.5">
-                  {activeSignedIn && (
-                    <div className="flex items-center gap-1.5">
-                      {activeAvatar ? (
-                        <ArtworkImage
-                          src={activeAvatar}
-                          alt={t.accountAvatar}
-                          className="h-6 w-6"
-                          rounded="rounded-full"
-                        />
-                      ) : (
-                        <ProviderBrandIcon provider={activeProvider} size={16} />
-                      )}
-                    </div>
-                  )}
-                  {activeSignedIn ? (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={() =>
-                        void dispatch(
-                          activeProvider === "you_tube_music"
-                            ? { type: "SignOut" }
-                            : { type: "SignOutProvider", provider: activeProvider },
-                        )
-                      }
-                    >
-                      {t.signOut}
-                    </Button>
+          <SettingRow
+            label={t.platformSessionLabel.replace("{platform}", activeLabel)}
+            description={sessionDesc}
+          >
+            <div className="flex items-center gap-2.5">
+              {activeSignedIn && (
+                <div className="flex items-center gap-1.5">
+                  {activeAvatar ? (
+                    <ArtworkImage
+                      src={activeAvatar}
+                      alt={t.accountAvatar}
+                      className="h-6 w-6"
+                      rounded="rounded-full"
+                    />
                   ) : (
-                    <Button size="sm" variant="accent" onClick={() => setModal({ type: "login" })}>
-                      {t.signIn}
-                    </Button>
+                    <ProviderBrandIcon provider={activeProvider} size={16} />
                   )}
                 </div>
-              </SettingRow>
-            );
-          })()}
+              )}
+              {activeSignedIn ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() =>
+                    void dispatch(
+                      activeProvider === "you_tube_music"
+                        ? { type: "SignOut" }
+                        : { type: "SignOutProvider", provider: activeProvider },
+                    )
+                  }
+                >
+                  {t.signOut}
+                </Button>
+              ) : (
+                <Button size="sm" variant="accent" onClick={() => setModal({ type: "login" })}>
+                  {t.signIn}
+                </Button>
+              )}
+            </div>
+          </SettingRow>
 
           <SettingRow
             label={t.discordPresence}
@@ -1655,7 +1647,7 @@ export function SettingsView() {
             />
           </SettingRow>
 
-          {(snapshot.provider_state?.active_provider ?? "you_tube_music") === "you_tube_music" && (
+          {activeProvider === "you_tube_music" && (
             <SettingRow
               label={t.autoUpgradeDownloadsFlac}
               description={t.autoUpgradeDownloadsFlacDesc}

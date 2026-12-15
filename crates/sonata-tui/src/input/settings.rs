@@ -80,13 +80,7 @@ pub(super) fn handle_theme_picker_key(app: &mut App, key: KeyEvent) {
 pub(super) fn handle_settings_key(app: &mut App, key: KeyEvent) {
     let n = visible_settings_count(app);
     let cur = match app.modal {
-        ActiveModal::Settings(sel) => {
-            if n == 0 {
-                0
-            } else {
-                sel.min(n - 1)
-            }
-        }
+        ActiveModal::Settings(sel) => sel.min(n.saturating_sub(1)),
         _ => return,
     };
     let cur_row = settings_row_at(app, cur);
@@ -140,15 +134,9 @@ pub(super) fn handle_settings_key(app: &mut App, key: KeyEvent) {
         }
         _ => {}
     }
-    if matches!(app.modal, ActiveModal::Settings(_)) {
+    if let ActiveModal::Settings(sel) = app.modal {
         let next_n = visible_settings_count(app);
-        if let ActiveModal::Settings(ref mut sel) = app.modal {
-            if next_n == 0 {
-                *sel = 0;
-            } else if *sel >= next_n {
-                *sel = next_n - 1;
-            }
-        }
+        app.modal = ActiveModal::Settings(sel.min(next_n.saturating_sub(1)));
     }
 }
 

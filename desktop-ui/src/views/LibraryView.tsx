@@ -29,6 +29,7 @@ import { Input } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { getStrings } from "@/i18n";
 import { readPlaylistImportFile } from "@/lib/ipc";
+import { isLikedPlaylistId } from "@/lib/providerSession";
 import { cn } from "@/lib/utils";
 import { type LibrarySection, useSonataStore } from "@/store/useSonataStore";
 
@@ -89,7 +90,7 @@ export function LibraryView() {
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const t = getStrings(language);
   const activePlatformLabel = getCatalogProviderLabel(
-    providerState?.active_provider ?? "YouTubeMusic",
+    providerState?.active_provider ?? "you_tube_music",
   );
 
   const handleImportChange = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -349,12 +350,7 @@ export function LibraryView() {
               );
             })}
             {ytmPlaylists.map((pl) => {
-              const isSystemLiked =
-                pl.id === "VLLM" ||
-                pl.id === "LM" ||
-                pl.id === "TIDAL:LIKED" ||
-                pl.id === "QOBUZ:LIKED" ||
-                pl.id === "DEEZER:LIKED";
+              const isSystemLiked = isLikedPlaylistId(pl.id);
               const canEditYtm = pl.is_owned && !isSystemLiked;
               const editRemote = () =>
                 setModal({

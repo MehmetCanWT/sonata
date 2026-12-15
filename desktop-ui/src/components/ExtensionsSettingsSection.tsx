@@ -81,29 +81,6 @@ function supportsRole(ext: InstalledExtensionViewDto, role: keyof ExtensionRoleC
 export function ExtensionsSettingsSection() {
   const language = useSonataStore((s) => s.snapshot.config.language);
   const t = getStrings(language);
-  const et = {
-    title: t.extTitle,
-    subtitle: t.extSubtitle,
-    allowLocalNetwork: t.extAllowLocalNetwork,
-    addRegistry: t.extAddRegistry,
-    installPackage: t.extInstallPackage,
-    registries: t.extRegistries,
-    browse: t.extBrowse,
-    catalog: t.extCatalog,
-    close: t.cmdHintClose,
-    install: t.extInstall,
-    update: t.extUpdate,
-    reinstall: t.extReinstall,
-    installedTitle: t.extInstalledTitle,
-    roleMetadata: t.extRoleMetadata,
-    roleStream: t.extRoleStream,
-    roleLyrics: t.extRoleLyrics,
-    roleEnrichment: t.extRoleEnrichment,
-    roleUrlHandler: t.extRoleUrlHandler,
-    streamQuality: t.extStreamQuality,
-    saved: t.extSaved,
-    save: t.save,
-  };
   const [snapshot, setSnapshot] = useState<ExtensionsSnapshotDto>(emptyExtensionsSnapshot);
   const [registryUrlInput, setRegistryUrlInput] = useState("");
   const [localFileInput, setLocalFileInput] = useState("");
@@ -378,15 +355,15 @@ export function ExtensionsSettingsSection() {
           <Puzzle className="h-4 w-4 text-[var(--ink-secondary)]" />
           <div>
             <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-              {et.title}
+              {t.extTitle}
             </h2>
             <p className="text-xs text-[var(--ink-muted)]">
-              {et.subtitle}
+              {t.extSubtitle}
             </p>
           </div>
         </div>
         <div className="flex items-center gap-2 text-xs text-[var(--ink-secondary)]">
-          <span>{et.allowLocalNetwork}</span>
+          <span>{t.extAllowLocalNetwork}</span>
           <Switch
             checked={snapshot.allowLocalNetwork}
             onCheckedChange={(checked) => {
@@ -425,7 +402,7 @@ export function ExtensionsSettingsSection() {
           onClick={() => void handleAddRegistry()}
         >
           <Plus className="h-3.5 w-3.5" />
-          {et.addRegistry}
+          {t.extAddRegistry}
         </Button>
       </div>
 
@@ -447,7 +424,7 @@ export function ExtensionsSettingsSection() {
           onClick={() => void handleInstallLocal()}
         >
           <Download className="h-3.5 w-3.5" />
-          {et.installPackage}
+          {t.extInstallPackage}
         </Button>
       </div>
 
@@ -455,7 +432,7 @@ export function ExtensionsSettingsSection() {
       {snapshot.registries.length > 0 && (
         <div className="space-y-2">
           <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-            {et.registries}
+            {t.extRegistries}
           </h3>
           <div className="space-y-1.5">
             {snapshot.registries.map((reg) => (
@@ -472,7 +449,7 @@ export function ExtensionsSettingsSection() {
                     onClick={() => void handleBrowseRegistry(reg.url)}
                   >
                     <RefreshCw className="h-3 w-3" />
-                    {et.browse}
+                    {t.extBrowse}
                   </Button>
                   <Button
                     size="sm"
@@ -494,10 +471,10 @@ export function ExtensionsSettingsSection() {
         <div className="space-y-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3">
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-semibold text-[var(--ink-primary)]">
-              {et.catalog} ({catalog.extensions.length})
+              {t.extCatalog} ({catalog.extensions.length})
             </h3>
             <Button size="sm" variant="ghost" onClick={() => setCatalog(null)}>
-              {et.close}
+              {t.cmdHintClose}
             </Button>
           </div>
           <div className="grid grid-cols-1 gap-2 @lg:grid-cols-2">
@@ -537,7 +514,7 @@ export function ExtensionsSettingsSection() {
                       disabled={busy !== null}
                       onClick={() => void handleInstallFromRegistry(selectedRegistryUrl, entry.id)}
                     >
-                      {existing ? (needsUpdate ? et.update : et.reinstall) : et.install}
+                      {existing ? (needsUpdate ? t.extUpdate : t.extReinstall) : t.extInstall}
                     </Button>
                   </div>
                 </div>
@@ -551,7 +528,7 @@ export function ExtensionsSettingsSection() {
       {snapshot.installed.length > 0 && (
         <div className="space-y-3">
           <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-            {et.installedTitle} ({snapshot.installed.length})
+            {t.extInstalledTitle} ({snapshot.installed.length})
           </h3>
           {snapshot.installed.map((ext) => {
             const streamIdx = snapshot.streamPriority.indexOf(ext.id);
@@ -691,11 +668,11 @@ export function ExtensionsSettingsSection() {
                 <div className="flex flex-wrap gap-3 text-xs">
                   {(
                     [
-                      ["metadata", et.roleMetadata],
-                      ["download", et.roleStream],
-                      ["lyrics", et.roleLyrics],
-                      ["enrichment", et.roleEnrichment],
-                      ["urlHandler", et.roleUrlHandler],
+                      ["metadata", t.extRoleMetadata],
+                      ["download", t.extRoleStream],
+                      ["lyrics", t.extRoleLyrics],
+                      ["enrichment", t.extRoleEnrichment],
+                      ["urlHandler", t.extRoleUrlHandler],
                     ] as const
                   )
                     .filter(([key]) => supportsRole(ext, key))
@@ -724,7 +701,7 @@ export function ExtensionsSettingsSection() {
                 {/* Quality selector */}
                 {ext.manifest.qualityOptions.length > 0 && (
                   <div className="flex items-center gap-3">
-                    <span className="text-xs text-[var(--ink-muted)]">{et.streamQuality}</span>
+                    <span className="text-xs text-[var(--ink-muted)]">{t.extStreamQuality}</span>
                     <Select
                       value={ext.selectedQuality ?? ext.manifest.qualityOptions[0]?.id}
                       onValueChange={(val) =>
@@ -783,7 +760,7 @@ export function ExtensionsSettingsSection() {
                           <div className="min-w-44 text-xs text-[var(--ink-secondary)]">
                             {field.label}
                             {secretSaved && (
-                              <span className="ml-1.5 text-[10px] text-emerald-400">({et.saved})</span>
+                              <span className="ml-1.5 text-[10px] text-emerald-400">({t.extSaved})</span>
                             )}
                           </div>
                           <div className="flex flex-1 items-center gap-1.5">
@@ -813,7 +790,7 @@ export function ExtensionsSettingsSection() {
                                 )
                               }
                             >
-                              {et.save}
+                              {t.save}
                             </Button>
                           </div>
                         </div>

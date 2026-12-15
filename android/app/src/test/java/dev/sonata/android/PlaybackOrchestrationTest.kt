@@ -3,10 +3,17 @@ package dev.sonata.android
 import android.app.PendingIntent
 import android.content.Intent
 import androidx.media3.common.Player
+import dev.sonata.android.data.CatalogAuthGateway
+import dev.sonata.android.data.MediaStreamGateway
+import dev.sonata.android.playback.AudioPipelineCoordinator
 import dev.sonata.android.playback.EndedStateTransitionGuard
 import dev.sonata.android.playback.PlaybackOrchestrationController
+import dev.sonata.android.playback.PlaybackOrchestratorCallbacks
+import dev.sonata.android.playback.PlaybackStreamDelegate
+import dev.sonata.android.playback.QueueCallbacks
 import dev.sonata.android.playback.RateLimitPolicy
 import dev.sonata.android.playback.StreamSwapPlayer
+import dev.sonata.android.playback.StreamSwapResult
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -89,14 +96,14 @@ class PlaybackOrchestrationTest {
     @Test
     fun playA_requestBBeforeAResolves_AFinishesLast_neverOverwritesB() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val gateway = FakeSonataEngineGateway()
+        val gateway = TestCompositeEngineGateway()
         val player = FakeSwapPlayer()
         val trackA = track("A")
         val trackB = track("B")
 
         val gateA = CompletableDeferred<AndroidResolvedStream>()
         val gateB = CompletableDeferred<AndroidResolvedStream>()
-        gateway.resolveStreamHandler = { t ->
+        gateway.media.resolveStreamHandler = { t ->
             when (t.id) {
                 "A" -> gateA.await()
                 "B" -> gateB.await()
@@ -106,7 +113,8 @@ class PlaybackOrchestrationTest {
 
         val orchestrator = PlaybackOrchestrationController(
             scope = this,
-            gateway = gateway,
+            catalogAuth = gateway.catalogAuth,
+            media = gateway.media,
             player = player,
             ioDispatcher = dispatcher,
             mainDispatcher = dispatcher,
@@ -133,7 +141,7 @@ class PlaybackOrchestrationTest {
     @Test
     fun replayA_whileOldAUpgradeRunning_oldUpgradeIsRejected() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val gateway = FakeSonataEngineGateway()
+        val gateway = TestCompositeEngineGateway()
         val player = FakeSwapPlayer()
         val trackA = track("A")
 
@@ -141,10 +149,10 @@ class PlaybackOrchestrationTest {
         val oldUpgradeGate = CompletableDeferred<AndroidResolvedStream?>()
         var upgradeCalls = 0
 
-        gateway.resolveStreamHandler = {
+        gateway.media.resolveStreamHandler = {
             stream("https://stream.test/A_base", "AAC 128kbps · Standard")
         }
-        gateway.resolveHifiUpgradeHandler = { _, _ ->
+        gateway.media.resolveHifiUpgradeHandler = { _, _ ->
             upgradeCalls += 1
             if (upgradeCalls == 1) {
                 oldUpgradeStarted.complete(Unit)
@@ -156,7 +164,8 @@ class PlaybackOrchestrationTest {
 
         val orchestrator = PlaybackOrchestrationController(
             scope = this,
-            gateway = gateway,
+            catalogAuth = gateway.catalogAuth,
+            media = gateway.media,
             player = player,
             ioDispatcher = dispatcher,
             mainDispatcher = dispatcher,
@@ -178,13 +187,13 @@ class PlaybackOrchestrationTest {
         assertEquals(gen2, orchestrator.state.value.generation)
         assertEquals("https://stream.test/A_base", orchestrator.state.value.activeStream?.url)
         assertEquals("AAC 128kbps · Standard", orchestrator.state.value.streamBadge)
-        assertEquals(1, gateway.cancelledUpgradeCount.get())
+        assertEquals(1, gateway.media.cancelledUpgradeCount.get())
     }
 
     @Test
     fun cancelSearchAndLyricsDuringNativeWork_dropsWorkAndPreventsStaleWrites() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val gateway = FakeSonataEngineGateway()
+        val gateway = TestCompositeEngineGateway()
         val player = FakeSwapPlayer()
         val trackA = track("A")
 
@@ -193,18 +202,19 @@ class PlaybackOrchestrationTest {
         val lyricsStarted = CompletableDeferred<Unit>()
         val lyricsGate = CompletableDeferred<List<AndroidLyricLine>>()
 
-        gateway.searchHandler = {
+        gateway.catalogAuth.searchSongsHandler = {
             searchStarted.complete(Unit)
             searchGate.await()
         }
-        gateway.lyricsHandler = {
+        gateway.media.fetchLyricsHandler = {
             lyricsStarted.complete(Unit)
             lyricsGate.await()
         }
 
         val orchestrator = PlaybackOrchestrationController(
             scope = this,
-            gateway = gateway,
+            catalogAuth = gateway.catalogAuth,
+            media = gateway.media,
             player = player,
             ioDispatcher = dispatcher,
             mainDispatcher = dispatcher,
@@ -228,8 +238,8 @@ class PlaybackOrchestrationTest {
         )
         advanceUntilIdle()
 
-        assertEquals(1, gateway.cancelledSearchCount.get())
-        assertEquals(1, gateway.cancelledLyricsCount.get())
+        assertEquals(1, gateway.catalogAuth.cancelledSearchCount.get())
+        assertEquals(1, gateway.media.cancelledLyricsCount.get())
         assertTrue(orchestrator.state.value.searchResults.isEmpty())
         assertTrue(orchestrator.state.value.lyrics.isEmpty())
     }
@@ -237,16 +247,17 @@ class PlaybackOrchestrationTest {
     @Test
     fun recoverySuccess_restoresExactSavedPositionAndPlayIntent() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val gateway = FakeSonataEngineGateway()
+        val gateway = TestCompositeEngineGateway()
         val player = FakeSwapPlayer()
         val trackA = track("A")
 
-        gateway.resolveStreamHandler = { stream("https://stream.test/A_v1", "OPUS 137kbps · HQ") }
-        gateway.resolveRecoveryHandler = { stream("https://stream.test/A_recovered", "OPUS 256kbps · Extreme") }
+        gateway.media.resolveStreamHandler = { stream("https://stream.test/A_v1", "OPUS 137kbps · HQ") }
+        gateway.media.resolveRecoveryHandler = { stream("https://stream.test/A_recovered", "OPUS 256kbps · Extreme") }
 
         val orchestrator = PlaybackOrchestrationController(
             scope = this,
-            gateway = gateway,
+            catalogAuth = gateway.catalogAuth,
+            media = gateway.media,
             player = player,
             ioDispatcher = dispatcher,
             mainDispatcher = dispatcher,
@@ -273,16 +284,17 @@ class PlaybackOrchestrationTest {
     @Test
     fun recoveryExhaustion_stopsAfterMaxAttempts_andReplayGetsFreshBudget() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val gateway = FakeSonataEngineGateway()
+        val gateway = TestCompositeEngineGateway()
         val player = FakeSwapPlayer()
         val trackA = track("A")
 
-        gateway.resolveStreamHandler = { stream("https://stream.test/A_base", "OPUS 137kbps · HQ") }
-        gateway.resolveRecoveryHandler = { throw SonataAndroidException.Offline("network lost") }
+        gateway.media.resolveStreamHandler = { stream("https://stream.test/A_base", "OPUS 137kbps · HQ") }
+        gateway.media.resolveRecoveryHandler = { throw SonataAndroidException.Offline("network lost") }
 
         val orchestrator = PlaybackOrchestrationController(
             scope = this,
-            gateway = gateway,
+            catalogAuth = gateway.catalogAuth,
+            media = gateway.media,
             player = player,
             ioDispatcher = dispatcher,
             mainDispatcher = dispatcher,
@@ -304,7 +316,7 @@ class PlaybackOrchestrationTest {
         assertTrue(orchestrator.state.value.status.startsWith("Playback stopped:"))
 
         // Replaying the same track A creates a new generation with a fresh recovery budget!
-        gateway.resolveRecoveryHandler = { stream("https://stream.test/A_fresh", "OPUS 256kbps · Extreme") }
+        gateway.media.resolveRecoveryHandler = { stream("https://stream.test/A_fresh", "OPUS 256kbps · Extreme") }
         val gen2 = orchestrator.playTrack(trackA, listOf(trackA), attemptHifiUpgrade = false)
         advanceUntilIdle()
 
@@ -318,17 +330,18 @@ class PlaybackOrchestrationTest {
     @Test
     fun hifiUpgrade_preservesPausedState() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val gateway = FakeSonataEngineGateway()
+        val gateway = TestCompositeEngineGateway()
         val player = FakeSwapPlayer()
         val trackA = track("A")
 
         val upgradeGate = CompletableDeferred<AndroidResolvedStream?>()
-        gateway.resolveStreamHandler = { stream("https://stream.test/A_base", "AAC 128kbps · Standard") }
-        gateway.resolveHifiUpgradeHandler = { _, _ -> upgradeGate.await() }
+        gateway.media.resolveStreamHandler = { stream("https://stream.test/A_base", "AAC 128kbps · Standard") }
+        gateway.media.resolveHifiUpgradeHandler = { _, _ -> upgradeGate.await() }
 
         val orchestrator = PlaybackOrchestrationController(
             scope = this,
-            gateway = gateway,
+            catalogAuth = gateway.catalogAuth,
+            media = gateway.media,
             player = player,
             ioDispatcher = dispatcher,
             mainDispatcher = dispatcher,
@@ -355,17 +368,18 @@ class PlaybackOrchestrationTest {
     @Test
     fun hifiUpgrade_preservesPlayingStateAndPosition() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val gateway = FakeSonataEngineGateway()
+        val gateway = TestCompositeEngineGateway()
         val player = FakeSwapPlayer()
         val trackA = track("A")
 
         val upgradeGate = CompletableDeferred<AndroidResolvedStream?>()
-        gateway.resolveStreamHandler = { stream("https://stream.test/A_base", "AAC 128kbps · Standard") }
-        gateway.resolveHifiUpgradeHandler = { _, _ -> upgradeGate.await() }
+        gateway.media.resolveStreamHandler = { stream("https://stream.test/A_base", "AAC 128kbps · Standard") }
+        gateway.media.resolveHifiUpgradeHandler = { _, _ -> upgradeGate.await() }
 
         val orchestrator = PlaybackOrchestrationController(
             scope = this,
-            gateway = gateway,
+            catalogAuth = gateway.catalogAuth,
+            media = gateway.media,
             player = player,
             ioDispatcher = dispatcher,
             mainDispatcher = dispatcher,
@@ -392,16 +406,17 @@ class PlaybackOrchestrationTest {
     @Test
     fun failedUpgrade_leavesBaseStreamRunningUntouched() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val gateway = FakeSonataEngineGateway()
+        val gateway = TestCompositeEngineGateway()
         val player = FakeSwapPlayer()
         val trackA = track("A")
 
-        gateway.resolveStreamHandler = { stream("https://stream.test/A_base", "OPUS 137kbps · HQ") }
-        gateway.resolveHifiUpgradeHandler = { _, _ -> throw SonataAndroidException.Timeout("timed out") }
+        gateway.media.resolveStreamHandler = { stream("https://stream.test/A_base", "OPUS 137kbps · HQ") }
+        gateway.media.resolveHifiUpgradeHandler = { _, _ -> throw SonataAndroidException.Timeout("timed out") }
 
         val orchestrator = PlaybackOrchestrationController(
             scope = this,
-            gateway = gateway,
+            catalogAuth = gateway.catalogAuth,
+            media = gateway.media,
             player = player,
             ioDispatcher = dispatcher,
             mainDispatcher = dispatcher,
@@ -420,14 +435,15 @@ class PlaybackOrchestrationTest {
     @Test
     fun endOfTrackWithNextItem_keepsForegroundAliveAcrossFourTrackBoundaries() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val gateway = FakeSonataEngineGateway()
+        val gateway = TestCompositeEngineGateway()
         val player = FakeSwapPlayer()
         val guard = EndedStateTransitionGuard()
         val queue = listOf(track("T1"), track("T2"), track("T3"), track("T4"), track("T5"))
 
         val orchestrator = PlaybackOrchestrationController(
             scope = this,
-            gateway = gateway,
+            catalogAuth = gateway.catalogAuth,
+            media = gateway.media,
             player = player,
             endedGuard = guard,
             ioDispatcher = dispatcher,
@@ -458,14 +474,15 @@ class PlaybackOrchestrationTest {
     @Test
     fun genuineEndOfQueue_reachesStateEndedAndReleasesForegroundState() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val gateway = FakeSonataEngineGateway()
+        val gateway = TestCompositeEngineGateway()
         val player = FakeSwapPlayer()
         val guard = EndedStateTransitionGuard()
         val onlyTrack = track("FINAL")
 
         val orchestrator = PlaybackOrchestrationController(
             scope = this,
-            gateway = gateway,
+            catalogAuth = gateway.catalogAuth,
+            media = gateway.media,
             player = player,
             endedGuard = guard,
             ioDispatcher = dispatcher,
@@ -495,7 +512,7 @@ class PlaybackOrchestrationTest {
     @Test
     fun shuffleNextPrevious_keepQueueIndexCorrect() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val gateway = FakeSonataEngineGateway()
+        val gateway = TestCompositeEngineGateway()
         val player = FakeSwapPlayer()
         val queue = listOf(track("Q0"), track("Q1"), track("Q2"), track("Q3"))
 
@@ -503,7 +520,8 @@ class PlaybackOrchestrationTest {
         // subsequent next/prev transitions step strictly linearly (+1 / -1) so prev returns to exact prior track.
         val orchestrator = PlaybackOrchestrationController(
             scope = this,
-            gateway = gateway,
+            catalogAuth = gateway.catalogAuth,
+            media = gateway.media,
             player = player,
             ioDispatcher = dispatcher,
             mainDispatcher = dispatcher,
@@ -556,24 +574,28 @@ class PlaybackOrchestrationTest {
 
     @Test
     fun teardown_resetsStaticQueueBridgeWithNoRetainedCallbacks() {
-        PlaybackQueueBridge.reset()
-        assertFalse(PlaybackQueueBridge.hasActiveCallbacks())
+        val coordinator = AudioPipelineCoordinator()
+        assertFalse(coordinator.hasActiveQueueCallbacks())
 
         val sentinel = Any()
-        PlaybackQueueBridge.canSkipNext = { sentinel.hashCode() != 0 }
-        PlaybackQueueBridge.canSkipPrevious = { sentinel.hashCode() != 0 }
-        PlaybackQueueBridge.shouldAutoAdvanceOnEnd = { sentinel.hashCode() != 0 }
-        PlaybackQueueBridge.onSkipNext = { sentinel.toString() }
-        PlaybackQueueBridge.onSkipPrevious = { sentinel.toString() }
-        PlaybackQueueBridge.onPlayFromEmpty = { sentinel.toString() }
-        PlaybackQueueBridge.onTrackEnded = { sentinel.toString() }
-        assertTrue(PlaybackQueueBridge.hasActiveCallbacks())
+        coordinator.setQueueCallbacks(
+            QueueCallbacks(
+                canSkipNext = { sentinel.hashCode() != 0 },
+                canSkipPrevious = { sentinel.hashCode() != 0 },
+                shouldAutoAdvanceOnEnd = { sentinel.hashCode() != 0 },
+                onSkipNext = { sentinel.toString() },
+                onSkipPrevious = { sentinel.toString() },
+                onPlayFromEmpty = { sentinel.toString() },
+                onTrackEnded = { sentinel.toString() },
+            ),
+        )
+        assertTrue(coordinator.hasActiveQueueCallbacks())
 
-        PlaybackQueueBridge.reset()
-        assertFalse("Teardown must release every static PlaybackQueueBridge closure", PlaybackQueueBridge.hasActiveCallbacks())
-        assertFalse(PlaybackQueueBridge.canSkipNext())
-        assertFalse(PlaybackQueueBridge.canSkipPrevious())
-        assertFalse(PlaybackQueueBridge.shouldAutoAdvanceOnEnd())
+        coordinator.clearQueueCallbacks()
+        assertFalse("Teardown must release every static QueueCallbacks closure", coordinator.hasActiveQueueCallbacks())
+        assertFalse(coordinator.queueCallbacks.canSkipNext())
+        assertFalse(coordinator.queueCallbacks.canSkipPrevious())
+        assertFalse(coordinator.queueCallbacks.shouldAutoAdvanceOnEnd())
     }
 
     @Test
@@ -597,13 +619,13 @@ class PlaybackOrchestrationTest {
 
     @Test
     fun gateway_endlessRadioQueue_receivesSeedPlaylistExcludeAndPreferredArtists() = runTest {
-        val gateway = FakeSonataEngineGateway()
+        val gateway = TestCompositeEngineGateway()
         var capturedSeeds: List<String> = emptyList()
         var capturedPlaylistId: String? = null
         var capturedExcludes: List<String> = emptyList()
         var capturedPreferredArtists: List<String> = emptyList()
 
-        gateway.endlessRadioHandler = { seeds, playlistId, excludes, artists ->
+        gateway.catalogAuth.fetchEndlessRadioQueueHandler = { seeds, playlistId, excludes, artists ->
             capturedSeeds = seeds
             capturedPlaylistId = playlistId
             capturedExcludes = excludes
@@ -628,13 +650,13 @@ class PlaybackOrchestrationTest {
     @Test
     fun explicitCounterpartMatch_cancelsBaseStreamDeferredWithoutStalling() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val gateway = FakeSonataEngineGateway()
+        val gateway = TestCompositeEngineGateway()
         val player = FakeSwapPlayer()
         val cleanTrack = track("clean_1", "Clean Song").copy(isExplicit = false)
         val explicitTrack = track("explicit_1", "Explicit Song").copy(isExplicit = true)
         var baseCancelled = false
 
-        gateway.resolveStreamHandler = { t ->
+        gateway.media.resolveStreamHandler = { t ->
             if (t.id == cleanTrack.id) {
                 try {
                     kotlinx.coroutines.awaitCancellation()
@@ -645,11 +667,12 @@ class PlaybackOrchestrationTest {
                 stream("https://stream.test/explicit_1", "OPUS 160kbps · HQ")
             }
         }
-        gateway.resolveExplicitCounterpartHandler = { explicitTrack }
+        gateway.catalogAuth.resolveExplicitCounterpartHandler = { explicitTrack }
 
         val orchestrator = PlaybackOrchestrationController(
             scope = this,
-            gateway = gateway,
+            catalogAuth = gateway.catalogAuth,
+            media = gateway.media,
             player = player,
             ioDispatcher = dispatcher,
             mainDispatcher = dispatcher,
@@ -682,17 +705,18 @@ class PlaybackOrchestrationTest {
     @Test
     fun repeatAll_loopsThreeTrackPlaylistOnNaturalEnd() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val gateway = FakeSonataEngineGateway()
+        val gateway = TestCompositeEngineGateway()
         val player = FakeSwapPlayer()
         val tracks = listOf(track("t1"), track("t2"), track("t3"))
 
-        gateway.resolveStreamHandler = { t ->
+        gateway.media.resolveStreamHandler = { t ->
             stream("https://stream.test/${t.id}", "OPUS 160kbps · HQ")
         }
 
         val orchestrator = PlaybackOrchestrationController(
             scope = this,
-            gateway = gateway,
+            catalogAuth = gateway.catalogAuth,
+            media = gateway.media,
             player = player,
             ioDispatcher = dispatcher,
             mainDispatcher = dispatcher,
@@ -724,17 +748,18 @@ class PlaybackOrchestrationTest {
     @Test
     fun repeatAllWithShuffle_reshufflesOnCycleWrapAndNeverRepeatsLastTrack() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val gateway = FakeSonataEngineGateway()
+        val gateway = TestCompositeEngineGateway()
         val player = FakeSwapPlayer()
         val tracks = (1..5).map { i -> track("t$i") }
 
-        gateway.resolveStreamHandler = { t ->
+        gateway.media.resolveStreamHandler = { t ->
             stream("https://stream.test/${t.id}", "OPUS 160kbps · HQ")
         }
 
         val orchestrator = PlaybackOrchestrationController(
             scope = this,
-            gateway = gateway,
+            catalogAuth = gateway.catalogAuth,
+            media = gateway.media,
             player = player,
             ioDispatcher = dispatcher,
             mainDispatcher = dispatcher,
@@ -787,5 +812,141 @@ class PlaybackOrchestrationTest {
                 method in declaredNames,
             )
         }
+    }
+
+    @Test
+    fun productionDelegateAndUpgradeSwapper_driveCallbacksAndEnforceGenerationGuards() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val gateway = TestCompositeEngineGateway()
+        val player = FakeSwapPlayer()
+        val trackA = track("A", "Track A").copy(isExplicit = false)
+        val explicitA = track("A_explicit", "Track A (Explicit)").copy(isExplicit = true)
+
+        val events = mutableListOf<String>()
+        val upgradeGate = CompletableDeferred<AndroidResolvedStream?>()
+
+        val delegate = object : PlaybackStreamDelegate {
+            override suspend fun resolveBaseStream(
+                media: MediaStreamGateway,
+                track: AndroidTrack,
+                cachedStream: AndroidResolvedStream?,
+            ): Result<AndroidResolvedStream> =
+                Result.success(stream("https://stream.test/${track.id}_base", "AAC 128kbps · Standard"))
+
+            override suspend fun resolveExplicitCounterpart(
+                catalogAuth: CatalogAuthGateway,
+                track: AndroidTrack,
+            ): AndroidTrack = explicitA
+
+            override suspend fun resolveUpgradeStream(
+                media: MediaStreamGateway,
+                track: AndroidTrack,
+                currentStream: AndroidResolvedStream,
+            ): AndroidResolvedStream? = upgradeGate.await()
+
+            override suspend fun resolveRecoveryStream(
+                media: MediaStreamGateway,
+                track: AndroidTrack,
+            ): Result<AndroidResolvedStream> =
+                Result.success(stream("https://stream.test/${track.id}_recovered", "OPUS 256kbps · Extreme"))
+        }
+
+        val callbacks = object : PlaybackOrchestratorCallbacks {
+            override fun onExplicitCounterpartMatched(
+                generation: Long,
+                originalTrack: AndroidTrack,
+                explicitTrack: AndroidTrack,
+                upgradedQueue: List<AndroidTrack>,
+            ) {
+                events += "explicit:${originalTrack.id}->${explicitTrack.id}@$generation"
+            }
+
+            override fun onStreamSwapCommitted(
+                generation: Long,
+                track: AndroidTrack,
+                stream: AndroidResolvedStream,
+                queue: List<AndroidTrack>,
+                queueIndex: Int,
+                positionMs: Long,
+                playIntent: Boolean,
+            ) {
+                events += "commit:${track.id}:${stream.badge}@$generation"
+            }
+
+            override fun onUpgradeStateChanged(generation: Long, track: AndroidTrack, upgrading: Boolean) {
+                events += "upgrading:${track.id}:$upgrading@$generation"
+            }
+
+            override fun onUpgradeSwapCommitted(
+                generation: Long,
+                track: AndroidTrack,
+                upgradedStream: AndroidResolvedStream,
+                positionMs: Long,
+                playIntent: Boolean,
+            ) {
+                events += "upgradeCommit:${track.id}:${upgradedStream.badge}@$positionMs"
+            }
+
+            override fun onRecoveryAttemptStarted(generation: Long, track: AndroidTrack, attempt: Int) {
+                events += "recStart:${track.id}:$attempt"
+            }
+
+            override fun onRecoverySwapCommitted(
+                generation: Long,
+                track: AndroidTrack,
+                recoveredStream: AndroidResolvedStream,
+                positionMs: Long,
+                playIntent: Boolean,
+            ) {
+                events += "recCommit:${track.id}:${recoveredStream.badge}@$positionMs"
+            }
+        }
+
+        val orchestrator = PlaybackOrchestrationController(
+            scope = this,
+            catalogAuthProvider = { gateway.catalogAuth },
+            mediaProvider = { gateway.media },
+            playerProvider = { player },
+            ioDispatcher = dispatcher,
+            mainDispatcher = dispatcher,
+            streamDelegate = delegate,
+            callbacks = callbacks,
+            upgradeSwapper = { track, upgraded, stillCurrent ->
+                if (!stillCurrent()) null
+                else {
+                    player.replaceMediaItem(track, upgraded, 19_250L)
+                    StreamSwapResult(applied = true, positionMs = 19_250L, playIntent = true)
+                }
+            },
+        )
+
+        val gen1 = orchestrator.prepareNewGeneration(trackA, listOf(trackA), 0, "Resolving")
+        orchestrator.executeOnlineStreamPlayback(
+            generation = gen1,
+            track = trackA,
+            queue = listOf(trackA),
+            queueIndex = 0,
+            initialPositionMs = 0L,
+            attemptHifiUpgrade = true,
+        )
+        advanceUntilIdle()
+
+        assertTrue("explicit:A->A_explicit@$gen1" in events)
+        assertTrue("commit:A_explicit:AAC 128kbps · Standard@$gen1" in events)
+        assertTrue("upgrading:A_explicit:true@$gen1" in events)
+
+        upgradeGate.complete(stream("https://stream.test/A_explicit_flac", "FLAC 980kbps · Lossless"))
+        advanceUntilIdle()
+
+        assertTrue("upgradeCommit:A_explicit:FLAC 980kbps · Lossless@19250" in events)
+        assertTrue("upgrading:A_explicit:false@$gen1" in events)
+
+        player.currentPositionMs = 54_000L
+        assertTrue(orchestrator.recoverActiveTrack(explicitA, gen1, reason = "403"))
+        advanceUntilIdle()
+
+        assertTrue("recStart:A_explicit:1" in events)
+        assertTrue("recCommit:A_explicit:OPUS 256kbps · Extreme@54000" in events)
+        assertEquals("https://stream.test/A_explicit_recovered", player.swapHistory.last().url)
     }
 }

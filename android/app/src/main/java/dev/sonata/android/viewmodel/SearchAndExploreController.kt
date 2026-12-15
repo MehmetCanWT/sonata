@@ -7,10 +7,13 @@ package dev.sonata.android.viewmodel
 import android.os.SystemClock
 import android.util.Log
 import dev.sonata.android.SonataViewModel
+import dev.sonata.android.data.CatalogAuthGateway
+import dev.sonata.android.data.ExtensionsGateway
 import dev.sonata.android.data.HomeFeedSwrCache
 import dev.sonata.android.data.LocalAudioTrack
+import dev.sonata.android.data.MediaStreamGateway
+import dev.sonata.android.data.ServersGateway
 import dev.sonata.android.data.SmbClient
-import dev.sonata.android.data.SonataEngineGateway
 import dev.sonata.android.data.SonataPreferences
 import dev.sonata.android.data.runSuspendCatching
 import dev.sonata.android.playback.RateLimitPolicy
@@ -41,68 +44,94 @@ import uniffi.sonata_android.AndroidServerSearchResult
 import uniffi.sonata_android.AndroidTrack
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
-import org.json.JSONArray
-import org.json.JSONObject
 
 internal class SearchAndExploreController(
-    private val scope: CoroutineScope,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
-    private val preferences: SonataPreferences,
-    private val engineProvider: suspend () -> SonataEngineGateway?,
-    private val engineUnavailableMessage: () -> String,
-    private val ensureEngineBootstrapIfFailed: () -> Unit,
-    private val engineInitFailedProvider: () -> Boolean,
-    private val stringsProvider: () -> SonataStrings,
-    private val statusEmitter: (String) -> Unit,
-    private val serversProvider: () -> List<AndroidServerProfile>,
-    private val localTracksProvider: () -> List<LocalAudioTrack>,
-    private val downloadedTracksProvider: () -> List<AndroidTrack>,
-    private val dislikedTrackIdsProvider: () -> Set<String>,
-    private val lastPlayedProvider: () -> List<AndroidTrack>,
-    private val onHomeProfileFetched: (uniffi.sonata_android.AndroidAccountProfile?) -> Unit,
-    private val onHomeLibraryPlaylistsFetched: (List<AndroidPlaylist>?) -> Unit,
-    private val onHomeLikedTracksFetched: (List<AndroidTrack>) -> Unit,
-    private val onHomeHistoryFetched: (List<AndroidTrack>) -> Unit,
-    private val onHomeSavedAlbumsAndArtistsFetched: (List<AndroidHomeCard>, List<AndroidHomeCard>) -> Unit = { _, _ -> },
-    private val onHomeDisplayShelvesUpdated: (List<AndroidHomeShelf>) -> Unit,
-    private val onPersonalOnlyFeedCleared: () -> Unit,
-    private val onEnsureActiveTrackFromHome: (shelves: List<AndroidHomeShelf>, firstTracks: List<AndroidTrack>) -> Unit,
-    private val onScheduleWarmupAndPrefetch: (List<AndroidHomeShelf>) -> Unit,
-    private val onPrefetchSearchResults: (List<AndroidTrack>) -> Unit,
-    private val onCancelPrefetch: () -> Unit,
-    private val onPrepareSearchNavigation: () -> Unit,
-    private val onPrepareMoodNavigation: () -> Unit,
-    private val onScanLocalMusic: () -> Unit,
-    private val cacheDirProvider: (() -> File)? = null,
+    private val env: CoreControllerEnv,
+    private val slices: SharedStateSlices,
+    private val downloadsPort: DownloadsPort,
+    private val libraryActionsPort: LibraryActionsPort,
+    private val playbackActionsPort: PlaybackActionsPort,
+    private val sourcesPort: SourcesPort,
+    private val navigationPort: NavigationUiPort,
+    private val sessionCoordinatorProvider: () -> SessionCoordinator,
+    private val onHomeProfileFetched: (uniffi.sonata_android.AndroidAccountProfile?) -> Unit = {},
     private val signedInHintProvider: () -> Boolean = { false },
     private val signedInHintRecorder: (Boolean) -> Unit = {},
     private val languageCodeProvider: () -> String = { "en" },
-    private val activeProviderKeyProvider: () -> String = { "ytm" },
-    private val onExtensionVerificationRequired: (String, String) -> Unit = { _, _ -> },
-) {
-    internal val _searchState = MutableStateFlow(SearchUiState())
+) : SearchExplorePort, SessionSearchExploreTarget {
+    private val scope get() = env.scope
+    private val ioDispatcher get() = env.ioDispatcher
+    private val mainDispatcher get() = env.mainDispatcher
+    private val preferences get() = env.preferences
+    private suspend fun catalogAuthProvider(): CatalogAuthGateway? = env.engineAccess.requireCatalogAuthOrNull()
+    private suspend fun mediaProvider(): MediaStreamGateway? = env.engineAccess.requireMediaStreamOrNull()
+    private suspend fun serversGatewayProvider(): ServersGateway? = env.engineAccess.requireServersOrNull()
+    private suspend fun extensionsProvider(): ExtensionsGateway? = env.engineAccess.requireExtensionsOrNull()
+    private fun engineUnavailableMessage(): String = env.engineAccess.engineUnavailableMessage()
+    private fun ensureEngineBootstrapIfFailed() = env.engineAccess.ensureBootstrapIfNeeded()
+    private fun engineInitFailedProvider(): Boolean = env.engineAccess.engineInitFailed
+    private fun stringsProvider(): SonataStrings = env.stringsProvider()
+    private fun statusEmitter(message: String) = env.emitStatus(message)
+    private fun serversProvider(): List<AndroidServerProfile> = slices.serversState.value.servers
+    private fun localTracksProvider(): List<LocalAudioTrack> = slices.serversState.value.localMusicLibrary.tracks
+    private fun downloadedTracksProvider(): List<AndroidTrack> =
+        slices.downloads.value.map { downloadsPort.downloadedRecordToTrack(it) }
+    private fun dislikedTrackIdsProvider(): Set<String> = slices.libraryState.value.dislikedTrackIds
+    private fun lastPlayedProvider(): List<AndroidTrack> = slices.lastPlayedTracks.value
+    private fun activeProviderKeyProvider(): String = slices.authState.value.activeProvider.toKey()
+    private fun onHomeLibraryPlaylistsFetched(playlists: List<AndroidPlaylist>?) =
+        libraryActionsPort.applyFetchedRemotePlaylists(playlists)
+    private fun onHomeLikedTracksFetched(likedTracks: List<AndroidTrack>) =
+        libraryActionsPort.reconcileAndApplyHomeLikedTracks(likedTracks)
+    private fun onHomeHistoryFetched(history: List<AndroidTrack>) =
+        libraryActionsPort.mergeYtmListeningHistory(history)
+    private fun onHomeSavedAlbumsAndArtistsFetched(albums: List<AndroidHomeCard>, artists: List<AndroidHomeCard>) =
+        libraryActionsPort.applyFetchedSavedAlbumsAndFollowedArtists(albums, artists)
+    private fun onHomeDisplayShelvesUpdated(displayShelves: List<AndroidHomeShelf>) =
+        libraryActionsPort.refreshRecentArtistCardsForShelves(displayShelves)
+    private fun onPersonalOnlyFeedCleared() = sessionCoordinatorProvider().onPersonalOnlyFeedCleared()
+    private fun onEnsureActiveTrackFromHome(firstTracks: List<AndroidTrack>) =
+        playbackActionsPort.ensureFallbackActiveTrackFromHome(firstTracks)
+    private fun onScheduleWarmupAndPrefetch(displayShelves: List<AndroidHomeShelf>) =
+        playbackActionsPort.scheduleWarmupAndPrefetchFromHome(displayShelves)
+    private fun onPrefetchSearchResults(tracks: List<AndroidTrack>) =
+        playbackActionsPort.prefetchStreams(tracks, delayMs = 1_500L)
+    private fun onCancelPrefetch() = playbackActionsPort.cancelPrefetch()
+    private fun onPrepareSearchNavigation() {
+        navigationPort.navigateToSearchTab()
+        libraryActionsPort.closeCollection()
+        playbackActionsPort.hideLyricsOnTabSwitch()
+    }
+    private fun onPrepareMoodNavigation() {
+        libraryActionsPort.closeCollection()
+        playbackActionsPort.hideLyricsOnTabSwitch()
+    }
+    private fun onScanLocalMusic() = sourcesPort.scanLocalMusic()
+    private fun onExtensionVerificationRequired(extId: String, authUrl: String) =
+        navigationPort.requestExtensionVerification(extId, authUrl, retrySearch = true)
+
+    private val _searchState = MutableStateFlow(SearchUiState())
     val searchState: StateFlow<SearchUiState> = _searchState.asStateFlow()
 
-    internal val _homeExploreState = MutableStateFlow(HomeExploreUiState())
+    private val _homeExploreState = MutableStateFlow(HomeExploreUiState())
     val homeExploreState: StateFlow<HomeExploreUiState> = _homeExploreState.asStateFlow()
 
-    @Volatile internal var lastHomeExploreFetchAtMs: Long = 0L
-    @Volatile internal var lastRadioFetchAtMs: Long = 0L
+    @Volatile private var lastHomeExploreFetchAtMs: Long = 0L
+    @Volatile private var lastRadioFetchAtMs: Long = 0L
     @Volatile private var rateLimitBackoffUntilMs: Long = 0L
-    @Volatile internal var homeFetchInFlight: Boolean = false
-    @Volatile internal var radioFetchInFlight: Boolean = false
-    @Volatile internal var fullHomeShelves: List<AndroidHomeShelf> = emptyList()
+    @Volatile private var homeFetchInFlight: Boolean = false
+    @Volatile private var radioFetchInFlight: Boolean = false
+    @Volatile private var fullHomeShelves: List<AndroidHomeShelf> = emptyList()
     private val homeFetchSequence = AtomicLong(0L)
 
-    internal var refreshJob: Job? = null
-    internal var radioRefreshJob: Job? = null
-    internal var homeMoodChipJob: Job? = null
-    internal var moodCategoryJob: Job? = null
+    private var refreshJob: Job? = null
+    private var radioRefreshJob: Job? = null
+    private var homeMoodChipJob: Job? = null
+    private var moodCategoryJob: Job? = null
     private var searchDebounceJob: Job? = null
-    internal var searchJob: Job? = null
+    private var searchJob: Job? = null
 
-    fun handleRateLimitIfNeeded(err: Throwable) {
+    override fun handleRateLimitIfNeeded(err: Throwable) {
         val backoffMs = RateLimitPolicy.backoffMsFor(err, RATE_LIMIT_BACKOFF_MS) ?: return
         rateLimitBackoffUntilMs = SystemClock.elapsedRealtime() + backoffMs
         Log.w(
@@ -142,25 +171,16 @@ internal class SearchAndExploreController(
 
     fun refreshAvailableExtensionProviders() {
         scope.launch(ioDispatcher) {
-            val engine = engineProvider() ?: return@launch
-            val raw = runSuspendCatching { engine.extensionsSnapshotJson() }.getOrNull() ?: return@launch
-            val root = runCatching { JSONObject(raw) }.getOrNull() ?: return@launch
-            val installed = root.optJSONArray("installed") ?: return@launch
-            val providers = buildList {
-                for (i in 0 until installed.length()) {
-                    val obj = installed.optJSONObject(i) ?: continue
-                    val enabled = obj.optBoolean("enabled", false)
-                    val roles = obj.optJSONObject("roles")
-                    if (enabled && roles?.optBoolean("metadata", false) == true) {
-                        val id = obj.optString("id").trim()
-                        val manifest = obj.optJSONObject("manifest")
-                        val displayName = manifest?.optString("displayName").orEmpty().ifBlank { id }
-                        if (id.isNotBlank()) {
-                            add(SearchExtensionProvider(id = id, displayName = displayName))
-                        }
-                    }
+            val extensions = extensionsProvider() ?: return@launch
+            val snapshot = runSuspendCatching { extensions.extensionsSnapshot() }.getOrNull() ?: return@launch
+            val providers = snapshot.installed
+                .filter { it.enabled && it.roles.metadata && it.id.isNotBlank() }
+                .map { ext ->
+                    SearchExtensionProvider(
+                        id = ext.id.trim(),
+                        displayName = ext.displayName.ifBlank { ext.id.trim() },
+                    )
                 }
-            }
             _searchState.update { state ->
                 val validSelected = state.selectedExtensionProviderId?.takeIf { sel ->
                     providers.any { it.id == sel }
@@ -183,13 +203,13 @@ internal class SearchAndExploreController(
         }
     }
 
-    fun search(overrideQuery: String? = null) {
+    override fun search(overrideQuery: String?) {
         val q = (overrideQuery ?: _searchState.value.query).trim()
         if (q.isEmpty()) return
         onCancelPrefetch()
         searchJob?.cancel()
         searchJob = scope.launch(ioDispatcher) {
-            val engine = engineProvider() ?: run {
+            val engine = catalogAuthProvider() ?: run {
                 val msg = engineUnavailableMessage()
                 _searchState.update { it.copy(loading = false, serverSearchLoading = false) }
                 statusEmitter(msg)
@@ -245,7 +265,8 @@ internal class SearchAndExploreController(
                     ?: selectedExtId
                 var extError: Throwable? = null
                 val extTracks = withTimeoutOrNull(45_000L) {
-                    runSuspendCatching { engine.extensionsSearch(selectedExtId, q, "track", 30u) }
+                    val extensions = extensionsProvider() ?: return@withTimeoutOrNull emptyList()
+                    runSuspendCatching { extensions.extensionsSearch(selectedExtId, q, "track", 30u) }
                         .onFailure {
                             extError = it
                             Log.w("SonataExtSearch", "ext=$selectedExtId query=$q failed: ${it.message}", it)
@@ -260,9 +281,10 @@ internal class SearchAndExploreController(
                     errMsg.contains("verification required") ||
                     extTracks.isEmpty()
                 if (needsVerifyCheck) {
-                    val pendingRaw = runSuspendCatching { engine.extensionsPendingVerificationJson(selectedExtId) }.getOrNull()
-                    val pendingObj = pendingRaw?.let { runCatching { JSONObject(it) }.getOrNull() }
-                    val authUrl = pendingObj?.optString("authUrl").orEmpty()
+                    val pending = extensionsProvider()?.let { extensions ->
+                        runSuspendCatching { extensions.extensionsPendingVerification(selectedExtId) }.getOrNull()
+                    }
+                    val authUrl = pending?.authUrl.orEmpty()
                     if (authUrl.isNotBlank()) {
                         onExtensionVerificationRequired(selectedExtId, authUrl)
                     }
@@ -300,7 +322,8 @@ internal class SearchAndExploreController(
                     val extQuery = rest.substring(spaceIdx + 1).trim()
                     if (targetExtId.isNotEmpty() && extQuery.isNotEmpty()) {
                         val extTracks = withTimeoutOrNull(8_000L) {
-                            runSuspendCatching { engine.extensionsSearch(targetExtId, extQuery, null, 25u) }.getOrNull()
+                            val extensions = extensionsProvider() ?: return@withTimeoutOrNull emptyList()
+                            runSuspendCatching { extensions.extensionsSearch(targetExtId, extQuery, null, 25u) }.getOrNull()
                         }.orEmpty()
                         if (!isActive) return@launch
                         _searchState.update { state ->
@@ -324,7 +347,7 @@ internal class SearchAndExploreController(
             }
 
             if (personalOnly) {
-                val srvResult = queryAllServers(engine, q, hasEnabledServers)
+                val srvResult = serversGatewayProvider()?.let { queryAllServers(it, q, hasEnabledServers) }
                 if (!isActive) return@launch
                 val combinedPersonal = (localMatches + srvResult?.tracks.orEmpty()).distinctBy { it.id }
                 _searchState.update { state ->
@@ -348,7 +371,7 @@ internal class SearchAndExploreController(
 
             val serverJob = if (hasEnabledServers) {
                 launch {
-                    val srvResult = queryAllServers(engine, q, true)
+                    val srvResult = serversGatewayProvider()?.let { queryAllServers(it, q, true) }
                     if (!isActive) return@launch
                     _searchState.update { state ->
                         if (state.query.trim() == q) {
@@ -365,16 +388,18 @@ internal class SearchAndExploreController(
                 val ytDeferred = async { runSuspendCatching { engine.searchSongs(q) } }
                 val jioDeferred = if (includeJioSaavn) {
                     async {
+                        val media = mediaProvider() ?: return@async emptyList<AndroidTrack>()
                         withTimeoutOrNull(4_000L) {
-                            runSuspendCatching { engine.searchJiosaavn(q, 6u) }.getOrNull()
+                            runSuspendCatching { media.searchJiosaavn(q, 6u) }.getOrNull()
                         }.orEmpty()
                     }
                 } else {
                     null
                 }
                 val extDeferred = async {
+                    val extensions = extensionsProvider() ?: return@async emptyList<AndroidTrack>()
                     withTimeoutOrNull(5_000L) {
-                        queryEnabledMetadataExtensions(engine, q)
+                        queryEnabledMetadataExtensions(extensions, q)
                     }.orEmpty()
                 }
                 Triple(
@@ -449,7 +474,7 @@ internal class SearchAndExploreController(
     }
 
     private suspend fun queryAllServers(
-        engine: SonataEngineGateway,
+        engine: ServersGateway,
         query: String,
         hasEnabledServers: Boolean,
     ): AndroidServerSearchResult? {
@@ -473,7 +498,7 @@ internal class SearchAndExploreController(
         }
     }
 
-    fun loadHome(forceRefresh: Boolean = false) {
+    override fun loadHome(forceRefresh: Boolean) {
         if (forceRefresh) {
             ensureEngineBootstrapIfFailed()
             refreshJob?.cancel()
@@ -489,10 +514,10 @@ internal class SearchAndExploreController(
         refreshRadioRateLimited(forceManual = true)
     }
 
-    fun refreshHomeAndExploreRateLimited(
-        forceManual: Boolean = false,
-        showBlockingSpinner: Boolean = false,
-        forceBypassCooldown: Boolean = false,
+    override fun refreshHomeAndExploreRateLimited(
+        forceManual: Boolean,
+        showBlockingSpinner: Boolean,
+        forceBypassCooldown: Boolean,
     ) {
         if (preferences.state.value.personalOnlyMode) {
             homeFetchInFlight = false
@@ -530,7 +555,7 @@ internal class SearchAndExploreController(
         refreshJob?.cancel()
         refreshJob = scope.launch(ioDispatcher) {
             try {
-                val engine = engineProvider() ?: run {
+                val engine = catalogAuthProvider() ?: run {
                     _homeExploreState.update { it.copy(loading = false, refreshing = false) }
                     statusEmitter(engineUnavailableMessage())
                     return@launch
@@ -561,7 +586,7 @@ internal class SearchAndExploreController(
                             val activeMoodFilter = if (forceBypassCooldown) null else _homeExploreState.value.selectedHomeMoodParams
                             val displayShelves = if (activeMoodFilter == null) shelves else existingShelves
                             val firstTracks = shelves.firstOrNull { it.tracks.isNotEmpty() }?.tracks.orEmpty()
-                            onEnsureActiveTrackFromHome(displayShelves, firstTracks)
+                            onEnsureActiveTrackFromHome(firstTracks)
                             _homeExploreState.update {
                                 it.copy(
                                     loading = false,
@@ -721,7 +746,7 @@ internal class SearchAndExploreController(
         }
     }
 
-    fun refreshRadioRateLimited(forceManual: Boolean = false) {
+    override fun refreshRadioRateLimited(forceManual: Boolean) {
         if (preferences.state.value.personalOnlyMode) {
             radioFetchInFlight = false
             return
@@ -736,7 +761,7 @@ internal class SearchAndExploreController(
         radioRefreshJob?.cancel()
         radioRefreshJob = scope.launch(ioDispatcher) {
             try {
-                val engine = engineProvider() ?: return@launch
+                val engine = catalogAuthProvider() ?: return@launch
                 lastRadioFetchAtMs = SystemClock.elapsedRealtime()
                 runSuspendCatching { engine.fetchRadioMixes() }
                     .onSuccess { rawMixes ->
@@ -782,7 +807,7 @@ internal class SearchAndExploreController(
             }
             _homeExploreState.update { it.copy(selectedHomeMoodParams = null, refreshing = true) }
             homeMoodChipJob = scope.launch(ioDispatcher) {
-                val engine = engineProvider() ?: run {
+                val engine = catalogAuthProvider() ?: run {
                     _homeExploreState.update { it.copy(refreshing = false) }
                     statusEmitter(engineUnavailableMessage())
                     return@launch
@@ -814,7 +839,7 @@ internal class SearchAndExploreController(
 
         _homeExploreState.update { it.copy(selectedHomeMoodParams = nextParams, refreshing = true) }
         homeMoodChipJob = scope.launch(ioDispatcher) {
-            val engine = engineProvider() ?: run {
+            val engine = catalogAuthProvider() ?: run {
                 _homeExploreState.update { it.copy(selectedHomeMoodParams = null, refreshing = false) }
                 statusEmitter(engineUnavailableMessage())
                 return@launch
@@ -847,7 +872,7 @@ internal class SearchAndExploreController(
         }
     }
 
-    fun openMoodCategory(title: String, browseId: String = "", params: String = "") {
+    override fun openMoodCategory(title: String, browseId: String, params: String) {
         if (preferences.state.value.personalOnlyMode) return
         val cleanTitle = title.trim()
         if (cleanTitle.isBlank() && browseId.isBlank()) return
@@ -865,7 +890,7 @@ internal class SearchAndExploreController(
         }
         statusEmitter(s.loadingNamedStatus(displayTitle))
         moodCategoryJob = scope.launch(ioDispatcher) {
-            val engine = engineProvider() ?: run {
+            val engine = catalogAuthProvider() ?: run {
                 _homeExploreState.update { it.copy(moodCategoryLoading = false) }
                 statusEmitter(engineUnavailableMessage())
                 return@launch
@@ -950,7 +975,7 @@ internal class SearchAndExploreController(
         }
     }
 
-    fun clearMoodStateForOverlay() {
+    override fun clearMoodStateForOverlay() {
         _homeExploreState.update {
             it.copy(
                 moodCategoryTitle = null,
@@ -960,7 +985,7 @@ internal class SearchAndExploreController(
         }
     }
 
-    fun filterDislikedShelves(dislikedIds: Set<String>) {
+    override fun filterDislikedShelves(dislikedIds: Set<String>) {
         _homeExploreState.update { state ->
             state.copy(
                 shelves = filterDislikedFromShelves(state.shelves, dislikedIds),
@@ -969,10 +994,10 @@ internal class SearchAndExploreController(
         }
     }
 
-    fun hydrateFromSwrCacheIfEmpty() {
+    override fun hydrateFromSwrCacheIfEmpty() {
         if (preferences.state.value.personalOnlyMode) return
         if (_homeExploreState.value.shelves.isNotEmpty()) return
-        val dir = cacheDirProvider?.invoke() ?: return
+        val dir = env.cacheDirProvider?.invoke() ?: return
         val snap = HomeFeedSwrCache.loadHomeExploreSwr(
             cacheDir = dir,
             signedIn = signedInHintProvider(),
@@ -1005,7 +1030,7 @@ internal class SearchAndExploreController(
     }
 
     private fun saveSwrSnapshot(signedIn: Boolean) {
-        val dir = cacheDirProvider?.invoke() ?: return
+        val dir = env.cacheDirProvider?.invoke() ?: return
         val st = _homeExploreState.value
         val shelvesToSave = fullHomeShelves.ifEmpty { st.shelves }
         HomeFeedSwrCache.saveHomeExploreSwr(
@@ -1020,11 +1045,24 @@ internal class SearchAndExploreController(
         )
     }
 
-    fun clearSwrCaches() {
-        HomeFeedSwrCache.clearHomeExploreSwr(cacheDirProvider?.invoke())
+    override fun clearSwrCaches() {
+        HomeFeedSwrCache.clearHomeExploreSwr(env.cacheDirProvider?.invoke())
     }
 
-    fun resetOnAuthChange() {
+    override fun invalidateFeedCooldowns() {
+        lastHomeExploreFetchAtMs = 0L
+        lastRadioFetchAtMs = 0L
+    }
+
+    override fun markHomeLoadingStopped() {
+        _homeExploreState.update { it.copy(loading = false) }
+    }
+
+    internal fun setHomeExploreStateForTesting(state: HomeExploreUiState) {
+        _homeExploreState.value = state
+    }
+
+    override fun resetOnAuthChange() {
         clearSwrCaches()
         refreshJob?.cancel()
         radioRefreshJob?.cancel()
@@ -1047,7 +1085,7 @@ internal class SearchAndExploreController(
         }
     }
 
-    fun cancelJobsOnPersonalOnly() {
+    override fun cancelJobsOnPersonalOnly() {
         clearSwrCaches()
         refreshJob?.cancel()
         radioRefreshJob?.cancel()
@@ -1081,23 +1119,13 @@ internal class SearchAndExploreController(
     }
 
     private suspend fun queryEnabledMetadataExtensions(
-        engine: SonataEngineGateway,
+        engine: ExtensionsGateway,
         query: String,
     ): List<AndroidTrack> {
-        val raw = runSuspendCatching { engine.extensionsSnapshotJson() }.getOrNull() ?: return emptyList()
-        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return emptyList()
-        val installed = root.optJSONArray("installed") ?: return emptyList()
-        val enabledIds = buildList {
-            for (i in 0 until installed.length()) {
-                val obj = installed.optJSONObject(i) ?: continue
-                val enabled = obj.optBoolean("enabled", false)
-                val roles = obj.optJSONObject("roles")
-                if (enabled && roles?.optBoolean("metadata", false) == true) {
-                    val id = obj.optString("id")
-                    if (id.isNotBlank()) add(id)
-                }
-            }
-        }
+        val snapshot = runSuspendCatching { engine.extensionsSnapshot() }.getOrNull() ?: return emptyList()
+        val enabledIds = snapshot.installed
+            .filter { it.enabled && it.roles.metadata && it.id.isNotBlank() }
+            .map { it.id }
         if (enabledIds.isEmpty()) return emptyList()
         return coroutineScope {
             enabledIds.take(4).map { extId ->

@@ -1,6 +1,8 @@
 package dev.sonata.android
 
 import dev.sonata.android.data.WidgetTheme
+import dev.sonata.android.playback.AudioPipelineCoordinator
+import dev.sonata.android.playback.QueueCallbacks
 import dev.sonata.android.ui.i18n.EnglishWidgetStrings
 import dev.sonata.android.ui.i18n.RussianSonataStrings
 import dev.sonata.android.ui.i18n.TurkishSonataStrings
@@ -226,17 +228,17 @@ class SonataWidgetTest {
 
     @Test
     fun playbackQueueBridgeTogglePlayPauseLifecycle() {
-        PlaybackQueueBridge.reset()
-        assertFalse(PlaybackQueueBridge.hasActiveCallbacks())
+        val coordinator = AudioPipelineCoordinator()
+        assertFalse(coordinator.hasActiveQueueCallbacks())
 
         var toggled = false
-        PlaybackQueueBridge.onTogglePlayPause = { toggled = true }
-        assertTrue(PlaybackQueueBridge.hasActiveCallbacks())
+        coordinator.setQueueCallbacks(QueueCallbacks(onTogglePlayPause = { toggled = true }))
+        assertTrue(coordinator.hasActiveQueueCallbacks())
 
-        PlaybackQueueBridge.onTogglePlayPause()
+        coordinator.queueCallbacks.onTogglePlayPause()
         assertTrue(toggled)
 
-        PlaybackQueueBridge.reset()
-        assertFalse(PlaybackQueueBridge.hasActiveCallbacks())
+        coordinator.clearQueueCallbacks()
+        assertFalse(coordinator.hasActiveQueueCallbacks())
     }
 }

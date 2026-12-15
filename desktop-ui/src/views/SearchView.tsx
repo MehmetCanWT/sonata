@@ -274,10 +274,8 @@ export function SearchView() {
           searchRich.albums.length > 0 ||
           searchRich.artists.length > 0) && (
           <div className="space-y-6">
-            {/* Unified Top Result Split Card (Deezer 07-search-results pattern) */}
             {(topCard || topTrack) && (
               <div className="grid grid-cols-1 @xl:grid-cols-[minmax(260px,40%)_minmax(0,60%)] overflow-hidden rounded-2xl bg-[var(--md-surface-container-low)] border border-[var(--border-hairline)]">
-                {/* Left 40%: Centered Top Entity */}
                 <div className="flex flex-col items-center justify-center p-6 text-center @xl:border-r @xl:border-[var(--border-hairline)]">
                   <ArtworkImage
                     src={topCard?.thumbnail_url || topTrack?.thumbnail_url}
@@ -324,7 +322,6 @@ export function SearchView() {
                   )}
                 </div>
 
-                {/* Right 60%: Compact Top 5 Tracks */}
                 <div className="flex min-w-0 flex-col justify-center p-5">
                   <div className="mb-2 px-3 text-base font-bold text-[var(--md-on-surface)]">
                     {t.topSongs}

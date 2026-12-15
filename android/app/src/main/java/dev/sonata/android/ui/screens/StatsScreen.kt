@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.sonata.android.data.AppLanguage
 import dev.sonata.android.ui.SonataIcons
+import dev.sonata.android.ui.i18n.EcosystemStrings
 import dev.sonata.android.ui.i18n.ecosystemStrings
 import dev.sonata.android.ui.rememberSafeTopInset
 import dev.sonata.android.ui.sonataThemeAccent
@@ -421,7 +422,7 @@ fun StatsScreen(
                                                         .padding(horizontal = 8.dp, vertical = 3.dp),
                                                 ) {
                                                     Text(
-                                                        text = formatStatsSourceName(src.sourceTag, appLanguage),
+                                                        text = formatStatsSourceName(src.sourceTag, eco),
                                                         style = MaterialTheme.typography.labelSmall.copy(
                                                             fontWeight = FontWeight.Bold,
                                                             letterSpacing = 0.2.sp,
@@ -514,7 +515,7 @@ fun StatsScreen(
                                     StatsRankRow(
                                         rank = idx + 1,
                                         title = item.title,
-                                        subtitle = "${item.artist} · ${formatStatsSourceName(item.sourceTag, appLanguage)}",
+                                        subtitle = "${item.artist} · ${formatStatsSourceName(item.sourceTag, eco)}",
                                         trailing = "${item.plays} · ${eco.statsDurationMinutes(item.minutes)}",
                                         fraction = (item.plays.toFloat() / maxPlays.toFloat()).coerceIn(0f, 1f),
                                         primaryText = primaryText,
@@ -765,16 +766,8 @@ private fun StatsRankRow(
     }
 }
 
-private fun formatStatsSourceName(tag: String, appLanguage: AppLanguage): String {
-    val resolvedLang = when (appLanguage) {
-        AppLanguage.SYSTEM -> when (java.util.Locale.getDefault().language.lowercase(java.util.Locale.ROOT)) {
-            "tr" -> AppLanguage.TURKISH
-            "ru" -> AppLanguage.RUSSIAN
-            else -> AppLanguage.ENGLISH
-        }
-        else -> appLanguage
-    }
-    return when (tag.trim().uppercase(java.util.Locale.ROOT)) {
+private fun formatStatsSourceName(tag: String, eco: EcosystemStrings): String =
+    when (tag.trim().uppercase(java.util.Locale.ROOT)) {
         "DZR" -> "Deezer"
         "TDL" -> "Tidal"
         "QBZ" -> "Qobuz"
@@ -785,16 +778,7 @@ private fun formatStatsSourceName(tag: String, appLanguage: AppLanguage): String
         "SMB" -> "SMB"
         "DAV" -> "WebDAV"
         "JIO" -> "JioSaavn"
-        "LOC" -> when (resolvedLang) {
-            AppLanguage.TURKISH -> "Yerel"
-            AppLanguage.RUSSIAN -> "Локальные"
-            else -> "Local"
-        }
-        "EXT" -> when (resolvedLang) {
-            AppLanguage.TURKISH -> "Eklenti"
-            AppLanguage.RUSSIAN -> "Расширение"
-            else -> "Extension"
-        }
+        "LOC" -> eco.statsSourceLocal
+        "EXT" -> eco.statsSourceExtension
         else -> tag
     }
-}

@@ -1940,3 +1940,915 @@ async fn disabled_or_signed_out_providers_never_interact_with_ytm() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn new_phase04_test_engine(prefix: &str) -> (SonataAndroidEngine, std::path::PathBuf) {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!("{prefix}_{}_{}", std::process::id(), nanos));
+    let cfg = dir.join("cfg").to_string_lossy().into_owned();
+    let cache = dir.join("cache").to_string_lossy().into_owned();
+    let engine = SonataAndroidEngine::new(cfg, cache).expect("engine init");
+    (engine, dir)
+}
+
+fn phase04_track(
+    id: &str,
+    title: &str,
+    artist: &str,
+    album: &str,
+    duration_secs: Option<u64>,
+) -> AndroidTrack {
+    AndroidTrack {
+        id: id.to_string(),
+        title: title.to_string(),
+        artist: artist.to_string(),
+        album: album.to_string(),
+        duration_secs,
+        thumbnail_url: None,
+        liked: false,
+        album_id: None,
+        is_explicit: false,
+    }
+}
+
+#[tokio::test]
+async fn listening_stats_filter_all_four_windows_and_infer_all_source_tags() {
+    let (engine, dir) = new_phase04_test_engine("sonata_android_stats_windows");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("unix clock")
+        .as_secs();
+    let day = 86_400u64;
+
+    let samples = vec![
+        (
+            phase04_track("yt_week", "Song Week", "Artist A", "Album 1", Some(240)),
+            "",
+            240u64,
+            now - 120,
+        ),
+        (
+            phase04_track("local:2", "Song Month", "Artist B", "Album 2", Some(180)),
+            "",
+            180u64,
+            now - 15 * day,
+        ),
+        (
+            phase04_track(
+                "jellyfin:srv:3",
+                "Song Year",
+                "Artist A",
+                "Album 3",
+                Some(300),
+            ),
+            "",
+            300u64,
+            now - 120 * day,
+        ),
+        (
+            phase04_track(
+                "subsonic:srv:4",
+                "Song Old Sub",
+                "Artist C",
+                "Album 4",
+                Some(120),
+            ),
+            "",
+            120u64,
+            now - 400 * day,
+        ),
+        (
+            phase04_track(
+                "smb:nas:5",
+                "Song Old Smb",
+                "Artist D",
+                "Album 5",
+                Some(120),
+            ),
+            "",
+            120u64,
+            now - 410 * day,
+        ),
+        (
+            phase04_track(
+                "webdav:dav:6",
+                "Song Old Dav",
+                "Artist E",
+                "Album 6",
+                Some(120),
+            ),
+            "",
+            120u64,
+            now - 420 * day,
+        ),
+        (
+            phase04_track(
+                "jiosaavn:7",
+                "Song Old Jio",
+                "Artist F",
+                "Album 7",
+                Some(120),
+            ),
+            "",
+            120u64,
+            now - 430 * day,
+        ),
+    ];
+
+    for (track, tag, secs, ts) in samples {
+        engine
+            .record_listening_stat(track, tag.to_string(), secs, Some(ts))
+            .await
+            .expect("record stat");
+    }
+
+    let week = engine
+        .query_listening_stats(AndroidStatsWindow::Week)
+        .await
+        .expect("week");
+    assert_eq!(week.total_plays, 1);
+    assert_eq!(week.total_minutes, 4);
+    assert_eq!(week.unique_tracks, 1);
+    assert_eq!(week.unique_artists, 1);
+    assert!(week.streak_days >= 1);
+    assert_eq!(week.top_artists.len(), 1);
+    assert_eq!(week.top_tracks.len(), 1);
+    assert_eq!(week.top_albums.len(), 1);
+    assert_eq!(week.source_breakdown[0].source_tag, "YTM");
+
+    let month = engine
+        .query_listening_stats(AndroidStatsWindow::Month)
+        .await
+        .expect("month");
+    assert_eq!(month.total_plays, 2);
+    assert_eq!(month.total_minutes, 7);
+    assert_eq!(month.unique_artists, 2);
+    assert!(month
+        .source_breakdown
+        .iter()
+        .any(|s| s.source_tag == "LOC" && s.plays == 1));
+
+    let year = engine
+        .query_listening_stats(AndroidStatsWindow::Year)
+        .await
+        .expect("year");
+    assert_eq!(year.total_plays, 3);
+    assert_eq!(year.total_minutes, 12);
+    assert!(year
+        .source_breakdown
+        .iter()
+        .any(|s| s.source_tag == "JFN" && s.plays == 1));
+    assert_eq!(year.top_artists[0].artist, "Artist A");
+    assert_eq!(year.top_artists[0].plays, 2);
+
+    let all = engine
+        .query_listening_stats(AndroidStatsWindow::AllTime)
+        .await
+        .expect("all time");
+    assert_eq!(all.total_plays, 7);
+    assert_eq!(all.total_minutes, 20);
+    assert_eq!(all.unique_tracks, 7);
+    assert_eq!(all.unique_artists, 6);
+    for expected_tag in ["YTM", "LOC", "JFN", "SUB", "SMB", "DAV", "JIO"] {
+        assert!(
+            all.source_breakdown
+                .iter()
+                .any(|s| s.source_tag == expected_tag && s.plays == 1),
+            "missing source tag {expected_tag} in {:?}",
+            all.source_breakdown
+                .iter()
+                .map(|s| &s.source_tag)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn personal_playlist_crud_errors_json_array_import_and_idempotent_dedup() {
+    let (engine, dir) = new_phase04_test_engine("sonata_android_playlist_edge");
+
+    assert!(engine
+        .create_personal_playlist("   ".to_string())
+        .await
+        .is_err());
+    let created = engine
+        .create_personal_playlist("Night Drive".to_string())
+        .await
+        .expect("create");
+    assert!(engine
+        .rename_personal_playlist(created.id.clone(), "   ".to_string())
+        .await
+        .is_err());
+    assert!(engine
+        .rename_personal_playlist("personal:missing".to_string(), "New".to_string())
+        .await
+        .is_err());
+    assert!(engine
+        .add_track_to_personal_playlist(
+            "personal:missing".to_string(),
+            phase04_track("t0", "Zero", "Artist", "Album", Some(120)),
+        )
+        .await
+        .is_err());
+    assert!(engine
+        .remove_track_from_personal_playlist("personal:missing".to_string(), "t0".to_string())
+        .await
+        .is_err());
+    assert!(engine
+        .deduplicate_personal_playlist("personal:missing".to_string())
+        .await
+        .is_err());
+    assert!(engine
+        .import_personal_playlist("   \n ".to_string(), "Fallback".to_string())
+        .await
+        .is_err());
+    assert!(engine
+        .import_personal_playlist("{not valid json".to_string(), "Fallback".to_string())
+        .await
+        .is_err());
+    assert!(engine
+        .import_personal_playlist(
+            "#EXTM3U\n#PLAYLIST:Empty\n".to_string(),
+            "Fallback".to_string()
+        )
+        .await
+        .is_err());
+
+    let tracks = vec![
+        phase04_track(
+            "t1",
+            "Anthem (Official Video)",
+            "Test Artist",
+            "LP",
+            Some(200),
+        ),
+        phase04_track(
+            "t1",
+            "Anthem (Official Video)",
+            "Test Artist",
+            "LP",
+            Some(200),
+        ),
+        phase04_track("t2", "Anthem (Lyric Video)", "test artist", "LP", Some(200)),
+        phase04_track("t3", "Closing Ballad", "Test Artist", "LP", Some(180)),
+    ];
+    let json_envelope = engine
+        .export_playlist_json("".to_string(), tracks)
+        .await
+        .expect("export json");
+    let imported = engine
+        .import_personal_playlist(json_envelope, "Fallback Mix".to_string())
+        .await
+        .expect("import with fallback");
+    assert_eq!(imported.name, "Fallback Mix");
+    assert_eq!(imported.tracks.len(), 4);
+
+    let first_dedup = engine
+        .deduplicate_personal_playlist(imported.id.clone())
+        .await
+        .expect("first dedup");
+    assert_eq!(first_dedup.removed_count, 2);
+    assert_eq!(
+        first_dedup
+            .playlist
+            .tracks
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["t1", "t3"]
+    );
+
+    let second_dedup = engine
+        .deduplicate_personal_playlist(imported.id.clone())
+        .await
+        .expect("second dedup");
+    assert_eq!(second_dedup.removed_count, 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn servers_validation_and_search_all_servers_edge_cases() {
+    let (engine, dir) = new_phase04_test_engine("sonata_android_server_edge");
+
+    let empty_name = AndroidServerProfile {
+        id: String::new(),
+        name: "   ".to_string(),
+        kind: AndroidServerKind::Jellyfin,
+        base_url: "https://jf.internal".to_string(),
+        enabled: true,
+        username: None,
+        password: None,
+        api_key: None,
+        access_token: None,
+        user_id: None,
+        bearer_token: None,
+        library_ids: vec![],
+        share: None,
+        domain: None,
+        local_mount_path: None,
+        allow_insecure_lan_http: false,
+    };
+    assert!(engine.upsert_server(empty_name.clone()).await.is_err());
+
+    let empty_url = AndroidServerProfile {
+        name: "Valid Name".to_string(),
+        base_url: "  ".to_string(),
+        ..empty_name.clone()
+    };
+    assert!(engine.upsert_server(empty_url).await.is_err());
+
+    assert!(matches!(
+        engine
+            .set_server_enabled("missing-srv".to_string(), false)
+            .await,
+        Err(SonataAndroidError::NotFound { .. })
+    ));
+    let after_missing_delete = engine
+        .delete_server("missing-srv".to_string())
+        .await
+        .expect("idempotent delete");
+    assert!(after_missing_delete.is_empty());
+
+    let disabled_jf = AndroidServerProfile {
+        id: "jf-disabled".to_string(),
+        name: "Disabled JF".to_string(),
+        kind: AndroidServerKind::Jellyfin,
+        base_url: "https://jf.internal".to_string(),
+        enabled: false,
+        ..empty_name
+    };
+    engine
+        .upsert_server(disabled_jf)
+        .await
+        .expect("save disabled jf");
+
+    assert!(matches!(
+        engine
+            .browse_webdav_folder("jf-disabled".to_string(), None)
+            .await,
+        Err(SonataAndroidError::NotFound { .. })
+    ));
+
+    let blank_search = engine
+        .search_all_servers("   ".to_string(), 10)
+        .await
+        .expect("blank search");
+    assert!(blank_search.tracks.is_empty());
+
+    let skipped_disabled = engine
+        .search_all_servers("Daft".to_string(), 10)
+        .await
+        .expect("disabled server skipped cleanly");
+    assert!(skipped_disabled.tracks.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn automix_planner_handles_bypass_branches_and_zero_crossfade_default() {
+    let (engine, dir) = new_phase04_test_engine("sonata_android_automix_edge");
+    let t1 = phase04_track("t1", "Song 1", "Artist 1", "Album A", Some(180));
+    let t2 = phase04_track("t2", "Song 2", "Artist 2", "Album B", Some(180));
+
+    let video_bypass = engine
+        .plan_automix_transition(
+            true,
+            8,
+            true,
+            false,
+            0,
+            false,
+            Some(0),
+            Some(1),
+            Some(t1.clone()),
+            Some(t2.clone()),
+            180.0,
+            Some(180.0),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(video_bypass.kind, "bypass");
+
+    let excl_bypass = engine
+        .plan_automix_transition(
+            true,
+            8,
+            false,
+            true,
+            0,
+            false,
+            Some(0),
+            Some(1),
+            Some(t1.clone()),
+            Some(t2.clone()),
+            180.0,
+            Some(180.0),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(excl_bypass.kind, "bypass");
+
+    let repeat_one_bypass = engine
+        .plan_automix_transition(
+            true,
+            8,
+            false,
+            false,
+            1,
+            false,
+            Some(0),
+            Some(1),
+            Some(t1.clone()),
+            Some(t2.clone()),
+            180.0,
+            Some(180.0),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(repeat_one_bypass.kind, "bypass");
+
+    let no_next_bypass = engine
+        .plan_automix_transition(
+            true,
+            8,
+            false,
+            false,
+            0,
+            false,
+            Some(0),
+            None,
+            Some(t1.clone()),
+            None,
+            180.0,
+            None,
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(no_next_bypass.kind, "bypass");
+
+    let disabled_zero = engine
+        .plan_automix_transition(
+            false,
+            0,
+            false,
+            false,
+            0,
+            false,
+            Some(0),
+            Some(1),
+            Some(t1.clone()),
+            Some(t2.clone()),
+            180.0,
+            Some(180.0),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(disabled_zero.kind, "bypass");
+
+    let automix_zero_crossfade = engine
+        .plan_automix_transition(
+            true,
+            0,
+            false,
+            false,
+            0,
+            false,
+            Some(0),
+            Some(1),
+            Some(t1),
+            Some(t2),
+            180.0,
+            Some(180.0),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(automix_zero_crossfade.kind, "plain_crossfade_fallback");
+    assert_eq!(automix_zero_crossfade.overlap_secs, 8.0);
+    assert_eq!(automix_zero_crossfade.out_cue_secs, 172.0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+fn build_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for (name, data) in entries {
+        let name_bytes = name.as_bytes();
+        let crc = crc32_ieee(data);
+        let size = data.len() as u32;
+        let offset = out.len() as u32;
+
+        // Local file header (stored, method = 0)
+        out.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(data);
+
+        // Central directory file header
+        central.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name_bytes);
+    }
+    let cd_offset = out.len() as u32;
+    let cd_size = central.len() as u32;
+    out.extend_from_slice(&central);
+
+    // End of central directory
+    out.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+#[tokio::test]
+async fn typed_extensions_snapshot_config_priority_actions_and_logs() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!(
+        "sonata_android_ext_typed_{}_{}",
+        std::process::id(),
+        nanos
+    ));
+    let cfg = dir.join("cfg");
+    let cache = dir.join("cache");
+    let engine = SonataAndroidEngine::new(
+        cfg.to_string_lossy().into_owned(),
+        cache.to_string_lossy().into_owned(),
+    )
+    .expect("engine");
+
+    let manifest = r#"{
+        "name": "typed-test-ext",
+        "displayName": "Typed Test Ext",
+        "version": "2.1.0",
+        "description": "Typed FFI verification",
+        "type": ["metadata_provider", "download_provider", "lyrics_provider"],
+        "qualityOptions": [
+            { "id": "LOSSLESS", "label": "FLAC", "description": "16-bit FLAC", "kind": "lossless" },
+            { "id": "HIGH", "label": "AAC", "description": "320kbps", "kind": "lossy" }
+        ],
+        "searchBehavior": { "enabled": true, "placeholder": "Search..." },
+        "urlHandler": { "enabled": true, "patterns": ["https://example.test/track/"] },
+        "settings": [
+            { "key": "region", "label": "Region", "type": "select", "options": ["US", "GB"], "default": "US" },
+            { "key": "strictMode", "label": "Strict", "type": "boolean", "default": true },
+            { "key": "apiKey", "label": "API Key", "type": "string", "secret": true },
+            { "key": "probeBtn", "label": "Probe", "type": "button", "action": "testConnection" }
+        ]
+    }"#;
+    let script = r#"
+        function testConnection() {
+            return { ok: true, message: "Gateway reachable" };
+        }
+        registerExtension({ testConnection: testConnection });
+    "#;
+    let sflx = build_stored_zip(&[
+        ("manifest.json", manifest.as_bytes()),
+        ("index.js", script.as_bytes()),
+    ]);
+
+    let installed = engine
+        .extensions_install_from_bytes(sflx)
+        .await
+        .expect("install typed sflx");
+    assert_eq!(installed.id, "typed-test-ext");
+    assert_eq!(installed.display_name, "Typed Test Ext");
+    assert!(
+        installed.supports_metadata && installed.supports_download && installed.supports_lyrics
+    );
+    assert!(installed.search_enabled && installed.url_handler_enabled);
+    assert_eq!(installed.actions, vec!["testConnection"]);
+    assert_eq!(installed.selected_quality.as_deref(), Some("LOSSLESS"));
+
+    let updated = engine
+        .extensions_update_config(
+            "typed-test-ext".to_string(),
+            true,
+            AndroidExtensionRoles {
+                metadata: true,
+                download: true,
+                lyrics: false,
+                enrichment: true,
+                url_handler: true,
+            },
+            Some("HIGH".to_string()),
+            vec![
+                AndroidExtensionSettingEntry {
+                    key: "region".to_string(),
+                    value: AndroidExtensionSettingValue::String {
+                        value: "GB".to_string(),
+                    },
+                },
+                AndroidExtensionSettingEntry {
+                    key: "strictMode".to_string(),
+                    value: AndroidExtensionSettingValue::Bool { value: false },
+                },
+                AndroidExtensionSettingEntry {
+                    key: "maxRetries".to_string(),
+                    value: AndroidExtensionSettingValue::Int { value: 3 },
+                },
+                AndroidExtensionSettingEntry {
+                    key: "apiKey".to_string(),
+                    value: AndroidExtensionSettingValue::String {
+                        value: "secret-abc".to_string(),
+                    },
+                },
+            ],
+        )
+        .await
+        .expect("update config");
+    assert!(!updated.roles.lyrics);
+    assert!(updated.roles.url_handler);
+    assert_eq!(updated.selected_quality.as_deref(), Some("HIGH"));
+    assert_eq!(updated.populated_secret_keys, vec!["apiKey"]);
+    assert!(!updated.settings.iter().any(|s| s.key == "apiKey"));
+    assert!(updated.settings.contains(&AndroidExtensionSettingEntry {
+        key: "region".to_string(),
+        value: AndroidExtensionSettingValue::String {
+            value: "GB".to_string()
+        },
+    }));
+    assert!(updated.settings.contains(&AndroidExtensionSettingEntry {
+        key: "strictMode".to_string(),
+        value: AndroidExtensionSettingValue::Bool { value: false },
+    }));
+    assert!(updated.settings.contains(&AndroidExtensionSettingEntry {
+        key: "maxRetries".to_string(),
+        value: AndroidExtensionSettingValue::Int { value: 3 },
+    }));
+
+    let action_res = engine
+        .extensions_run_action("typed-test-ext".to_string(), "testConnection".to_string())
+        .await
+        .expect("run action");
+    assert!(action_res.ok);
+    assert_eq!(action_res.message.as_deref(), Some("Gateway reachable"));
+    assert_eq!(action_res.summary, "Gateway reachable");
+    assert!(action_res.detail_json.is_some());
+
+    let snap = engine
+        .extensions_set_priority(
+            AndroidExtensionRoleKind::Stream,
+            vec!["typed-test-ext".to_string()],
+        )
+        .await
+        .expect("set priority");
+    assert_eq!(snap.stream_priority, vec!["typed-test-ext"]);
+
+    let snap = engine
+        .extensions_set_allow_local_network(true)
+        .await
+        .expect("allow local net");
+    assert!(snap.allow_local_network);
+
+    let logs = engine.extensions_logs().await.expect("logs");
+    assert!(logs.is_empty() || logs.iter().all(|l| !l.message.contains("secret-abc")));
+    engine.extensions_clear_logs().await;
+    assert!(engine
+        .extensions_logs()
+        .await
+        .expect("cleared logs")
+        .is_empty());
+
+    let after_uninstall = engine
+        .extensions_uninstall("typed-test-ext".to_string())
+        .await
+        .expect("uninstall");
+    assert!(after_uninstall.installed.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn extensions_maintain_sessions_handles_foreground_background_and_refresh() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock gateway");
+    let port = listener.local_addr().unwrap().port();
+    let refresh_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let bootstrap_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let refresh_calls_srv = refresh_calls.clone();
+    let bootstrap_calls_srv = bootstrap_calls.clone();
+
+    let server_task = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let refresh_cnt = refresh_calls_srv.clone();
+            let bootstrap_cnt = bootstrap_calls_srv.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let body = if first_line.contains("/bootstrap") {
+                    bootstrap_cnt.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    format!(
+                        r#"{{"challenge_id":"chal_1","auth_url":"http://127.0.0.1:{port}/challenge?id=chal_1"}}"#
+                    )
+                } else if first_line.contains("/session/exchange") {
+                    // Use an already-past refresh_after so background maintenance immediately triggers refresh,
+                    // while expires_at stays valid in the far future (2099).
+                    r#"{"session_id":"sid_1","session_secret":"ssec_1","expires_at":"2099-01-01T00:00:00Z","refresh_after":"2020-01-01T00:00:00Z"}"#.to_string()
+                } else if first_line.contains("/session/refresh") {
+                    refresh_cnt.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    r#"{"session_id":"sid_2","session_secret":"ssec_2","expires_at":"2099-01-02T00:00:00Z","refresh_after":"2099-01-01T00:00:00Z"}"#.to_string()
+                } else {
+                    r#"{"error":"not found"}"#.to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!(
+        "sonata_android_ext_sess_{}_{}",
+        std::process::id(),
+        nanos
+    ));
+    let engine = SonataAndroidEngine::new(
+        dir.join("cfg").to_string_lossy().into_owned(),
+        dir.join("cache").to_string_lossy().into_owned(),
+    )
+    .expect("engine");
+
+    let manifest = format!(
+        r#"{{
+            "name": "signed-ext",
+            "displayName": "Signed Ext",
+            "version": "1.0.0",
+            "type": ["download_provider"],
+            "signedSession": {{
+                "namespace": "signed_test",
+                "baseUrl": "http://127.0.0.1:{port}",
+                "endpoints": {{
+                    "bootstrap": "/bootstrap",
+                    "challenge": "/challenge",
+                    "exchange": "/session/exchange",
+                    "refresh": "/session/refresh"
+                }}
+            }}
+        }}"#
+    );
+    let sflx = build_stored_zip(&[
+        ("manifest.json", manifest.as_bytes()),
+        ("index.js", b"registerExtension({});"),
+    ]);
+    engine
+        .extensions_install_from_bytes(sflx)
+        .await
+        .expect("install signed ext");
+
+    // Fresh unverified extension must be skipped without calling bootstrap.
+    let fresh_report = engine
+        .extensions_maintain_sessions(true, true)
+        .await
+        .expect("maintain fresh");
+    assert!(fresh_report.has_signed_session_extension);
+    assert!(fresh_report.pending_verification.is_none());
+    assert!(fresh_report.refreshed_ids.is_empty());
+    assert_eq!(bootstrap_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    // Explicit start_verification creates a pending challenge.
+    let pending = engine
+        .extensions_start_verification("signed-ext".to_string())
+        .await
+        .expect("start verification")
+        .expect("pending challenge present");
+    assert_eq!(pending.extension_id, "signed-ext");
+    assert!(pending.auth_url.contains("/challenge"));
+
+    // Background maintenance must never surface interactive challenges.
+    let bg_report = engine
+        .extensions_maintain_sessions(false, false)
+        .await
+        .expect("maintain background");
+    assert!(bg_report.has_signed_session_extension);
+    assert!(bg_report.pending_verification.is_none());
+
+    // Foreground with can_offer_interactive=false suppresses surfacing.
+    let suppressed = engine
+        .extensions_maintain_sessions(true, false)
+        .await
+        .expect("maintain suppressed");
+    assert!(suppressed.pending_verification.is_none());
+
+    // Foreground with can_offer_interactive=true surfaces the pending challenge.
+    let fg_report = engine
+        .extensions_maintain_sessions(true, true)
+        .await
+        .expect("maintain foreground");
+    assert_eq!(
+        fg_report
+            .pending_verification
+            .as_ref()
+            .map(|p| p.extension_id.as_str()),
+        Some("signed-ext")
+    );
+
+    // Exchange grant -> authenticated with typed expiry.
+    let callback = format!(
+        "sonata://session-grant?state={}&grant=gr_ok_1",
+        pending.state
+    );
+    let after_grant = engine
+        .extensions_complete_grant("signed-ext".to_string(), callback)
+        .await
+        .expect("complete grant");
+    assert!(after_grant.installed[0].session_authenticated);
+    assert_eq!(
+        after_grant.installed[0].session_expires_at.as_deref(),
+        Some("2099-01-01T00:00:00Z")
+    );
+
+    // Background maintenance silently refreshes the due authenticated session.
+    let bg_refresh = engine
+        .extensions_maintain_sessions(false, false)
+        .await
+        .expect("background refresh");
+    assert!(bg_refresh.has_signed_session_extension);
+    assert!(bg_refresh.pending_verification.is_none());
+    assert_eq!(bg_refresh.refreshed_ids, vec!["signed-ext"]);
+    assert!(bg_refresh.failed_ids.is_empty());
+    assert_eq!(refresh_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // Clearing the session resets state and subsequent foreground maintenance skips it again.
+    let after_clear = engine
+        .extensions_clear_session("signed-ext".to_string())
+        .await
+        .expect("clear session");
+    assert!(!after_clear.installed[0].session_authenticated);
+    assert!(!after_clear.installed[0].session_present);
+    let post_clear_report = engine
+        .extensions_maintain_sessions(true, true)
+        .await
+        .expect("maintain post-clear");
+    assert!(post_clear_report.pending_verification.is_none());
+    assert!(post_clear_report.refreshed_ids.is_empty());
+
+    server_task.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}

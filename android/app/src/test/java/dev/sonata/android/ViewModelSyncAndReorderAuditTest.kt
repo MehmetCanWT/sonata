@@ -1,6 +1,7 @@
 package dev.sonata.android
 
 import dev.sonata.android.data.runSuspendCatching
+import dev.sonata.android.ui.components.buildStableOccurrenceKeys
 import dev.sonata.android.viewmodel.PENDING_SYNC_OVERRIDE_TTL_MS
 import dev.sonata.android.viewmodel.PlaylistReorderOp
 import dev.sonata.android.viewmodel.moveTrackInList
@@ -245,13 +246,13 @@ class ViewModelSyncAndReorderAuditTest {
     @Test
     fun `buildStableOccurrenceKeys preserves identity across swaps and duplicates`() {
         val original = listOf("trkA", "trkB", "trkA", "trkC")
-        val keysBefore = dev.sonata.android.ui.components.buildStableOccurrenceKeys(original, prefix = "m3d_")
+        val keysBefore = buildStableOccurrenceKeys(original, prefix = "m3d_")
         assertEquals(listOf("m3d_trkA", "m3d_trkB", "m3d_trkA#1", "m3d_trkC"), keysBefore)
 
         // Swapping index 0 ("trkA") past "trkB" must keep the exact same keys for both tracks
         // (no positional index embedded in the key that would cancel pointer tracking after 1 swap).
         val swapped = listOf("trkB", "trkA", "trkA", "trkC")
-        val keysAfter = dev.sonata.android.ui.components.buildStableOccurrenceKeys(swapped, prefix = "m3d_")
+        val keysAfter = buildStableOccurrenceKeys(swapped, prefix = "m3d_")
         assertEquals(listOf("m3d_trkB", "m3d_trkA", "m3d_trkA#1", "m3d_trkC"), keysAfter)
         assertEquals(keysBefore.toSet(), keysAfter.toSet())
     }

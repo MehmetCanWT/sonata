@@ -50,6 +50,7 @@ import {
 } from "@/lib/audioPipeline";
 import { getStrings, type UiStrings } from "@/i18n";
 import { readPlaylistImportFile } from "@/lib/ipc";
+import { isLikedPlaylistId } from "@/lib/providerSession";
 import { cn } from "@/lib/utils";
 import { type ActiveModal, useSonataStore } from "@/store/useSonataStore";
 import type {
@@ -317,13 +318,7 @@ export function buildCommandPaletteSections({
           title: pl.name,
           subtitle: providerLabel,
           thumbnail_url: pl.thumbnail_url ?? null,
-          editable:
-            pl.is_owned ||
-            pl.id === "VLLM" ||
-            pl.id === "LM" ||
-            pl.id === "DEEZER:LIKED" ||
-            pl.id === "TIDAL:LIKED" ||
-            pl.id === "QOBUZ:LIKED",
+          editable: pl.is_owned || isLikedPlaylistId(pl.id),
         },
       },
     });

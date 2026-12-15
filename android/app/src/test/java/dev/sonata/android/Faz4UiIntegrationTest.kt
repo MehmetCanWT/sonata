@@ -1,5 +1,9 @@
 package dev.sonata.android
 
+import android.app.Application
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
 import dev.sonata.android.connect.ConnectBeacon
 import dev.sonata.android.connect.ConnectCommand
 import dev.sonata.android.connect.ConnectController
@@ -16,15 +20,37 @@ import dev.sonata.android.connect.PairRequest
 import dev.sonata.android.connect.PairStatusAck
 import dev.sonata.android.connect.SonataConnectClient
 import dev.sonata.android.connect.SonataConnectCrypto
+import dev.sonata.android.data.AutomixGateway
+import dev.sonata.android.data.CatalogAuthGateway
+import dev.sonata.android.data.ExtensionsGateway
+import dev.sonata.android.data.MediaStreamGateway
+import dev.sonata.android.data.PersonalStatsGateway
+import dev.sonata.android.data.ServersGateway
+import dev.sonata.android.data.SonataPreferences
+import dev.sonata.android.playback.AudioPipelineCoordinator
 import dev.sonata.android.playback.LiveAutoDataProvider
+import dev.sonata.android.playback.QueueCallbacks
 import dev.sonata.android.playback.ScrobbleAndStatsTracker
 import dev.sonata.android.playback.SonataAutoBrowser
 import dev.sonata.android.ui.i18n.EnglishEcosystemStrings
+import dev.sonata.android.ui.i18n.EnglishSonataStrings
+import dev.sonata.android.viewmodel.CoreControllerEnv
+import dev.sonata.android.viewmodel.EcosystemAndStatsController
+import dev.sonata.android.viewmodel.EngineAccess
+import dev.sonata.android.viewmodel.LibraryActionsPort
+import dev.sonata.android.viewmodel.NavigationUiPort
+import dev.sonata.android.viewmodel.PlaybackActionsPort
+import dev.sonata.android.viewmodel.SharedStateSlices
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import java.lang.reflect.Proxy
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -33,6 +59,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.sonata_android.AndroidPlaylist
+import uniffi.sonata_android.AndroidSourceStat
+import uniffi.sonata_android.AndroidStatsSummary
 import uniffi.sonata_android.AndroidStatsWindow
 import uniffi.sonata_android.AndroidTrack
 import java.io.BufferedReader
@@ -62,59 +90,128 @@ class Faz4UiIntegrationTest {
         isExplicit = false,
     )
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun `stats window queries filter Week, Month, Year, and AllTime plays and source breakdown`() = runTest {
-        val gateway = FakeSonataEngineGateway()
-        val now = 1_700_500_000uL
-        val day = 86_400uL
-        gateway.fakeStatsNowUnix = now
-
-        gateway.recordListeningStat(
-            track = track("yt_1", "Song Week", "Artist A", "Album 1", 240uL),
-            sourceTag = "",
-            playedSecs = 240uL,
-            playedAtUnix = now - 120uL,
+    fun `EcosystemAndStatsController queries stats windows and records plays via narrow PersonalStatsGateway`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val controllerScope = CoroutineScope(dispatcher + SupervisorJob())
+        try {
+        val statsGateway = FakePersonalStatsGateway()
+        val weekSummary = AndroidStatsSummary(
+            totalPlays = 1uL,
+            totalMinutes = 4uL,
+            uniqueTracks = 1uL,
+            uniqueArtists = 1uL,
+            streakDays = 1uL,
+            topArtists = emptyList(),
+            topTracks = emptyList(),
+            topAlbums = emptyList(),
+            sourceBreakdown = listOf(AndroidSourceStat("YTM", 1uL, 4uL)),
         )
-        gateway.recordListeningStat(
-            track = track("local:2", "Song Month", "Artist B", "Album 2", 180uL),
-            sourceTag = "",
-            playedSecs = 180uL,
-            playedAtUnix = now - 15uL * day,
+        val yearSummary = weekSummary.copy(
+            totalPlays = 3uL,
+            totalMinutes = 12uL,
+            sourceBreakdown = listOf(AndroidSourceStat("JFN", 1uL, 5uL)),
         )
-        gateway.recordListeningStat(
-            track = track("jellyfin:srv:3", "Song Year", "Artist A", "Album 3", 300uL),
-            sourceTag = "",
-            playedSecs = 300uL,
-            playedAtUnix = now - 120uL * day,
+        statsGateway.queryListeningStatsHandler = { window ->
+            when (window) {
+                AndroidStatsWindow.WEEK -> weekSummary
+                AndroidStatsWindow.YEAR -> yearSummary
+                else -> weekSummary
+            }
+        }
+
+        val prefsMap = HashMap<String, Any?>()
+        val editor = Proxy.newProxyInstance(
+            SharedPreferences.Editor::class.java.classLoader,
+            arrayOf(SharedPreferences.Editor::class.java),
+        ) { proxy, method, args ->
+            when (method.name) {
+                "putString", "putInt", "putLong", "putFloat", "putBoolean" -> {
+                    (args?.getOrNull(0) as? String)?.let { prefsMap[it] = args[1] }
+                    proxy
+                }
+                "putStringSet" -> {
+                    (args?.getOrNull(0) as? String)?.let { prefsMap[it] = (args[1] as? Set<*>)?.toSet() }
+                    proxy
+                }
+                "commit" -> true
+                else -> proxy
+            }
+        } as SharedPreferences.Editor
+        val prefs = Proxy.newProxyInstance(
+            SharedPreferences::class.java.classLoader,
+            arrayOf(SharedPreferences::class.java),
+        ) { _, method, args ->
+            when (method.name) {
+                "getAll" -> HashMap(prefsMap)
+                "getString" -> prefsMap[args?.getOrNull(0)] as? String ?: args?.getOrNull(1)
+                "getStringSet" -> (prefsMap[args?.getOrNull(0)] as? Set<*>)?.toMutableSet() ?: args?.getOrNull(1)
+                "getInt" -> prefsMap[args?.getOrNull(0)] as? Int ?: (args?.getOrNull(1) ?: 0)
+                "getLong" -> prefsMap[args?.getOrNull(0)] as? Long ?: (args?.getOrNull(1) ?: 0L)
+                "getFloat" -> prefsMap[args?.getOrNull(0)] as? Float ?: (args?.getOrNull(1) ?: 0f)
+                "getBoolean" -> prefsMap[args?.getOrNull(0)] as? Boolean ?: (args?.getOrNull(1) ?: false)
+                "contains" -> prefsMap.containsKey(args?.getOrNull(0))
+                "edit" -> editor
+                else -> Unit
+            }
+        } as SharedPreferences
+        val ctx = object : ContextWrapper(null) {
+            override fun getApplicationContext(): Context = this
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefs
+        }
+        val env = CoreControllerEnv(
+            scope = controllerScope,
+            ioDispatcher = dispatcher,
+            mainDispatcher = dispatcher,
+            preferences = SonataPreferences(ctx),
+            engineAccess = object : EngineAccess {
+                override val engineInitFailed: Boolean = false
+                override suspend fun requireCatalogAuthOrNull(): CatalogAuthGateway? = null
+                override suspend fun requireMediaStreamOrNull(): MediaStreamGateway? = null
+                override suspend fun requireServersOrNull(): ServersGateway? = null
+                override suspend fun requirePersonalStatsOrNull(): PersonalStatsGateway = statsGateway
+                override suspend fun requireAutomixOrNull(): AutomixGateway? = null
+                override suspend fun requireExtensionsOrNull(): ExtensionsGateway? = null
+                override fun engineUnavailableMessage(): String = "unavailable"
+                override fun ensureBootstrapIfNeeded() = Unit
+            },
+            stringsProvider = { EnglishSonataStrings },
+            statusMessage = MutableStateFlow(""),
         )
-        gateway.recordListeningStat(
-            track = track("subsonic:srv:4", "Song Old", "Artist C", "Album 4", 120uL),
-            sourceTag = "",
-            playedSecs = 120uL,
-            playedAtUnix = now - 500uL * day,
+        fun <T : Any> noopProxy(clazz: Class<T>): T {
+            @Suppress("UNCHECKED_CAST")
+            return Proxy.newProxyInstance(clazz.classLoader, arrayOf(clazz)) { _, _, _ -> Unit } as T
+        }
+        val controller = EcosystemAndStatsController(
+            application = Application(),
+            env = env,
+            slices = noopProxy(SharedStateSlices::class.java),
+            prefs = prefs,
+            playbackActionsPort = noopProxy(PlaybackActionsPort::class.java),
+            libraryActionsPort = noopProxy(LibraryActionsPort::class.java),
+            navigationPort = noopProxy(NavigationUiPort::class.java),
+            autoDataProviderProvider = { error("unused in unit test") },
         )
 
-        val week = gateway.queryListeningStats(AndroidStatsWindow.WEEK)
-        assertEquals(1uL, week.totalPlays)
-        assertEquals(4uL, week.totalMinutes)
-        assertEquals("YTM", week.sourceBreakdown.single().sourceTag)
+        controller.selectStatsWindow(AndroidStatsWindow.YEAR)
+        advanceUntilIdle()
+        assertEquals(AndroidStatsWindow.YEAR, controller.ecosystemState.value.statsWindow)
+        assertEquals(
+            "queried=${statsGateway.queriedWindows} loading=${controller.ecosystemState.value.statsLoading}",
+            yearSummary,
+            controller.ecosystemState.value.statsSummary,
+        )
 
-        val month = gateway.queryListeningStats(AndroidStatsWindow.MONTH)
-        assertEquals(2uL, month.totalPlays)
-        assertEquals(7uL, month.totalMinutes)
-        assertEquals(2uL, month.uniqueArtists)
-        assertTrue(month.sourceBreakdown.any { it.sourceTag == "LOC" && it.plays == 1uL })
-
-        val year = gateway.queryListeningStats(AndroidStatsWindow.YEAR)
-        assertEquals(3uL, year.totalPlays)
-        assertEquals(12uL, year.totalMinutes)
-        assertTrue(year.sourceBreakdown.any { it.sourceTag == "JFN" && it.plays == 1uL })
-
-        val all = gateway.queryListeningStats(AndroidStatsWindow.ALL_TIME)
-        assertEquals(4uL, all.totalPlays)
-        assertEquals(14uL, all.totalMinutes)
-        assertEquals(4uL, all.uniqueTracks)
-        assertEquals(3uL, all.uniqueArtists)
+        val playedTrack = track("yt_1", "Song Week", "Artist A", "Album 1", 240uL)
+        controller.dispatchRecordListeningStat(playedTrack, "YTM", 240uL, 1_700_500_000uL)
+        advanceUntilIdle()
+        assertEquals(1, statsGateway.recordedStats.size)
+        assertEquals("yt_1", statsGateway.recordedStats.single().trackId)
+        assertEquals(AndroidStatsWindow.YEAR, statsGateway.queriedWindows.last())
+        } finally {
+            controllerScope.cancel()
+        }
     }
 
     @Test
@@ -161,8 +258,8 @@ class Faz4UiIntegrationTest {
     }
 
     @Test
-    fun `auto browser provider exposes live categories and dispatches PlaybackQueueBridge onPlayMediaId`() {
-        PlaybackQueueBridge.reset()
+    fun `auto browser provider exposes live categories and dispatches QueueCallbacks onPlayMediaId`() {
+        val coordinator = AudioPipelineCoordinator()
         val liked = listOf(track("liked_1", "Liked Track"))
         val personal = listOf(AndroidPlaylist("personal:p1", "Lossless Vault", null, isOwned = true))
         val ytmPlaylists = listOf(AndroidPlaylist("PL_road", "Roadtrip", null, isOwned = false))
@@ -203,21 +300,25 @@ class Faz4UiIntegrationTest {
         assertEquals(listOf("rec_1"), browser.getChildren(SonataAutoBrowser.RECENT_ID)?.map { it.mediaId })
 
         var playedPair: Pair<AndroidTrack, List<AndroidTrack>>? = null
-        PlaybackQueueBridge.onPlayMediaId = { mediaId ->
-            playedPair = provider.resolvePlaybackTarget(mediaId)
-        }
+        coordinator.setQueueCallbacks(
+            QueueCallbacks(
+                onPlayMediaId = { mediaId ->
+                    playedPair = provider.resolvePlaybackTarget(mediaId)
+                },
+            ),
+        )
 
-        PlaybackQueueBridge.onPlayMediaId("dl_1")
+        coordinator.queueCallbacks.onPlayMediaId("dl_1")
         assertNotNull(playedPair)
         assertEquals("dl_1", playedPair!!.first.id)
         assertEquals(listOf("dl_1"), playedPair!!.second.map { it.id })
 
-        PlaybackQueueBridge.onPlayMediaId("sonata:playlist:PL_road")
+        coordinator.queueCallbacks.onPlayMediaId("sonata:playlist:PL_road")
         assertNotNull(playedPair)
         assertEquals("yt_road_1", playedPair!!.first.id)
         assertEquals(listOf("yt_road_1"), playedPair!!.second.map { it.id })
 
-        PlaybackQueueBridge.reset()
+        coordinator.clearQueueCallbacks()
     }
 
     @Test

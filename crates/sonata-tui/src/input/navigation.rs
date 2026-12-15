@@ -117,9 +117,8 @@ pub(super) fn handle_global_key(app: &mut App, key: KeyEvent) {
             app.remove_selected_from_playlist();
         }
         KeyCode::Char('c') => {
-            let active_provider = app.catalog.active_provider();
             let personal = app.config.personal_only_mode
-                || !app.catalog.is_provider_signed_in(active_provider)
+                || !app.catalog.is_active_signed_in()
                 || app.active_source != TuiLibrarySource::YouTube;
             app.modal = ActiveModal::CreatePlaylist {
                 buf: String::new(),

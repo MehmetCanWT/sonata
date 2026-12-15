@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { getStrings } from "@/i18n";
+import { getCatalogProviderLabel } from "@/lib/providerSession";
 import { cn } from "@/lib/utils";
 import { useSonataStore } from "@/store/useSonataStore";
 import type { CatalogProvider } from "@/types/sonata";
@@ -116,18 +117,7 @@ export function ProviderBrandIcon({
   }
 }
 
-export function getCatalogProviderLabel(provider: CatalogProvider): string {
-  switch (provider) {
-    case "you_tube_music":
-      return "YouTube Music";
-    case "deezer":
-      return "Deezer";
-    case "tidal":
-      return "Tidal";
-    case "qobuz":
-      return "Qobuz";
-  }
-}
+export { getCatalogProviderLabel };
 
 const PROVIDERS: Array<{
   id: CatalogProvider;

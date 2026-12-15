@@ -17,7 +17,6 @@ use std::sync::{Arc, OnceLock, RwLock};
 static TRAY_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// Returns `true` when an active system tray host/D-Bus item is registered.
-#[allow(dead_code)]
 pub(crate) fn is_tray_active() -> bool {
     TRAY_ACTIVE.load(Ordering::Relaxed)
 }

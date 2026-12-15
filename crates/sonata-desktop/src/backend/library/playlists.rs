@@ -22,42 +22,56 @@ impl BackendEngine {
         thumbnail_url: Option<String>,
         save: bool,
     ) {
-        let lang = self.config.language;
-        if self.config.personal_only_mode {
+        let lang = self.published.config.language;
+        if self.published.config.personal_only_mode {
             let s = sonata_runtime::i18n::strings(lang);
-            self.status_line = s.personal_only_short.to_string();
+            self.published
+                .status
+                .mutate(|st| st.status_line = s.personal_only_short.to_string());
             return;
         }
         let norm_target = crate::settings::normalize_collection_id(&id);
         let previous_entry = self
+            .published
+            .playlists
             .ytm_playlists
             .iter()
             .find(|p| crate::settings::normalize_collection_id(&p.id) == norm_target)
             .cloned();
-        if save {
+        let next_playlists = if save {
             if previous_entry.is_none() {
-                self.ytm_playlists.push(Playlist {
-                    id: id.clone(),
-                    name: title.clone(),
-                    source: ProviderSource::YouTubeMusic,
-                    track_count: None,
-                    thumbnail_url,
-                    is_owned: false,
+                self.published.playlists.mutate(|pl| {
+                    pl.ytm_playlists.push(Playlist {
+                        id: id.clone(),
+                        name: title.clone(),
+                        source: ProviderSource::YouTubeMusic,
+                        track_count: None,
+                        thumbnail_url,
+                        is_owned: false,
+                    });
                 });
-                self.revisions.playlists = self.revisions.playlists.wrapping_add(1);
             }
-            self.status_line = sonata_runtime::i18n::fmt_saved_to_library(lang, &title);
-        } else {
-            let prev_len = self.ytm_playlists.len();
-            self.ytm_playlists.retain(|p| {
-                p.is_owned || crate::settings::normalize_collection_id(&p.id) != norm_target
+            self.published.status.mutate(|st| {
+                st.status_line = sonata_runtime::i18n::fmt_saved_to_library(lang, &title)
             });
-            if self.ytm_playlists.len() != prev_len {
-                self.revisions.playlists = self.revisions.playlists.wrapping_add(1);
+            self.published.playlists.ytm_playlists.clone()
+        } else {
+            let has_match = self.published.playlists.ytm_playlists.iter().any(|p| {
+                !(p.is_owned || crate::settings::normalize_collection_id(&p.id) != norm_target)
+            });
+            if has_match {
+                self.published.playlists.mutate(|pl| {
+                    pl.ytm_playlists.retain(|p| {
+                        p.is_owned || crate::settings::normalize_collection_id(&p.id) != norm_target
+                    });
+                });
             }
-            self.status_line = sonata_runtime::i18n::fmt_removed_from_library(lang, &title);
-        }
-        self.put_library_async("ytm", self.ytm_playlists.clone());
+            self.published.status.mutate(|st| {
+                st.status_line = sonata_runtime::i18n::fmt_removed_from_library(lang, &title);
+            });
+            self.published.playlists.ytm_playlists.clone()
+        };
+        self.put_library_async("ytm", next_playlists);
         if !self.catalog.is_active_signed_in() {
             return;
         }
@@ -77,22 +91,26 @@ impl BackendEngine {
     }
 
     pub(in crate::backend) fn delete_remote_playlist(&mut self, playlist_id: String) {
-        let lang = self.config.language;
+        let lang = self.published.config.language;
         let s = sonata_runtime::i18n::strings(lang);
-        if self.config.personal_only_mode {
-            self.status_line = s.personal_only_short.to_string();
+        if self.published.config.personal_only_mode {
+            self.published
+                .status
+                .mutate(|st| st.status_line = s.personal_only_short.to_string());
             return;
         }
         if !self.catalog.is_active_signed_in() {
-            self.status_line = format!(
-                "Sign in to {} first",
-                self.catalog.active_provider().display_name()
-            );
+            let provider_name = self.catalog.active_provider().display_name();
+            self.published
+                .status
+                .mutate(|st| st.status_line = format!("Sign in to {provider_name} first"));
             return;
         }
         let catalog = std::sync::Arc::clone(&self.catalog);
         let int_tx = self.int_tx.clone();
-        self.status_line = "Deleting playlist...".to_string();
+        self.published
+            .status
+            .mutate(|st| st.status_line = "Deleting playlist...".to_string());
         tokio::spawn(async move {
             let error = catalog
                 .delete_playlist(&playlist_id)
@@ -108,23 +126,27 @@ impl BackendEngine {
         if trimmed.is_empty() {
             return;
         }
-        let lang = self.config.language;
+        let lang = self.published.config.language;
         let s = sonata_runtime::i18n::strings(lang);
-        if self.config.personal_only_mode {
-            self.status_line = s.personal_only_short.to_string();
+        if self.published.config.personal_only_mode {
+            self.published
+                .status
+                .mutate(|st| st.status_line = s.personal_only_short.to_string());
             return;
         }
         if !self.catalog.is_active_signed_in() {
-            self.status_line = format!(
-                "Sign in to {} first",
-                self.catalog.active_provider().display_name()
-            );
+            let provider_name = self.catalog.active_provider().display_name();
+            self.published
+                .status
+                .mutate(|st| st.status_line = format!("Sign in to {provider_name} first"));
             return;
         }
         let active_provider = self.catalog.active_provider();
         let catalog = std::sync::Arc::clone(&self.catalog);
         let int_tx = self.int_tx.clone();
-        self.status_line = sonata_runtime::i18n::fmt_creating_playlist(lang, &trimmed);
+        self.published.status.mutate(|st| {
+            st.status_line = sonata_runtime::i18n::fmt_creating_playlist(lang, &trimmed);
+        });
         tokio::spawn(async move {
             match catalog.create_playlist(&trimmed, "", &[]).await {
                 Ok(pid) => {
@@ -177,17 +199,19 @@ impl BackendEngine {
             }
             return;
         }
-        let lang = self.config.language;
+        let lang = self.published.config.language;
         let s = sonata_runtime::i18n::strings(lang);
-        if self.config.personal_only_mode {
-            self.status_line = s.personal_only_short.to_string();
+        if self.published.config.personal_only_mode {
+            self.published
+                .status
+                .mutate(|st| st.status_line = s.personal_only_short.to_string());
             return;
         }
         if !self.catalog.is_active_signed_in() {
-            self.status_line = format!(
-                "Sign in to {} first",
-                self.catalog.active_provider().display_name()
-            );
+            let provider_name = self.catalog.active_provider().display_name();
+            self.published
+                .status
+                .mutate(|st| st.status_line = format!("Sign in to {provider_name} first"));
             return;
         }
         let clean_title = title
@@ -209,12 +233,13 @@ impl BackendEngine {
             return;
         }
         let catalog = std::sync::Arc::clone(&self.catalog);
-        let ytm = self.ytm.clone();
         let cache_db = self.cache_db.clone();
         let int_tx = self.int_tx.clone();
         let provider_name = self.catalog.active_provider().display_name();
-        self.status_line =
-            sonata_runtime::i18n::fmt_updating_playlist_provider(lang, provider_name);
+        self.published.status.mutate(|st| {
+            st.status_line =
+                sonata_runtime::i18n::fmt_updating_playlist_provider(lang, provider_name);
+        });
         tokio::spawn(async move {
             if clean_title.is_some() || clean_description.is_some() || clean_privacy.is_some() {
                 if let Err(e) = catalog
@@ -255,7 +280,9 @@ impl BackendEngine {
                             ));
                             return;
                         }
-                        if let Err(e) = ytm.upload_playlist_cover(&playlist_id, &bytes, mime).await
+                        if let Err(e) = catalog
+                            .upload_playlist_cover(&playlist_id, &bytes, mime)
+                            .await
                         {
                             let s = sonata_runtime::i18n::strings(lang);
                             let _ = int_tx.send(InternalEvent::StatusMessage(format!(
@@ -288,7 +315,9 @@ impl BackendEngine {
                 };
                 match tokio::fs::read(&path).await {
                     Ok(bytes) => {
-                        if let Err(e) = ytm.upload_playlist_cover(&playlist_id, &bytes, mime).await
+                        if let Err(e) = catalog
+                            .upload_playlist_cover(&playlist_id, &bytes, mime)
+                            .await
                         {
                             let s = sonata_runtime::i18n::strings(lang);
                             let _ = int_tx.send(InternalEvent::StatusMessage(format!(
@@ -337,28 +366,34 @@ impl BackendEngine {
             self.add_track_to_personal_playlist(track, playlist_id);
             return;
         }
-        let lang = self.config.language;
+        let lang = self.published.config.language;
         let s = sonata_runtime::i18n::strings(lang);
-        if self.config.personal_only_mode {
-            self.status_line = s.personal_only_short.to_string();
+        if self.published.config.personal_only_mode {
+            self.published
+                .status
+                .mutate(|st| st.status_line = s.personal_only_short.to_string());
             return;
         }
         if is_personal_track_id(&track.id) {
-            self.status_line = s.personal_tracks_only_personal_playlists.to_string();
+            self.published.status.mutate(|st| {
+                st.status_line = s.personal_tracks_only_personal_playlists.to_string();
+            });
             return;
         }
         if !self.catalog.is_active_signed_in() {
-            self.status_line = format!(
-                "Sign in to {} first",
-                self.catalog.active_provider().display_name()
-            );
+            let provider_name = self.catalog.active_provider().display_name();
+            self.published
+                .status
+                .mutate(|st| st.status_line = format!("Sign in to {provider_name} first"));
             return;
         }
         let catalog = std::sync::Arc::clone(&self.catalog);
         let cache_db = self.cache_db.clone();
         let int_tx = self.int_tx.clone();
-        self.status_line =
-            sonata_runtime::i18n::fmt_adding_to_playlist(lang, &track.title, &playlist_name);
+        self.published.status.mutate(|st| {
+            st.status_line =
+                sonata_runtime::i18n::fmt_adding_to_playlist(lang, &track.title, &playlist_name);
+        });
         tokio::spawn(async move {
             let vid = if !track.is_jiosaavn()
                 && !track.is_self_hosted()
@@ -418,24 +453,26 @@ impl BackendEngine {
     }
 
     pub(in crate::backend) fn remove_track_from_playlist(&mut self, idx: usize) {
-        let Some(pl_id) = self.playlist_id.clone() else {
+        let Some(pl_id) = self.published.detail.playlist_id.clone() else {
             return;
         };
         if pl_id.starts_with(PERSONAL_PLAYLIST_ID_PREFIX) {
             self.remove_track_from_personal_playlist(&pl_id, idx);
             return;
         }
-        let Some(track) = self.playlist_tracks.get(idx).cloned() else {
+        let Some(track) = self.published.detail.playlist_tracks.get(idx).cloned() else {
             return;
         };
         if is_liked_songs_playlist_id(&pl_id) {
             self.set_track_like_status(track, false);
             return;
         }
-        let lang = self.config.language;
+        let lang = self.published.config.language;
         let s = sonata_runtime::i18n::strings(lang);
-        if self.config.personal_only_mode {
-            self.status_line = s.personal_only_short.to_string();
+        if self.published.config.personal_only_mode {
+            self.published
+                .status
+                .mutate(|st| st.status_line = s.personal_only_short.to_string());
             return;
         }
         let is_non_ytm = sonata_core::providers::is_tidal_id(&pl_id)
@@ -443,17 +480,22 @@ impl BackendEngine {
             || sonata_core::providers::is_deezer_id(&pl_id);
         let set_vid = track.set_video_id.clone();
         if !is_non_ytm && set_vid.is_none() {
-            self.status_line = s.track_missing_set_video_id_desktop.to_string();
+            self.published.status.mutate(|st| {
+                st.status_line = s.track_missing_set_video_id_desktop.to_string();
+            });
             return;
         }
         let restore_track = track.clone();
-        self.playlist_tracks.remove(idx);
-        self.revisions.detail = self.revisions.detail.wrapping_add(1);
+        self.published.detail.mutate(|d| {
+            d.playlist_tracks.remove(idx);
+        });
 
         let catalog = std::sync::Arc::clone(&self.catalog);
         let cache_db = self.cache_db.clone();
         let int_tx = self.int_tx.clone();
-        self.status_line = sonata_runtime::i18n::fmt_removing_from_playlist(lang, &track.title);
+        self.published.status.mutate(|st| {
+            st.status_line = sonata_runtime::i18n::fmt_removing_from_playlist(lang, &track.title);
+        });
         tokio::spawn(async move {
             match catalog
                 .remove_track_from_playlist(&pl_id, &track.id, set_vid.as_deref())
@@ -495,8 +537,10 @@ impl BackendEngine {
         }
         let paths = self.paths.clone();
         let int_tx = self.int_tx.clone();
-        let lang = self.config.language;
-        self.status_line = sonata_runtime::i18n::fmt_creating_personal_playlist(lang, &clean);
+        let lang = self.published.config.language;
+        self.published.status.mutate(|st| {
+            st.status_line = sonata_runtime::i18n::fmt_creating_personal_playlist(lang, &clean);
+        });
         tokio::spawn(async move {
             let res = tokio::task::spawn_blocking(move || {
                 let store = PersonalPlaylistStore::new(&paths);
@@ -531,19 +575,25 @@ impl BackendEngine {
     }
 
     pub(in crate::backend) fn save_queue_as_personal_playlist(&mut self, name: &str) {
-        let lang = self.config.language;
-        let (clean, tracks) =
-            match crate::backend::validate_save_queue_as_playlist(&self.playback.queue, name, lang)
-            {
-                Ok(pair) => pair,
-                Err(err_status) => {
-                    self.status_line = err_status;
-                    return;
-                }
-            };
+        let lang = self.published.config.language;
+        let (clean, tracks) = match crate::backend::validate_save_queue_as_playlist(
+            &self.published.queue.queue,
+            name,
+            lang,
+        ) {
+            Ok(pair) => pair,
+            Err(err_status) => {
+                self.published
+                    .status
+                    .mutate(|st| st.status_line = err_status);
+                return;
+            }
+        };
         let paths = self.paths.clone();
         let int_tx = self.int_tx.clone();
-        self.status_line = sonata_runtime::i18n::fmt_creating_personal_playlist(lang, &clean);
+        self.published.status.mutate(|st| {
+            st.status_line = sonata_runtime::i18n::fmt_creating_personal_playlist(lang, &clean);
+        });
         tokio::spawn(async move {
             let res = tokio::task::spawn_blocking(move || {
                 let store = PersonalPlaylistStore::new(&paths);
@@ -584,10 +634,12 @@ impl BackendEngine {
         content: String,
         fallback_name: String,
     ) {
-        let lang = self.config.language;
+        let lang = self.published.config.language;
         if content.len() > sonata_core::playlists::MAX_PLAYLIST_IMPORT_BYTES {
             let s = sonata_runtime::i18n::strings(lang);
-            self.status_line = s.playlist_import_failed.to_string();
+            self.published
+                .status
+                .mutate(|st| st.status_line = s.playlist_import_failed.to_string());
             return;
         }
         let paths = self.paths.clone();
@@ -630,10 +682,12 @@ impl BackendEngine {
     }
 
     pub(in crate::backend) fn deduplicate_personal_playlist(&mut self, playlist_id: &str) {
-        let lang = self.config.language;
+        let lang = self.published.config.language;
         if !playlist_id.starts_with(PERSONAL_PLAYLIST_ID_PREFIX) {
             let s = sonata_runtime::i18n::strings(lang);
-            self.status_line = s.playlist_dedup_personal_only.to_string();
+            self.published
+                .status
+                .mutate(|st| st.status_line = s.playlist_dedup_personal_only.to_string());
             return;
         }
         let paths = self.paths.clone();
@@ -678,9 +732,13 @@ impl BackendEngine {
         tracks: Vec<Track>,
         format: String,
     ) {
-        let lang = self.config.language;
+        let lang = self.published.config.language;
         let paths = self.paths.clone();
-        let export_dir = self.config.effective_downloads_dir().join("playlists");
+        let export_dir = self
+            .published
+            .config
+            .effective_downloads_dir()
+            .join("playlists");
         let int_tx = self.int_tx.clone();
         tokio::spawn(async move {
             let res = tokio::task::spawn_blocking(move || {
@@ -723,7 +781,7 @@ impl BackendEngine {
         let paths = self.paths.clone();
         let pid = playlist_id.to_string();
         let int_tx = self.int_tx.clone();
-        let lang = self.config.language;
+        let lang = self.published.config.language;
         tokio::spawn(async move {
             let res = tokio::task::spawn_blocking(move || {
                 let store = PersonalPlaylistStore::new(&paths);
@@ -745,12 +803,15 @@ impl BackendEngine {
         let paths = self.paths.clone();
         let pid = playlist_id.to_string();
         let int_tx = self.int_tx.clone();
-        let lang = self.config.language;
-        if self.playlist_id.as_deref() == Some(playlist_id) {
-            self.active_nav = NavTarget::Library;
-            self.playlist_id = None;
-            self.playlist_tracks.clear();
-            self.revisions.detail = self.revisions.detail.wrapping_add(1);
+        let lang = self.published.config.language;
+        if self.published.detail.playlist_id.as_deref() == Some(playlist_id) {
+            self.published
+                .status
+                .mutate(|st| st.active_nav = NavTarget::Library);
+            self.published.detail.mutate(|d| {
+                d.playlist_id = None;
+                d.playlist_tracks.clear();
+            });
         }
         tokio::spawn(async move {
             let res = tokio::task::spawn_blocking(move || {
@@ -780,7 +841,7 @@ impl BackendEngine {
         let paths = self.paths.clone();
         let int_tx = self.int_tx.clone();
         let title = track.title.clone();
-        let lang = self.config.language;
+        let lang = self.published.config.language;
         let pid = playlist_id.clone();
         let added_track = track.clone();
         tokio::spawn(async move {
@@ -826,6 +887,8 @@ impl BackendEngine {
         index: usize,
     ) {
         let Some(track) = self
+            .published
+            .playlists
             .personal_playlists
             .iter()
             .find(|p| p.id == playlist_id)
@@ -866,57 +929,85 @@ impl BackendEngine {
             self.reorder_personal_playlist_track(playlist_id, from_index, to_index);
             return;
         }
-        let lang = self.config.language;
+        let lang = self.published.config.language;
         let s = sonata_runtime::i18n::strings(lang);
-        if self.config.personal_only_mode {
-            self.status_line = s.personal_only_short.to_string();
+        if self.published.config.personal_only_mode {
+            self.published
+                .status
+                .mutate(|st| st.status_line = s.personal_only_short.to_string());
             return;
         }
-        if !self.ytm.is_authenticated() {
-            self.status_line = s.sign_in_ytm_edit_playlists.to_string();
+        if !self
+            .catalog
+            .is_provider_enabled(sonata_core::providers::CatalogProvider::YouTubeMusic)
+        {
+            self.published
+                .status
+                .mutate(|st| st.status_line = s.sign_in_ytm_edit_playlists.to_string());
             return;
         }
         if is_liked_songs_playlist_id(playlist_id) {
             return;
         }
         if !self
+            .published
+            .detail
             .playlist_id
             .as_deref()
             .is_some_and(|open| ytm_playlist_ids_match(open, playlist_id))
         {
             return;
         }
-        let len = self.playlist_tracks.len();
+        let len = self.published.detail.playlist_tracks.len();
         if from_index >= len || to_index >= len || from_index == to_index {
             return;
         }
-        let Some(moved_set_video_id) = self.playlist_tracks[from_index].set_video_id.clone() else {
-            self.status_line = s.track_missing_set_video_id_desktop.to_string();
+        let Some(moved_set_video_id) = self.published.detail.playlist_tracks[from_index]
+            .set_video_id
+            .clone()
+        else {
+            self.published.status.mutate(|st| {
+                st.status_line = s.track_missing_set_video_id_desktop.to_string();
+            });
             return;
         };
-        let previous_tracks = self.playlist_tracks.clone();
-        let moved = self.playlist_tracks.remove(from_index);
-        self.playlist_tracks.insert(to_index, moved);
-        let successor_set_video_id = if to_index + 1 < self.playlist_tracks.len() {
-            let succ = self.playlist_tracks[to_index + 1].set_video_id.clone();
+        let successor_set_video_id = if to_index + 1 < len {
+            let succ_orig_idx = if from_index < to_index {
+                to_index + 1
+            } else {
+                to_index
+            };
+            let succ = self.published.detail.playlist_tracks[succ_orig_idx]
+                .set_video_id
+                .clone();
             if succ.is_none() {
-                self.playlist_tracks = previous_tracks;
-                self.status_line = s.track_missing_set_video_id_desktop.to_string();
+                self.published.status.mutate(|st| {
+                    st.status_line = s.track_missing_set_video_id_desktop.to_string();
+                });
                 return;
             }
             succ
         } else {
             None
         };
-        self.revisions.detail = self.revisions.detail.wrapping_add(1);
+        let previous_tracks = self.published.detail.mutate(|d| {
+            let prev = d.playlist_tracks.clone();
+            let moved = d.playlist_tracks.remove(from_index);
+            d.playlist_tracks.insert(to_index, moved);
+            prev
+        });
         let provider_name = self.catalog.active_provider().display_name();
-        self.status_line =
-            sonata_runtime::i18n::fmt_reordering_playlist_provider(lang, provider_name);
+        self.published.status.mutate(|st| {
+            st.status_line =
+                sonata_runtime::i18n::fmt_reordering_playlist_provider(lang, provider_name);
+        });
 
-        let ytm = self.ytm.clone();
+        let ytm = self.catalog.ytm();
         let cache_db = self.cache_db.clone();
         let int_tx = self.int_tx.clone();
         let pl_id = self
+            .published
+            .detail
             .playlist_id
             .clone()
             .unwrap_or_else(|| playlist_id.to_string());
@@ -965,28 +1056,38 @@ impl BackendEngine {
         from_index: usize,
         to_index: usize,
     ) {
-        let Some(target) = self
+        let can_reorder = self
+            .published
+            .playlists
             .personal_playlists
-            .iter_mut()
+            .iter()
             .find(|p| p.id == playlist_id)
-        else {
-            return;
-        };
-        let len = target.tracks.len();
-        if from_index >= len || to_index >= len || from_index == to_index {
+            .is_some_and(|p| {
+                let len = p.tracks.len();
+                from_index < len && to_index < len && from_index != to_index
+            });
+        if !can_reorder {
             return;
         }
-        let moved = target.tracks.remove(from_index);
-        target.tracks.insert(to_index, moved);
-        self.revisions.playlists = self.revisions.playlists.wrapping_add(1);
-        if self.playlist_id.as_deref() == Some(playlist_id) {
-            self.playlist_tracks = target.tracks.clone();
-            self.revisions.detail = self.revisions.detail.wrapping_add(1);
+        let updated_tracks = self.published.playlists.mutate(|pl| {
+            let target = pl
+                .personal_playlists
+                .iter_mut()
+                .find(|p| p.id == playlist_id)
+                .expect("checked above");
+            let moved = target.tracks.remove(from_index);
+            target.tracks.insert(to_index, moved);
+            target.tracks.clone()
+        });
+        if self.published.detail.playlist_id.as_deref() == Some(playlist_id) {
+            self.published
+                .detail
+                .mutate(|d| d.playlist_tracks = updated_tracks);
         }
         let paths = self.paths.clone();
         let pid = playlist_id.to_string();
         let int_tx = self.int_tx.clone();
-        let lang = self.config.language;
+        let lang = self.published.config.language;
         tokio::spawn(async move {
             let res = tokio::task::spawn_blocking(move || {
                 let store = PersonalPlaylistStore::new(&paths);

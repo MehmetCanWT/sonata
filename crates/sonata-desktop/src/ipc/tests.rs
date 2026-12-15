@@ -1,9 +1,9 @@
 //! Unit tests for desktop IPC DTO projections, revisioned deltas, sanitization, and window bounds.
 //!
-//! 1. **DTO & Command Roundtrips**: Validates `NavTargetDto`, `BackendCmdDto`, EQ, normalization,
-//!    and playlist export contracts.
-//! 2. **Delta Serialization**: Verifies `UiSnapshotDeltaDto::from_diff` omits unchanged slices while
-//!    emitting changed collections cleanly.
+//! 1. **DTO & Command Roundtrips**: Validates `NavTarget`, direct `BackendCmd` deserialization,
+//!    normalization, and playlist export contracts.
+//! 2. **Delta & Flat Wire Serialization**: Verifies `UiSnapshotDto` flattens all 129 top-level
+//!    keys without collisions and `UiSnapshotDeltaDto::from_diff` omits unchanged slices.
 //! 3. **Window & Security Guards**: Tests credential stripping, track art sanitization, tiling WM
 //!    detection, and mini-player HiDPI bounds conversion.
 
@@ -15,25 +15,28 @@ use super::system::{
     FULL_WINDOW_MIN_WIDTH,
 };
 use super::*;
-use crate::backend::{NavTarget, SnapshotRevisions};
+use crate::backend::{NavTarget, PublishedState};
 use sonata_core::lyrics::{LyricLine, LyricVoice, LyricsState};
+use sonata_core::player::RepeatMode;
 use sonata_core::providers::servers::{ServerKind, ServerProfile};
-use sonata_core::providers::ProviderSource;
+use sonata_core::providers::{ProviderSource, Track};
 use sonata_runtime::config::{CustomEqPreset, NormalizationMode};
 use sonata_runtime::player::{AudioOutputDevice, AudioPipelineTelemetry};
+use std::collections::BTreeSet;
+use std::sync::Arc;
 
 fn sample_desktop_snapshot() -> DesktopSnapshot {
-    DesktopSnapshot {
-        audio_devices: vec![AudioOutputDevice::new("auto", "Auto")],
-        audio_pipeline: AudioPipelineTelemetry {
-            delivery: "stream".to_string(),
-            configured_device: "auto".to_string(),
-            active_device: "auto".to_string(),
-            exclusive_supported: true,
-            ..AudioPipelineTelemetry::default()
-        },
-        ..DesktopSnapshot::test_sample()
-    }
+    let mut snap = DesktopSnapshot::test_sample();
+    let audio = Arc::make_mut(&mut snap.audio);
+    audio.audio_devices = vec![AudioOutputDevice::new("auto", "Auto")];
+    audio.audio_pipeline = AudioPipelineTelemetry {
+        delivery: "stream".to_string(),
+        configured_device: "auto".to_string(),
+        active_device: "auto".to_string(),
+        exclusive_supported: true,
+        ..AudioPipelineTelemetry::default()
+    };
+    snap
 }
 
 fn sample_ipc_track(id: impl Into<String>, title: &str) -> Track {
@@ -82,18 +85,21 @@ fn sanitize_server_profile_strips_all_credentials() {
 }
 
 #[test]
-fn nav_target_and_cmd_dto_roundtrip_preserve_variants() {
-    let dto = NavTargetDto::MoodCategory {
+fn nav_target_and_cmd_roundtrip_preserve_variants() {
+    let target = NavTarget::MoodCategory {
         title: "Focus".to_string(),
         browse_id: "FEmood".to_string(),
         params: "ggMPO".to_string(),
     };
-    let target: NavTarget = dto.into();
-    let back = NavTargetDto::from(&target);
-    assert!(matches!(back, NavTargetDto::MoodCategory { title, .. } if title == "Focus"));
+    let json = serde_json::to_string(&target).expect("serialize NavTarget");
+    let back: NavTarget = serde_json::from_str(&json).expect("deserialize NavTarget");
+    assert!(matches!(back, NavTarget::MoodCategory { title, .. } if title == "Focus"));
 
-    let cmd: BackendCmd = BackendCmdDto::SetPlaybackSpeed { speed: 1.25 }.into();
-    assert!(matches!(cmd, BackendCmd::SetPlaybackSpeed(s) if (s - 1.25).abs() < f64::EPSILON));
+    let cmd: BackendCmd = serde_json::from_str(r#"{"type":"SetPlaybackSpeed","speed":1.25}"#)
+        .expect("deserialize SetPlaybackSpeed");
+    assert!(
+        matches!(cmd, BackendCmd::SetPlaybackSpeed { speed } if (speed - 1.25).abs() < f64::EPSILON)
+    );
 }
 
 #[test]
@@ -244,12 +250,12 @@ fn timed_line_from_derives_word_and_line_end_times_from_subsequent_onsets() {
 }
 
 #[test]
-fn set_equalizer_dto_deserializes_persist_default_and_explicit_false() {
+fn set_equalizer_deserializes_persist_default_and_explicit_false() {
     let default_persist_json =
         r#"{"type":"SetEqualizer","enabled":true,"bands_db":[15.0,-20.0,0.5,1.5]}"#;
-    let dto: BackendCmdDto =
+    let cmd: BackendCmd =
         serde_json::from_str(default_persist_json).expect("deserialize SetEqualizer");
-    match BackendCmd::from(dto) {
+    match cmd {
         BackendCmd::SetEqualizer {
             enabled,
             bands_db,
@@ -266,9 +272,9 @@ fn set_equalizer_dto_deserializes_persist_default_and_explicit_false() {
     }
 
     let live_drag_json = r#"{"type":"SetEqualizer","enabled":true,"bands_db":[1.0,2.0,3.0,4.0,5.0,99.0],"persist":false}"#;
-    let dto: BackendCmdDto =
+    let cmd: BackendCmd =
         serde_json::from_str(live_drag_json).expect("deserialize live drag SetEqualizer");
-    match BackendCmd::from(dto) {
+    match cmd {
         BackendCmd::SetEqualizer {
             enabled,
             bands_db,
@@ -286,7 +292,7 @@ fn set_equalizer_dto_deserializes_persist_default_and_explicit_false() {
 }
 
 #[test]
-fn set_normalization_mode_dto_deserializes_all_modes() {
+fn set_normalization_mode_deserializes_all_modes() {
     let cases = [
         (
             r#"{"type":"SetNormalizationMode","mode":"off"}"#,
@@ -306,23 +312,24 @@ fn set_normalization_mode_dto_deserializes_all_modes() {
         ),
     ];
     for (raw, expected) in cases {
-        let dto: BackendCmdDto = serde_json::from_str(raw).expect("deserialize norm mode");
-        assert!(
-            matches!(BackendCmd::from(dto), BackendCmd::SetNormalizationMode(m) if m == expected)
-        );
+        let cmd: BackendCmd = serde_json::from_str(raw).expect("deserialize norm mode");
+        assert!(matches!(cmd, BackendCmd::SetNormalizationMode { mode } if mode == expected));
     }
 }
 
 #[test]
 fn ui_config_and_snapshot_dto_serialize_dsp_fields() {
     let mut snap = sample_desktop_snapshot();
-    snap.config.eq_enabled = true;
-    snap.config.eq_bands_db = [5.0, 4.5, 3.0, 1.5, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0];
-    snap.config.normalization_mode = NormalizationMode::ReplayGainAlbum;
-    snap.bit_transparent_dsp = false;
+    {
+        let cfg = Arc::make_mut(&mut snap.config);
+        cfg.eq_enabled = true;
+        cfg.eq_bands_db = [5.0, 4.5, 3.0, 1.5, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0];
+        cfg.normalization_mode = NormalizationMode::ReplayGainAlbum;
+    }
+    Arc::make_mut(&mut snap.playback).bit_transparent_dsp = false;
 
-    let config_json =
-        serde_json::to_value(UiConfigDto::from(&snap.config)).expect("serialize UiConfigDto");
+    let config_json = serde_json::to_value(UiConfigDto::from(snap.config.as_ref()))
+        .expect("serialize UiConfigDto");
     assert_eq!(config_json["eq_enabled"], serde_json::json!(true));
     assert_eq!(
         config_json["eq_bands_db"],
@@ -344,26 +351,35 @@ fn ui_config_and_snapshot_dto_serialize_dsp_fields() {
 }
 
 #[test]
-fn set_sleep_timer_cmd_dto_converts_minutes_to_seconds() {
-    let armed: BackendCmdDto = serde_json::from_str(r#"{"type":"SetSleepTimer","minutes":15}"#)
+fn set_sleep_timer_cmd_converts_minutes_to_seconds() {
+    let armed: BackendCmd = serde_json::from_str(r#"{"type":"SetSleepTimer","minutes":15}"#)
         .expect("deserialize armed SetSleepTimer");
     assert!(matches!(
-        BackendCmd::from(armed),
-        BackendCmd::SetSleepTimer(Some(900))
+        armed,
+        BackendCmd::SetSleepTimer { seconds: Some(900) }
     ));
 
-    let off: BackendCmdDto = serde_json::from_str(r#"{"type":"SetSleepTimer","minutes":null}"#)
+    let off: BackendCmd = serde_json::from_str(r#"{"type":"SetSleepTimer","minutes":null}"#)
         .expect("deserialize off SetSleepTimer");
+    assert!(matches!(off, BackendCmd::SetSleepTimer { seconds: None }));
+
+    let omitted: BackendCmd = serde_json::from_str(r#"{"type":"SetSleepTimer"}"#)
+        .expect("deserialize omitted minutes SetSleepTimer");
     assert!(matches!(
-        BackendCmd::from(off),
-        BackendCmd::SetSleepTimer(None)
+        omitted,
+        BackendCmd::SetSleepTimer { seconds: None }
     ));
 
+    let saturated: BackendCmd = serde_json::from_str(&format!(
+        r#"{{"type":"SetSleepTimer","minutes":{}}}"#,
+        u64::MAX
+    ))
+    .expect("deserialize max minutes SetSleepTimer");
     assert!(matches!(
-        BackendCmd::from(BackendCmdDto::SetSleepTimer {
-            minutes: Some(u64::MAX),
-        }),
-        BackendCmd::SetSleepTimer(Some(u64::MAX))
+        saturated,
+        BackendCmd::SetSleepTimer {
+            seconds: Some(u64::MAX)
+        }
     ));
 }
 
@@ -376,18 +392,24 @@ fn snapshot_revision_gate_emits_on_every_structural_bump_and_serializes_dsp_fiel
 
     let mut snap = sample_desktop_snapshot();
     snap.snapshot_revision = 2;
-    snap.bit_transparent_dsp = false;
-    snap.config.eq_enabled = true;
-    snap.config.eq_bands_db = [1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-    snap.config.normalization_mode = NormalizationMode::Dynamic;
-    snap.config.audio_device = "alsa/hw:CARD=DAC,DEV=0".to_string();
-    snap.config.audio_exclusive = true;
-    snap.audio_devices.push(AudioOutputDevice::new(
-        "pipewire/alsa_output.pci",
-        "Built-in Audio",
-    ));
-    snap.audio_pipeline.output_sample_rate_hz = Some(96_000);
-    snap.audio_pipeline.device_fallback_active = true;
+    Arc::make_mut(&mut snap.playback).bit_transparent_dsp = false;
+    {
+        let cfg = Arc::make_mut(&mut snap.config);
+        cfg.eq_enabled = true;
+        cfg.eq_bands_db = [1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        cfg.normalization_mode = NormalizationMode::Dynamic;
+        cfg.audio_device = "alsa/hw:CARD=DAC,DEV=0".to_string();
+        cfg.audio_exclusive = true;
+    }
+    {
+        let audio = Arc::make_mut(&mut snap.audio);
+        audio.audio_devices.push(AudioOutputDevice::new(
+            "pipewire/alsa_output.pci",
+            "Built-in Audio",
+        ));
+        audio.audio_pipeline.output_sample_rate_hz = Some(96_000);
+        audio.audio_pipeline.device_fallback_active = true;
+    }
 
     let dto_json =
         serde_json::to_value(UiSnapshotDto::from(&snap)).expect("serialize UiSnapshotDto");
@@ -409,11 +431,15 @@ fn snapshot_revision_gate_emits_on_every_structural_bump_and_serializes_dsp_fiel
 
 #[test]
 fn snapshot_delta_omits_unchanged_slices_and_serializes_changed_ones() {
-    let mut prev_revs = SnapshotRevisions::default();
-    let mut snap = sample_desktop_snapshot();
-    snap.snapshot_revision = 4;
-    snap.revisions.playback = 1;
-    snap.paused = false;
+    let mut published = PublishedState::default();
+    let initial = published.snapshot_at_current_revision(0.0);
+    let mut prev_revs = initial.revisions;
+
+    published.playback.mutate(|p| {
+        p.paused = false;
+        p.duration_secs = 180.0;
+    });
+    let snap = published.publish_snapshot(12.5);
 
     let delta = UiSnapshotDeltaDto::from_diff(&prev_revs, &snap, 12.5, 180.0);
     let val = serde_json::to_value(&delta).expect("serialize SnapshotDelta");
@@ -430,11 +456,12 @@ fn snapshot_delta_omits_unchanged_slices_and_serializes_changed_ones() {
     assert!(!obj.contains_key("servers"));
 
     prev_revs = snap.revisions;
-    snap.snapshot_revision = 5;
-    snap.revisions.liked = 1;
-    snap.liked_track_ids.insert("test-track-1".to_string());
+    published.liked.mutate(|liked| {
+        liked.liked_track_ids.insert("test-track-1".to_string());
+    });
+    let liked_snap = published.publish_snapshot(12.5);
 
-    let liked_delta = UiSnapshotDeltaDto::from_diff(&prev_revs, &snap, 12.5, 180.0);
+    let liked_delta = UiSnapshotDeltaDto::from_diff(&prev_revs, &liked_snap, 12.5, 180.0);
     let liked_val = serde_json::to_value(&liked_delta).expect("serialize liked delta");
     let liked_obj = liked_val.as_object().expect("liked delta json object");
     assert!(liked_obj.contains_key("liked"));
@@ -447,60 +474,63 @@ fn snapshot_delta_omits_unchanged_slices_and_serializes_changed_ones() {
 }
 
 #[test]
-fn audio_device_and_exclusive_cmd_dtos_deserialize_and_map() {
-    let dev_dto: BackendCmdDto =
+fn audio_device_and_exclusive_cmds_deserialize_directly() {
+    let dev_cmd: BackendCmd =
         serde_json::from_str(r#"{"type":"SetAudioDevice","device":"pipewire/sink-1"}"#)
             .expect("deserialize SetAudioDevice");
     assert!(matches!(
-        BackendCmd::from(dev_dto),
+        dev_cmd,
         BackendCmd::SetAudioDevice { device } if device == "pipewire/sink-1"
     ));
 
-    let excl_dto: BackendCmdDto =
+    let excl_cmd: BackendCmd =
         serde_json::from_str(r#"{"type":"SetAudioExclusive","enabled":true}"#)
             .expect("deserialize SetAudioExclusive");
     assert!(matches!(
-        BackendCmd::from(excl_dto),
+        excl_cmd,
         BackendCmd::SetAudioExclusive { enabled: true }
     ));
 
-    let refresh_dto: BackendCmdDto = serde_json::from_str(r#"{"type":"RefreshAudioDevices"}"#)
+    let refresh_cmd: BackendCmd = serde_json::from_str(r#"{"type":"RefreshAudioDevices"}"#)
         .expect("deserialize RefreshAudioDevices");
-    assert!(matches!(
-        BackendCmd::from(refresh_dto),
-        BackendCmd::RefreshAudioDevices
-    ));
+    assert!(matches!(refresh_cmd, BackendCmd::RefreshAudioDevices));
 }
 
 #[test]
 fn audio_pipeline_and_device_dtos_serialize_expected_contract() {
     let mut snap = sample_desktop_snapshot();
-    snap.config.audio_device = "alsa/hw:CARD=DAC,DEV=0".to_string();
-    snap.config.audio_exclusive = true;
-    snap.audio_devices = vec![
-        AudioOutputDevice::new("auto", "Auto"),
-        AudioOutputDevice::new("alsa/hw:CARD=DAC,DEV=0", "USB DAC"),
-    ];
-    snap.audio_pipeline = AudioPipelineTelemetry {
-        source_label: "Jellyfin".to_string(),
-        delivery: "cached".to_string(),
-        codec: Some("FLAC".to_string()),
-        bitrate_kbps: Some(1411),
-        input_sample_rate_hz: Some(44_100),
-        input_bit_depth: Some(16),
-        input_channels: Some(2),
-        output_sample_rate_hz: Some(48_000),
-        output_bit_depth: Some(24),
-        output_channels: Some(2),
-        resampled: true,
-        current_ao: Some("alsa".to_string()),
-        configured_device: "alsa/hw:CARD=DAC,DEV=0".to_string(),
-        active_device: "auto".to_string(),
-        device_fallback_active: true,
-        audio_exclusive: true,
-        exclusive_supported: true,
-        ..AudioPipelineTelemetry::default()
-    };
+    {
+        let cfg = Arc::make_mut(&mut snap.config);
+        cfg.audio_device = "alsa/hw:CARD=DAC,DEV=0".to_string();
+        cfg.audio_exclusive = true;
+    }
+    {
+        let audio = Arc::make_mut(&mut snap.audio);
+        audio.audio_devices = vec![
+            AudioOutputDevice::new("auto", "Auto"),
+            AudioOutputDevice::new("alsa/hw:CARD=DAC,DEV=0", "USB DAC"),
+        ];
+        audio.audio_pipeline = AudioPipelineTelemetry {
+            source_label: "Jellyfin".to_string(),
+            delivery: "cached".to_string(),
+            codec: Some("FLAC".to_string()),
+            bitrate_kbps: Some(1411),
+            input_sample_rate_hz: Some(44_100),
+            input_bit_depth: Some(16),
+            input_channels: Some(2),
+            output_sample_rate_hz: Some(48_000),
+            output_bit_depth: Some(24),
+            output_channels: Some(2),
+            resampled: true,
+            current_ao: Some("alsa".to_string()),
+            configured_device: "alsa/hw:CARD=DAC,DEV=0".to_string(),
+            active_device: "auto".to_string(),
+            device_fallback_active: true,
+            audio_exclusive: true,
+            exclusive_supported: true,
+            ..AudioPipelineTelemetry::default()
+        };
+    }
 
     let dto_json =
         serde_json::to_value(UiSnapshotDto::from(&snap)).expect("serialize UiSnapshotDto");
@@ -542,12 +572,12 @@ fn audio_pipeline_and_device_dtos_serialize_expected_contract() {
 }
 
 #[test]
-fn custom_eq_preset_and_device_auto_eq_dtos_deserialize_serialize_and_fingerprint() {
-    let save_dto: BackendCmdDto = serde_json::from_str(
+fn custom_eq_preset_and_device_auto_eq_cmds_deserialize_and_serialize() {
+    let save_cmd: BackendCmd = serde_json::from_str(
         r#"{"type":"SaveCustomEqPreset","name":"Studio","bands_db":[15.0,-20.0,1.5]}"#,
     )
     .expect("deserialize SaveCustomEqPreset");
-    match BackendCmd::from(save_dto) {
+    match save_cmd {
         BackendCmd::SaveCustomEqPreset { name, bands_db } => {
             assert_eq!(name, "Studio");
             assert_eq!(
@@ -558,52 +588,53 @@ fn custom_eq_preset_and_device_auto_eq_dtos_deserialize_serialize_and_fingerprin
         other => panic!("unexpected cmd: {other:?}"),
     }
 
-    let delete_dto: BackendCmdDto =
+    let delete_cmd: BackendCmd =
         serde_json::from_str(r#"{"type":"DeleteCustomEqPreset","name":"Studio"}"#)
             .expect("deserialize DeleteCustomEqPreset");
     assert!(matches!(
-        BackendCmd::from(delete_dto),
+        delete_cmd,
         BackendCmd::DeleteCustomEqPreset { name } if name == "Studio"
     ));
 
-    let auto_dto: BackendCmdDto =
+    let auto_cmd: BackendCmd =
         serde_json::from_str(r#"{"type":"SetDeviceAutoEqEnabled","enabled":false}"#)
             .expect("deserialize SetDeviceAutoEqEnabled");
     assert!(matches!(
-        BackendCmd::from(auto_dto),
+        auto_cmd,
         BackendCmd::SetDeviceAutoEqEnabled { enabled: false }
     ));
 
-    let bind_dto: BackendCmdDto = serde_json::from_str(
+    let bind_cmd: BackendCmd = serde_json::from_str(
         r#"{"type":"SetDeviceEqProfile","device":"pipewire/dac","preset":"Studio"}"#,
     )
     .expect("deserialize SetDeviceEqProfile bind");
     assert!(matches!(
-        BackendCmd::from(bind_dto),
+        bind_cmd,
         BackendCmd::SetDeviceEqProfile { device, preset }
             if device == "pipewire/dac" && preset.as_deref() == Some("Studio")
     ));
 
-    let unbind_dto: BackendCmdDto = serde_json::from_str(
+    let unbind_cmd: BackendCmd = serde_json::from_str(
         r#"{"type":"SetDeviceEqProfile","device":"pipewire/dac","preset":null}"#,
     )
     .expect("deserialize SetDeviceEqProfile unbind");
     assert!(matches!(
-        BackendCmd::from(unbind_dto),
+        unbind_cmd,
         BackendCmd::SetDeviceEqProfile { device, preset: None } if device == "pipewire/dac"
     ));
 
     let mut with_binding = sample_desktop_snapshot();
-    with_binding.config.custom_eq_presets.push(CustomEqPreset {
-        name: "Studio".to_string(),
-        bands_db: [1.5, 0.0, -1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    });
-    with_binding
-        .config
-        .device_eq_profiles
-        .insert("pipewire/dac".to_string(), "Studio".to_string());
+    {
+        let cfg = Arc::make_mut(&mut with_binding.config);
+        cfg.custom_eq_presets.push(CustomEqPreset {
+            name: "Studio".to_string(),
+            bands_db: [1.5, 0.0, -1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        });
+        cfg.device_eq_profiles
+            .insert("pipewire/dac".to_string(), "Studio".to_string());
+    }
 
-    let cfg_json = serde_json::to_value(UiConfigDto::from(&with_binding.config))
+    let cfg_json = serde_json::to_value(UiConfigDto::from(with_binding.config.as_ref()))
         .expect("serialize UiConfigDto");
     assert_eq!(cfg_json["device_auto_eq_enabled"], serde_json::json!(true));
     assert_eq!(
@@ -617,25 +648,25 @@ fn custom_eq_preset_and_device_auto_eq_dtos_deserialize_serialize_and_fingerprin
 }
 
 #[test]
-fn lyrics_offset_dtos_deserialize_serialize_and_change_fingerprint() {
-    let set_dto: BackendCmdDto =
+fn lyrics_offset_cmds_deserialize_and_serialize_snapshot() {
+    let set_cmd: BackendCmd =
         serde_json::from_str(r#"{"type":"SetLyricsOffset","offset_ms":-400}"#)
             .expect("deserialize SetLyricsOffset");
     assert!(matches!(
-        BackendCmd::from(set_dto),
+        set_cmd,
         BackendCmd::SetLyricsOffset { offset_ms: -400 }
     ));
 
-    let step_dto: BackendCmdDto =
+    let step_cmd: BackendCmd =
         serde_json::from_str(r#"{"type":"StepLyricsOffset","delta_ms":100}"#)
             .expect("deserialize StepLyricsOffset");
     assert!(matches!(
-        BackendCmd::from(step_dto),
+        step_cmd,
         BackendCmd::StepLyricsOffset { delta_ms: 100 }
     ));
 
     let mut shifted = sample_desktop_snapshot();
-    shifted.lyrics_offset_ms = 300;
+    Arc::make_mut(&mut shifted.lyrics).lyrics_offset_ms = 300;
 
     let dto_json =
         serde_json::to_value(UiSnapshotDto::from(&shifted)).expect("serialize UiSnapshotDto");
@@ -643,13 +674,13 @@ fn lyrics_offset_dtos_deserialize_serialize_and_change_fingerprint() {
 }
 
 #[test]
-fn save_queue_as_personal_playlist_dto_deserializes_and_maps() {
-    let dto: BackendCmdDto =
+fn save_queue_as_personal_playlist_cmd_deserializes() {
+    let cmd: BackendCmd =
         serde_json::from_str(r#"{"type":"SaveQueueAsPersonalPlaylist","name":"Night Queue"}"#)
             .expect("deserialize SaveQueueAsPersonalPlaylist");
     assert!(matches!(
-        BackendCmd::from(dto),
-        BackendCmd::SaveQueueAsPersonalPlaylist(name) if name == "Night Queue"
+        cmd,
+        BackendCmd::SaveQueueAsPersonalPlaylist { name } if name == "Night Queue"
     ));
 }
 
@@ -690,31 +721,31 @@ fn mini_mode_saved_window_bounds_converts_hidpi_and_restores_fallbacks() {
 }
 
 #[test]
-fn playlist_import_dedup_export_dtos_deserialize_and_format_command_works() {
-    let import_dto: BackendCmdDto = serde_json::from_str(
+fn playlist_import_dedup_export_cmds_deserialize_and_format_command_works() {
+    let import_cmd: BackendCmd = serde_json::from_str(
         r##"{"type":"ImportPersonalPlaylist","content":"#EXTM3U\nhttps://music.youtube.com/watch?v=test-track-1\n","fallback_name":"Imported"}"##,
     )
     .expect("deserialize ImportPersonalPlaylist");
     assert!(matches!(
-        BackendCmd::from(import_dto),
+        import_cmd,
         BackendCmd::ImportPersonalPlaylist { content, fallback_name }
             if content.contains("test-track-1") && fallback_name == "Imported"
     ));
 
-    let dedup_dto: BackendCmdDto =
+    let dedup_cmd: BackendCmd =
         serde_json::from_str(r#"{"type":"DeduplicatePersonalPlaylist","id":"personal:pl-1"}"#)
             .expect("deserialize DeduplicatePersonalPlaylist");
     assert!(matches!(
-        BackendCmd::from(dedup_dto),
-        BackendCmd::DeduplicatePersonalPlaylist(id) if id == "personal:pl-1"
+        dedup_cmd,
+        BackendCmd::DeduplicatePersonalPlaylist { id } if id == "personal:pl-1"
     ));
 
-    let export_dto: BackendCmdDto = serde_json::from_str(
+    let export_cmd: BackendCmd = serde_json::from_str(
         r#"{"type":"ExportPlaylist","name":"Road Mix","tracks":[],"format":"m3u8"}"#,
     )
     .expect("deserialize ExportPlaylist");
     assert!(matches!(
-        BackendCmd::from(export_dto),
+        export_cmd,
         BackendCmd::ExportPlaylist { name, tracks, format }
             if name == "Road Mix" && tracks.is_empty() && format == "m3u8"
     ));
@@ -751,8 +782,8 @@ fn playlist_import_dedup_export_dtos_deserialize_and_format_command_works() {
 fn automix_dtos_serialize_defaults_and_track_fingerprint() {
     let mut snap = sample_desktop_snapshot();
     assert!(!snap.config.automix_enabled);
-    assert!(!snap.automix_models_ready);
-    assert!(!snap.automix_models_downloading);
+    assert!(!snap.connect.automix_models_ready);
+    assert!(!snap.connect.automix_models_downloading);
 
     let dto = UiSnapshotDto::from(&snap);
     let json = serde_json::to_value(&dto).expect("serialize UiSnapshotDto");
@@ -761,33 +792,24 @@ fn automix_dtos_serialize_defaults_and_track_fingerprint() {
     assert_eq!(json["automix_models_downloading"], false);
     assert_eq!(json["automix_models_total_bytes"], 0);
 
-    snap.config.automix_enabled = true;
-    snap.automix_models_ready = true;
+    Arc::make_mut(&mut snap.config).automix_enabled = true;
+    Arc::make_mut(&mut snap.connect).automix_models_ready = true;
     let updated_json =
         serde_json::to_value(UiSnapshotDto::from(&snap)).expect("serialize updated automix");
     assert_eq!(updated_json["config"]["automix_enabled"], true);
     assert_eq!(updated_json["automix_models_ready"], true);
 
-    let toggle: BackendCmdDto =
+    let toggle: BackendCmd =
         serde_json::from_str(r#"{"type":"ToggleAutomix"}"#).expect("ToggleAutomix");
-    assert!(matches!(
-        BackendCmd::from(toggle),
-        BackendCmd::ToggleAutomix
-    ));
+    assert!(matches!(toggle, BackendCmd::ToggleAutomix));
 
-    let dl: BackendCmdDto =
+    let dl: BackendCmd =
         serde_json::from_str(r#"{"type":"DownloadAutomixModels"}"#).expect("DownloadAutomixModels");
-    assert!(matches!(
-        BackendCmd::from(dl),
-        BackendCmd::DownloadAutomixModels
-    ));
+    assert!(matches!(dl, BackendCmd::DownloadAutomixModels));
 
-    let del: BackendCmdDto =
+    let del: BackendCmd =
         serde_json::from_str(r#"{"type":"DeleteAutomixModels"}"#).expect("DeleteAutomixModels");
-    assert!(matches!(
-        BackendCmd::from(del),
-        BackendCmd::DeleteAutomixModels
-    ));
+    assert!(matches!(del, BackendCmd::DeleteAutomixModels));
 }
 
 #[test]
@@ -846,8 +868,8 @@ fn repeat_mode_serializes_as_snake_case_across_ipc_dtos() {
         (RepeatMode::All, "\"all\""),
         (RepeatMode::One, "\"one\""),
     ] {
-        snap.repeat = mode;
-        snap.config.repeat_mode = mode;
+        Arc::make_mut(&mut snap.playback).repeat = mode;
+        Arc::make_mut(&mut snap.config).repeat_mode = mode;
 
         let playback_slice = UiPlaybackSliceDto::from_snapshot(&snap, 0.0, 0.0);
         let playback_json = serde_json::to_value(&playback_slice).unwrap();
@@ -856,7 +878,7 @@ fn repeat_mode_serializes_as_snake_case_across_ipc_dtos() {
             expected
         );
 
-        let config_dto = UiConfigDto::from(&snap.config);
+        let config_dto = UiConfigDto::from(snap.config.as_ref());
         let config_json = serde_json::to_value(&config_dto).unwrap();
         assert_eq!(
             serde_json::to_string(&config_json["repeat_mode"]).unwrap(),
@@ -864,7 +886,227 @@ fn repeat_mode_serializes_as_snake_case_across_ipc_dtos() {
         );
 
         let cmd_json = format!(r#"{{"type":"SetRepeat","mode":{expected}}}"#);
-        let decoded: BackendCmdDto = serde_json::from_str(&cmd_json).unwrap();
-        assert!(matches!(decoded, BackendCmdDto::SetRepeat { mode: m } if m == mode));
+        let decoded: BackendCmd = serde_json::from_str(&cmd_json).unwrap();
+        assert!(matches!(decoded, BackendCmd::SetRepeat { mode: m } if m == mode));
     }
+}
+
+#[test]
+fn flattened_ui_snapshot_dto_preserves_exact_129_flat_wire_keys() {
+    let snap = sample_desktop_snapshot();
+    let json = serde_json::to_value(UiSnapshotDto::from(&snap)).expect("serialize UiSnapshotDto");
+    let actual_keys: BTreeSet<&str> = json
+        .as_object()
+        .expect("UiSnapshotDto must serialize to a JSON object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+
+    let expected_keys: BTreeSet<&str> = [
+        "config",
+        "active_nav",
+        "status_line",
+        "available_browsers",
+        "signed_in_browser",
+        "user_profile",
+        "user_avatar_path",
+        "signing_in",
+        "sign_in_error",
+        "provider_state",
+        "tidal_device_auth",
+        "ytm_playlists",
+        "library_albums",
+        "library_artists",
+        "library_extras_loading",
+        "home_chips",
+        "active_home_chip",
+        "home_shelves",
+        "home_loading",
+        "home_error",
+        "explore_shelves",
+        "mood_tiles",
+        "explore_loading",
+        "mood_page_title",
+        "mood_page_shelves",
+        "mood_page_loading",
+        "shelf_detail",
+        "radio_shelves",
+        "radio_loading",
+        "history_tracks",
+        "history_loading",
+        "last_played_tracks",
+        "recent_searches",
+        "search_suggestions",
+        "search_query",
+        "search_results",
+        "search_rich",
+        "search_loading",
+        "playlist_id",
+        "playlist_heading",
+        "playlist_subtitle",
+        "playlist_cover_url",
+        "playlist_editable",
+        "playlist_tracks",
+        "playlist_loading",
+        "album_detail",
+        "album_loading",
+        "album_error",
+        "artist_page",
+        "artist_banner_url",
+        "artist_loading",
+        "artist_error",
+        "liked_track_ids",
+        "queue",
+        "current_index",
+        "paused",
+        "muted",
+        "position_secs",
+        "duration_secs",
+        "volume",
+        "shuffle",
+        "repeat",
+        "autoplay",
+        "stream_badge",
+        "upgrading_quality",
+        "loading_track",
+        "playback_speed",
+        "skip_silence",
+        "bit_transparent_dsp",
+        "audio_devices",
+        "audio_pipeline",
+        "sleep_timer_remaining_secs",
+        "video_mode",
+        "video_loading",
+        "has_music_video_candidate",
+        "available_video_qualities",
+        "lyrics",
+        "lyrics_providers",
+        "active_lyrics_provider_id",
+        "lyrics_offset_ms",
+        "translated_lyrics",
+        "romanized_lyrics",
+        "art_path",
+        "ambient_rgb",
+        "has_motion_cover",
+        "motion_cover_path",
+        "spotify_notice",
+        "update_info",
+        "checking_updates",
+        "downloaded_tracks",
+        "downloaded_collections",
+        "synced_collection_ids",
+        "downloaded_track_ids",
+        "downloading_track_ids",
+        "upgrading_downloads",
+        "downloads_total_bytes",
+        "discord_status",
+        "server_profiles",
+        "server_statuses",
+        "server_health",
+        "server_speed_tests",
+        "server_speed_testing",
+        "active_server_id",
+        "server_libraries",
+        "server_artists",
+        "server_albums",
+        "server_playlists",
+        "server_tracks",
+        "server_current_folder",
+        "server_loading",
+        "server_test_result",
+        "local_tracks",
+        "local_scanning",
+        "personal_playlists",
+        "scrobble_status",
+        "stats_window",
+        "stats_summary",
+        "stats_loading",
+        "connect_running",
+        "connect_http_port",
+        "connect_pin",
+        "connect_paired_devices",
+        "connect_pending_pair",
+        "connect_error",
+        "automix_models_ready",
+        "automix_models_downloading",
+        "automix_models_total_bytes",
+        "automix_models_error",
+        "mixing_state",
+    ]
+    .into_iter()
+    .collect();
+
+    assert_eq!(expected_keys.len(), 129);
+    assert_eq!(actual_keys, expected_keys);
+}
+
+#[test]
+fn backend_cmd_direct_deserialization_normalizes_edge_cases_and_blocks_internal_variants() {
+    let edit_cmd: BackendCmd = serde_json::from_str(
+        r#"{"type":"EditPlaylist","playlist_id":"pl-1","title":"   ","description":"  Chill mix  "}"#,
+    )
+    .expect("deserialize EditPlaylist");
+    assert!(matches!(
+        edit_cmd,
+        BackendCmd::EditPlaylist {
+            playlist_id,
+            title: None,
+            description: Some(desc),
+            ..
+        } if playlist_id == "pl-1" && desc == "Chill mix"
+    ));
+
+    let dl_dir_cmd: BackendCmd =
+        serde_json::from_str(r#"{"type":"SetDownloadsDir","path":"  /tmp/dl  "}"#)
+            .expect("deserialize SetDownloadsDir");
+    assert!(matches!(
+        dl_dir_cmd,
+        BackendCmd::SetDownloadsDir { path: Some(p) } if p == std::path::Path::new("/tmp/dl")
+    ));
+
+    let dl_track_cmd: BackendCmd =
+        serde_json::from_str(r#"{"type":"DownloadTrack","track":{"id":"v1","title":"Song","artist":"Art","album":"","album_id":null,"duration_secs":null,"thumbnail_url":null,"liked":false,"set_video_id":null,"audio_badge":null,"is_explicit":false,"source":"YouTubeMusic"}}"#)
+            .expect("deserialize DownloadTrack without optional collection fields");
+    assert!(matches!(
+        dl_track_cmd,
+        BackendCmd::DownloadTrack {
+            collection_id: None,
+            collection_title: None,
+            ..
+        }
+    ));
+
+    let select_srv_cmd: BackendCmd =
+        serde_json::from_str(r#"{"type":"SelectServer","server_id":"srv-1"}"#)
+            .expect("deserialize SelectServer without optional fields");
+    assert!(matches!(
+        select_srv_cmd,
+        BackendCmd::SelectServer {
+            server_id,
+            library_id: None,
+            folder_path: None,
+        } if server_id == "srv-1"
+    ));
+
+    let add_local_cmd: BackendCmd =
+        serde_json::from_str(r#"{"type":"AddLocalMusicDir","path":"/music/flac"}"#)
+            .expect("deserialize AddLocalMusicDir");
+    assert!(matches!(
+        add_local_cmd,
+        BackendCmd::AddLocalMusicDir { path } if path == std::path::Path::new("/music/flac")
+    ));
+
+    let chip_cmd: BackendCmd = serde_json::from_str(
+        r#"{"type":"SelectHomeChip","chip":{"title":"Focus","params":"ggMPO","selected":true}}"#,
+    )
+    .expect("deserialize SelectHomeChip");
+    assert!(matches!(
+        chip_cmd,
+        BackendCmd::SelectHomeChip { chip: Some(c) } if c.label == "Focus" && c.params == "ggMPO"
+    ));
+
+    // Internal lifecycle variants must NOT be deserializable via IPC.
+    assert!(serde_json::from_str::<BackendCmd>(r#"{"type":"Shutdown"}"#).is_err());
+    assert!(serde_json::from_str::<BackendCmd>(r#"{"type":"SetWindowVisible","0":true}"#).is_err());
+    assert!(serde_json::from_str::<BackendCmd>(r#"{"type":"SetWindowVisible"}"#).is_err());
 }

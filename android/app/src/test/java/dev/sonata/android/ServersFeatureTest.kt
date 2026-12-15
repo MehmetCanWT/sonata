@@ -1,41 +1,145 @@
 package dev.sonata.android
 
+import android.app.Application
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
 import dev.sonata.android.data.AppLanguage
+import dev.sonata.android.data.AutomixGateway
+import dev.sonata.android.data.CatalogAuthGateway
+import dev.sonata.android.data.ExtensionsGateway
+import dev.sonata.android.data.MediaStreamGateway
+import dev.sonata.android.data.PersonalStatsGateway
+import dev.sonata.android.data.ServersGateway
+import dev.sonata.android.data.SonataPreferences
+import dev.sonata.android.playback.AudioPipelineCoordinator
 import dev.sonata.android.ui.components.isSaveableExternalCollection
 import dev.sonata.android.ui.i18n.EnglishServerStrings
+import dev.sonata.android.ui.i18n.EnglishSonataStrings
 import dev.sonata.android.ui.i18n.RussianServerStrings
 import dev.sonata.android.ui.i18n.TurkishServerStrings
 import dev.sonata.android.ui.i18n.resolveSonataStrings
+import dev.sonata.android.viewmodel.CoreControllerEnv
+import dev.sonata.android.viewmodel.EngineAccess
+import dev.sonata.android.viewmodel.LibraryActionsPort
+import dev.sonata.android.viewmodel.NavigationUiPort
+import dev.sonata.android.viewmodel.ServersAndSourcesController
+import dev.sonata.android.viewmodel.StreamCachePort
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import java.lang.reflect.Proxy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import uniffi.sonata_android.AndroidHeader
-import uniffi.sonata_android.AndroidHomeCard
-import uniffi.sonata_android.AndroidHomeCardKind
-import uniffi.sonata_android.AndroidPlaylist
-import uniffi.sonata_android.AndroidResolvedStream
-import uniffi.sonata_android.AndroidServerAlbum
+import uniffi.sonata_android.AndroidServerHealthReport
 import uniffi.sonata_android.AndroidServerKind
-import uniffi.sonata_android.AndroidServerLibrary
 import uniffi.sonata_android.AndroidServerProfile
-import uniffi.sonata_android.AndroidServerSearchResult
-import uniffi.sonata_android.AndroidTrack
-import uniffi.sonata_android.AndroidWebDavListing
+import uniffi.sonata_android.AndroidServerSpeedTestReport
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class ServersFeatureTest {
 
-    @Test
-    fun `fake gateway supports server CRUD, connection test, browse, search, and stream headers`() = runTest {
-        val gateway = FakeSonataEngineGateway()
+    private inline fun <reified T> noopProxy(): T = Proxy.newProxyInstance(
+        T::class.java.classLoader,
+        arrayOf(T::class.java),
+    ) { _, method, _ ->
+        when (method.returnType) {
+            Boolean::class.javaPrimitiveType -> false
+            Int::class.javaPrimitiveType -> 0
+            Long::class.javaPrimitiveType -> 0L
+            else -> Unit
+        }
+    } as T
 
-        val initial = gateway.listServers()
-        assertTrue(initial.isEmpty())
+    private fun testPrefsContext(): Context {
+        val prefsMap = HashMap<String, Any?>()
+        val editor = Proxy.newProxyInstance(
+            SharedPreferences.Editor::class.java.classLoader,
+            arrayOf(SharedPreferences.Editor::class.java),
+        ) { proxy, method, args ->
+            when (method.name) {
+                "putString", "putInt", "putLong", "putFloat", "putBoolean" -> {
+                    (args?.getOrNull(0) as? String)?.let { prefsMap[it] = args[1] }
+                    proxy
+                }
+                "putStringSet" -> {
+                    (args?.getOrNull(0) as? String)?.let { prefsMap[it] = (args[1] as? Set<*>)?.toSet() }
+                    proxy
+                }
+                "remove" -> {
+                    (args?.getOrNull(0) as? String)?.let { prefsMap.remove(it) }
+                    proxy
+                }
+                "clear" -> {
+                    prefsMap.clear()
+                    proxy
+                }
+                "commit" -> true
+                else -> proxy
+            }
+        } as SharedPreferences.Editor
+        val prefs = Proxy.newProxyInstance(
+            SharedPreferences::class.java.classLoader,
+            arrayOf(SharedPreferences::class.java),
+        ) { _, method, args ->
+            when (method.name) {
+                "getAll" -> HashMap(prefsMap)
+                "getString" -> prefsMap[args?.getOrNull(0)] as? String ?: args?.getOrNull(1)
+                "getStringSet" -> (prefsMap[args?.getOrNull(0)] as? Set<*>)?.toMutableSet() ?: args?.getOrNull(1)
+                "getInt" -> prefsMap[args?.getOrNull(0)] as? Int ?: (args?.getOrNull(1) ?: 0)
+                "getLong" -> prefsMap[args?.getOrNull(0)] as? Long ?: (args?.getOrNull(1) ?: 0L)
+                "getFloat" -> prefsMap[args?.getOrNull(0)] as? Float ?: (args?.getOrNull(1) ?: 0f)
+                "getBoolean" -> prefsMap[args?.getOrNull(0)] as? Boolean ?: (args?.getOrNull(1) ?: false)
+                "contains" -> prefsMap.containsKey(args?.getOrNull(0))
+                "edit" -> editor
+                else -> Unit
+            }
+        } as SharedPreferences
+        return object : ContextWrapper(null) {
+            override fun getApplicationContext(): Context = this
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefs
+        }
+    }
+
+    @Test
+    fun `ServersAndSourcesController coordinates server CRUD, diagnostics, and status via narrow ServersGateway`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val serversGateway = FakeServersGateway()
+        val status = MutableStateFlow("")
+        val env = CoreControllerEnv(
+            scope = this,
+            ioDispatcher = dispatcher,
+            mainDispatcher = dispatcher,
+            preferences = SonataPreferences(testPrefsContext()),
+            engineAccess = object : EngineAccess {
+                override val engineInitFailed: Boolean = false
+                override suspend fun requireCatalogAuthOrNull(): CatalogAuthGateway? = null
+                override suspend fun requireMediaStreamOrNull(): MediaStreamGateway? = null
+                override suspend fun requireServersOrNull(): ServersGateway = serversGateway
+                override suspend fun requirePersonalStatsOrNull(): PersonalStatsGateway? = null
+                override suspend fun requireAutomixOrNull(): AutomixGateway? = null
+                override suspend fun requireExtensionsOrNull(): ExtensionsGateway? = null
+                override fun engineUnavailableMessage(): String = "unavailable"
+                override fun ensureBootstrapIfNeeded() = Unit
+            },
+            stringsProvider = { EnglishSonataStrings },
+            statusMessage = status,
+        )
+        val controller = ServersAndSourcesController(
+            application = Application(),
+            env = env,
+            navigationPort = noopProxy<NavigationUiPort>(),
+            streamCachePort = noopProxy<StreamCachePort>(),
+            libraryActionsPort = noopProxy<LibraryActionsPort>(),
+        )
 
         val jf = AndroidServerProfile(
-            id = "",
+            id = "jf-1",
             name = "Home Jellyfin",
             kind = AndroidServerKind.JELLYFIN,
             baseUrl = "https://jf.internal",
@@ -48,107 +152,49 @@ class ServersFeatureTest {
             bearerToken = null,
             libraryIds = emptyList(),
         )
-        val afterAdd = gateway.upsertServer(jf)
-        assertEquals(1, afterAdd.size)
-        val jfId = afterAdd.first().id
-        assertTrue(jfId.startsWith("jf-"))
-
-        assertEquals("JELLYFIN OK", gateway.testServerConnection(afterAdd.first()))
-
-        val disabled = gateway.setServerEnabled(jfId, false)
-        assertFalse(disabled.first().enabled)
-
-        gateway.serverLibrariesHandler = {
-            listOf(AndroidServerLibrary(id = "lib-1", name = "Lossless Music", kind = "music"))
+        serversGateway.upsertServerHandler = { profile -> listOf(profile) }
+        serversGateway.setServerEnabledHandler = { id, enabled -> listOf(jf.copy(id = id, enabled = enabled)) }
+        serversGateway.deleteServerHandler = { emptyList() }
+        serversGateway.probeServerHealthHandler = {
+            AndroidServerHealthReport(alive = true, latencyMs = 14uL, message = "Reachable")
         }
-        gateway.serverPlaylistsHandler = {
-            listOf(AndroidPlaylist(id = "jellyfin:$jfId:pl-1", name = "Late Night", thumbnailUrl = null, isOwned = false))
-        }
-        gateway.serverAlbumHandler = { albId ->
-            AndroidServerAlbum(
-                id = albId,
-                title = "Random Access Memories",
-                subtitle = "Daft Punk",
-                year = "2013",
-                coverUrl = null,
-                tracks = listOf(
-                    AndroidTrack(
-                        id = "jellyfin:$jfId:trk-1",
-                        title = "Giorgio by Moroder",
-                        artist = "Daft Punk",
-                        album = "Random Access Memories",
-                        durationSecs = 544u,
-                        thumbnailUrl = null,
-                        liked = false,
-                        albumId = albId,
-                        isExplicit = false,
-                    ),
-                ),
-            )
-        }
-        gateway.allServersSearchHandler = { q, _ ->
-            AndroidServerSearchResult(
-                tracks = listOf(
-                    AndroidTrack(
-                        id = "subsonic:sub-1:s-1",
-                        title = "Result for $q",
-                        artist = "Artist",
-                        album = "Album",
-                        durationSecs = 180u,
-                        thumbnailUrl = null,
-                        liked = false,
-                    ),
-                ),
-                albums = listOf(
-                    AndroidHomeCard(
-                        kind = AndroidHomeCardKind.ALBUM,
-                        id = "jellyfin:$jfId:alb-1",
-                        title = "Album $q",
-                        subtitle = "Artist",
-                        thumbnailUrl = null,
-                        track = null,
-                    ),
-                ),
-                artists = emptyList(),
-                playlists = emptyList(),
-            )
-        }
-        gateway.resolveStreamHandler = { trk ->
-            AndroidResolvedStream(
-                url = "https://jf.internal/Audio/${trk.id}/stream?static=true",
-                badge = "FLAC · 1024kbps",
-                headers = listOf(
-                    AndroidHeader(name = "X-Emby-Token", value = "tok-123"),
-                    AndroidHeader(name = "Authorization", value = "MediaBrowser Token=\"tok-123\""),
-                ),
-            )
-        }
-        gateway.webdavBrowseHandler = { _, _ ->
-            AndroidWebDavListing(
-                folders = listOf(AndroidServerLibrary(id = "webdav:dav-1:/Rock", name = "Rock", kind = "folder")),
-                tracks = emptyList(),
+        serversGateway.runServerSpeedTestHandler = {
+            AndroidServerSpeedTestReport(
+                alive = true,
+                latencyMs = 14uL,
+                downloadMbps = 184.5,
+                bytesTested = 2_097_152uL,
+                sampleNote = "FLAC sample",
             )
         }
 
-        assertEquals(1, gateway.listServerLibraries(jfId).size)
-        assertEquals(1, gateway.listServerPlaylists(jfId).size)
-        val album = gateway.getServerAlbum("jellyfin:$jfId:alb-1")
-        assertEquals("Random Access Memories", album.title)
-        assertEquals(1, album.tracks.size)
+        controller.testServerConnection(jf)
+        advanceUntilIdle()
+        assertFalse(controller.serverBrowserState.value.testResultIsError)
 
-        val searchRes = gateway.searchAllServers("Daft", 20u)
-        assertEquals(1, searchRes.tracks.size)
-        assertEquals(1, searchRes.albums.size)
+        controller.saveServer(jf)
+        advanceUntilIdle()
+        assertEquals(
+            "browserError=${controller.serverBrowserState.value.error} status=${status.value}",
+            listOf(jf),
+            controller.serversState.value.servers,
+        )
 
-        val stream = gateway.resolveStream(album.tracks.first())
-        assertEquals("FLAC · 1024kbps", stream.badge)
-        assertTrue(stream.headers.any { it.name == "X-Emby-Token" && it.value == "tok-123" })
+        controller.setServerEnabled("jf-1", false)
+        advanceUntilIdle()
+        assertFalse(controller.serversState.value.servers.single().enabled)
 
-        val webdavRoot = gateway.browseWebdavFolder("dav-1", null)
-        assertEquals("Rock", webdavRoot.folders.first().name)
+        controller.probeServerHealth("jf-1")
+        controller.runServerSpeedTest("jf-1")
+        advanceUntilIdle()
+        val diag = controller.serversState.value.serverDiagnostics["jf-1"]
+        assertEquals(true, diag?.healthReport?.alive)
+        assertEquals(14uL, diag?.healthReport?.latencyMs)
+        assertEquals(184.5, diag?.speedTestReport?.downloadMbps ?: 0.0, 0.01)
 
-        val afterDelete = gateway.deleteServer(jfId)
-        assertTrue(afterDelete.isEmpty())
+        controller.deleteServer("jf-1")
+        advanceUntilIdle()
+        assertTrue(controller.serversState.value.servers.isEmpty())
     }
 
     @Test
@@ -171,24 +217,25 @@ class ServersFeatureTest {
         assertFalse(isSaveableExternalCollection("webdav:srv3:/Music", isOwned = false))
         assertTrue(isSaveableExternalCollection("MPREb_12345", isOwned = false))
 
-        PlaybackAudioBridge.clearStreamHeaders()
-        PlaybackAudioBridge.registerStreamHeaders(
+        val coordinator = AudioPipelineCoordinator()
+        coordinator.clearStreamHeaders()
+        coordinator.registerStreamHeaders(
             url = "https://jf.internal/Audio/123/stream?static=true",
             headers = mapOf(
                 "X-Emby-Token" to "secret-token",
                 "Authorization" to "MediaBrowser Token=\"secret-token\"",
             ),
         )
-        val resolvedHeaders = PlaybackAudioBridge.headersForStreamUrl(
+        val resolvedHeaders = coordinator.headersForStreamUrl(
             "https://jf.internal/Audio/123/stream?static=true",
         )
         assertEquals("secret-token", resolvedHeaders["X-Emby-Token"])
         assertEquals("MediaBrowser Token=\"secret-token\"", resolvedHeaders["Authorization"])
-        assertTrue(PlaybackAudioBridge.headersForStreamUrl("https://other.example/audio").isEmpty())
+        assertTrue(coordinator.headersForStreamUrl("https://other.example/audio").isEmpty())
 
-        PlaybackAudioBridge.clearStreamHeaders()
+        coordinator.clearStreamHeaders()
         assertTrue(
-            PlaybackAudioBridge.headersForStreamUrl("https://jf.internal/Audio/123/stream?static=true").isEmpty(),
+            coordinator.headersForStreamUrl("https://jf.internal/Audio/123/stream?static=true").isEmpty(),
         )
     }
 

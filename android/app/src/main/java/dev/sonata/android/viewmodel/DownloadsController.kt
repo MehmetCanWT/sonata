@@ -9,6 +9,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
@@ -28,12 +29,14 @@ import dev.sonata.android.data.DownloadedTrackInput
 import dev.sonata.android.data.DownloadedTrackRecord
 import dev.sonata.android.data.LosslessUpgradeStatus
 import dev.sonata.android.data.MANUAL_DOWNLOAD_OWNER
+import dev.sonata.android.data.OfflineVideoMedia
 import dev.sonata.android.data.SmbClient
 import dev.sonata.android.data.SmbProfileRegistry
 import dev.sonata.android.data.SmartOfflineSyncCoordinator
 import dev.sonata.android.data.SmartSyncStatus
+import dev.sonata.android.data.ExtensionsGateway
+import dev.sonata.android.data.MediaStreamGateway
 import dev.sonata.android.data.SonataDownloadManager
-import dev.sonata.android.data.SonataEngineGateway
 import dev.sonata.android.data.SonataPreferences
 import dev.sonata.android.data.isLocalTrackId
 import dev.sonata.android.data.resolveYtmFallbackCoverUrl
@@ -69,32 +72,51 @@ import uniffi.sonata_android.AndroidTrack
 
 internal class DownloadsController(
     private val application: Application,
-    private val scope: CoroutineScope,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val preferences: SonataPreferences,
-    private val engineProvider: suspend () -> SonataEngineGateway?,
-    private val engineUnavailableMessage: () -> String,
-    private val stringsProvider: () -> SonataStrings,
-    private val statusEmitter: (String) -> Unit,
-    private val addToPlaylistStatusEmitter: (String) -> Unit,
-    private val serversProvider: () -> List<AndroidServerProfile>,
-    private val signedInProvider: () -> Boolean,
-    private val likedTrackIdsProvider: () -> Set<String>,
-    private val getCachedStream: (String) -> AndroidResolvedStream?,
-    private val putCachedStream: (String, AndroidResolvedStream) -> Unit,
-    private val removeCachedStream: (String) -> AndroidResolvedStream?,
-    private val clearStreamCache: () -> Unit,
-    private val activeCacheKeyRemover: (String) -> String?,
-    private val activeTrackBadgeProvider: (String) -> String?,
-    private val clearLyricsCacheState: () -> Unit,
-    private val getCachedVideoCandidate: (String) -> AndroidMusicVideoCandidate?,
-    private val putCachedVideoCandidate: (String, AndroidMusicVideoCandidate?) -> Unit,
-    private val resolveOrFetchMusicVideo: suspend (String) -> AndroidResolvedMusicVideo?,
-    private val onRefreshOpenDownloadsDetail: () -> Unit,
-    private val onPlayTracks: (target: AndroidTrack, queue: List<AndroidTrack>) -> Unit,
-    private val onExtensionVerificationRequired: (String, String) -> Unit = { _, _ -> },
-) {
+    private val env: CoreControllerEnv,
+    private val slices: SharedStateSlices,
+    private val streamCachePort: StreamCachePort,
+    private val videoModePort: VideoModePort,
+    private val libraryActionsPort: LibraryActionsPort,
+    private val playbackActionsPort: PlaybackActionsPort,
+    private val navigationPort: NavigationUiPort,
+) : DownloadsPort {
+    private val scope get() = env.scope
+    private val ioDispatcher get() = env.ioDispatcher
+    private val preferences get() = env.preferences
+    private suspend fun mediaProvider(): MediaStreamGateway? = env.engineAccess.requireMediaStreamOrNull()
+    private suspend fun extensionsProvider(): ExtensionsGateway? = env.engineAccess.requireExtensionsOrNull()
+    private fun engineUnavailableMessage(): String = env.engineAccess.engineUnavailableMessage()
+    private fun stringsProvider(): SonataStrings = env.stringsProvider()
+    private fun statusEmitter(message: String) = env.emitStatus(message)
+    private fun addToPlaylistStatusEmitter(message: String) = libraryActionsPort.setAddToPlaylistStatus(message)
+    private fun serversProvider(): List<AndroidServerProfile> = slices.serversState.value.servers
+    private fun signedInProvider(): Boolean = slices.authState.value.signedIn
+    private fun likedTrackIdsProvider(): Set<String> = slices.libraryState.value.likedTrackIds
+    private fun getCachedStream(trackId: String): AndroidResolvedStream? = streamCachePort.getCachedStream(trackId)
+    private fun putCachedStream(trackId: String, stream: AndroidResolvedStream) = streamCachePort.putCachedStream(trackId, stream)
+    private fun removeCachedStream(trackId: String): AndroidResolvedStream? = streamCachePort.removeCachedStream(trackId)
+    private fun clearStreamCache() = streamCachePort.clearStreamCache()
+    private fun activeCacheKeyRemover(trackId: String): String? = streamCachePort.removeActiveCacheKey(trackId)
+    private fun activeTrackBadgeProvider(trackId: String): String? = streamCachePort.activeTrackBadge(trackId)
+    private fun clearLyricsCacheState() = streamCachePort.clearLyricsFetchedMarker()
+    private fun getCachedVideoCandidate(trackId: String): AndroidMusicVideoCandidate? = videoModePort.getCachedVideoCandidate(trackId)
+    private fun putCachedVideoCandidate(trackId: String, candidate: AndroidMusicVideoCandidate?) =
+        videoModePort.putCachedVideoCandidate(trackId, candidate)
+    private suspend fun resolveOrFetchMusicVideo(videoId: String): AndroidResolvedMusicVideo? =
+        videoModePort.resolveOrFetchMusicVideo(videoId)
+    private fun onRefreshOpenDownloadsDetail() = libraryActionsPort.refreshOpenDownloadsCollectionIfVisible()
+    private fun onPlayTracks(target: AndroidTrack, queue: List<AndroidTrack>) =
+        playbackActionsPort.playTrack(target, queue)
+    private fun onExtensionVerificationRequired(extId: String, authUrl: String) =
+        navigationPort.requestExtensionVerification(extId, authUrl)
+
     val downloadManager = SonataDownloadManager(application)
+    override fun isDownloaded(videoId: String): Boolean = downloadManager.isDownloaded(videoId)
+    override fun isCollectionSynced(collectionId: String): Boolean = downloadManager.isCollectionSynced(collectionId)
+    override fun localUriFor(videoId: String): String? = downloadManager.localUriFor(videoId)
+    override fun localVideoFor(videoId: String): OfflineVideoMedia? = downloadManager.localVideoFor(videoId)
+    override fun isLegacyAmazonAudio(record: DownloadedTrackRecord, uri: Uri): Boolean =
+        downloadManager.isLegacyAmazonAudio(record, uri)
     internal val downloadNotifications = DownloadNotificationController(application) { stringsProvider() }
 
     val downloads: StateFlow<List<DownloadedTrackRecord>> = downloadManager.downloads
@@ -244,8 +266,9 @@ internal class DownloadsController(
                 return
             }
 
-            val engine = resolveEngineWithRetry()
-            if (engine == null) {
+            val media = resolveMediaWithRetry()
+            val extensions = extensionsProvider()
+            if (media == null || extensions == null) {
                 if (manual) abortedMessage = engineUnavailableMessage()
                 return
             }
@@ -301,7 +324,8 @@ internal class DownloadsController(
                 val track = downloadedRecordToAndroidTrack(record)
                 val losslessSettings = liveSettings.copy(downloadQuality = DownloadQualityTier.LOSSLESS_FLAC)
                 var stream = dev.sonata.android.data.resolveDownloadStream(
-                    engine = engine,
+                    media = media,
+                    extensions = extensions,
                     track = track,
                     settings = losslessSettings,
                     signedIn = signedIn,
@@ -310,7 +334,8 @@ internal class DownloadsController(
                 )
                 if (stream == null && manual) {
                     stream = recoverDownloadAfterVerification(
-                        engine = engine,
+                        media = media,
+                        extensions = extensions,
                         track = track,
                         allowed = true,
                         allowOpus = false,
@@ -345,7 +370,7 @@ internal class DownloadsController(
                         break
                     }
                 } else {
-                    if (dev.sonata.android.data.hasPendingExtensionVerification(engine)) {
+                    if (dev.sonata.android.data.hasPendingExtensionVerification(extensions)) {
                         if (!manual) break
                     } else if (downloadManager.evaluateNetworkState(liveSettings.wifiOnlyDownloads) == DownloadNetworkState.AVAILABLE) {
                         downloadManager.recordLosslessMiss(record.videoId)
@@ -381,6 +406,9 @@ internal class DownloadsController(
         }
     }
 
+    override fun downloadedRecordToTrack(record: DownloadedTrackRecord): AndroidTrack =
+        downloadedRecordToAndroidTrack(record)
+
     fun downloadedRecordToAndroidTrack(record: DownloadedTrackRecord): AndroidTrack = AndroidTrack(
         id = record.videoId,
         title = record.title,
@@ -399,7 +427,8 @@ internal class DownloadsController(
             )
 
     suspend fun resolveBestDownloadStream(
-        engine: SonataEngineGateway,
+        media: MediaStreamGateway,
+        extensions: ExtensionsGateway,
         track: AndroidTrack,
         allowOpus: Boolean,
         allowVerificationRecovery: Boolean = true,
@@ -410,41 +439,38 @@ internal class DownloadsController(
             }
         }
         val stream = dev.sonata.android.data.resolveDownloadStream(
-            engine, track, preferences.state.value, signedInProvider(), getCachedStream(track.id), allowOpus,
-        ) ?: return recoverDownloadAfterVerification(engine, track, allowVerificationRecovery, allowOpus)
+            media, extensions, track, preferences.state.value, signedInProvider(), getCachedStream(track.id), allowOpus,
+        ) ?: return recoverDownloadAfterVerification(media, extensions, track, allowVerificationRecovery, allowOpus)
         putCachedStream(track.id, stream)
         return stream
     }
 
     private suspend fun recoverDownloadAfterVerification(
-        engine: SonataEngineGateway,
+        media: MediaStreamGateway,
+        extensions: ExtensionsGateway,
         track: AndroidTrack,
         allowed: Boolean,
         allowOpus: Boolean,
     ): AndroidResolvedStream? {
         if (!allowed) return null
-        val raw = runSuspendCatching { engine.extensionsPendingVerificationJson(null) }.getOrNull() ?: return null
-        val pending = runCatching { org.json.JSONObject(raw) }.getOrNull() ?: return null
-        val id = pending.optString("extensionId")
-        val url = pending.optString("authUrl")
+        val pending = runSuspendCatching { extensions.extensionsPendingVerification(null) }.getOrNull() ?: return null
+        val id = pending.extensionId
+        val url = pending.authUrl
         if (id.isBlank() || url.isBlank()) return null
         onExtensionVerificationRequired(id, url)
         // Keep the active queue item and its owners while a session is recovered.
         val authenticated = kotlinx.coroutines.withTimeoutOrNull(180_000L) {
             while (true) {
                 delay(1_000L)
-                val snapshot = runSuspendCatching { engine.extensionsSnapshotJson() }.getOrNull() ?: continue
-                val installed = runCatching { org.json.JSONObject(snapshot).optJSONArray("installed") }.getOrNull() ?: continue
-                if ((0 until installed.length()).any { i ->
-                        installed.optJSONObject(i)?.let { it.optString("id") == id && it.optBoolean("sessionAuthenticated") } == true
-                    }) return@withTimeoutOrNull true
+                val snapshot = runSuspendCatching { extensions.extensionsSnapshot() }.getOrNull() ?: continue
+                if (snapshot.installed.any { it.id == id && it.sessionAuthenticated }) return@withTimeoutOrNull true
             }
             @Suppress("UNREACHABLE_CODE")
             false
         } ?: false
         if (!authenticated) return null
         removeCachedStream(track.id)
-        return resolveBestDownloadStream(engine, track, allowOpus, allowVerificationRecovery = false)
+        return resolveBestDownloadStream(media, extensions, track, allowOpus, allowVerificationRecovery = false)
     }
 
     private fun needsCompanionVideo(track: AndroidTrack): Boolean =
@@ -453,7 +479,7 @@ internal class DownloadsController(
             !isSelfHostedId(track.id) &&
             downloadManager.localVideoFor(track.id) == null
 
-    fun downloadTrack(track: AndroidTrack, collectionId: String? = null) {
+    override fun downloadTrack(track: AndroidTrack, collectionId: String?) {
         if (track.id.isBlank() || isLocalTrackId(track.id)) return
         workerScope.launch {
             val s = stringsProvider()
@@ -517,7 +543,7 @@ internal class DownloadsController(
         }
     }
 
-    fun downloadCollection(tracks: List<AndroidTrack>, collectionId: String) {
+    override fun downloadCollection(tracks: List<AndroidTrack>, collectionId: String) {
         toggleCollectionOfflineSync(tracks, collectionId)
     }
 
@@ -549,7 +575,7 @@ internal class DownloadsController(
         }
     }
 
-    fun onTracksAddedToCollection(collectionId: String, tracks: List<AndroidTrack>) {
+    override fun onTracksAddedToCollection(collectionId: String, tracks: List<AndroidTrack>) {
         val normId = SonataDownloadManager.normalizeCollectionOwnershipId(collectionId)
         if (normId.isEmpty() || !downloadManager.isCollectionSynced(normId)) return
         val eligible = tracks.filter { !isLocalTrackId(it.id) }.distinctBy { it.id }
@@ -564,7 +590,7 @@ internal class DownloadsController(
         }
     }
 
-    fun onTrackRemovedFromCollection(collectionId: String, trackId: String) {
+    override fun onTrackRemovedFromCollection(collectionId: String, trackId: String) {
         val normId = SonataDownloadManager.normalizeCollectionOwnershipId(collectionId)
         if (normId.isEmpty() || trackId.isBlank() || !downloadManager.isCollectionSynced(normId)) return
         val cancelRes = queueCoordinator.removeOwnerFromTrack(trackId, normId)
@@ -582,7 +608,7 @@ internal class DownloadsController(
         }
     }
 
-    fun reconcileSyncedCollection(collectionId: String, currentTracks: List<AndroidTrack>) {
+    override fun reconcileSyncedCollection(collectionId: String, currentTracks: List<AndroidTrack>) {
         val normId = SonataDownloadManager.normalizeCollectionOwnershipId(collectionId)
         if (normId.isEmpty() || !downloadManager.isCollectionSynced(normId)) return
         val eligible = currentTracks.filter { !isLocalTrackId(it.id) }.distinctBy { it.id }
@@ -622,7 +648,7 @@ internal class DownloadsController(
         cancelRes.trackIdsToCancelActive.forEach { downloadManager.cancelDownload(it) }
     }
 
-    fun syncLikedMusicAutoDownloads(
+    override fun syncLikedMusicAutoDownloads(
         likedTracks: List<AndroidTrack>,
         pruneRemoved: Boolean,
     ) {
@@ -664,7 +690,7 @@ internal class DownloadsController(
         }
     }
 
-    fun detachLikedTrackAndPruneIfOrphaned(trackId: String) {
+    override fun detachLikedTrackAndPruneIfOrphaned(trackId: String) {
         if (trackId.isBlank()) return
         val cancelRes = queueCoordinator.removeOwnerFromTrack(
             trackId,
@@ -817,9 +843,9 @@ internal class DownloadsController(
         return false
     }
 
-    private suspend fun resolveEngineWithRetry(): SonataEngineGateway? {
+    private suspend fun resolveMediaWithRetry(): MediaStreamGateway? {
         repeat(3) { attempt ->
-            engineProvider()?.let { return it }
+            mediaProvider()?.let { return it }
             if (attempt < 2) delay(1_000L)
         }
         return null
@@ -841,8 +867,9 @@ internal class DownloadsController(
                     queueCoordinator.requeueActiveAtFront(track.id)
                     continue
                 }
-                val engine = resolveEngineWithRetry()
-                if (engine == null) {
+                val media = resolveMediaWithRetry()
+                val extensions = extensionsProvider()
+                if (media == null || extensions == null) {
                     queueCoordinator.requeueActiveAtFront(track.id)
                     val msg = engineUnavailableMessage()
                     emitDownloadStatus(msg, msg)
@@ -866,7 +893,7 @@ internal class DownloadsController(
                 try {
                     if (needsAudio) {
                         val stream = resolveBestDownloadStream(
-                            engine, track, allowOpus = !alreadyHasAudio && track.id !in losslessTransfers,
+                            media, extensions, track, allowOpus = !alreadyHasAudio && track.id !in losslessTransfers,
                         )
                         if (stream != null) {
                             if (DownloadQualityPolicy.accepts(DownloadQualityTier.LOSSLESS_FLAC, stream.badge)) {
@@ -899,7 +926,7 @@ internal class DownloadsController(
                                 !isSelfHostedId(track.id)
                             ) {
                                 val recovered = dev.sonata.android.data.recoverDownloadStream(
-                                    engine, track, preferences.state.value, signedInProvider(), stream,
+                                    media, extensions, track, preferences.state.value, signedInProvider(), stream,
                                 )
                                 if (recovered != null) {
                                     if (DownloadQualityPolicy.accepts(DownloadQualityTier.LOSSLESS_FLAC, recovered.badge)) {
@@ -986,7 +1013,7 @@ internal class DownloadsController(
                         item.needsCompanionVideo &&
                         needsCompanionVideo(track)
                     ) {
-                        val videoOk = downloadCompanionMusicVideoIfEnabled(engine, track, wifiOnly)
+                        val videoOk = downloadCompanionMusicVideoIfEnabled(media, track, wifiOnly)
                         if (!needsAudio && alreadyHasAudio && videoOk) {
                             trackCompleted = true
                         }
@@ -1082,7 +1109,7 @@ internal class DownloadsController(
     }
 
     suspend fun downloadCompanionMusicVideoIfEnabled(
-        engine: SonataEngineGateway,
+        media: MediaStreamGateway,
         track: AndroidTrack,
         wifiOnly: Boolean,
     ): Boolean {
@@ -1093,7 +1120,7 @@ internal class DownloadsController(
         return try {
             val cachedCandidate = getCachedVideoCandidate(track.id)
             val candidate = cachedCandidate
-                ?: runSuspendCatching { engine.resolveMusicVideoCandidate(track) }
+                ?: runSuspendCatching { media.resolveMusicVideoCandidate(track) }
                     .getOrNull()
                     ?.also { fetched -> putCachedVideoCandidate(track.id, fetched) }
                 ?: return false
@@ -1175,9 +1202,9 @@ internal class DownloadsController(
         onPlayTracks(target, queue.ifEmpty { listOf(target) })
     }
 
-    fun triggerSmartOfflineSync(manual: Boolean = true) {
+    override fun triggerSmartOfflineSync(manual: Boolean) {
         scope.launch(ioDispatcher) {
-            if (engineProvider() == null) {
+            if (mediaProvider() == null) {
                 if (manual) statusEmitter(engineUnavailableMessage())
                 return@launch
             }
@@ -1206,12 +1233,12 @@ internal class DownloadsController(
     @OptIn(UnstableApi::class)
     fun clearMediaCache() {
         scope.launch(ioDispatcher) {
-            val engine = engineProvider()
+            val media = mediaProvider()
             clearStreamCache()
             clearLyricsCacheState()
             runCatching { PlaybackService.clearMediaCache(application) }
-            if (engine != null) {
-                runSuspendCatching { engine.clearLyricsCache() }
+            if (media != null) {
+                runSuspendCatching { media.clearLyricsCache() }
             }
             statusEmitter(stringsProvider().mediaCacheClearedStatus)
         }

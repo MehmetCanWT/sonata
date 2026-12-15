@@ -1,178 +1,165 @@
-//! UniFFI extensions management, updates, JioSaavn streams, and motion artwork endpoints.
+//! UniFFI typed extensions management, session maintenance, updates, JioSaavn streams, and motion artwork endpoints.
 //!
-//! 1. **Extensions JSON Bridge**: registry/plugin install, config/priority/action execution,
-//!    verification/grant flows, search, and logs.
+//! 1. **Typed Extensions Bridge**: registry/plugin install, config/priority/action execution,
+//!    verification/grant flows, session maintenance, search, and logs.
 //! 2. **Auxiliary Media & Maintenance**: lyrics cache clearing, GitHub update checks, JioSaavn
 //!    search/resolution/upgrades, and animated motion media resolution.
 
 use crate::error::SonataAndroidError;
+use crate::extensions_types::{
+    settings_entries_to_map, AndroidExtensionActionResult, AndroidExtensionCatalog,
+    AndroidExtensionLogEntry, AndroidExtensionMaintenanceReport, AndroidExtensionRoleKind,
+    AndroidExtensionRoles, AndroidExtensionSettingEntry, AndroidExtensionsSnapshot,
+    AndroidInstalledExtension, AndroidPendingExtensionVerification,
+};
 use crate::media_types::{
     AndroidJioSaavnStream, AndroidMotionMedia, AndroidTrack, AndroidUpdateInfo,
 };
 use crate::{run_blocking, SonataAndroidEngine};
-use sonata_core::extensions::store::ExtensionRoleConfig;
-use sonata_core::extensions::ExtensionRoleKind;
 use sonata_core::providers::jiosaavn;
 use sonata_core::providers::Track;
 
 #[uniffi::export(async_runtime = "tokio")]
 impl SonataAndroidEngine {
-    /// Returns JSON snapshot of user-added registries, installed extensions, and priority lists.
-    pub async fn extensions_snapshot_json(&self) -> Result<String, SonataAndroidError> {
+    /// Returns a typed snapshot of user-added registries, installed extensions, and priority lists.
+    pub async fn extensions_snapshot(
+        &self,
+    ) -> Result<AndroidExtensionsSnapshot, SonataAndroidError> {
         let mgr = self.extensions.clone();
         run_blocking("extensions_snapshot", move || {
-            serde_json::to_string(&mgr.snapshot()).map_err(|e| SonataAndroidError::Internal {
-                reason: e.to_string(),
-            })
+            Ok::<_, SonataAndroidError>(mgr.snapshot().into())
         })
         .await
     }
 
-    /// Adds a user-supplied HTTPS `registry.json` URL and returns its filtered JS catalog as JSON.
-    pub async fn extensions_add_registry_json(
+    /// Adds a user-supplied HTTPS `registry.json` URL and returns its filtered JS catalog.
+    pub async fn extensions_add_registry(
         &self,
         url: String,
         name: Option<String>,
-    ) -> Result<String, SonataAndroidError> {
+    ) -> Result<AndroidExtensionCatalog, SonataAndroidError> {
         let doc = self.extensions.add_registry(&url, name).await?;
-        serde_json::to_string(&doc).map_err(|e| SonataAndroidError::Internal {
-            reason: e.to_string(),
-        })
+        Ok(doc.into())
     }
 
-    /// Removes a saved registry URL and returns the updated snapshot JSON.
-    pub async fn extensions_remove_registry_json(
+    /// Removes a saved registry URL and returns the updated snapshot.
+    pub async fn extensions_remove_registry(
         &self,
         url: String,
-    ) -> Result<String, SonataAndroidError> {
+    ) -> Result<AndroidExtensionsSnapshot, SonataAndroidError> {
         let mgr = self.extensions.clone();
         run_blocking("extensions_remove_registry", move || {
             mgr.remove_registry(&url)?;
-            serde_json::to_string(&mgr.snapshot()).map_err(|e| anyhow::anyhow!(e))
+            Ok::<_, anyhow::Error>(mgr.snapshot().into())
         })
         .await
     }
 
-    /// Fetches a registry catalog JSON without modifying saved registries.
-    pub async fn extensions_fetch_registry_json(
+    /// Fetches a registry catalog without modifying saved registries.
+    pub async fn extensions_fetch_registry(
         &self,
         url: String,
-    ) -> Result<String, SonataAndroidError> {
+    ) -> Result<AndroidExtensionCatalog, SonataAndroidError> {
         let doc = self.extensions.fetch_registry(&url).await?;
-        serde_json::to_string(&doc).map_err(|e| SonataAndroidError::Internal {
-            reason: e.to_string(),
-        })
+        Ok(doc.into())
     }
 
     /// Installs or updates an extension package from a registry URL + ID (SHA-256 verified).
-    pub async fn extensions_install_from_registry_json(
+    pub async fn extensions_install_from_registry(
         &self,
         registry_url: String,
         ext_id: String,
-    ) -> Result<String, SonataAndroidError> {
+    ) -> Result<AndroidInstalledExtension, SonataAndroidError> {
         let installed = self
             .extensions
             .install_from_registry(&registry_url, &ext_id)
             .await?;
-        serde_json::to_string(&installed).map_err(|e| SonataAndroidError::Internal {
-            reason: e.to_string(),
-        })
+        Ok(installed.into())
     }
 
     /// Installs or updates an extension package from raw archive bytes picked by the user.
-    pub async fn extensions_install_from_bytes_json(
+    pub async fn extensions_install_from_bytes(
         &self,
         bytes: Vec<u8>,
-    ) -> Result<String, SonataAndroidError> {
+    ) -> Result<AndroidInstalledExtension, SonataAndroidError> {
         let mgr = self.extensions.clone();
         run_blocking("extensions_install_bytes", move || {
-            let installed = mgr.install_from_sflx_bytes(&bytes)?;
-            serde_json::to_string(&installed).map_err(|e| anyhow::anyhow!(e))
+            Ok::<_, anyhow::Error>(mgr.install_from_sflx_bytes(&bytes)?.into())
         })
         .await
     }
 
-    /// Uninstalls an extension and returns the updated snapshot JSON.
-    pub async fn extensions_uninstall_json(
+    /// Uninstalls an extension and returns the updated snapshot.
+    pub async fn extensions_uninstall(
         &self,
         ext_id: String,
-    ) -> Result<String, SonataAndroidError> {
+    ) -> Result<AndroidExtensionsSnapshot, SonataAndroidError> {
         let mgr = self.extensions.clone();
         run_blocking("extensions_uninstall", move || {
             mgr.uninstall(&ext_id)?;
-            serde_json::to_string(&mgr.snapshot()).map_err(|e| anyhow::anyhow!(e))
+            Ok::<_, anyhow::Error>(mgr.snapshot().into())
         })
         .await
     }
 
-    /// Updates enablement, per-capability roles JSON, quality selection, and settings patch JSON.
-    pub async fn extensions_update_config_json(
+    /// Updates enablement, per-capability roles, quality selection, and typed settings patch.
+    pub async fn extensions_update_config(
         &self,
         ext_id: String,
         enabled: bool,
-        roles_json: String,
+        roles: AndroidExtensionRoles,
         selected_quality: Option<String>,
-        settings_json: String,
-    ) -> Result<String, SonataAndroidError> {
+        settings: Vec<AndroidExtensionSettingEntry>,
+    ) -> Result<AndroidInstalledExtension, SonataAndroidError> {
         let mgr = self.extensions.clone();
         run_blocking("extensions_update_config", move || {
-            let roles: ExtensionRoleConfig = serde_json::from_str(&roles_json)
-                .map_err(|e| anyhow::anyhow!("invalid roles JSON: {e}"))?;
-            let settings: std::collections::HashMap<String, serde_json::Value> =
-                if settings_json.trim().is_empty() {
-                    std::collections::HashMap::new()
-                } else {
-                    serde_json::from_str(&settings_json)
-                        .map_err(|e| anyhow::anyhow!("invalid settings JSON: {e}"))?
-                };
-            let updated = mgr.update_config(&ext_id, enabled, roles, selected_quality, settings)?;
-            serde_json::to_string(&updated).map_err(|e| anyhow::anyhow!(e))
+            let updated = mgr.update_config(
+                &ext_id,
+                enabled,
+                roles.into(),
+                selected_quality,
+                settings_entries_to_map(settings),
+            )?;
+            Ok::<_, anyhow::Error>(updated.into())
         })
         .await
     }
 
-    /// Updates priority order for `"metadata"`, `"stream"`, or `"lyrics"` role.
-    pub async fn extensions_set_priority_json(
+    /// Updates priority order for `Metadata`, `Stream`, or `Lyrics` role.
+    pub async fn extensions_set_priority(
         &self,
-        kind: String,
+        kind: AndroidExtensionRoleKind,
         ordered_ids: Vec<String>,
-    ) -> Result<String, SonataAndroidError> {
+    ) -> Result<AndroidExtensionsSnapshot, SonataAndroidError> {
         let mgr = self.extensions.clone();
         run_blocking("extensions_set_priority", move || {
-            let role_kind = match kind.to_ascii_lowercase().as_str() {
-                "metadata" => ExtensionRoleKind::Metadata,
-                "lyrics" => ExtensionRoleKind::Lyrics,
-                _ => ExtensionRoleKind::Stream,
-            };
-            mgr.set_priority(role_kind, ordered_ids)?;
-            serde_json::to_string(&mgr.snapshot()).map_err(|e| anyhow::anyhow!(e))
+            mgr.set_priority(kind.into(), ordered_ids)?;
+            Ok::<_, anyhow::Error>(mgr.snapshot().into())
         })
         .await
     }
 
     /// Toggles opt-in local network access for extensions (RFC1918/localhost).
-    pub async fn extensions_set_allow_local_network_json(
+    pub async fn extensions_set_allow_local_network(
         &self,
         allow: bool,
-    ) -> Result<String, SonataAndroidError> {
+    ) -> Result<AndroidExtensionsSnapshot, SonataAndroidError> {
         let mgr = self.extensions.clone();
         run_blocking("extensions_allow_local_network", move || {
             mgr.set_allow_local_network(allow)?;
-            serde_json::to_string(&mgr.snapshot()).map_err(|e| anyhow::anyhow!(e))
+            Ok::<_, anyhow::Error>(mgr.snapshot().into())
         })
         .await
     }
 
     /// Runs a custom action button exported by an extension (e.g. `testConnection`).
-    pub async fn extensions_run_action_json(
+    pub async fn extensions_run_action(
         &self,
         ext_id: String,
         action: String,
-    ) -> Result<String, SonataAndroidError> {
+    ) -> Result<AndroidExtensionActionResult, SonataAndroidError> {
         let val = self.extensions.run_action(&ext_id, &action).await?;
-        serde_json::to_string(&val).map_err(|e| SonataAndroidError::Internal {
-            reason: e.to_string(),
-        })
+        Ok(val.into())
     }
 
     /// Searches an enabled metadata extension and returns playable `AndroidTrack` results.
@@ -190,64 +177,76 @@ impl SonataAndroidEngine {
         Ok(res.tracks.into_iter().map(AndroidTrack::from).collect())
     }
 
-    /// Starts signed-session bootstrap for `ext_id`, returning pending challenge JSON or `"null"`.
-    pub async fn extensions_start_verification_json(
+    /// Starts signed-session bootstrap for `ext_id`, returning a pending challenge if verification is needed.
+    pub async fn extensions_start_verification(
         &self,
         ext_id: String,
-    ) -> Result<String, SonataAndroidError> {
+    ) -> Result<Option<AndroidPendingExtensionVerification>, SonataAndroidError> {
         let pending = self.extensions.start_session_verification(&ext_id).await?;
-        serde_json::to_string(&pending).map_err(|e| SonataAndroidError::Internal {
-            reason: e.to_string(),
-        })
+        Ok(pending.map(Into::into))
     }
 
-    /// Returns any active pending verification challenge JSON (for `ext_id` or latest) or `"null"`.
-    pub async fn extensions_pending_verification_json(
+    /// Returns any active pending verification challenge (for `ext_id` or latest).
+    pub async fn extensions_pending_verification(
         &self,
         ext_id: Option<String>,
-    ) -> Result<String, SonataAndroidError> {
+    ) -> Result<Option<AndroidPendingExtensionVerification>, SonataAndroidError> {
         let mgr = self.extensions.clone();
         run_blocking("extensions_pending_verification", move || {
-            let pending = mgr.pending_verification(ext_id.as_deref());
-            serde_json::to_string(&pending).map_err(|e| anyhow::anyhow!(e))
+            Ok::<_, SonataAndroidError>(mgr.pending_verification(ext_id.as_deref()).map(Into::into))
         })
         .await
     }
 
-    /// Exchanges a completed verification grant (token or callback URL) and returns updated snapshot JSON.
-    pub async fn extensions_complete_grant_json(
+    /// Exchanges a completed verification grant (token or callback URL) and returns updated snapshot.
+    pub async fn extensions_complete_grant(
         &self,
         ext_id: String,
         grant_or_url: String,
-    ) -> Result<String, SonataAndroidError> {
+    ) -> Result<AndroidExtensionsSnapshot, SonataAndroidError> {
         self.extensions
             .complete_session_grant(&ext_id, &grant_or_url)
             .await?;
         let mgr = self.extensions.clone();
         run_blocking("extensions_complete_grant_snapshot", move || {
-            serde_json::to_string(&mgr.snapshot()).map_err(|e| anyhow::anyhow!(e))
+            Ok::<_, SonataAndroidError>(mgr.snapshot().into())
         })
         .await
     }
 
-    /// Clears stored signed-session credentials for `ext_id` and returns updated snapshot JSON.
-    pub async fn extensions_clear_session_json(
+    /// Clears stored signed-session credentials for `ext_id` and returns updated snapshot.
+    pub async fn extensions_clear_session(
         &self,
         ext_id: String,
-    ) -> Result<String, SonataAndroidError> {
+    ) -> Result<AndroidExtensionsSnapshot, SonataAndroidError> {
         let mgr = self.extensions.clone();
         run_blocking("extensions_clear_session", move || {
             mgr.clear_session(&ext_id)?;
-            serde_json::to_string(&mgr.snapshot()).map_err(|e| anyhow::anyhow!(e))
+            Ok::<_, anyhow::Error>(mgr.snapshot().into())
         })
         .await
     }
 
-    /// Returns recent secret-redacted extension diagnostic logs as JSON array.
-    pub async fn extensions_logs_json(&self) -> Result<String, SonataAndroidError> {
+    /// Runs a foreground or background signed-session maintenance pass across enabled extensions.
+    pub async fn extensions_maintain_sessions(
+        &self,
+        allow_interactive: bool,
+        can_offer_interactive: bool,
+    ) -> Result<AndroidExtensionMaintenanceReport, SonataAndroidError> {
+        Ok(self
+            .extensions
+            .maintain_sessions(allow_interactive, can_offer_interactive)
+            .await
+            .into())
+    }
+
+    /// Returns recent secret-redacted extension diagnostic logs.
+    pub async fn extensions_logs(
+        &self,
+    ) -> Result<Vec<AndroidExtensionLogEntry>, SonataAndroidError> {
         let mgr = self.extensions.clone();
-        run_blocking("extensions_logs_json", move || {
-            serde_json::to_string(&mgr.recent_logs()).map_err(|e| anyhow::anyhow!(e))
+        run_blocking("extensions_logs", move || {
+            Ok::<_, SonataAndroidError>(mgr.recent_logs().into_iter().map(Into::into).collect())
         })
         .await
     }

@@ -7,7 +7,6 @@ package dev.sonata.android.viewmodel
 import android.app.Application
 import android.content.ContentUris
 import android.provider.MediaStore
-import dev.sonata.android.PlaybackAudioBridge
 import dev.sonata.android.ServerBrowserState
 import dev.sonata.android.ServerSourceSummary
 import dev.sonata.android.SonataViewModel
@@ -16,9 +15,10 @@ import dev.sonata.android.data.LocalMusicLibrary
 import dev.sonata.android.data.LocalMusicScanner
 import dev.sonata.android.data.SmbClient
 import dev.sonata.android.data.SmbProfileRegistry
-import dev.sonata.android.data.SonataEngineGateway
+import dev.sonata.android.data.ServersGateway
 import dev.sonata.android.data.SonataPreferences
 import dev.sonata.android.data.runSuspendCatching
+import dev.sonata.android.playback.AudioPipelineCoordinator
 import dev.sonata.android.ui.i18n.SonataStrings
 import dev.sonata.android.ui.i18n.sourcesStrings
 import dev.sonata.android.ui.screens.ServerDiagnosticState
@@ -45,30 +45,25 @@ import java.util.concurrent.ConcurrentHashMap
 
 internal class ServersAndSourcesController(
     private val application: Application,
-    private val scope: CoroutineScope,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
-    private val preferences: SonataPreferences,
-    private val engineProvider: suspend () -> SonataEngineGateway?,
-    private val engineUnavailableMessage: () -> String,
-    private val stringsProvider: () -> SonataStrings,
-    private val statusEmitter: (String) -> Unit,
-    private val onShowServersSheet: (Boolean) -> Unit,
-    private val onClearSelfHostedStreamCaches: () -> Unit,
-    private val onClearServerSpecificCaches: (serverId: String) -> Unit,
-    private val onOpenArtist: (browseId: String, name: String) -> Unit,
-    private val onOpenServerAlbumInDetail: (
-        albumId: String,
-        albumTitle: String,
-        artistName: String,
-        coverUrl: String?,
-        year: String?,
-    ) -> Unit,
-) {
-    internal val _serversState = MutableStateFlow(ServersSourcesUiState())
+    private val env: CoreControllerEnv,
+    private val navigationPort: NavigationUiPort,
+    private val streamCachePort: StreamCachePort,
+    private val libraryActionsPort: LibraryActionsPort,
+    private val audioCoordinator: AudioPipelineCoordinator = AudioPipelineCoordinator.shared,
+) : SourcesPort, SessionSourcesTarget {
+    private val scope get() = env.scope
+    private val ioDispatcher get() = env.ioDispatcher
+    private val mainDispatcher get() = env.mainDispatcher
+    private val preferences get() = env.preferences
+    private suspend fun engineProvider(): ServersGateway? = env.engineAccess.requireServersOrNull()
+    private fun engineUnavailableMessage(): String = env.engineAccess.engineUnavailableMessage()
+    private fun stringsProvider(): SonataStrings = env.stringsProvider()
+    private fun statusEmitter(message: String) = env.emitStatus(message)
+
+    private val _serversState = MutableStateFlow(ServersSourcesUiState())
     val serversState: StateFlow<ServersSourcesUiState> = _serversState.asStateFlow()
 
-    internal val _serverBrowserState = MutableStateFlow(ServerBrowserState())
+    private val _serverBrowserState = MutableStateFlow(ServerBrowserState())
     val serverBrowserState: StateFlow<ServerBrowserState> = _serverBrowserState.asStateFlow()
 
     internal val localContentUrisByTrackId = ConcurrentHashMap<String, String>()
@@ -123,7 +118,7 @@ internal class ServersAndSourcesController(
     }
 
     fun openServersScreen(initialServerId: String? = null) {
-        onShowServersSheet(true)
+        navigationPort.setShowServersSheet(true)
         scope.launch(ioDispatcher) {
             val engine = engineProvider() ?: run {
                 statusEmitter(engineUnavailableMessage())
@@ -144,10 +139,10 @@ internal class ServersAndSourcesController(
         serverTestJob?.cancel()
         serverSearchJob?.cancel()
         _serverBrowserState.value = ServerBrowserState()
-        onShowServersSheet(false)
+        navigationPort.setShowServersSheet(false)
     }
 
-    fun scanLocalMusic() {
+    override fun scanLocalMusic() {
         val prefsState = preferences.state.value
         if (!prefsState.localMusicEnabled) {
             clearLocalTrackCaches()
@@ -185,7 +180,7 @@ internal class ServersAndSourcesController(
         }
     }
 
-    fun resolveLocalContentUri(trackId: String): String? {
+    override fun resolveLocalContentUri(trackId: String): String? {
         if (!trackId.startsWith(LocalMusicScanner.LOCAL_ID_PREFIX) ||
             trackId == SonataViewModel.DOWNLOADS_PLAYLIST_ID
         ) {
@@ -204,7 +199,7 @@ internal class ServersAndSourcesController(
         return null
     }
 
-    fun resolveLocalInitialBadge(trackId: String): String {
+    override fun resolveLocalInitialBadge(trackId: String): String {
         val localBadge = stringsProvider().badgeLocal
         val local = localTracksById[trackId] ?: return localBadge
         val codec = when {
@@ -370,7 +365,8 @@ internal class ServersAndSourcesController(
         if (server.kind == AndroidServerKind.SMB) {
             SmbClient.clearArtworkCache()
         }
-        onClearServerSpecificCaches(serverId)
+        libraryActionsPort.clearArtistPageCache()
+        streamCachePort.clearServerStreamCaches(serverId)
 
         _serversState.update { state ->
             val current = state.serverDiagnostics[serverId] ?: ServerDiagnosticState()
@@ -502,7 +498,7 @@ internal class ServersAndSourcesController(
     }
 
     private suspend fun fetchWebDavSummary(
-        engine: SonataEngineGateway,
+        engine: ServersGateway,
         serverId: String,
     ): ServerSourceSummary = coroutineScope {
         val rootDef = async { runSuspendCatching { engine.browseWebdavFolder(serverId, null) } }
@@ -527,7 +523,7 @@ internal class ServersAndSourcesController(
     }
 
     private suspend fun fetchLibraryServerSummary(
-        engine: SonataEngineGateway,
+        engine: ServersGateway,
         serverId: String,
     ): ServerSourceSummary = coroutineScope {
         val albumsDef = async { runSuspendCatching { engine.listServerAlbums(serverId, null, null) } }
@@ -551,9 +547,9 @@ internal class ServersAndSourcesController(
     }
 
     fun clearSelfHostedCaches() {
-        onClearSelfHostedStreamCaches()
+        streamCachePort.clearSelfHostedStreamCaches()
         SmbClient.invalidateCache()
-        PlaybackAudioBridge.clearStreamHeaders()
+        audioCoordinator.clearStreamHeaders()
     }
 
     fun clearServerTestResult() {
@@ -833,7 +829,7 @@ internal class ServersAndSourcesController(
     fun openServerArtist(artist: AndroidHomeCard) {
         val server = _serverBrowserState.value.activeServer
         if (server != null) {
-            onOpenArtist(artist.id.ifBlank { "personal:artist:${artist.title}" }, artist.title)
+            libraryActionsPort.openArtist(artist.id.ifBlank { "personal:artist:${artist.title}" }, artist.title)
         }
     }
 
@@ -947,7 +943,7 @@ internal class ServersAndSourcesController(
     }
 
     fun openServerAlbum(card: AndroidHomeCard) {
-        onOpenServerAlbumInDetail(
+        libraryActionsPort.openServerAlbumById(
             card.id,
             card.title,
             card.subtitle,

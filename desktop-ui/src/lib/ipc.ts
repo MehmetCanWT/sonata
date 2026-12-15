@@ -330,8 +330,8 @@ export function createEmptySnapshot(): UiSnapshotDto {
       lyrics_translate: false,
       lyrics_romanize: false,
       lyrics_provider_order: [
-        "netease",
         "lrcred",
+        "netease",
         "unison",
         "lrccx",
         "lrclib",

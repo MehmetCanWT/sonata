@@ -32,7 +32,7 @@ fn spawn_desktop_linux_mpris(
     };
     spawn_linux_mpris(config, move |cmd| match cmd {
         MprisCommand::SetPaused(paused) => {
-            let _ = cmd_tx.send(BackendCmd::SetPaused(paused));
+            let _ = cmd_tx.send(BackendCmd::SetPaused { paused });
         }
         MprisCommand::TogglePause => {
             let _ = cmd_tx.send(BackendCmd::TogglePause);
@@ -47,19 +47,19 @@ fn spawn_desktop_linux_mpris(
             let _ = cmd_tx.send(BackendCmd::PrevTrack);
         }
         MprisCommand::SeekRelative(secs) => {
-            let _ = cmd_tx.send(BackendCmd::SeekRelative(secs));
+            let _ = cmd_tx.send(BackendCmd::SeekRelative { secs });
         }
         MprisCommand::SeekAbsolute(secs) => {
-            let _ = cmd_tx.send(BackendCmd::SeekAbsolute(secs));
+            let _ = cmd_tx.send(BackendCmd::SeekAbsolute { secs });
         }
         MprisCommand::SetVolume(pct) => {
-            let _ = cmd_tx.send(BackendCmd::SetVolume(pct));
+            let _ = cmd_tx.send(BackendCmd::SetVolume { volume: pct });
         }
         MprisCommand::SetShuffle(shuffle) => {
-            let _ = cmd_tx.send(BackendCmd::SetShuffle(shuffle));
+            let _ = cmd_tx.send(BackendCmd::SetShuffle { shuffle });
         }
         MprisCommand::SetRepeat(mode) => {
-            let _ = cmd_tx.send(BackendCmd::SetRepeat(mode));
+            let _ = cmd_tx.send(BackendCmd::SetRepeat { mode });
         }
         MprisCommand::Raise => {
             let _ = win_tx.send(UiWindowCmd::ShowWindow);
@@ -160,10 +160,10 @@ mod souvlaki_impl {
 
                 if let Err(err) = controls.attach(move |event: MediaControlEvent| match event {
                     MediaControlEvent::Play => {
-                        let _ = cmd_tx.send(BackendCmd::SetPaused(false));
+                        let _ = cmd_tx.send(BackendCmd::SetPaused { paused: false });
                     }
                     MediaControlEvent::Pause => {
-                        let _ = cmd_tx.send(BackendCmd::SetPaused(true));
+                        let _ = cmd_tx.send(BackendCmd::SetPaused { paused: true });
                     }
                     MediaControlEvent::Toggle => {
                         let _ = cmd_tx.send(BackendCmd::TogglePause);
@@ -182,7 +182,7 @@ mod souvlaki_impl {
                             SeekDirection::Forward => 10.0,
                             SeekDirection::Backward => -10.0,
                         };
-                        let _ = cmd_tx.send(BackendCmd::SeekRelative(delta));
+                        let _ = cmd_tx.send(BackendCmd::SeekRelative { secs: delta });
                     }
                     MediaControlEvent::SeekBy(dir, dur) => {
                         let secs = dur.as_secs_f64();
@@ -190,17 +190,19 @@ mod souvlaki_impl {
                             SeekDirection::Forward => secs,
                             SeekDirection::Backward => -secs,
                         };
-                        let _ = cmd_tx.send(BackendCmd::SeekRelative(signed));
+                        let _ = cmd_tx.send(BackendCmd::SeekRelative { secs: signed });
                     }
                     MediaControlEvent::SetPosition(MediaPosition(dur)) => {
-                        let _ = cmd_tx.send(BackendCmd::SeekAbsolute(dur.as_secs_f64()));
+                        let _ = cmd_tx.send(BackendCmd::SeekAbsolute {
+                            secs: dur.as_secs_f64(),
+                        });
                     }
                     MediaControlEvent::SetVolume(vol) => {
                         let pct = (vol.clamp(0.0, 1.0) * 100.0).round() as u8;
-                        let _ = cmd_tx.send(BackendCmd::SetVolume(pct));
+                        let _ = cmd_tx.send(BackendCmd::SetVolume { volume: pct });
                     }
                     MediaControlEvent::SetShuffle(shuffle) => {
-                        let _ = cmd_tx.send(BackendCmd::SetShuffle(shuffle));
+                        let _ = cmd_tx.send(BackendCmd::SetShuffle { shuffle });
                     }
                     MediaControlEvent::Raise => {
                         let _ = win_tx.send(UiWindowCmd::ShowWindow);

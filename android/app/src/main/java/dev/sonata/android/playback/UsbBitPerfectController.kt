@@ -152,13 +152,12 @@ class UsbBitPerfectController(
     private var audioManager: AudioManager? = null
     private var activeUsbDevice: AudioDeviceInfo? = null
     private var requested: Boolean = false
-    private var listenerRegistered: Boolean = false
     private var api34Listener: Any? = null
 
     fun register(handler: Handler?) {
         val am = runCatching { context.getSystemService(AudioManager::class.java) }.getOrNull() ?: return
         audioManager = am
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && !listenerRegistered) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && api34Listener == null) {
             registerApi34Listener(am, handler)
         }
     }
@@ -175,10 +174,10 @@ class UsbBitPerfectController(
         requested = enabled
 
         val prevDevice = activeUsbDevice
-        if (prevDevice != null && (prevDevice.id != usbDevice?.id || !enabled)) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && am != null) {
-                clearPreferredApi34(am, prevDevice)
-            }
+        if (prevDevice != null && (prevDevice.id != usbDevice?.id || !enabled) &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && am != null
+        ) {
+            clearPreferredApi34(am, prevDevice)
         }
         activeUsbDevice = usbDevice
 
@@ -242,7 +241,6 @@ class UsbBitPerfectController(
         runCatching {
             am.addOnPreferredMixerAttributesChangedListener(executor, listener)
             api34Listener = listener
-            listenerRegistered = true
         }
     }
 
@@ -251,7 +249,6 @@ class UsbBitPerfectController(
         val listener = api34Listener as? AudioManager.OnPreferredMixerAttributesChangedListener ?: return
         runCatching { am.removeOnPreferredMixerAttributesChangedListener(listener) }
         api34Listener = null
-        listenerRegistered = false
     }
 
     @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
@@ -269,8 +266,8 @@ class UsbBitPerfectController(
         usbName: String,
     ): UsbBitPerfectTelemetry {
         val supportedAttrs = runCatching { am.getSupportedMixerAttributes(device) }.getOrDefault(emptyList())
-        val candidates = supportedAttrs.mapNotNull { attr ->
-            val fmt = attr.format ?: return@mapNotNull null
+        val candidates = supportedAttrs.map { attr ->
+            val fmt = attr.format
             MixerAttributeCandidate(
                 sampleRateHz = fmt.sampleRate,
                 encoding = fmt.encoding,
@@ -314,8 +311,8 @@ class UsbBitPerfectController(
             requested = true,
             usbDacConnected = true,
             negotiatedBitPerfect = confirmedBp,
-            negotiatedSampleRateHz = verified?.format?.sampleRate ?: matchedAttr.format?.sampleRate ?: 0,
-            negotiatedEncoding = verified?.format?.encoding ?: matchedAttr.format?.encoding ?: AudioFormat.ENCODING_INVALID,
+            negotiatedSampleRateHz = verified?.format?.sampleRate ?: matchedAttr.format.sampleRate,
+            negotiatedEncoding = verified?.format?.encoding ?: matchedAttr.format.encoding,
             usbDeviceName = usbName,
         )
     }

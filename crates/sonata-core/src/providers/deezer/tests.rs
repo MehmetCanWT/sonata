@@ -296,6 +296,100 @@ async fn decrypt_proxy_serves_full_and_arbitrary_range_requests() {
     assert_eq!(tail_bytes.as_ref(), &plaintext[6200..=6999]);
 }
 
+#[tokio::test]
+async fn decrypt_proxy_resumes_seamlessly_after_upstream_midstream_drop() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let mut plaintext = vec![0u8; 9000];
+    for (i, b) in plaintext.iter_mut().enumerate() {
+        *b = ((i * 19 + 13) % 251) as u8;
+    }
+    let key = derive_deezer_blowfish_key("3135556");
+    let bf = Blowfish::new(&key);
+    let mut encrypted = plaintext.clone();
+    for (chunk_idx, chunk) in encrypted.chunks_mut(DEEZER_STRIPE_BYTES).enumerate() {
+        if chunk_idx % 3 == 0 && chunk.len() == DEEZER_STRIPE_BYTES {
+            bf.encrypt_cbc_in_place(DEEZER_STRIPE_IV, chunk);
+        }
+    }
+
+    let upstream_listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+    let upstream_port = upstream_listener.local_addr().unwrap().port();
+    let upstream_bytes = encrypted.clone();
+    let req_count = Arc::new(AtomicUsize::new(0));
+    let req_count_srv = Arc::clone(&req_count);
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = upstream_listener.accept().await {
+            let data = upstream_bytes.clone();
+            let count = req_count_srv.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let range_line = req
+                    .lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with("range:"));
+                let (start, end) = if let Some(rl) = range_line {
+                    let spec = rl
+                        .split(':')
+                        .nth(1)
+                        .unwrap()
+                        .trim()
+                        .strip_prefix("bytes=")
+                        .unwrap();
+                    let (s, e) = spec.split_once('-').unwrap();
+                    let s: usize = s.parse().unwrap();
+                    let e: usize = if e.is_empty() {
+                        data.len() - 1
+                    } else {
+                        e.parse::<usize>().unwrap().min(data.len() - 1)
+                    };
+                    (s, e)
+                } else {
+                    (0, data.len() - 1)
+                };
+                let slice = &data[start..=end];
+                let hdr = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    data.len(),
+                    slice.len()
+                );
+                let _ = sock.write_all(hdr.as_bytes()).await;
+                if count == 0 {
+                    // Simulate CDN dropping connection mid-stream after 3000 bytes.
+                    let _ = sock.write_all(&slice[..3000.min(slice.len())]).await;
+                } else {
+                    let _ = sock.write_all(slice).await;
+                }
+            });
+        }
+    });
+
+    let proxy = DeezerDecryptProxy::start().await.expect("start proxy");
+    let http = build_http_client();
+    let proxy_url = proxy
+        .register_stream(
+            http.clone(),
+            format!("http://127.0.0.1:{upstream_port}/track.flac"),
+            Some(key),
+            "audio/flac",
+            "flac",
+            Some(plaintext.len() as u64),
+        )
+        .await
+        .expect("register");
+
+    let resp = http.get(&proxy_url).send().await.expect("get");
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    let body = resp.bytes().await.expect("body");
+    assert_eq!(body.as_ref(), plaintext.as_slice());
+    assert!(
+        req_count.load(Ordering::SeqCst) >= 2,
+        "proxy must resume upstream seamlessly after mid-stream drop"
+    );
+}
+
 fn hex_to_bytes(s: &str) -> Vec<u8> {
     (0..s.len())
         .step_by(2)

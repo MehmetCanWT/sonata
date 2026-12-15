@@ -267,7 +267,7 @@ interface BrowserOption {
   detected: boolean;
 }
 
-interface YtAccountProfile {
+export interface YtAccountProfile {
   name?: string | null;
   handle?: string | null;
   avatar_url?: string | null;

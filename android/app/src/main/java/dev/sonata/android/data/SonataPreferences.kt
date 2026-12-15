@@ -46,6 +46,20 @@ fun defaultLyricsTranslationLang(
     }
 }
 
+fun resolveEffectiveLanguageCode(
+    appLanguage: AppLanguage,
+    deviceLocale: Locale = Locale.getDefault(),
+): String = when (appLanguage) {
+    AppLanguage.TURKISH -> "tr"
+    AppLanguage.RUSSIAN -> "ru"
+    AppLanguage.ENGLISH -> "en"
+    AppLanguage.SYSTEM -> when (deviceLocale.language.lowercase(Locale.ROOT)) {
+        "tr" -> "tr"
+        "ru" -> "ru"
+        else -> "en"
+    }
+}
+
 /**
  * Structural & aesthetic design theme family for Sonata Android (monochrome Basic theme).
  */
@@ -233,6 +247,166 @@ data class AutoEqResolution(
 )
 
 /**
+ * Synchronous key-value store abstraction backing [SonataPreferences], enabling
+ * pure JVM unit testing without Android [Context] or [SharedPreferences].
+ */
+interface KeyValuePrefsStore {
+    fun getBoolean(key: String, defaultValue: Boolean): Boolean
+    fun getInt(key: String, defaultValue: Int): Int
+    fun getLong(key: String, defaultValue: Long): Long
+    fun getFloat(key: String, defaultValue: Float): Float
+    fun getString(key: String, defaultValue: String?): String?
+    fun contains(key: String): Boolean
+    fun edit(block: Editor.() -> Unit)
+
+    interface Editor {
+        fun putBoolean(key: String, value: Boolean)
+        fun putInt(key: String, value: Int)
+        fun putLong(key: String, value: Long)
+        fun putFloat(key: String, value: Float)
+        fun putString(key: String, value: String?)
+        fun remove(key: String)
+    }
+}
+
+/**
+ * [KeyValuePrefsStore] backed by Android [SharedPreferences] (initialized lazily on first access).
+ */
+internal class SharedPreferencesStore(
+    private val prefsProvider: () -> SharedPreferences,
+) : KeyValuePrefsStore {
+    private val prefs: SharedPreferences by lazy(prefsProvider)
+
+    override fun getBoolean(key: String, defaultValue: Boolean): Boolean =
+        prefs.getBoolean(key, defaultValue)
+
+    override fun getInt(key: String, defaultValue: Int): Int =
+        prefs.getInt(key, defaultValue)
+
+    override fun getLong(key: String, defaultValue: Long): Long =
+        prefs.getLong(key, defaultValue)
+
+    override fun getFloat(key: String, defaultValue: Float): Float =
+        prefs.getFloat(key, defaultValue)
+
+    override fun getString(key: String, defaultValue: String?): String? =
+        prefs.getString(key, defaultValue)
+
+    override fun contains(key: String): Boolean = prefs.contains(key)
+
+    override fun edit(block: KeyValuePrefsStore.Editor.() -> Unit) {
+        val spEditor = prefs.edit()
+        val adapter = object : KeyValuePrefsStore.Editor {
+            override fun putBoolean(key: String, value: Boolean) {
+                spEditor.putBoolean(key, value)
+            }
+
+            override fun putInt(key: String, value: Int) {
+                spEditor.putInt(key, value)
+            }
+
+            override fun putLong(key: String, value: Long) {
+                spEditor.putLong(key, value)
+            }
+
+            override fun putFloat(key: String, value: Float) {
+                spEditor.putFloat(key, value)
+            }
+
+            override fun putString(key: String, value: String?) {
+                spEditor.putString(key, value)
+            }
+
+            override fun remove(key: String) {
+                spEditor.remove(key)
+            }
+        }
+        adapter.block()
+        spEditor.apply()
+    }
+}
+
+/**
+ * Pure JVM in-memory [KeyValuePrefsStore] for unit tests and delta-write verification.
+ */
+class InMemoryPrefsStore(
+    initial: Map<String, Any?> = emptyMap(),
+) : KeyValuePrefsStore {
+    private val data = LinkedHashMap<String, Any?>(initial)
+    private val _editHistory = mutableListOf<Set<String>>()
+
+    val editHistory: List<Set<String>> get() = _editHistory.toList()
+
+    fun snapshot(): Map<String, Any?> = LinkedHashMap(data)
+
+    override fun getBoolean(key: String, defaultValue: Boolean): Boolean =
+        (data[key] as? Boolean) ?: defaultValue
+
+    override fun getInt(key: String, defaultValue: Int): Int =
+        (data[key] as? Int) ?: defaultValue
+
+    override fun getLong(key: String, defaultValue: Long): Long =
+        (data[key] as? Long) ?: defaultValue
+
+    override fun getFloat(key: String, defaultValue: Float): Float =
+        (data[key] as? Float) ?: defaultValue
+
+    override fun getString(key: String, defaultValue: String?): String? =
+        (data[key] as? String) ?: defaultValue
+
+    override fun contains(key: String): Boolean = data.containsKey(key)
+
+    override fun edit(block: KeyValuePrefsStore.Editor.() -> Unit) {
+        val pending = LinkedHashMap<String, Any?>()
+        val removals = HashSet<String>()
+        val touchedKeys = LinkedHashSet<String>()
+        val editor = object : KeyValuePrefsStore.Editor {
+            override fun putBoolean(key: String, value: Boolean) {
+                removals.remove(key)
+                pending[key] = value
+                touchedKeys.add(key)
+            }
+
+            override fun putInt(key: String, value: Int) {
+                removals.remove(key)
+                pending[key] = value
+                touchedKeys.add(key)
+            }
+
+            override fun putLong(key: String, value: Long) {
+                removals.remove(key)
+                pending[key] = value
+                touchedKeys.add(key)
+            }
+
+            override fun putFloat(key: String, value: Float) {
+                removals.remove(key)
+                pending[key] = value
+                touchedKeys.add(key)
+            }
+
+            override fun putString(key: String, value: String?) {
+                removals.remove(key)
+                pending[key] = value
+                touchedKeys.add(key)
+            }
+
+            override fun remove(key: String) {
+                pending.remove(key)
+                removals.add(key)
+                touchedKeys.add(key)
+            }
+        }
+        editor.block()
+        removals.forEach { data.remove(it) }
+        pending.forEach { (k, v) ->
+            if (v == null) data.remove(k) else data[k] = v
+        }
+        _editHistory.add(touchedKeys)
+    }
+}
+
+/**
  * Immutable snapshot of all persisted user-facing preferences for Sonata Android.
  *
  * Contains no authentication tokens, cookies, or account secrets so it can be
@@ -388,6 +562,117 @@ data class SonataSettingsState(
 
     fun effectiveJioSaavnEnabled(): Boolean =
         SonataPreferences.effectiveJioSaavnEnabled(personalOnlyMode, jioSaavnEnabled)
+
+    fun toAppearanceSlice(): SettingsAppearanceSlice = SettingsAppearanceSlice(
+        onboardingCompleted = onboardingCompleted,
+        userDisplayName = userDisplayName,
+        appLanguage = appLanguage,
+        designTheme = designTheme,
+        themeMode = themeMode,
+        widgetTheme = widgetTheme,
+        materialDynamicColor = materialDynamicColor,
+        liquidGlassEnabled = liquidGlassEnabled,
+        glassPerformance = glassPerformance,
+        reduceDynamicBlur = reduceDynamicBlur,
+        reduceAnimation = reduceAnimation,
+        animatedArtwork = animatedArtwork,
+        animatedArtworkCellular = animatedArtworkCellular,
+        artworkTintedPages = artworkTintedPages,
+        fullScreenCoverArt = fullScreenCoverArt,
+        fullScreenDetailCover = fullScreenDetailCover,
+        showTotalDuration = showTotalDuration,
+        hideLyricsPreview = hideLyricsPreview,
+        playerBackdropMode = playerBackdropMode,
+        fpsLimit = fpsLimit,
+        lyricsBlurEnabled = lyricsBlurEnabled,
+        lyricsTranslationEnabled = lyricsTranslationEnabled,
+        lyricsTranslationLang = lyricsTranslationLang,
+        lyricsRomanizationEnabled = lyricsRomanizationEnabled,
+        lyricsOffsetMs = lyricsOffsetMs,
+        prioritizeWordSync = prioritizeWordSync,
+        lyricFontId = lyricFontId,
+        lyricsProviderOrder = lyricsProviderOrder,
+        hideStatusBarInPlayer = hideStatusBarInPlayer,
+        hideSongStatus = hideSongStatus,
+        showNerdStats = showNerdStats,
+    )
+
+    fun toPlaybackSlice(): SettingsPlaybackSlice = SettingsPlaybackSlice(
+        audioQuality = audioQuality,
+        preferHighQuality = preferHighQuality,
+        gaplessEnabled = gaplessEnabled,
+        crossfadeEnabled = crossfadeEnabled,
+        crossfadeSeconds = crossfadeSeconds,
+        automixEnabled = automixEnabled,
+        normalizationMode = normalizationMode,
+        skipSilenceEnabled = skipSilenceEnabled,
+        usbBitPerfectEnabled = usbBitPerfectEnabled,
+        sleepTimerFadeOut = sleepTimerFadeOut,
+        playbackSpeed = playbackSpeed,
+        eqEnabled = eqEnabled,
+        eqPreset = eqPreset,
+        eqBandsDb = eqBandsDb,
+        eqStateJson = eqStateJson,
+        customEqPresets = customEqPresets,
+        deviceAutoEqEnabled = deviceAutoEqEnabled,
+        deviceEqProfiles = deviceEqProfiles,
+        autoplayEnabled = autoplayEnabled,
+        shuffleEnabled = shuffleEnabled,
+        shuffledPlaylistIds = shuffledPlaylistIds,
+        repeatMode = repeatMode,
+        stopMusicOnClose = stopMusicOnClose,
+        suppressVideoAudioQualityWarning = suppressVideoAudioQualityWarning,
+        videoQuality = videoQuality,
+    )
+
+    fun toDownloadsStorageSlice(): SettingsDownloadsStorageSlice = SettingsDownloadsStorageSlice(
+        downloadQuality = downloadQuality,
+        downloadIncludeJioSaavn = downloadIncludeJioSaavn,
+        downloadIncludeExtensions = downloadIncludeExtensions,
+        autoDownloadPlayedFlac = autoDownloadPlayedFlac,
+        autoUpgradeDownloadsToFlac = autoUpgradeDownloadsToFlac,
+        downloadStorageLocation = downloadStorageLocation,
+        wifiOnlyDownloads = wifiOnlyDownloads,
+        exportDownloads = exportDownloads,
+        autoDownloadLiked = autoDownloadLiked,
+        downloadVideosIfAvailable = downloadVideosIfAvailable,
+        videoDownloadQuality = videoDownloadQuality,
+        smartOfflineSyncEnabled = smartOfflineSyncEnabled,
+        smartSyncPinnedPlaylists = smartSyncPinnedPlaylists,
+        smartSyncLikedSongs = smartSyncLikedSongs,
+        smartSyncWifiOnly = smartSyncWifiOnly,
+        smartSyncStorageLimitGb = smartSyncStorageLimitGb,
+        smartSyncIntervalHours = smartSyncIntervalHours,
+    )
+
+    fun toSourcesContentSlice(): SettingsSourcesContentSlice = SettingsSourcesContentSlice(
+        personalOnlyMode = personalOnlyMode,
+        jioSaavnEnabled = jioSaavnEnabled,
+        localMusicEnabled = localMusicEnabled,
+        excludeNonMusicAudio = excludeNonMusicAudio,
+        localMusicMinDurationSecs = localMusicMinDurationSecs,
+        localMusicFolders = localMusicFolders,
+        attributePersonalToYtm = attributePersonalToYtm,
+        hideRecents = hideRecents,
+        hideTopPicks = hideTopPicks,
+        hideHomeMoods = hideHomeMoods,
+        hideHomeVideos = hideHomeVideos,
+        squareVideoThumbnails = squareVideoThumbnails,
+    )
+
+    fun toEcosystemSlice(): SettingsEcosystemSlice = SettingsEcosystemSlice(
+        anonymousUsageStatsEnabled = anonymousUsageStatsEnabled,
+        discordRpcEnabled = discordRpcEnabled,
+        discordAppId = discordAppId,
+        discordActivityType = discordActivityType,
+        discordShowTimestamps = discordShowTimestamps,
+        discordShowArtwork = discordShowArtwork,
+        discordShowButtons = discordShowButtons,
+        connectEnabled = connectEnabled,
+        connectDeviceName = connectDeviceName,
+        lastFmEnabled = lastFmEnabled,
+        listenBrainzEnabled = listenBrainzEnabled,
+    )
 }
 
 fun SonataSettingsState.toEqualizerState(): EqualizerState {
@@ -418,23 +703,62 @@ fun SonataSettingsState.withEqualizerState(eq: EqualizerState): SonataSettingsSt
 }
 
 /**
- * Persistent preference store for Sonata Android backed by [SharedPreferences].
+ * Declarative descriptor for a single persisted [SonataSettingsState] field.
  *
- * Exposes a reactive [state] flow for Compose and playback services, atomic state
+ * Drives store reads, delta writes, backup JSON export, and backup JSON import
+ * from one authoritative definition so adding a setting touches a single place.
+ */
+internal interface SettingField<T> {
+    val prefKey: String
+    val backupKey: String
+    val includeInBackup: Boolean
+    fun get(state: SonataSettingsState): T
+    fun set(state: SonataSettingsState, value: T): SonataSettingsState
+    fun readFromStore(store: KeyValuePrefsStore, defaults: SonataSettingsState): T
+    fun writeToStore(editor: KeyValuePrefsStore.Editor, value: T)
+    fun readFromBackup(obj: JSONObject, defaults: SonataSettingsState): T
+    fun writeToBackup(obj: JSONObject, value: T)
+}
+
+/**
+ * Persistent preference store for Sonata Android backed by [KeyValuePrefsStore]
+ * (defaults to Android [SharedPreferences] via the [Context] constructor, or an
+ * in-memory store for pure JVM tests).
+ *
+ * Exposes a reactive [state] flow for Compose and playback services, atomic delta
  * updates, per-track lyric timing offsets, and secret-free JSON backup/restore.
  */
-class SonataPreferences(
-    context: Context,
+class SonataPreferences internal constructor(
+    private val prefsStore: KeyValuePrefsStore,
+    private val discordAuthStore: KeyValuePrefsStore,
     private val secretCipher: SecretCipher = AndroidKeyStoreSecretCipher,
+    loadAsync: Boolean = false,
 ) {
+    constructor(
+        context: Context,
+        secretCipher: SecretCipher = AndroidKeyStoreSecretCipher,
+    ) : this(
+        prefsStore = SharedPreferencesStore {
+            (context.applicationContext ?: context).getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        },
+        discordAuthStore = SharedPreferencesStore {
+            (context.applicationContext ?: context).getSharedPreferences(DISCORD_AUTH_PREFS_NAME, Context.MODE_PRIVATE)
+        },
+        secretCipher = secretCipher,
+        loadAsync = true,
+    )
 
-    private val appContext = context.applicationContext ?: context
-    private val prefs: SharedPreferences by lazy {
-        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    }
-    private val discordAuthPrefs: SharedPreferences by lazy {
-        appContext.getSharedPreferences(DISCORD_AUTH_PREFS_NAME, Context.MODE_PRIVATE)
-    }
+    /** Secondary constructor for pure JVM tests using [InMemoryPrefsStore]. */
+    constructor(
+        prefsStore: KeyValuePrefsStore,
+        discordAuthStore: KeyValuePrefsStore = InMemoryPrefsStore(),
+        secretCipher: SecretCipher = AndroidKeyStoreSecretCipher,
+    ) : this(
+        prefsStore = prefsStore,
+        discordAuthStore = discordAuthStore,
+        secretCipher = secretCipher,
+        loadAsync = false,
+    )
 
     private val lock = Any()
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -444,6 +768,9 @@ class SonataPreferences(
 
     private val _state = MutableStateFlow(SonataSettingsState())
     val state: StateFlow<SonataSettingsState> = _state.asStateFlow()
+
+    private val _isLoaded = MutableStateFlow(false)
+    val isLoaded: StateFlow<Boolean> = _isLoaded.asStateFlow()
 
     private val _personalOnlyMode = MutableStateFlow(false)
     val personalOnlyMode: StateFlow<Boolean> = _personalOnlyMode.asStateFlow()
@@ -479,7 +806,11 @@ class SonataPreferences(
     val discordToken: StateFlow<String?> = _discordToken.asStateFlow()
 
     init {
-        ioScope.launch {
+        if (loadAsync) {
+            ioScope.launch {
+                ensureStateLoaded()
+            }
+        } else {
             ensureStateLoaded()
         }
     }
@@ -492,7 +823,7 @@ class SonataPreferences(
     }
 
     /**
-     * Ensures persisted preferences have been loaded from [SharedPreferences] and returns the
+     * Ensures persisted preferences have been loaded from the backing store and returns the
      * current snapshot. Call from a background thread (e.g. `Dispatchers.IO`).
      */
     fun ensureLoadedState(): SonataSettingsState {
@@ -505,6 +836,7 @@ class SonataPreferences(
         publishStateFlowsLocked(readState())
         _discordToken.value = readDiscordToken()
         stateLoaded = true
+        _isLoaded.value = true
     }
 
     private fun publishStateFlowsLocked(next: SonataSettingsState) {
@@ -537,19 +869,19 @@ class SonataPreferences(
     }
 
     /**
-     * Persists or clears the Discord user token in dedicated private [SharedPreferences].
+     * Persists or clears the Discord user token in dedicated private storage.
      */
     fun setDiscordToken(token: String?) {
         val cleaned = DiscordApplication.sanitizeToken(token)
         synchronized(lock) {
             ensureStateLoadedLocked()
-            val editor = discordAuthPrefs.edit()
-            if (cleaned == null) {
-                editor.remove(KEY_DISCORD_AUTH_SECRET)
-            } else {
-                editor.putString(KEY_DISCORD_AUTH_SECRET, secretCipher.encrypt(cleaned))
+            discordAuthStore.edit {
+                if (cleaned == null) {
+                    remove(KEY_DISCORD_AUTH_SECRET)
+                } else {
+                    putString(KEY_DISCORD_AUTH_SECRET, secretCipher.encrypt(cleaned))
+                }
             }
-            editor.apply()
             _discordToken.value = cleaned
         }
     }
@@ -561,27 +893,28 @@ class SonataPreferences(
     fun hasDiscordToken(): Boolean = !getDiscordToken().isNullOrBlank()
 
     private fun readDiscordToken(): String? {
-        val stored = discordAuthPrefs.getString(KEY_DISCORD_AUTH_SECRET, null) ?: return null
+        val stored = discordAuthStore.getString(KEY_DISCORD_AUTH_SECRET, null) ?: return null
         val decrypted = secretCipher.decrypt(stored) ?: return null
         val cleaned = DiscordApplication.sanitizeToken(decrypted) ?: return null
         if (!secretCipher.isEncrypted(stored)) {
-            discordAuthPrefs.edit()
-                .putString(KEY_DISCORD_AUTH_SECRET, secretCipher.encrypt(cleaned))
-                .apply()
+            discordAuthStore.edit {
+                putString(KEY_DISCORD_AUTH_SECRET, secretCipher.encrypt(cleaned))
+            }
         }
         return cleaned
     }
 
     /**
      * Applies [transform] to the current [SonataSettingsState], normalizes bounded values,
-     * persists all fields atomically to [SharedPreferences], and publishes the updated state.
+     * persists only changed fields atomically to the backing store, and publishes the updated state.
      */
     fun update(transform: (SonataSettingsState) -> SonataSettingsState) {
         synchronized(lock) {
             ensureStateLoadedLocked()
-            val next = sanitize(transform(_state.value))
-            if (next == _state.value) return
-            writeState(next)
+            val prev = _state.value
+            val next = sanitize(transform(prev))
+            if (next == prev) return
+            writeState(prev = prev, next = next)
             publishStateFlowsLocked(next)
         }
     }
@@ -711,353 +1044,34 @@ class SonataPreferences(
         val (restored, restoredOffsets) = parseBackupJson(json) ?: return false
         synchronized(lock) {
             trackOffsetsCache = LinkedHashMap(restoredOffsets)
-            writeState(restored, restoredOffsets)
+            writeState(prev = null, next = restored, trackOffsetsOverride = restoredOffsets)
             publishStateFlowsLocked(restored)
             stateLoaded = true
+            _isLoaded.value = true
         }
         return true
     }
 
-    private fun readState(): SonataSettingsState {
-        val defaults = SonataSettingsState()
-        val rawBands = prefs.getString(KEY_EQ_BANDS_DB, null)
-        val parsedBands = parseBands(rawBands, defaults.eqBandsDb)
-        val parsedCustomPresets = parseCustomEqPresets(prefs.getString(KEY_CUSTOM_EQ_PRESETS, null))
-        val parsedDeviceProfiles = parseDeviceEqProfiles(prefs.getString(KEY_DEVICE_EQ_PROFILES, null))
-
-        return sanitize(
-            SonataSettingsState(
-                onboardingCompleted = prefs.getBoolean(KEY_ONBOARDING_COMPLETED, defaults.onboardingCompleted),
-                userDisplayName = prefs.getString(KEY_USER_DISPLAY_NAME, null) ?: defaults.userDisplayName,
-                appLanguage = parseEnum(prefs.getString(KEY_APP_LANGUAGE, null), defaults.appLanguage),
-                designTheme = parseEnum(prefs.getString(KEY_DESIGN_THEME, null), defaults.designTheme),
-                themeMode = parseThemeMode(prefs.getString(KEY_THEME_MODE, null), defaults.themeMode),
-                widgetTheme = parseEnum(prefs.getString(KEY_WIDGET_THEME, null), defaults.widgetTheme),
-                materialDynamicColor = prefs.getBoolean(
-                    KEY_MATERIAL_DYNAMIC_COLOR,
-                    defaults.materialDynamicColor,
-                ),
-                liquidGlassEnabled = prefs.getBoolean(KEY_LIQUID_GLASS_ENABLED, defaults.liquidGlassEnabled),
-                glassPerformance = prefs.getBoolean(KEY_GLASS_PERFORMANCE, defaults.glassPerformance),
-                reduceDynamicBlur = prefs.getBoolean(KEY_REDUCE_DYNAMIC_BLUR, defaults.reduceDynamicBlur),
-                reduceAnimation = prefs.getBoolean(KEY_REDUCE_ANIMATION, defaults.reduceAnimation),
-                animatedArtwork = prefs.getBoolean(KEY_ANIMATED_ARTWORK, defaults.animatedArtwork),
-                animatedArtworkCellular = prefs.getBoolean(
-                    KEY_ANIMATED_ARTWORK_CELLULAR,
-                    defaults.animatedArtworkCellular,
-                ),
-                artworkTintedPages = prefs.getBoolean(KEY_ARTWORK_TINTED_PAGES, defaults.artworkTintedPages),
-                fullScreenCoverArt = prefs.getBoolean(KEY_FULL_SCREEN_COVER_ART, defaults.fullScreenCoverArt),
-                fullScreenDetailCover = prefs.getBoolean(
-                    KEY_FULL_SCREEN_DETAIL_COVER,
-                    defaults.fullScreenDetailCover,
-                ),
-                showTotalDuration = prefs.getBoolean(KEY_SHOW_TOTAL_DURATION, defaults.showTotalDuration),
-                hideLyricsPreview = prefs.getBoolean(KEY_HIDE_LYRICS_PREVIEW, defaults.hideLyricsPreview),
-                playerBackdropMode = parseEnum(
-                    prefs.getString(KEY_PLAYER_BACKDROP_MODE, null),
-                    defaults.playerBackdropMode,
-                ),
-                fpsLimit = prefs.getInt(KEY_FPS_LIMIT, defaults.fpsLimit),
-
-                hideRecents = prefs.getBoolean(KEY_HIDE_RECENTS, defaults.hideRecents),
-                hideTopPicks = prefs.getBoolean(KEY_HIDE_TOP_PICKS, defaults.hideTopPicks),
-                hideHomeMoods = prefs.getBoolean(KEY_HIDE_HOME_MOODS, defaults.hideHomeMoods),
-                hideHomeVideos = prefs.getBoolean(KEY_HIDE_HOME_VIDEOS, defaults.hideHomeVideos),
-                squareVideoThumbnails = prefs.getBoolean(
-                    KEY_SQUARE_VIDEO_THUMBNAILS,
-                    defaults.squareVideoThumbnails,
-                ),
-
-                audioQuality = parseEnum(prefs.getString(KEY_AUDIO_QUALITY, null), defaults.audioQuality),
-                preferHighQuality = prefs.getBoolean(KEY_PREFER_HIGH_QUALITY, defaults.preferHighQuality),
-                gaplessEnabled = prefs.getBoolean(KEY_GAPLESS_ENABLED, defaults.gaplessEnabled),
-                crossfadeEnabled = prefs.getBoolean(KEY_CROSSFADE_ENABLED, defaults.crossfadeEnabled),
-                crossfadeSeconds = prefs.getInt(KEY_CROSSFADE_SECONDS, defaults.crossfadeSeconds),
-                automixEnabled = prefs.getBoolean(KEY_AUTOMIX_ENABLED, defaults.automixEnabled),
-                normalizationMode = NormalizationMode.fromId(
-                    raw = prefs.getString(KEY_NORMALIZATION_MODE, null),
-                    legacyEnabled = prefs.getBoolean(KEY_LOUDNESS_NORM_ENABLED, false),
-                ),
-                skipSilenceEnabled = prefs.getBoolean(KEY_SKIP_SILENCE_ENABLED, defaults.skipSilenceEnabled),
-                usbBitPerfectEnabled = prefs.getBoolean(KEY_USB_BIT_PERFECT_ENABLED, defaults.usbBitPerfectEnabled),
-                sleepTimerFadeOut = prefs.getBoolean(KEY_SLEEP_TIMER_FADE_OUT, defaults.sleepTimerFadeOut),
-                playbackSpeed = prefs.getFloat(KEY_PLAYBACK_SPEED, defaults.playbackSpeed),
-                eqEnabled = prefs.getBoolean(KEY_EQ_ENABLED, defaults.eqEnabled),
-                eqPreset = prefs.getString(KEY_EQ_PRESET, defaults.eqPreset)
-                    ?.takeIf { it.isNotBlank() }
-                    ?: defaults.eqPreset,
-                eqBandsDb = parsedBands,
-                eqStateJson = prefs.getString(KEY_EQ_STATE_JSON, "") ?: "",
-                customEqPresets = parsedCustomPresets,
-                deviceAutoEqEnabled = prefs.getBoolean(KEY_DEVICE_AUTO_EQ_ENABLED, defaults.deviceAutoEqEnabled),
-                deviceEqProfiles = parsedDeviceProfiles,
-                autoplayEnabled = prefs.getBoolean(KEY_AUTOPLAY_ENABLED, defaults.autoplayEnabled),
-                shuffleEnabled = prefs.getBoolean(KEY_SHUFFLE_ENABLED, defaults.shuffleEnabled),
-                shuffledPlaylistIds = parseExactStringSet(prefs.getString(KEY_SHUFFLED_PLAYLIST_IDS, null)),
-                repeatMode = prefs.getInt(KEY_REPEAT_MODE, defaults.repeatMode),
-
-                lyricsBlurEnabled = prefs.getBoolean(KEY_LYRICS_BLUR_ENABLED, defaults.lyricsBlurEnabled),
-                lyricsTranslationEnabled = prefs.getBoolean(
-                    KEY_LYRICS_TRANSLATION_ENABLED,
-                    defaults.lyricsTranslationEnabled,
-                ),
-                lyricsTranslationLang = run {
-                    val hasCustomLang = prefs.getBoolean(KEY_LYRICS_TRANSLATION_LANG_CUSTOM, false)
-                    val stored = prefs.getString(KEY_LYRICS_TRANSLATION_LANG, null)
-                        ?.trim()
-                        ?.lowercase(Locale.ROOT)
-                    when {
-                        stored.isNullOrEmpty() -> SonataPreferences.LYRICS_TRANSLATION_LANG_AUTO
-                        !hasCustomLang && stored == "en" -> SonataPreferences.LYRICS_TRANSLATION_LANG_AUTO
-                        else -> stored
-                    }
-                },
-                lyricsRomanizationEnabled = prefs.getBoolean(
-                    KEY_LYRICS_ROMANIZATION_ENABLED,
-                    defaults.lyricsRomanizationEnabled,
-                ),
-                lyricsOffsetMs = prefs.getLong(KEY_LYRICS_OFFSET_MS, defaults.lyricsOffsetMs),
-                prioritizeWordSync = prefs.getBoolean(KEY_PRIORITIZE_WORD_SYNC, defaults.prioritizeWordSync),
-                lyricFontId = prefs.getString(KEY_LYRIC_FONT_ID, null) ?: defaults.lyricFontId,
-                lyricsProviderOrder = parseLyricsProviderOrder(
-                    prefs.getString(KEY_LYRICS_PROVIDER_ORDER, null),
-                ),
-
-                downloadQuality = parseEnum(prefs.getString(KEY_DOWNLOAD_QUALITY, null), defaults.downloadQuality),
-                downloadIncludeJioSaavn = prefs.getBoolean(
-                    KEY_DOWNLOAD_INCLUDE_JIOSAAVN,
-                    defaults.downloadIncludeJioSaavn,
-                ),
-                downloadIncludeExtensions = prefs.getBoolean(
-                    KEY_DOWNLOAD_INCLUDE_EXTENSIONS,
-                    defaults.downloadIncludeExtensions,
-                ),
-                autoDownloadPlayedFlac = prefs.getBoolean(
-                    KEY_AUTO_DOWNLOAD_PLAYED_FLAC,
-                    defaults.autoDownloadPlayedFlac,
-                ),
-                autoUpgradeDownloadsToFlac = prefs.getBoolean(
-                    KEY_AUTO_UPGRADE_DOWNLOADS_TO_FLAC,
-                    defaults.autoUpgradeDownloadsToFlac,
-                ),
-                downloadStorageLocation = parseEnum(
-                    prefs.getString(KEY_DOWNLOAD_STORAGE_LOCATION, null),
-                    if (prefs.getBoolean(KEY_EXPORT_DOWNLOADS, defaults.exportDownloads)) {
-                        DownloadStorageLocation.EXTERNAL
-                    } else {
-                        defaults.downloadStorageLocation
-                    },
-                ),
-                wifiOnlyDownloads = prefs.getBoolean(KEY_WIFI_ONLY_DOWNLOADS, defaults.wifiOnlyDownloads),
-                exportDownloads = prefs.getBoolean(KEY_EXPORT_DOWNLOADS, defaults.exportDownloads),
-                autoDownloadLiked = prefs.getBoolean(KEY_AUTO_DOWNLOAD_LIKED, defaults.autoDownloadLiked),
-                downloadVideosIfAvailable = prefs.getBoolean(
-                    KEY_DOWNLOAD_VIDEOS_IF_AVAILABLE,
-                    defaults.downloadVideosIfAvailable,
-                ),
-                videoDownloadQuality = parseEnum(
-                    prefs.getString(KEY_VIDEO_DOWNLOAD_QUALITY, null),
-                    defaults.videoDownloadQuality,
-                ),
-                smartOfflineSyncEnabled = prefs.getBoolean(
-                    KEY_SMART_OFFLINE_SYNC_ENABLED,
-                    defaults.smartOfflineSyncEnabled,
-                ),
-                smartSyncPinnedPlaylists = prefs.getBoolean(
-                    KEY_SMART_SYNC_PINNED_PLAYLISTS,
-                    defaults.smartSyncPinnedPlaylists,
-                ),
-                smartSyncLikedSongs = prefs.getBoolean(
-                    KEY_SMART_SYNC_LIKED_SONGS,
-                    defaults.smartSyncLikedSongs,
-                ),
-                smartSyncWifiOnly = prefs.getBoolean(
-                    KEY_SMART_SYNC_WIFI_ONLY,
-                    defaults.smartSyncWifiOnly,
-                ),
-                smartSyncStorageLimitGb = prefs.getInt(
-                    KEY_SMART_SYNC_STORAGE_LIMIT_GB,
-                    defaults.smartSyncStorageLimitGb,
-                ).coerceIn(MIN_STORAGE_LIMIT_GB, MAX_STORAGE_LIMIT_GB),
-                smartSyncIntervalHours = sanitizeSmartSyncIntervalHours(
-                    prefs.getInt(KEY_SMART_SYNC_INTERVAL_HOURS, defaults.smartSyncIntervalHours),
-                ),
-                anonymousUsageStatsEnabled = prefs.getBoolean(
-                    KEY_ANONYMOUS_USAGE_STATS_ENABLED,
-                    defaults.anonymousUsageStatsEnabled,
-                ),
-
-                hideStatusBarInPlayer = prefs.getBoolean(
-                    KEY_HIDE_STATUS_BAR_IN_PLAYER,
-                    defaults.hideStatusBarInPlayer,
-                ),
-                hideSongStatus = prefs.getBoolean(KEY_HIDE_SONG_STATUS, defaults.hideSongStatus),
-                stopMusicOnClose = prefs.getBoolean(KEY_STOP_MUSIC_ON_CLOSE, defaults.stopMusicOnClose),
-                showNerdStats = prefs.getBoolean(KEY_SHOW_NERD_STATS, defaults.showNerdStats),
-                jioSaavnEnabled = prefs.getBoolean(KEY_JIOSAAVN_ENABLED, defaults.jioSaavnEnabled),
-                personalOnlyMode = prefs.getBoolean(KEY_PERSONAL_ONLY_MODE, defaults.personalOnlyMode),
-                localMusicEnabled = prefs.getBoolean(KEY_LOCAL_MUSIC_ENABLED, defaults.localMusicEnabled),
-                excludeNonMusicAudio = prefs.getBoolean(
-                    KEY_EXCLUDE_NON_MUSIC_AUDIO,
-                    defaults.excludeNonMusicAudio,
-                ),
-                localMusicMinDurationSecs = prefs.getInt(
-                    KEY_LOCAL_MUSIC_MIN_DURATION_SECS,
-                    defaults.localMusicMinDurationSecs,
-                ),
-                localMusicFolders = parseStringSet(prefs.getString(KEY_LOCAL_MUSIC_FOLDERS, null)),
-                attributePersonalToYtm = prefs.getBoolean(
-                    KEY_ATTRIBUTE_PERSONAL_TO_YTM,
-                    defaults.attributePersonalToYtm,
-                ),
-                suppressVideoAudioQualityWarning = prefs.getBoolean(
-                    KEY_SUPPRESS_VIDEO_AUDIO_WARNING,
-                    defaults.suppressVideoAudioQualityWarning,
-                ),
-                videoQuality = parseEnum(prefs.getString(KEY_VIDEO_QUALITY, null), defaults.videoQuality),
-                discordRpcEnabled = prefs.getBoolean(KEY_DISCORD_RPC_ENABLED, defaults.discordRpcEnabled),
-                discordAppId = DiscordApplication.DEFAULT_APP_ID,
-                discordActivityType = parseEnum(
-                    prefs.getString(KEY_DISCORD_ACTIVITY_TYPE, null),
-                    defaults.discordActivityType,
-                ),
-                discordShowTimestamps = prefs.getBoolean(
-                    KEY_DISCORD_SHOW_TIMESTAMPS,
-                    defaults.discordShowTimestamps,
-                ),
-                discordShowArtwork = prefs.getBoolean(KEY_DISCORD_SHOW_ARTWORK, defaults.discordShowArtwork),
-                discordShowButtons = prefs.getBoolean(KEY_DISCORD_SHOW_BUTTONS, defaults.discordShowButtons),
-                connectEnabled = prefs.getBoolean(KEY_CONNECT_ENABLED, defaults.connectEnabled),
-                connectDeviceName = prefs.getString(KEY_CONNECT_DEVICE_NAME, null)
-                    ?: defaults.connectDeviceName,
-                lastFmEnabled = prefs.getBoolean(KEY_LASTFM_ENABLED, defaults.lastFmEnabled),
-                listenBrainzEnabled = prefs.getBoolean(KEY_LISTENBRAINZ_ENABLED, defaults.listenBrainzEnabled),
-            ),
-        )
-    }
+    private fun readState(): SonataSettingsState = readStateFromStore(prefsStore)
 
     private fun writeState(
-        state: SonataSettingsState,
+        prev: SonataSettingsState?,
+        next: SonataSettingsState,
         trackOffsetsOverride: Map<String, Long>? = null,
     ) {
-        val editor = prefs.edit()
-            .putBoolean(KEY_ONBOARDING_COMPLETED, state.onboardingCompleted)
-            .putString(KEY_USER_DISPLAY_NAME, state.userDisplayName)
-            .putString(KEY_APP_LANGUAGE, state.appLanguage.name)
-            .putString(KEY_DESIGN_THEME, state.designTheme.name)
-            .putString(KEY_THEME_MODE, state.themeMode.name)
-            .putString(KEY_WIDGET_THEME, state.widgetTheme.name)
-            .putBoolean(KEY_MATERIAL_DYNAMIC_COLOR, state.materialDynamicColor)
-            .putBoolean(KEY_LIQUID_GLASS_ENABLED, state.liquidGlassEnabled)
-            .putBoolean(KEY_GLASS_PERFORMANCE, state.glassPerformance)
-            .putBoolean(KEY_REDUCE_DYNAMIC_BLUR, state.reduceDynamicBlur)
-            .putBoolean(KEY_REDUCE_ANIMATION, state.reduceAnimation)
-            .putBoolean(KEY_ANIMATED_ARTWORK, state.animatedArtwork)
-            .putBoolean(KEY_ANIMATED_ARTWORK_CELLULAR, state.animatedArtworkCellular)
-            .putBoolean(KEY_ARTWORK_TINTED_PAGES, state.artworkTintedPages)
-            .putBoolean(KEY_FULL_SCREEN_COVER_ART, state.fullScreenCoverArt)
-            .putBoolean(KEY_FULL_SCREEN_DETAIL_COVER, state.fullScreenDetailCover)
-            .putBoolean(KEY_SHOW_TOTAL_DURATION, state.showTotalDuration)
-            .putBoolean(KEY_HIDE_LYRICS_PREVIEW, state.hideLyricsPreview)
-            .putString(KEY_PLAYER_BACKDROP_MODE, state.playerBackdropMode.name)
-            .putInt(KEY_FPS_LIMIT, state.fpsLimit)
-            .putBoolean(KEY_HIDE_RECENTS, state.hideRecents)
-            .putBoolean(KEY_HIDE_TOP_PICKS, state.hideTopPicks)
-            .putBoolean(KEY_HIDE_HOME_MOODS, state.hideHomeMoods)
-            .putBoolean(KEY_HIDE_HOME_VIDEOS, state.hideHomeVideos)
-            .putBoolean(KEY_SQUARE_VIDEO_THUMBNAILS, state.squareVideoThumbnails)
-            .putString(KEY_AUDIO_QUALITY, state.audioQuality.name)
-            .putBoolean(KEY_PREFER_HIGH_QUALITY, state.preferHighQuality)
-            .putBoolean(KEY_GAPLESS_ENABLED, state.gaplessEnabled)
-            .putBoolean(KEY_CROSSFADE_ENABLED, state.crossfadeEnabled)
-            .putInt(KEY_CROSSFADE_SECONDS, state.crossfadeSeconds)
-            .putBoolean(KEY_AUTOMIX_ENABLED, state.automixEnabled)
-            .putString(KEY_NORMALIZATION_MODE, state.normalizationMode.id)
-            .putBoolean(KEY_LOUDNESS_NORM_ENABLED, state.loudnessNormEnabled)
-            .putBoolean(KEY_SKIP_SILENCE_ENABLED, state.skipSilenceEnabled)
-            .putBoolean(KEY_USB_BIT_PERFECT_ENABLED, state.usbBitPerfectEnabled)
-            .putBoolean(KEY_SLEEP_TIMER_FADE_OUT, state.sleepTimerFadeOut)
-            .putFloat(KEY_PLAYBACK_SPEED, state.playbackSpeed)
-            .putBoolean(KEY_EQ_ENABLED, state.eqEnabled)
-            .putString(KEY_EQ_PRESET, state.eqPreset)
-            .putString(KEY_EQ_BANDS_DB, encodeBands(state.eqBandsDb))
-            .putString(KEY_EQ_STATE_JSON, state.eqStateJson)
-            .putString(KEY_CUSTOM_EQ_PRESETS, encodeCustomEqPresets(state.customEqPresets))
-            .putBoolean(KEY_DEVICE_AUTO_EQ_ENABLED, state.deviceAutoEqEnabled)
-            .putString(KEY_DEVICE_EQ_PROFILES, encodeDeviceEqProfiles(state.deviceEqProfiles))
-            .putBoolean(KEY_AUTOPLAY_ENABLED, state.autoplayEnabled)
-            .putBoolean(KEY_SHUFFLE_ENABLED, state.shuffleEnabled)
-            .putString(KEY_SHUFFLED_PLAYLIST_IDS, encodeExactStringSet(state.shuffledPlaylistIds))
-            .putInt(KEY_REPEAT_MODE, state.repeatMode)
-            .putBoolean(KEY_LYRICS_BLUR_ENABLED, state.lyricsBlurEnabled)
-            .putBoolean(KEY_LYRICS_TRANSLATION_ENABLED, state.lyricsTranslationEnabled)
-            .putString(KEY_LYRICS_TRANSLATION_LANG, state.lyricsTranslationLang)
-            .putBoolean(
-                KEY_LYRICS_TRANSLATION_LANG_CUSTOM,
-                state.lyricsTranslationLang != LYRICS_TRANSLATION_LANG_AUTO,
-            )
-            .putBoolean(KEY_LYRICS_ROMANIZATION_ENABLED, state.lyricsRomanizationEnabled)
-            .putLong(KEY_LYRICS_OFFSET_MS, state.lyricsOffsetMs)
-            .putBoolean(KEY_PRIORITIZE_WORD_SYNC, state.prioritizeWordSync)
-            .putString(KEY_LYRIC_FONT_ID, state.lyricFontId)
-            .putString(
-                KEY_LYRICS_PROVIDER_ORDER,
-                encodeLyricsProviderOrder(state.lyricsProviderOrder),
-            )
-            .putString(KEY_DOWNLOAD_QUALITY, state.downloadQuality.name)
-            .putBoolean(KEY_DOWNLOAD_INCLUDE_JIOSAAVN, state.downloadIncludeJioSaavn)
-            .putBoolean(KEY_DOWNLOAD_INCLUDE_EXTENSIONS, state.downloadIncludeExtensions)
-            .putBoolean(KEY_AUTO_DOWNLOAD_PLAYED_FLAC, state.autoDownloadPlayedFlac)
-            .putBoolean(KEY_AUTO_UPGRADE_DOWNLOADS_TO_FLAC, state.autoUpgradeDownloadsToFlac)
-            .putString(KEY_DOWNLOAD_STORAGE_LOCATION, state.downloadStorageLocation.name)
-            .putBoolean(KEY_WIFI_ONLY_DOWNLOADS, state.wifiOnlyDownloads)
-            .putBoolean(KEY_EXPORT_DOWNLOADS, state.exportDownloads)
-            .putBoolean(KEY_AUTO_DOWNLOAD_LIKED, state.autoDownloadLiked)
-            .putBoolean(KEY_DOWNLOAD_VIDEOS_IF_AVAILABLE, state.downloadVideosIfAvailable)
-            .putString(KEY_VIDEO_DOWNLOAD_QUALITY, state.videoDownloadQuality.name)
-            .putBoolean(KEY_SMART_OFFLINE_SYNC_ENABLED, state.smartOfflineSyncEnabled)
-            .putBoolean(KEY_SMART_SYNC_PINNED_PLAYLISTS, state.smartSyncPinnedPlaylists)
-            .putBoolean(KEY_SMART_SYNC_LIKED_SONGS, state.smartSyncLikedSongs)
-            .putBoolean(KEY_SMART_SYNC_WIFI_ONLY, state.smartSyncWifiOnly)
-            .putInt(
-                KEY_SMART_SYNC_STORAGE_LIMIT_GB,
-                state.smartSyncStorageLimitGb.coerceIn(MIN_STORAGE_LIMIT_GB, MAX_STORAGE_LIMIT_GB),
-            )
-            .putInt(
-                KEY_SMART_SYNC_INTERVAL_HOURS,
-                sanitizeSmartSyncIntervalHours(state.smartSyncIntervalHours),
-            )
-            .putBoolean(KEY_ANONYMOUS_USAGE_STATS_ENABLED, state.anonymousUsageStatsEnabled)
-            .putBoolean(KEY_HIDE_STATUS_BAR_IN_PLAYER, state.hideStatusBarInPlayer)
-            .putBoolean(KEY_HIDE_SONG_STATUS, state.hideSongStatus)
-            .putBoolean(KEY_STOP_MUSIC_ON_CLOSE, state.stopMusicOnClose)
-            .putBoolean(KEY_SHOW_NERD_STATS, state.showNerdStats)
-            .putBoolean(KEY_JIOSAAVN_ENABLED, state.jioSaavnEnabled)
-            .putBoolean(KEY_PERSONAL_ONLY_MODE, state.personalOnlyMode)
-            .putBoolean(KEY_LOCAL_MUSIC_ENABLED, state.localMusicEnabled)
-            .putBoolean(KEY_EXCLUDE_NON_MUSIC_AUDIO, state.excludeNonMusicAudio)
-            .putInt(KEY_LOCAL_MUSIC_MIN_DURATION_SECS, state.localMusicMinDurationSecs)
-            .putString(KEY_LOCAL_MUSIC_FOLDERS, encodeStringSet(state.localMusicFolders))
-            .putBoolean(KEY_ATTRIBUTE_PERSONAL_TO_YTM, state.attributePersonalToYtm)
-            .putBoolean(KEY_SUPPRESS_VIDEO_AUDIO_WARNING, state.suppressVideoAudioQualityWarning)
-            .putString(KEY_VIDEO_QUALITY, state.videoQuality.name)
-            .putBoolean(KEY_DISCORD_RPC_ENABLED, state.discordRpcEnabled)
-            .putString(KEY_DISCORD_APP_ID, DiscordApplication.DEFAULT_APP_ID)
-            .putString(KEY_DISCORD_ACTIVITY_TYPE, state.discordActivityType.name)
-            .putBoolean(KEY_DISCORD_SHOW_TIMESTAMPS, state.discordShowTimestamps)
-            .putBoolean(KEY_DISCORD_SHOW_ARTWORK, state.discordShowArtwork)
-            .putBoolean(KEY_DISCORD_SHOW_BUTTONS, state.discordShowButtons)
-            .putBoolean(KEY_CONNECT_ENABLED, state.connectEnabled)
-            .putString(KEY_CONNECT_DEVICE_NAME, state.connectDeviceName)
-            .putBoolean(KEY_LASTFM_ENABLED, state.lastFmEnabled)
-            .putBoolean(KEY_LISTENBRAINZ_ENABLED, state.listenBrainzEnabled)
-
-        if (trackOffsetsOverride != null) {
-            editor.putString(KEY_TRACK_LYRIC_OFFSETS, encodeTrackOffsets(trackOffsetsOverride))
+        prefsStore.edit {
+            for (field in SCHEMA_FIELDS) {
+                @Suppress("UNCHECKED_CAST")
+                val typed = field as SettingField<Any?>
+                val nextVal = typed.get(next)
+                if (prev == null || typed.get(prev) != nextVal) {
+                    typed.writeToStore(this, nextVal)
+                }
+            }
+            if (trackOffsetsOverride != null) {
+                putString(KEY_TRACK_LYRIC_OFFSETS, encodeTrackOffsets(trackOffsetsOverride))
+            }
         }
-
-        editor.apply()
     }
 
     private fun getOrLoadTrackOffsetsLocked(): MutableMap<String, Long> {
@@ -1066,7 +1080,7 @@ class SonataPreferences(
     }
 
     private fun readTrackOffsets(): Map<String, Long> {
-        val raw = prefs.getString(KEY_TRACK_LYRIC_OFFSETS, null) ?: return emptyMap()
+        val raw = prefsStore.getString(KEY_TRACK_LYRIC_OFFSETS, null) ?: return emptyMap()
         return runCatching {
             val obj = JSONObject(raw)
             val result = LinkedHashMap<String, Long>()
@@ -1083,9 +1097,9 @@ class SonataPreferences(
     }
 
     private fun writeTrackOffsets(offsets: Map<String, Long>) {
-        prefs.edit()
-            .putString(KEY_TRACK_LYRIC_OFFSETS, encodeTrackOffsets(offsets))
-            .apply()
+        prefsStore.edit {
+            putString(KEY_TRACK_LYRIC_OFFSETS, encodeTrackOffsets(offsets))
+        }
     }
 
     companion object {
@@ -1093,11 +1107,506 @@ class SonataPreferences(
         private const val DISCORD_AUTH_PREFS_NAME = "sonata_discord_auth"
         private const val KEY_DISCORD_AUTH_SECRET = "discord_session_credential"
 
+        private const val EQ_BAND_COUNT = EqDefaults.BAND_COUNT
+        private const val MIN_EQ_DB = EqDefaults.MIN_DB
+        private const val MAX_EQ_DB = EqDefaults.MAX_DB
+        internal const val MAX_CUSTOM_EQ_PRESET_NAME_LENGTH = 48
+        internal val BUILTIN_EQ_PRESET_CURVES: List<Pair<String, List<Float>>> =
+            EqDefaults.BUILTIN_EQ_PRESETS
+        private val RESERVED_EQ_PRESET_NAMES = EqDefaults.RESERVED_PRESET_NAMES
+        private const val MIN_SPEED = 0.5f
+        private const val MAX_SPEED = 2.0f
+        private const val MIN_CROSSFADE_SEC = 1
+        private const val MAX_CROSSFADE_SEC = 12
+        private const val MIN_LYRIC_OFFSET_MS = -30_000L
+        private const val MAX_LYRIC_OFFSET_MS = 30_000L
+        private const val MAX_LOCAL_MIN_DURATION_SEC = 600
+        internal const val DEFAULT_CONNECT_DEVICE_NAME = "Sonata Android"
+        internal const val DEFAULT_LYRIC_FONT_ID = "system"
+        internal val DEFAULT_LYRICS_PROVIDER_ORDER: List<String> = listOf(
+            "lrcred",
+            "netease",
+            "lrclib",
+            "unison",
+            "lrccx",
+            "ttml",
+            "lyricsplus",
+            "betterlyrics",
+            "kugou",
+            "qqmusic",
+            "megalobiz",
+            "genius",
+            "lyricsovh",
+            "extension",
+            "server",
+            "ytmusic",
+        )
+        internal const val MAX_USER_DISPLAY_NAME_LENGTH = 48
+        private const val MAX_LYRIC_FONT_ID_LENGTH = 64
+
+        private const val BACKUP_APP_ID = "sonata"
+        private const val BACKUP_SCHEMA_VERSION = 1
+        private const val BACKUP_KEY_APP = "app"
+        private const val BACKUP_KEY_SCHEMA = "schemaVersion"
+        private const val BACKUP_KEY_EXPORTED_AT_MS = "exportedAtMs"
+        private const val BACKUP_KEY_SETTINGS = "settings"
+        private const val BACKUP_KEY_TRACK_OFFSETS = "trackLyricOffsets"
+
+        const val LYRICS_TRANSLATION_LANG_AUTO = "auto"
+        private const val KEY_LOUDNESS_NORM_ENABLED = "loudness_norm_enabled"
+        private const val KEY_LYRICS_TRANSLATION_LANG_CUSTOM = "lyrics_translation_lang_custom"
+        private const val KEY_EXPORT_DOWNLOADS = "export_downloads"
+        private const val KEY_TRACK_LYRIC_OFFSETS = "track_lyric_offsets"
+
         private inline fun <reified T : Enum<T>> parseEnum(raw: String?, fallback: T): T {
             if (raw.isNullOrBlank()) return fallback
             return runCatching { enumValueOf<T>(raw.trim().uppercase()) }.getOrDefault(fallback)
         }
 
+        private fun boolField(
+            key: String,
+            get: (SonataSettingsState) -> Boolean,
+            set: (SonataSettingsState, Boolean) -> SonataSettingsState,
+        ): SettingField<Boolean> = object : SettingField<Boolean> {
+            override val prefKey = key
+            override val backupKey = key
+            override val includeInBackup = true
+            override fun get(state: SonataSettingsState) = get(state)
+            override fun set(state: SonataSettingsState, value: Boolean) = set(state, value)
+            override fun readFromStore(store: KeyValuePrefsStore, defaults: SonataSettingsState) =
+                store.getBoolean(key, get(defaults))
+            override fun writeToStore(editor: KeyValuePrefsStore.Editor, value: Boolean) =
+                editor.putBoolean(key, value)
+            override fun readFromBackup(obj: JSONObject, defaults: SonataSettingsState) =
+                obj.optBoolean(key, get(defaults))
+            override fun writeToBackup(obj: JSONObject, value: Boolean) {
+                obj.put(key, value)
+            }
+        }
+
+        private fun intField(
+            key: String,
+            get: (SonataSettingsState) -> Int,
+            set: (SonataSettingsState, Int) -> SonataSettingsState,
+            transform: (Int) -> Int = { it },
+        ): SettingField<Int> = object : SettingField<Int> {
+            override val prefKey = key
+            override val backupKey = key
+            override val includeInBackup = true
+            override fun get(state: SonataSettingsState) = get(state)
+            override fun set(state: SonataSettingsState, value: Int) = set(state, value)
+            override fun readFromStore(store: KeyValuePrefsStore, defaults: SonataSettingsState) =
+                transform(store.getInt(key, get(defaults)))
+            override fun writeToStore(editor: KeyValuePrefsStore.Editor, value: Int) =
+                editor.putInt(key, transform(value))
+            override fun readFromBackup(obj: JSONObject, defaults: SonataSettingsState) =
+                transform(obj.optInt(key, get(defaults)))
+            override fun writeToBackup(obj: JSONObject, value: Int) {
+                obj.put(key, transform(value))
+            }
+        }
+
+        private fun longField(
+            key: String,
+            get: (SonataSettingsState) -> Long,
+            set: (SonataSettingsState, Long) -> SonataSettingsState,
+        ): SettingField<Long> = object : SettingField<Long> {
+            override val prefKey = key
+            override val backupKey = key
+            override val includeInBackup = true
+            override fun get(state: SonataSettingsState) = get(state)
+            override fun set(state: SonataSettingsState, value: Long) = set(state, value)
+            override fun readFromStore(store: KeyValuePrefsStore, defaults: SonataSettingsState) =
+                store.getLong(key, get(defaults))
+            override fun writeToStore(editor: KeyValuePrefsStore.Editor, value: Long) =
+                editor.putLong(key, value)
+            override fun readFromBackup(obj: JSONObject, defaults: SonataSettingsState) =
+                obj.optLong(key, get(defaults))
+            override fun writeToBackup(obj: JSONObject, value: Long) {
+                obj.put(key, value)
+            }
+        }
+
+        private fun floatField(
+            key: String,
+            get: (SonataSettingsState) -> Float,
+            set: (SonataSettingsState, Float) -> SonataSettingsState,
+        ): SettingField<Float> = object : SettingField<Float> {
+            override val prefKey = key
+            override val backupKey = key
+            override val includeInBackup = true
+            override fun get(state: SonataSettingsState) = get(state)
+            override fun set(state: SonataSettingsState, value: Float) = set(state, value)
+            override fun readFromStore(store: KeyValuePrefsStore, defaults: SonataSettingsState) =
+                store.getFloat(key, get(defaults))
+            override fun writeToStore(editor: KeyValuePrefsStore.Editor, value: Float) =
+                editor.putFloat(key, value)
+            override fun readFromBackup(obj: JSONObject, defaults: SonataSettingsState) =
+                obj.optDouble(key, get(defaults).toDouble()).toFloat()
+            override fun writeToBackup(obj: JSONObject, value: Float) {
+                obj.put(key, value.toDouble())
+            }
+        }
+
+        private fun stringField(
+            key: String,
+            get: (SonataSettingsState) -> String,
+            set: (SonataSettingsState, String) -> SonataSettingsState,
+            blankFallsBackToDefault: Boolean = false,
+            defaultIfAbsentInStore: String? = null,
+        ): SettingField<String> = object : SettingField<String> {
+            override val prefKey = key
+            override val backupKey = key
+            override val includeInBackup = true
+            override fun get(state: SonataSettingsState) = get(state)
+            override fun set(state: SonataSettingsState, value: String) = set(state, value)
+            override fun readFromStore(store: KeyValuePrefsStore, defaults: SonataSettingsState): String {
+                val fallback = defaultIfAbsentInStore ?: get(defaults)
+                val raw = store.getString(key, null)
+                return if (blankFallsBackToDefault) {
+                    raw?.takeIf { it.isNotBlank() } ?: fallback
+                } else {
+                    raw ?: fallback
+                }
+            }
+            override fun writeToStore(editor: KeyValuePrefsStore.Editor, value: String) =
+                editor.putString(key, value)
+            override fun readFromBackup(obj: JSONObject, defaults: SonataSettingsState): String {
+                val fallback = get(defaults)
+                val raw = obj.optString(key, fallback)
+                return if (blankFallsBackToDefault) raw.ifBlank { fallback } else raw
+            }
+            override fun writeToBackup(obj: JSONObject, value: String) {
+                obj.put(key, value)
+            }
+        }
+
+        private inline fun <reified E : Enum<E>> enumField(
+            key: String,
+            noinline get: (SonataSettingsState) -> E,
+            noinline set: (SonataSettingsState, E) -> SonataSettingsState,
+            noinline parser: (String?, E) -> E = { raw, fallback -> parseEnum(raw, fallback) },
+            noinline fallbackFromStore: (KeyValuePrefsStore, SonataSettingsState) -> E = { _, d -> get(d) },
+            noinline fallbackFromBackup: (JSONObject, SonataSettingsState) -> E = { _, d -> get(d) },
+        ): SettingField<E> = object : SettingField<E> {
+            override val prefKey = key
+            override val backupKey = key
+            override val includeInBackup = true
+            override fun get(state: SonataSettingsState) = get(state)
+            override fun set(state: SonataSettingsState, value: E) = set(state, value)
+            override fun readFromStore(store: KeyValuePrefsStore, defaults: SonataSettingsState) =
+                parser(store.getString(key, null), fallbackFromStore(store, defaults))
+            override fun writeToStore(editor: KeyValuePrefsStore.Editor, value: E) =
+                editor.putString(key, value.name)
+            override fun readFromBackup(obj: JSONObject, defaults: SonataSettingsState) =
+                parser(obj.optString(key), fallbackFromBackup(obj, defaults))
+            override fun writeToBackup(obj: JSONObject, value: E) {
+                obj.put(key, value.name)
+            }
+        }
+
+        private fun <T> customField(
+            key: String,
+            get: (SonataSettingsState) -> T,
+            set: (SonataSettingsState, T) -> SonataSettingsState,
+            readStore: (KeyValuePrefsStore, SonataSettingsState) -> T,
+            writeStore: (KeyValuePrefsStore.Editor, T) -> Unit,
+            readBackup: (JSONObject, SonataSettingsState) -> T,
+            writeBackup: (JSONObject, T) -> Unit,
+        ): SettingField<T> = object : SettingField<T> {
+            override val prefKey = key
+            override val backupKey = key
+            override val includeInBackup = true
+            override fun get(state: SonataSettingsState) = get(state)
+            override fun set(state: SonataSettingsState, value: T) = set(state, value)
+            override fun readFromStore(store: KeyValuePrefsStore, defaults: SonataSettingsState) =
+                readStore(store, defaults)
+            override fun writeToStore(editor: KeyValuePrefsStore.Editor, value: T) =
+                writeStore(editor, value)
+            override fun readFromBackup(obj: JSONObject, defaults: SonataSettingsState) =
+                readBackup(obj, defaults)
+            override fun writeToBackup(obj: JSONObject, value: T) =
+                writeBackup(obj, value)
+        }
+
+        /**
+         * Single authoritative schema list driving [readStateFromStore], delta writes,
+         * [formatBackupJson], and [parseBackupJson] for all 96 fields of [SonataSettingsState].
+         */
+        internal val SCHEMA_FIELDS: List<SettingField<*>> = listOf(
+            // Onboarding & Profile
+            boolField("onboarding_completed", { it.onboardingCompleted }, { s, v -> s.copy(onboardingCompleted = v) }),
+            stringField("user_display_name", { it.userDisplayName }, { s, v -> s.copy(userDisplayName = v) }),
+
+            // Language & Appearance
+            enumField("app_language", { it.appLanguage }, { s, v -> s.copy(appLanguage = v) }),
+            enumField("design_theme", { it.designTheme }, { s, v -> s.copy(designTheme = v) }),
+            enumField("theme_mode", { it.themeMode }, { s, v -> s.copy(themeMode = v) }, parser = ::parseThemeMode),
+            enumField("widget_theme", { it.widgetTheme }, { s, v -> s.copy(widgetTheme = v) }),
+            boolField("material_dynamic_color", { it.materialDynamicColor }, { s, v -> s.copy(materialDynamicColor = v) }),
+            boolField("liquid_glass_enabled", { it.liquidGlassEnabled }, { s, v -> s.copy(liquidGlassEnabled = v) }),
+            boolField("glass_performance", { it.glassPerformance }, { s, v -> s.copy(glassPerformance = v) }),
+            boolField("reduce_dynamic_blur", { it.reduceDynamicBlur }, { s, v -> s.copy(reduceDynamicBlur = v) }),
+            boolField("reduce_animation", { it.reduceAnimation }, { s, v -> s.copy(reduceAnimation = v) }),
+            boolField("animated_artwork", { it.animatedArtwork }, { s, v -> s.copy(animatedArtwork = v) }),
+            boolField("animated_artwork_cellular", { it.animatedArtworkCellular }, { s, v -> s.copy(animatedArtworkCellular = v) }),
+            boolField("artwork_tinted_pages", { it.artworkTintedPages }, { s, v -> s.copy(artworkTintedPages = v) }),
+            boolField("full_screen_cover_art", { it.fullScreenCoverArt }, { s, v -> s.copy(fullScreenCoverArt = v) }),
+            boolField("full_screen_detail_cover", { it.fullScreenDetailCover }, { s, v -> s.copy(fullScreenDetailCover = v) }),
+            boolField("show_total_duration", { it.showTotalDuration }, { s, v -> s.copy(showTotalDuration = v) }),
+            boolField("hide_lyrics_preview", { it.hideLyricsPreview }, { s, v -> s.copy(hideLyricsPreview = v) }),
+            enumField("player_backdrop_mode", { it.playerBackdropMode }, { s, v -> s.copy(playerBackdropMode = v) }),
+            intField("fps_limit", { it.fpsLimit }, { s, v -> s.copy(fpsLimit = v) }),
+
+            // Content Preferences
+            boolField("hide_recents", { it.hideRecents }, { s, v -> s.copy(hideRecents = v) }),
+            boolField("hide_top_picks", { it.hideTopPicks }, { s, v -> s.copy(hideTopPicks = v) }),
+            boolField("hide_home_moods", { it.hideHomeMoods }, { s, v -> s.copy(hideHomeMoods = v) }),
+            boolField("hide_home_videos", { it.hideHomeVideos }, { s, v -> s.copy(hideHomeVideos = v) }),
+            boolField("square_video_thumbnails", { it.squareVideoThumbnails }, { s, v -> s.copy(squareVideoThumbnails = v) }),
+
+            // Playback & Audio
+            enumField("audio_quality", { it.audioQuality }, { s, v -> s.copy(audioQuality = v) }),
+            boolField("prefer_high_quality", { it.preferHighQuality }, { s, v -> s.copy(preferHighQuality = v) }),
+            boolField("gapless_enabled", { it.gaplessEnabled }, { s, v -> s.copy(gaplessEnabled = v) }),
+            boolField("crossfade_enabled", { it.crossfadeEnabled }, { s, v -> s.copy(crossfadeEnabled = v) }),
+            intField("crossfade_seconds", { it.crossfadeSeconds }, { s, v -> s.copy(crossfadeSeconds = v) }),
+            boolField("automix_enabled", { it.automixEnabled }, { s, v -> s.copy(automixEnabled = v) }),
+            customField(
+                key = "normalization_mode",
+                get = { it.normalizationMode },
+                set = { s, v -> s.copy(normalizationMode = v) },
+                readStore = { store, _ ->
+                    NormalizationMode.fromId(
+                        raw = store.getString("normalization_mode", null),
+                        legacyEnabled = store.getBoolean(KEY_LOUDNESS_NORM_ENABLED, false),
+                    )
+                },
+                writeStore = { editor, v ->
+                    editor.putString("normalization_mode", v.id)
+                    editor.putBoolean(KEY_LOUDNESS_NORM_ENABLED, v != NormalizationMode.OFF)
+                },
+                readBackup = { obj, _ ->
+                    NormalizationMode.fromId(
+                        raw = obj.optString("normalization_mode", "").takeIf { it.isNotBlank() },
+                        legacyEnabled = obj.optBoolean(KEY_LOUDNESS_NORM_ENABLED, false),
+                    )
+                },
+                writeBackup = { obj, v ->
+                    obj.put("normalization_mode", v.id)
+                    obj.put(KEY_LOUDNESS_NORM_ENABLED, v != NormalizationMode.OFF)
+                },
+            ),
+            boolField("skip_silence_enabled", { it.skipSilenceEnabled }, { s, v -> s.copy(skipSilenceEnabled = v) }),
+            boolField("usb_bit_perfect_enabled", { it.usbBitPerfectEnabled }, { s, v -> s.copy(usbBitPerfectEnabled = v) }),
+            boolField("sleep_timer_fade_out", { it.sleepTimerFadeOut }, { s, v -> s.copy(sleepTimerFadeOut = v) }),
+            floatField("playback_speed", { it.playbackSpeed }, { s, v -> s.copy(playbackSpeed = v) }),
+            boolField("eq_enabled", { it.eqEnabled }, { s, v -> s.copy(eqEnabled = v) }),
+            stringField("eq_preset", { it.eqPreset }, { s, v -> s.copy(eqPreset = v) }, blankFallsBackToDefault = true),
+            customField(
+                key = "eq_bands_db",
+                get = { it.eqBandsDb },
+                set = { s, v -> s.copy(eqBandsDb = v) },
+                readStore = { store, d -> parseBands(store.getString("eq_bands_db", null), d.eqBandsDb) },
+                writeStore = { editor, v -> editor.putString("eq_bands_db", encodeBands(v)) },
+                readBackup = { obj, d ->
+                    obj.optJSONArray("eq_bands_db")?.let { array ->
+                        List(array.length()) { index -> array.optDouble(index, 0.0).toFloat() }
+                    } ?: d.eqBandsDb
+                },
+                writeBackup = { obj, v ->
+                    obj.put("eq_bands_db", JSONArray().apply { v.forEach { put(it.toDouble()) } })
+                },
+            ),
+            stringField("eq_state_json", { it.eqStateJson }, { s, v -> s.copy(eqStateJson = v) }, defaultIfAbsentInStore = ""),
+            customField(
+                key = "custom_eq_presets",
+                get = { it.customEqPresets },
+                set = { s, v -> s.copy(customEqPresets = v) },
+                readStore = { store, _ -> parseCustomEqPresets(store.getString("custom_eq_presets", null)) },
+                writeStore = { editor, v -> editor.putString("custom_eq_presets", encodeCustomEqPresets(v)) },
+                readBackup = { obj, _ -> parseCustomEqPresets(obj.optJSONArray("custom_eq_presets")) },
+                writeBackup = { obj, v -> obj.put("custom_eq_presets", encodeCustomEqPresetsJsonArray(v)) },
+            ),
+            boolField("device_auto_eq_enabled", { it.deviceAutoEqEnabled }, { s, v -> s.copy(deviceAutoEqEnabled = v) }),
+            customField(
+                key = "device_eq_profiles",
+                get = { it.deviceEqProfiles },
+                set = { s, v -> s.copy(deviceEqProfiles = v) },
+                readStore = { store, _ -> parseDeviceEqProfiles(store.getString("device_eq_profiles", null)) },
+                writeStore = { editor, v -> editor.putString("device_eq_profiles", encodeDeviceEqProfiles(v)) },
+                readBackup = { obj, _ -> parseDeviceEqProfiles(obj.optJSONObject("device_eq_profiles")) },
+                writeBackup = { obj, v -> obj.put("device_eq_profiles", encodeDeviceEqProfilesJsonObject(v)) },
+            ),
+            boolField("autoplay_enabled", { it.autoplayEnabled }, { s, v -> s.copy(autoplayEnabled = v) }),
+            boolField("shuffle_enabled", { it.shuffleEnabled }, { s, v -> s.copy(shuffleEnabled = v) }),
+            customField(
+                key = "shuffled_playlist_ids",
+                get = { it.shuffledPlaylistIds },
+                set = { s, v -> s.copy(shuffledPlaylistIds = v) },
+                readStore = { store, _ -> parseExactStringSet(store.getString("shuffled_playlist_ids", null)) },
+                writeStore = { editor, v -> editor.putString("shuffled_playlist_ids", encodeExactStringSet(v)) },
+                readBackup = { obj, _ -> parseExactStringSet(obj.optJSONArray("shuffled_playlist_ids")) },
+                writeBackup = { obj, v -> obj.put("shuffled_playlist_ids", JSONArray().apply { v.forEach { put(it) } }) },
+            ),
+            intField("repeat_mode", { it.repeatMode }, { s, v -> s.copy(repeatMode = v) }),
+
+            // Lyrics
+            boolField("lyrics_blur_enabled", { it.lyricsBlurEnabled }, { s, v -> s.copy(lyricsBlurEnabled = v) }),
+            boolField("lyrics_translation_enabled", { it.lyricsTranslationEnabled }, { s, v -> s.copy(lyricsTranslationEnabled = v) }),
+            customField(
+                key = "lyrics_translation_lang",
+                get = { it.lyricsTranslationLang },
+                set = { s, v -> s.copy(lyricsTranslationLang = v) },
+                readStore = { store, _ ->
+                    val hasCustomLang = store.getBoolean(KEY_LYRICS_TRANSLATION_LANG_CUSTOM, false)
+                    val stored = store.getString("lyrics_translation_lang", null)
+                        ?.trim()
+                        ?.lowercase(Locale.ROOT)
+                    when {
+                        stored.isNullOrEmpty() -> LYRICS_TRANSLATION_LANG_AUTO
+                        !hasCustomLang && stored == "en" -> LYRICS_TRANSLATION_LANG_AUTO
+                        else -> stored
+                    }
+                },
+                writeStore = { editor, v ->
+                    editor.putString("lyrics_translation_lang", v)
+                    editor.putBoolean(KEY_LYRICS_TRANSLATION_LANG_CUSTOM, v != LYRICS_TRANSLATION_LANG_AUTO)
+                },
+                readBackup = { obj, d ->
+                    obj.optString("lyrics_translation_lang", d.lyricsTranslationLang)
+                        .ifBlank { d.lyricsTranslationLang }
+                },
+                writeBackup = { obj, v -> obj.put("lyrics_translation_lang", v) },
+            ),
+            boolField("lyrics_romanization_enabled", { it.lyricsRomanizationEnabled }, { s, v -> s.copy(lyricsRomanizationEnabled = v) }),
+            longField("lyrics_offset_ms", { it.lyricsOffsetMs }, { s, v -> s.copy(lyricsOffsetMs = v) }),
+            boolField("prioritize_word_sync", { it.prioritizeWordSync }, { s, v -> s.copy(prioritizeWordSync = v) }),
+            stringField("lyric_font_id", { it.lyricFontId }, { s, v -> s.copy(lyricFontId = v) }, blankFallsBackToDefault = true),
+            customField(
+                key = "lyrics_provider_order",
+                get = { it.lyricsProviderOrder },
+                set = { s, v -> s.copy(lyricsProviderOrder = v) },
+                readStore = { store, _ -> parseLyricsProviderOrder(store.getString("lyrics_provider_order", null)) },
+                writeStore = { editor, v -> editor.putString("lyrics_provider_order", encodeLyricsProviderOrder(v)) },
+                readBackup = { obj, _ -> parseLyricsProviderOrderJsonArray(obj.optJSONArray("lyrics_provider_order")) },
+                writeBackup = { obj, v ->
+                    obj.put("lyrics_provider_order", JSONArray().apply { sanitizeLyricsProviderOrder(v).forEach { put(it) } })
+                },
+            ),
+
+            // Downloads
+            enumField("download_quality", { it.downloadQuality }, { s, v -> s.copy(downloadQuality = v) }),
+            boolField("download_include_jiosaavn", { it.downloadIncludeJioSaavn }, { s, v -> s.copy(downloadIncludeJioSaavn = v) }),
+            boolField("download_include_extensions", { it.downloadIncludeExtensions }, { s, v -> s.copy(downloadIncludeExtensions = v) }),
+            boolField("auto_download_played_flac", { it.autoDownloadPlayedFlac }, { s, v -> s.copy(autoDownloadPlayedFlac = v) }),
+            boolField("auto_upgrade_downloads_to_flac", { it.autoUpgradeDownloadsToFlac }, { s, v -> s.copy(autoUpgradeDownloadsToFlac = v) }),
+            enumField(
+                key = "download_storage_location",
+                get = { it.downloadStorageLocation },
+                set = { s, v -> s.copy(downloadStorageLocation = v) },
+                fallbackFromStore = { store, d ->
+                    if (store.getBoolean(KEY_EXPORT_DOWNLOADS, d.exportDownloads)) {
+                        DownloadStorageLocation.EXTERNAL
+                    } else {
+                        d.downloadStorageLocation
+                    }
+                },
+                fallbackFromBackup = { obj, d ->
+                    if (obj.optBoolean(KEY_EXPORT_DOWNLOADS, d.exportDownloads)) {
+                        DownloadStorageLocation.EXTERNAL
+                    } else {
+                        d.downloadStorageLocation
+                    }
+                },
+            ),
+            boolField("wifi_only_downloads", { it.wifiOnlyDownloads }, { s, v -> s.copy(wifiOnlyDownloads = v) }),
+            boolField(KEY_EXPORT_DOWNLOADS, { it.exportDownloads }, { s, v -> s.copy(exportDownloads = v) }),
+            boolField("auto_download_liked", { it.autoDownloadLiked }, { s, v -> s.copy(autoDownloadLiked = v) }),
+            boolField("download_videos_if_available", { it.downloadVideosIfAvailable }, { s, v -> s.copy(downloadVideosIfAvailable = v) }),
+            enumField("video_download_quality", { it.videoDownloadQuality }, { s, v -> s.copy(videoDownloadQuality = v) }),
+            boolField("smart_offline_sync_enabled", { it.smartOfflineSyncEnabled }, { s, v -> s.copy(smartOfflineSyncEnabled = v) }),
+            boolField("smart_sync_pinned_playlists", { it.smartSyncPinnedPlaylists }, { s, v -> s.copy(smartSyncPinnedPlaylists = v) }),
+            boolField("smart_sync_liked_songs", { it.smartSyncLikedSongs }, { s, v -> s.copy(smartSyncLikedSongs = v) }),
+            boolField("smart_sync_wifi_only", { it.smartSyncWifiOnly }, { s, v -> s.copy(smartSyncWifiOnly = v) }),
+            intField(
+                key = "smart_sync_storage_limit_gb",
+                get = { it.smartSyncStorageLimitGb },
+                set = { s, v -> s.copy(smartSyncStorageLimitGb = v) },
+                transform = { it.coerceIn(MIN_STORAGE_LIMIT_GB, MAX_STORAGE_LIMIT_GB) },
+            ),
+            intField(
+                key = "smart_sync_interval_hours",
+                get = { it.smartSyncIntervalHours },
+                set = { s, v -> s.copy(smartSyncIntervalHours = v) },
+                transform = ::sanitizeSmartSyncIntervalHours,
+            ),
+
+            // Data & Privacy
+            boolField("anonymous_usage_stats_enabled", { it.anonymousUsageStatsEnabled }, { s, v -> s.copy(anonymousUsageStatsEnabled = v) }),
+
+            // Miscellaneous
+            boolField("hide_status_bar_in_player", { it.hideStatusBarInPlayer }, { s, v -> s.copy(hideStatusBarInPlayer = v) }),
+            boolField("hide_song_status", { it.hideSongStatus }, { s, v -> s.copy(hideSongStatus = v) }),
+            boolField("stop_music_on_close", { it.stopMusicOnClose }, { s, v -> s.copy(stopMusicOnClose = v) }),
+            boolField("show_nerd_stats", { it.showNerdStats }, { s, v -> s.copy(showNerdStats = v) }),
+
+            // Modules & Sources
+            boolField("jiosaavn_enabled", { it.jioSaavnEnabled }, { s, v -> s.copy(jioSaavnEnabled = v) }),
+            boolField("personal_only_mode", { it.personalOnlyMode }, { s, v -> s.copy(personalOnlyMode = v) }),
+            boolField("local_music_enabled", { it.localMusicEnabled }, { s, v -> s.copy(localMusicEnabled = v) }),
+            boolField("exclude_non_music_audio", { it.excludeNonMusicAudio }, { s, v -> s.copy(excludeNonMusicAudio = v) }),
+            intField("local_music_min_duration_secs", { it.localMusicMinDurationSecs }, { s, v -> s.copy(localMusicMinDurationSecs = v) }),
+            customField(
+                key = "local_music_folders",
+                get = { it.localMusicFolders },
+                set = { s, v -> s.copy(localMusicFolders = v) },
+                readStore = { store, _ -> parseStringSet(store.getString("local_music_folders", null)) },
+                writeStore = { editor, v -> editor.putString("local_music_folders", encodeStringSet(v)) },
+                readBackup = { obj, _ -> parseStringSet(obj.optJSONArray("local_music_folders")) },
+                writeBackup = { obj, v -> obj.put("local_music_folders", JSONArray().apply { v.forEach { put(it) } }) },
+            ),
+            boolField("attribute_personal_to_ytm", { it.attributePersonalToYtm }, { s, v -> s.copy(attributePersonalToYtm = v) }),
+
+            // Music Video Mode
+            boolField("suppress_video_audio_warning", { it.suppressVideoAudioQualityWarning }, { s, v -> s.copy(suppressVideoAudioQualityWarning = v) }),
+            enumField("video_quality", { it.videoQuality }, { s, v -> s.copy(videoQuality = v) }),
+
+            // Discord Rich Presence
+            boolField("discord_rpc_enabled", { it.discordRpcEnabled }, { s, v -> s.copy(discordRpcEnabled = v) }),
+            customField(
+                key = "discord_app_id",
+                get = { it.discordAppId },
+                set = { s, v -> s.copy(discordAppId = v) },
+                readStore = { _, _ -> DiscordApplication.DEFAULT_APP_ID },
+                writeStore = { editor, _ -> editor.putString("discord_app_id", DiscordApplication.DEFAULT_APP_ID) },
+                readBackup = { _, _ -> DiscordApplication.DEFAULT_APP_ID },
+                writeBackup = { obj, _ -> obj.put("discord_app_id", DiscordApplication.DEFAULT_APP_ID) },
+            ),
+            enumField("discord_activity_type", { it.discordActivityType }, { s, v -> s.copy(discordActivityType = v) }),
+            boolField("discord_show_timestamps", { it.discordShowTimestamps }, { s, v -> s.copy(discordShowTimestamps = v) }),
+            boolField("discord_show_artwork", { it.discordShowArtwork }, { s, v -> s.copy(discordShowArtwork = v) }),
+            boolField("discord_show_buttons", { it.discordShowButtons }, { s, v -> s.copy(discordShowButtons = v) }),
+
+            // Sonata Connect & Scrobbling
+            boolField("connect_enabled", { it.connectEnabled }, { s, v -> s.copy(connectEnabled = v) }),
+            stringField("connect_device_name", { it.connectDeviceName }, { s, v -> s.copy(connectDeviceName = v) }),
+            boolField("lastfm_enabled", { it.lastFmEnabled }, { s, v -> s.copy(lastFmEnabled = v) }),
+            boolField("listenbrainz_enabled", { it.listenBrainzEnabled }, { s, v -> s.copy(listenBrainzEnabled = v) }),
+        )
+
+        @Suppress("UNCHECKED_CAST")
+        internal fun readStateFromStore(store: KeyValuePrefsStore): SonataSettingsState {
+            val defaults = SonataSettingsState()
+            var state = defaults
+            for (field in SCHEMA_FIELDS) {
+                val typed = field as SettingField<Any?>
+                state = typed.set(state, typed.readFromStore(store, defaults))
+            }
+            return sanitize(state)
+        }
+
+        @Suppress("UNCHECKED_CAST")
         internal fun parseBackupJson(json: String): Pair<SonataSettingsState, Map<String, Long>>? {
             return runCatching {
                 val root = JSONObject(json)
@@ -1107,296 +1616,13 @@ class SonataPreferences(
 
                 val settingsObj = root.optJSONObject(BACKUP_KEY_SETTINGS) ?: return null
                 val defaults = SonataSettingsState()
-
-                val parsedBands = settingsObj.optJSONArray(KEY_EQ_BANDS_DB)?.let { array ->
-                    List(array.length()) { index -> array.optDouble(index, 0.0).toFloat() }
-                } ?: defaults.eqBandsDb
-                val parsedCustomPresets = parseCustomEqPresets(settingsObj.optJSONArray(KEY_CUSTOM_EQ_PRESETS))
-                val parsedDeviceProfiles = parseDeviceEqProfiles(settingsObj.optJSONObject(KEY_DEVICE_EQ_PROFILES))
-
-                val restored = sanitize(
-                    SonataSettingsState(
-                        onboardingCompleted = settingsObj.optBoolean(
-                            KEY_ONBOARDING_COMPLETED,
-                            defaults.onboardingCompleted,
-                        ),
-                        userDisplayName = settingsObj.optString(
-                            KEY_USER_DISPLAY_NAME,
-                            defaults.userDisplayName,
-                        ),
-                        appLanguage = parseEnum(settingsObj.optString(KEY_APP_LANGUAGE), defaults.appLanguage),
-                        designTheme = parseEnum(settingsObj.optString(KEY_DESIGN_THEME), defaults.designTheme),
-                        themeMode = parseThemeMode(settingsObj.optString(KEY_THEME_MODE), defaults.themeMode),
-                        widgetTheme = parseEnum(settingsObj.optString(KEY_WIDGET_THEME), defaults.widgetTheme),
-                        materialDynamicColor = settingsObj.optBoolean(
-                            KEY_MATERIAL_DYNAMIC_COLOR,
-                            defaults.materialDynamicColor,
-                        ),
-                        liquidGlassEnabled = settingsObj.optBoolean(
-                            KEY_LIQUID_GLASS_ENABLED,
-                            defaults.liquidGlassEnabled,
-                        ),
-                        glassPerformance = settingsObj.optBoolean(KEY_GLASS_PERFORMANCE, defaults.glassPerformance),
-                        reduceDynamicBlur = settingsObj.optBoolean(
-                            KEY_REDUCE_DYNAMIC_BLUR,
-                            defaults.reduceDynamicBlur,
-                        ),
-                        reduceAnimation = settingsObj.optBoolean(KEY_REDUCE_ANIMATION, defaults.reduceAnimation),
-                        animatedArtwork = settingsObj.optBoolean(KEY_ANIMATED_ARTWORK, defaults.animatedArtwork),
-                        animatedArtworkCellular = settingsObj.optBoolean(
-                            KEY_ANIMATED_ARTWORK_CELLULAR,
-                            defaults.animatedArtworkCellular,
-                        ),
-                        artworkTintedPages = settingsObj.optBoolean(
-                            KEY_ARTWORK_TINTED_PAGES,
-                            defaults.artworkTintedPages,
-                        ),
-                        fullScreenCoverArt = settingsObj.optBoolean(
-                            KEY_FULL_SCREEN_COVER_ART,
-                            defaults.fullScreenCoverArt,
-                        ),
-                        fullScreenDetailCover = settingsObj.optBoolean(
-                            KEY_FULL_SCREEN_DETAIL_COVER,
-                            defaults.fullScreenDetailCover,
-                        ),
-                        showTotalDuration = settingsObj.optBoolean(
-                            KEY_SHOW_TOTAL_DURATION,
-                            defaults.showTotalDuration,
-                        ),
-                        hideLyricsPreview = settingsObj.optBoolean(
-                            KEY_HIDE_LYRICS_PREVIEW,
-                            defaults.hideLyricsPreview,
-                        ),
-                        playerBackdropMode = parseEnum(
-                            settingsObj.optString(KEY_PLAYER_BACKDROP_MODE),
-                            defaults.playerBackdropMode,
-                        ),
-                        fpsLimit = settingsObj.optInt(KEY_FPS_LIMIT, defaults.fpsLimit),
-
-                        hideRecents = settingsObj.optBoolean(KEY_HIDE_RECENTS, defaults.hideRecents),
-                        hideTopPicks = settingsObj.optBoolean(KEY_HIDE_TOP_PICKS, defaults.hideTopPicks),
-                        hideHomeMoods = settingsObj.optBoolean(KEY_HIDE_HOME_MOODS, defaults.hideHomeMoods),
-                        hideHomeVideos = settingsObj.optBoolean(KEY_HIDE_HOME_VIDEOS, defaults.hideHomeVideos),
-                        squareVideoThumbnails = settingsObj.optBoolean(
-                            KEY_SQUARE_VIDEO_THUMBNAILS,
-                            defaults.squareVideoThumbnails,
-                        ),
-
-                        audioQuality = parseEnum(settingsObj.optString(KEY_AUDIO_QUALITY), defaults.audioQuality),
-                        preferHighQuality = settingsObj.optBoolean(
-                            KEY_PREFER_HIGH_QUALITY,
-                            defaults.preferHighQuality,
-                        ),
-                        gaplessEnabled = settingsObj.optBoolean(KEY_GAPLESS_ENABLED, defaults.gaplessEnabled),
-                        crossfadeEnabled = settingsObj.optBoolean(KEY_CROSSFADE_ENABLED, defaults.crossfadeEnabled),
-                        crossfadeSeconds = settingsObj.optInt(KEY_CROSSFADE_SECONDS, defaults.crossfadeSeconds),
-                        automixEnabled = settingsObj.optBoolean(KEY_AUTOMIX_ENABLED, defaults.automixEnabled),
-                        normalizationMode = NormalizationMode.fromId(
-                            raw = settingsObj.optString(KEY_NORMALIZATION_MODE, "").takeIf { it.isNotBlank() },
-                            legacyEnabled = settingsObj.optBoolean(KEY_LOUDNESS_NORM_ENABLED, false),
-                        ),
-                        skipSilenceEnabled = settingsObj.optBoolean(
-                            KEY_SKIP_SILENCE_ENABLED,
-                            defaults.skipSilenceEnabled,
-                        ),
-                        usbBitPerfectEnabled = settingsObj.optBoolean(
-                            KEY_USB_BIT_PERFECT_ENABLED,
-                            defaults.usbBitPerfectEnabled,
-                        ),
-                        sleepTimerFadeOut = settingsObj.optBoolean(
-                            KEY_SLEEP_TIMER_FADE_OUT,
-                            defaults.sleepTimerFadeOut,
-                        ),
-                        playbackSpeed = settingsObj.optDouble(
-                            KEY_PLAYBACK_SPEED,
-                            defaults.playbackSpeed.toDouble(),
-                        ).toFloat(),
-                        eqEnabled = settingsObj.optBoolean(KEY_EQ_ENABLED, defaults.eqEnabled),
-                        eqPreset = settingsObj.optString(KEY_EQ_PRESET, defaults.eqPreset)
-                            .ifBlank { defaults.eqPreset },
-                        eqBandsDb = parsedBands,
-                        eqStateJson = settingsObj.optString(KEY_EQ_STATE_JSON, ""),
-                        customEqPresets = parsedCustomPresets,
-                        deviceAutoEqEnabled = settingsObj.optBoolean(
-                            KEY_DEVICE_AUTO_EQ_ENABLED,
-                            defaults.deviceAutoEqEnabled,
-                        ),
-                        deviceEqProfiles = parsedDeviceProfiles,
-                        autoplayEnabled = settingsObj.optBoolean(KEY_AUTOPLAY_ENABLED, defaults.autoplayEnabled),
-                        shuffleEnabled = settingsObj.optBoolean(KEY_SHUFFLE_ENABLED, defaults.shuffleEnabled),
-                        shuffledPlaylistIds = parseExactStringSet(settingsObj.optJSONArray(KEY_SHUFFLED_PLAYLIST_IDS)),
-                        repeatMode = settingsObj.optInt(KEY_REPEAT_MODE, defaults.repeatMode),
-
-                        lyricsBlurEnabled = settingsObj.optBoolean(
-                            KEY_LYRICS_BLUR_ENABLED,
-                            defaults.lyricsBlurEnabled,
-                        ),
-                        lyricsTranslationEnabled = settingsObj.optBoolean(
-                            KEY_LYRICS_TRANSLATION_ENABLED,
-                            defaults.lyricsTranslationEnabled,
-                        ),
-                        lyricsTranslationLang = settingsObj.optString(
-                            KEY_LYRICS_TRANSLATION_LANG,
-                            defaults.lyricsTranslationLang,
-                        ).ifBlank { defaults.lyricsTranslationLang },
-                        lyricsRomanizationEnabled = settingsObj.optBoolean(
-                            KEY_LYRICS_ROMANIZATION_ENABLED,
-                            defaults.lyricsRomanizationEnabled,
-                        ),
-                        lyricsOffsetMs = settingsObj.optLong(KEY_LYRICS_OFFSET_MS, defaults.lyricsOffsetMs),
-                        prioritizeWordSync = settingsObj.optBoolean(
-                            KEY_PRIORITIZE_WORD_SYNC,
-                            defaults.prioritizeWordSync,
-                        ),
-                        lyricFontId = settingsObj.optString(KEY_LYRIC_FONT_ID, defaults.lyricFontId)
-                            .ifBlank { defaults.lyricFontId },
-                        lyricsProviderOrder = parseLyricsProviderOrderJsonArray(
-                            settingsObj.optJSONArray(KEY_LYRICS_PROVIDER_ORDER),
-                        ),
-
-                        downloadQuality = parseEnum(
-                            settingsObj.optString(KEY_DOWNLOAD_QUALITY),
-                            defaults.downloadQuality,
-                        ),
-                        downloadIncludeJioSaavn = settingsObj.optBoolean(
-                            KEY_DOWNLOAD_INCLUDE_JIOSAAVN,
-                            defaults.downloadIncludeJioSaavn,
-                        ),
-                        downloadIncludeExtensions = settingsObj.optBoolean(
-                            KEY_DOWNLOAD_INCLUDE_EXTENSIONS,
-                            defaults.downloadIncludeExtensions,
-                        ),
-                        autoDownloadPlayedFlac = settingsObj.optBoolean(
-                            KEY_AUTO_DOWNLOAD_PLAYED_FLAC,
-                            defaults.autoDownloadPlayedFlac,
-                        ),
-                        autoUpgradeDownloadsToFlac = settingsObj.optBoolean(
-                            KEY_AUTO_UPGRADE_DOWNLOADS_TO_FLAC,
-                            defaults.autoUpgradeDownloadsToFlac,
-                        ),
-                        downloadStorageLocation = parseEnum(
-                            settingsObj.optString(KEY_DOWNLOAD_STORAGE_LOCATION),
-                            if (settingsObj.optBoolean(KEY_EXPORT_DOWNLOADS, defaults.exportDownloads)) {
-                                DownloadStorageLocation.EXTERNAL
-                            } else {
-                                defaults.downloadStorageLocation
-                            },
-                        ),
-                        wifiOnlyDownloads = settingsObj.optBoolean(
-                            KEY_WIFI_ONLY_DOWNLOADS,
-                            defaults.wifiOnlyDownloads,
-                        ),
-                        exportDownloads = settingsObj.optBoolean(KEY_EXPORT_DOWNLOADS, defaults.exportDownloads),
-                        autoDownloadLiked = settingsObj.optBoolean(
-                            KEY_AUTO_DOWNLOAD_LIKED,
-                            defaults.autoDownloadLiked,
-                        ),
-                        downloadVideosIfAvailable = settingsObj.optBoolean(
-                            KEY_DOWNLOAD_VIDEOS_IF_AVAILABLE,
-                            defaults.downloadVideosIfAvailable,
-                        ),
-                        videoDownloadQuality = parseEnum(
-                            settingsObj.optString(KEY_VIDEO_DOWNLOAD_QUALITY),
-                            defaults.videoDownloadQuality,
-                        ),
-                        smartOfflineSyncEnabled = settingsObj.optBoolean(
-                            KEY_SMART_OFFLINE_SYNC_ENABLED,
-                            defaults.smartOfflineSyncEnabled,
-                        ),
-                        smartSyncPinnedPlaylists = settingsObj.optBoolean(
-                            KEY_SMART_SYNC_PINNED_PLAYLISTS,
-                            defaults.smartSyncPinnedPlaylists,
-                        ),
-                        smartSyncLikedSongs = settingsObj.optBoolean(
-                            KEY_SMART_SYNC_LIKED_SONGS,
-                            defaults.smartSyncLikedSongs,
-                        ),
-                        smartSyncWifiOnly = settingsObj.optBoolean(
-                            KEY_SMART_SYNC_WIFI_ONLY,
-                            defaults.smartSyncWifiOnly,
-                        ),
-                        smartSyncStorageLimitGb = settingsObj.optInt(
-                            KEY_SMART_SYNC_STORAGE_LIMIT_GB,
-                            defaults.smartSyncStorageLimitGb,
-                        ).coerceIn(MIN_STORAGE_LIMIT_GB, MAX_STORAGE_LIMIT_GB),
-                        smartSyncIntervalHours = sanitizeSmartSyncIntervalHours(
-                            settingsObj.optInt(
-                                KEY_SMART_SYNC_INTERVAL_HOURS,
-                                defaults.smartSyncIntervalHours,
-                            ),
-                        ),
-                        anonymousUsageStatsEnabled = settingsObj.optBoolean(
-                            KEY_ANONYMOUS_USAGE_STATS_ENABLED,
-                            defaults.anonymousUsageStatsEnabled,
-                        ),
-
-                        hideStatusBarInPlayer = settingsObj.optBoolean(
-                            KEY_HIDE_STATUS_BAR_IN_PLAYER,
-                            defaults.hideStatusBarInPlayer,
-                        ),
-                        hideSongStatus = settingsObj.optBoolean(KEY_HIDE_SONG_STATUS, defaults.hideSongStatus),
-                        stopMusicOnClose = settingsObj.optBoolean(KEY_STOP_MUSIC_ON_CLOSE, defaults.stopMusicOnClose),
-                        showNerdStats = settingsObj.optBoolean(KEY_SHOW_NERD_STATS, defaults.showNerdStats),
-                        jioSaavnEnabled = settingsObj.optBoolean(KEY_JIOSAAVN_ENABLED, defaults.jioSaavnEnabled),
-                        personalOnlyMode = settingsObj.optBoolean(KEY_PERSONAL_ONLY_MODE, defaults.personalOnlyMode),
-                        localMusicEnabled = settingsObj.optBoolean(
-                            KEY_LOCAL_MUSIC_ENABLED,
-                            defaults.localMusicEnabled,
-                        ),
-                        excludeNonMusicAudio = settingsObj.optBoolean(
-                            KEY_EXCLUDE_NON_MUSIC_AUDIO,
-                            defaults.excludeNonMusicAudio,
-                        ),
-                        localMusicMinDurationSecs = settingsObj.optInt(
-                            KEY_LOCAL_MUSIC_MIN_DURATION_SECS,
-                            defaults.localMusicMinDurationSecs,
-                        ),
-                        localMusicFolders = parseStringSet(settingsObj.optJSONArray(KEY_LOCAL_MUSIC_FOLDERS)),
-                        attributePersonalToYtm = settingsObj.optBoolean(
-                            KEY_ATTRIBUTE_PERSONAL_TO_YTM,
-                            defaults.attributePersonalToYtm,
-                        ),
-                        suppressVideoAudioQualityWarning = settingsObj.optBoolean(
-                            KEY_SUPPRESS_VIDEO_AUDIO_WARNING,
-                            defaults.suppressVideoAudioQualityWarning,
-                        ),
-                        videoQuality = parseEnum(
-                            settingsObj.optString(KEY_VIDEO_QUALITY),
-                            defaults.videoQuality,
-                        ),
-                        discordRpcEnabled = settingsObj.optBoolean(
-                            KEY_DISCORD_RPC_ENABLED,
-                            defaults.discordRpcEnabled,
-                        ),
-                        discordAppId = DiscordApplication.DEFAULT_APP_ID,
-                        discordActivityType = parseEnum(
-                            settingsObj.optString(KEY_DISCORD_ACTIVITY_TYPE),
-                            defaults.discordActivityType,
-                        ),
-                        discordShowTimestamps = settingsObj.optBoolean(
-                            KEY_DISCORD_SHOW_TIMESTAMPS,
-                            defaults.discordShowTimestamps,
-                        ),
-                        discordShowArtwork = settingsObj.optBoolean(
-                            KEY_DISCORD_SHOW_ARTWORK,
-                            defaults.discordShowArtwork,
-                        ),
-                        discordShowButtons = settingsObj.optBoolean(
-                            KEY_DISCORD_SHOW_BUTTONS,
-                            defaults.discordShowButtons,
-                        ),
-                        connectEnabled = settingsObj.optBoolean(KEY_CONNECT_ENABLED, defaults.connectEnabled),
-                        connectDeviceName = settingsObj.optString(
-                            KEY_CONNECT_DEVICE_NAME,
-                            defaults.connectDeviceName,
-                        ),
-                        lastFmEnabled = settingsObj.optBoolean(KEY_LASTFM_ENABLED, defaults.lastFmEnabled),
-                        listenBrainzEnabled = settingsObj.optBoolean(
-                            KEY_LISTENBRAINZ_ENABLED,
-                            defaults.listenBrainzEnabled,
-                        ),
-                    ),
-                )
+                var state = defaults
+                for (field in SCHEMA_FIELDS) {
+                    if (!field.includeInBackup) continue
+                    val typed = field as SettingField<Any?>
+                    state = typed.set(state, typed.readFromBackup(settingsObj, defaults))
+                }
+                val restored = sanitize(state)
 
                 val restoredOffsets = mutableMapOf<String, Long>()
                 root.optJSONObject(BACKUP_KEY_TRACK_OFFSETS)?.let { offsetsObj ->
@@ -1415,6 +1641,34 @@ class SonataPreferences(
 
                 restored to restoredOffsets
             }.getOrNull()
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        internal fun formatBackupJson(
+            current: SonataSettingsState,
+            offsets: Map<String, Long>,
+            exportedAtMs: Long = System.currentTimeMillis(),
+        ): String {
+            val settingsObj = JSONObject().apply {
+                for (field in SCHEMA_FIELDS) {
+                    if (!field.includeInBackup) continue
+                    val typed = field as SettingField<Any?>
+                    typed.writeToBackup(this, typed.get(current))
+                }
+            }
+
+            val offsetsObj = JSONObject().apply {
+                offsets.forEach { (id, offset) -> put(id, offset) }
+            }
+
+            val root = JSONObject().apply {
+                put(BACKUP_KEY_APP, BACKUP_APP_ID)
+                put(BACKUP_KEY_SCHEMA, BACKUP_SCHEMA_VERSION)
+                put(BACKUP_KEY_EXPORTED_AT_MS, exportedAtMs)
+                put(BACKUP_KEY_SETTINGS, settingsObj)
+                put(BACKUP_KEY_TRACK_OFFSETS, offsetsObj)
+            }
+            return root.toString(2)
         }
 
         /**
@@ -1498,6 +1752,7 @@ class SonataPreferences(
                     MIN_STORAGE_LIMIT_GB,
                     MAX_STORAGE_LIMIT_GB,
                 ),
+                smartSyncIntervalHours = sanitizeSmartSyncIntervalHours(state.smartSyncIntervalHours),
                 discordAppId = DiscordApplication.DEFAULT_APP_ID,
                 connectDeviceName = normalizeConnectDeviceName(state.connectDeviceName),
             )
@@ -1809,41 +2064,6 @@ class SonataPreferences(
             }
         }
 
-        private const val EQ_BAND_COUNT = EqDefaults.BAND_COUNT
-        private const val MIN_EQ_DB = EqDefaults.MIN_DB
-        private const val MAX_EQ_DB = EqDefaults.MAX_DB
-        internal const val MAX_CUSTOM_EQ_PRESET_NAME_LENGTH = 48
-        internal val BUILTIN_EQ_PRESET_CURVES: List<Pair<String, List<Float>>> =
-            EqDefaults.BUILTIN_EQ_PRESETS
-        private val RESERVED_EQ_PRESET_NAMES = EqDefaults.RESERVED_PRESET_NAMES
-        private const val MIN_SPEED = 0.5f
-        private const val MAX_SPEED = 2.0f
-        private const val MIN_CROSSFADE_SEC = 1
-        private const val MAX_CROSSFADE_SEC = 12
-        private const val MIN_LYRIC_OFFSET_MS = -30_000L
-        private const val MAX_LYRIC_OFFSET_MS = 30_000L
-        private const val MAX_LOCAL_MIN_DURATION_SEC = 600
-        internal const val DEFAULT_CONNECT_DEVICE_NAME = "Sonata Android"
-        internal const val DEFAULT_LYRIC_FONT_ID = "system"
-        internal val DEFAULT_LYRICS_PROVIDER_ORDER: List<String> = listOf(
-            "netease",
-            "lrclib",
-            "lrcred",
-            "unison",
-            "lrccx",
-            "ttml",
-            "lyricsplus",
-            "betterlyrics",
-            "kugou",
-            "qqmusic",
-            "megalobiz",
-            "genius",
-            "lyricsovh",
-            "extension",
-            "server",
-            "ytmusic",
-        )
-
         internal fun sanitizeLyricsProviderOrder(order: List<String>?): List<String> {
             val out = LinkedHashSet<String>()
             order.orEmpty().forEach { raw ->
@@ -1871,258 +2091,6 @@ class SonataPreferences(
         internal fun parseLyricsProviderOrderJsonArray(arr: JSONArray?): List<String> {
             if (arr == null) return DEFAULT_LYRICS_PROVIDER_ORDER
             return sanitizeLyricsProviderOrder(List(arr.length()) { idx -> arr.optString(idx, "") })
-        }
-        internal const val MAX_USER_DISPLAY_NAME_LENGTH = 48
-        private const val MAX_LYRIC_FONT_ID_LENGTH = 64
-
-        private const val BACKUP_APP_ID = "sonata"
-        private const val BACKUP_SCHEMA_VERSION = 1
-        private const val BACKUP_KEY_APP = "app"
-        private const val BACKUP_KEY_SCHEMA = "schemaVersion"
-        private const val BACKUP_KEY_EXPORTED_AT_MS = "exportedAtMs"
-        private const val BACKUP_KEY_SETTINGS = "settings"
-        private const val BACKUP_KEY_TRACK_OFFSETS = "trackLyricOffsets"
-
-        private const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
-        private const val KEY_USER_DISPLAY_NAME = "user_display_name"
-        private const val KEY_APP_LANGUAGE = "app_language"
-        private const val KEY_DESIGN_THEME = "design_theme"
-        private const val KEY_THEME_MODE = "theme_mode"
-        private const val KEY_WIDGET_THEME = "widget_theme"
-        private const val KEY_MATERIAL_DYNAMIC_COLOR = "material_dynamic_color"
-        private const val KEY_LIQUID_GLASS_ENABLED = "liquid_glass_enabled"
-        private const val KEY_GLASS_PERFORMANCE = "glass_performance"
-        private const val KEY_REDUCE_DYNAMIC_BLUR = "reduce_dynamic_blur"
-        private const val KEY_REDUCE_ANIMATION = "reduce_animation"
-        private const val KEY_ANIMATED_ARTWORK = "animated_artwork"
-        private const val KEY_ANIMATED_ARTWORK_CELLULAR = "animated_artwork_cellular"
-        private const val KEY_ARTWORK_TINTED_PAGES = "artwork_tinted_pages"
-        private const val KEY_FULL_SCREEN_COVER_ART = "full_screen_cover_art"
-        private const val KEY_FULL_SCREEN_DETAIL_COVER = "full_screen_detail_cover"
-        private const val KEY_SHOW_TOTAL_DURATION = "show_total_duration"
-        private const val KEY_HIDE_LYRICS_PREVIEW = "hide_lyrics_preview"
-        private const val KEY_PLAYER_BACKDROP_MODE = "player_backdrop_mode"
-        private const val KEY_FPS_LIMIT = "fps_limit"
-
-        private const val KEY_HIDE_RECENTS = "hide_recents"
-        private const val KEY_HIDE_TOP_PICKS = "hide_top_picks"
-        private const val KEY_HIDE_HOME_MOODS = "hide_home_moods"
-        private const val KEY_HIDE_HOME_VIDEOS = "hide_home_videos"
-        private const val KEY_SQUARE_VIDEO_THUMBNAILS = "square_video_thumbnails"
-
-        private const val KEY_AUDIO_QUALITY = "audio_quality"
-        private const val KEY_PREFER_HIGH_QUALITY = "prefer_high_quality"
-        private const val KEY_GAPLESS_ENABLED = "gapless_enabled"
-        private const val KEY_CROSSFADE_ENABLED = "crossfade_enabled"
-        private const val KEY_CROSSFADE_SECONDS = "crossfade_seconds"
-        private const val KEY_AUTOMIX_ENABLED = "automix_enabled"
-        private const val KEY_NORMALIZATION_MODE = "normalization_mode"
-        private const val KEY_LOUDNESS_NORM_ENABLED = "loudness_norm_enabled"
-        private const val KEY_SKIP_SILENCE_ENABLED = "skip_silence_enabled"
-        private const val KEY_USB_BIT_PERFECT_ENABLED = "usb_bit_perfect_enabled"
-        private const val KEY_SLEEP_TIMER_FADE_OUT = "sleep_timer_fade_out"
-        private const val KEY_PLAYBACK_SPEED = "playback_speed"
-        private const val KEY_EQ_ENABLED = "eq_enabled"
-        private const val KEY_EQ_PRESET = "eq_preset"
-        private const val KEY_EQ_BANDS_DB = "eq_bands_db"
-        private const val KEY_EQ_STATE_JSON = "eq_state_json"
-        private const val KEY_CUSTOM_EQ_PRESETS = "custom_eq_presets"
-        private const val KEY_DEVICE_AUTO_EQ_ENABLED = "device_auto_eq_enabled"
-        private const val KEY_DEVICE_EQ_PROFILES = "device_eq_profiles"
-        private const val KEY_AUTOPLAY_ENABLED = "autoplay_enabled"
-        private const val KEY_SHUFFLE_ENABLED = "shuffle_enabled"
-        private const val KEY_SHUFFLED_PLAYLIST_IDS = "shuffled_playlist_ids"
-        private const val KEY_REPEAT_MODE = "repeat_mode"
-
-        private const val KEY_LYRICS_BLUR_ENABLED = "lyrics_blur_enabled"
-        private const val KEY_LYRICS_TRANSLATION_ENABLED = "lyrics_translation_enabled"
-        const val LYRICS_TRANSLATION_LANG_AUTO = "auto"
-        private const val KEY_LYRICS_TRANSLATION_LANG = "lyrics_translation_lang"
-        private const val KEY_LYRICS_TRANSLATION_LANG_CUSTOM = "lyrics_translation_lang_custom"
-        private const val KEY_LYRICS_ROMANIZATION_ENABLED = "lyrics_romanization_enabled"
-        private const val KEY_LYRICS_OFFSET_MS = "lyrics_offset_ms"
-        private const val KEY_PRIORITIZE_WORD_SYNC = "prioritize_word_sync"
-        private const val KEY_LYRIC_FONT_ID = "lyric_font_id"
-        private const val KEY_LYRICS_PROVIDER_ORDER = "lyrics_provider_order"
-
-        private const val KEY_DOWNLOAD_QUALITY = "download_quality"
-        private const val KEY_DOWNLOAD_INCLUDE_JIOSAAVN = "download_include_jiosaavn"
-        private const val KEY_DOWNLOAD_INCLUDE_EXTENSIONS = "download_include_extensions"
-        private const val KEY_AUTO_DOWNLOAD_PLAYED_FLAC = "auto_download_played_flac"
-        private const val KEY_AUTO_UPGRADE_DOWNLOADS_TO_FLAC = "auto_upgrade_downloads_to_flac"
-        private const val KEY_DOWNLOAD_STORAGE_LOCATION = "download_storage_location"
-        private const val KEY_WIFI_ONLY_DOWNLOADS = "wifi_only_downloads"
-        private const val KEY_EXPORT_DOWNLOADS = "export_downloads"
-        private const val KEY_AUTO_DOWNLOAD_LIKED = "auto_download_liked"
-        private const val KEY_DOWNLOAD_VIDEOS_IF_AVAILABLE = "download_videos_if_available"
-        private const val KEY_VIDEO_DOWNLOAD_QUALITY = "video_download_quality"
-        private const val KEY_SMART_OFFLINE_SYNC_ENABLED = "smart_offline_sync_enabled"
-        private const val KEY_SMART_SYNC_PINNED_PLAYLISTS = "smart_sync_pinned_playlists"
-        private const val KEY_SMART_SYNC_LIKED_SONGS = "smart_sync_liked_songs"
-        private const val KEY_SMART_SYNC_WIFI_ONLY = "smart_sync_wifi_only"
-        private const val KEY_SMART_SYNC_STORAGE_LIMIT_GB = "smart_sync_storage_limit_gb"
-        private const val KEY_SMART_SYNC_INTERVAL_HOURS = "smart_sync_interval_hours"
-        private const val KEY_ANONYMOUS_USAGE_STATS_ENABLED = "anonymous_usage_stats_enabled"
-
-        private const val KEY_HIDE_STATUS_BAR_IN_PLAYER = "hide_status_bar_in_player"
-        private const val KEY_HIDE_SONG_STATUS = "hide_song_status"
-        private const val KEY_STOP_MUSIC_ON_CLOSE = "stop_music_on_close"
-        private const val KEY_SHOW_NERD_STATS = "show_nerd_stats"
-        private const val KEY_JIOSAAVN_ENABLED = "jiosaavn_enabled"
-        private const val KEY_PERSONAL_ONLY_MODE = "personal_only_mode"
-        private const val KEY_LOCAL_MUSIC_ENABLED = "local_music_enabled"
-        private const val KEY_EXCLUDE_NON_MUSIC_AUDIO = "exclude_non_music_audio"
-        private const val KEY_LOCAL_MUSIC_MIN_DURATION_SECS = "local_music_min_duration_secs"
-        private const val KEY_LOCAL_MUSIC_FOLDERS = "local_music_folders"
-        private const val KEY_ATTRIBUTE_PERSONAL_TO_YTM = "attribute_personal_to_ytm"
-        private const val KEY_SUPPRESS_VIDEO_AUDIO_WARNING = "suppress_video_audio_warning"
-        private const val KEY_VIDEO_QUALITY = "video_quality"
-
-        private const val KEY_DISCORD_RPC_ENABLED = "discord_rpc_enabled"
-        private const val KEY_DISCORD_APP_ID = "discord_app_id"
-        private const val KEY_DISCORD_ACTIVITY_TYPE = "discord_activity_type"
-        private const val KEY_DISCORD_SHOW_TIMESTAMPS = "discord_show_timestamps"
-        private const val KEY_DISCORD_SHOW_ARTWORK = "discord_show_artwork"
-        private const val KEY_DISCORD_SHOW_BUTTONS = "discord_show_buttons"
-
-        private const val KEY_CONNECT_ENABLED = "connect_enabled"
-        private const val KEY_CONNECT_DEVICE_NAME = "connect_device_name"
-        private const val KEY_LASTFM_ENABLED = "lastfm_enabled"
-        private const val KEY_LISTENBRAINZ_ENABLED = "listenbrainz_enabled"
-
-        private const val KEY_TRACK_LYRIC_OFFSETS = "track_lyric_offsets"
-
-        internal fun formatBackupJson(
-            current: SonataSettingsState,
-            offsets: Map<String, Long>,
-            exportedAtMs: Long = System.currentTimeMillis(),
-        ): String {
-            val settingsObj = JSONObject().apply {
-                put(KEY_ONBOARDING_COMPLETED, current.onboardingCompleted)
-                put(KEY_USER_DISPLAY_NAME, current.userDisplayName)
-                put(KEY_APP_LANGUAGE, current.appLanguage.name)
-                put(KEY_DESIGN_THEME, current.designTheme.name)
-                put(KEY_THEME_MODE, current.themeMode.name)
-                put(KEY_WIDGET_THEME, current.widgetTheme.name)
-                put(KEY_MATERIAL_DYNAMIC_COLOR, current.materialDynamicColor)
-                put(KEY_LIQUID_GLASS_ENABLED, current.liquidGlassEnabled)
-                put(KEY_GLASS_PERFORMANCE, current.glassPerformance)
-                put(KEY_REDUCE_DYNAMIC_BLUR, current.reduceDynamicBlur)
-                put(KEY_REDUCE_ANIMATION, current.reduceAnimation)
-                put(KEY_ANIMATED_ARTWORK, current.animatedArtwork)
-                put(KEY_ANIMATED_ARTWORK_CELLULAR, current.animatedArtworkCellular)
-                put(KEY_ARTWORK_TINTED_PAGES, current.artworkTintedPages)
-                put(KEY_FULL_SCREEN_COVER_ART, current.fullScreenCoverArt)
-                put(KEY_FULL_SCREEN_DETAIL_COVER, current.fullScreenDetailCover)
-                put(KEY_SHOW_TOTAL_DURATION, current.showTotalDuration)
-                put(KEY_HIDE_LYRICS_PREVIEW, current.hideLyricsPreview)
-                put(KEY_PLAYER_BACKDROP_MODE, current.playerBackdropMode.name)
-                put(KEY_FPS_LIMIT, current.fpsLimit)
-
-                put(KEY_HIDE_RECENTS, current.hideRecents)
-                put(KEY_HIDE_TOP_PICKS, current.hideTopPicks)
-                put(KEY_HIDE_HOME_MOODS, current.hideHomeMoods)
-                put(KEY_HIDE_HOME_VIDEOS, current.hideHomeVideos)
-                put(KEY_SQUARE_VIDEO_THUMBNAILS, current.squareVideoThumbnails)
-
-                put(KEY_AUDIO_QUALITY, current.audioQuality.name)
-                put(KEY_PREFER_HIGH_QUALITY, current.preferHighQuality)
-                put(KEY_GAPLESS_ENABLED, current.gaplessEnabled)
-                put(KEY_CROSSFADE_ENABLED, current.crossfadeEnabled)
-                put(KEY_CROSSFADE_SECONDS, current.crossfadeSeconds)
-                put(KEY_AUTOMIX_ENABLED, current.automixEnabled)
-                put(KEY_NORMALIZATION_MODE, current.normalizationMode.id)
-                put(KEY_LOUDNESS_NORM_ENABLED, current.loudnessNormEnabled)
-                put(KEY_SKIP_SILENCE_ENABLED, current.skipSilenceEnabled)
-                put(KEY_USB_BIT_PERFECT_ENABLED, current.usbBitPerfectEnabled)
-                put(KEY_SLEEP_TIMER_FADE_OUT, current.sleepTimerFadeOut)
-                put(KEY_PLAYBACK_SPEED, current.playbackSpeed.toDouble())
-                put(KEY_EQ_ENABLED, current.eqEnabled)
-                put(KEY_EQ_PRESET, current.eqPreset)
-                put(KEY_EQ_BANDS_DB, JSONArray().apply { current.eqBandsDb.forEach { put(it.toDouble()) } })
-                put(KEY_EQ_STATE_JSON, current.eqStateJson)
-                put(KEY_CUSTOM_EQ_PRESETS, encodeCustomEqPresetsJsonArray(current.customEqPresets))
-                put(KEY_DEVICE_AUTO_EQ_ENABLED, current.deviceAutoEqEnabled)
-                put(KEY_DEVICE_EQ_PROFILES, encodeDeviceEqProfilesJsonObject(current.deviceEqProfiles))
-                put(KEY_AUTOPLAY_ENABLED, current.autoplayEnabled)
-                put(KEY_SHUFFLE_ENABLED, current.shuffleEnabled)
-                put(KEY_SHUFFLED_PLAYLIST_IDS, JSONArray().apply { current.shuffledPlaylistIds.forEach { put(it) } })
-                put(KEY_REPEAT_MODE, current.repeatMode)
-
-                put(KEY_LYRICS_BLUR_ENABLED, current.lyricsBlurEnabled)
-                put(KEY_LYRICS_TRANSLATION_ENABLED, current.lyricsTranslationEnabled)
-                put(KEY_LYRICS_TRANSLATION_LANG, current.lyricsTranslationLang)
-                put(KEY_LYRICS_ROMANIZATION_ENABLED, current.lyricsRomanizationEnabled)
-                put(KEY_LYRICS_OFFSET_MS, current.lyricsOffsetMs)
-                put(KEY_PRIORITIZE_WORD_SYNC, current.prioritizeWordSync)
-                put(KEY_LYRIC_FONT_ID, current.lyricFontId)
-                put(
-                    KEY_LYRICS_PROVIDER_ORDER,
-                    JSONArray().apply { sanitizeLyricsProviderOrder(current.lyricsProviderOrder).forEach { put(it) } },
-                )
-
-                put(KEY_DOWNLOAD_QUALITY, current.downloadQuality.name)
-                put(KEY_DOWNLOAD_INCLUDE_JIOSAAVN, current.downloadIncludeJioSaavn)
-                put(KEY_DOWNLOAD_INCLUDE_EXTENSIONS, current.downloadIncludeExtensions)
-                put(KEY_AUTO_DOWNLOAD_PLAYED_FLAC, current.autoDownloadPlayedFlac)
-                put(KEY_AUTO_UPGRADE_DOWNLOADS_TO_FLAC, current.autoUpgradeDownloadsToFlac)
-                put(KEY_DOWNLOAD_STORAGE_LOCATION, current.downloadStorageLocation.name)
-                put(KEY_WIFI_ONLY_DOWNLOADS, current.wifiOnlyDownloads)
-                put(KEY_EXPORT_DOWNLOADS, current.exportDownloads)
-                put(KEY_AUTO_DOWNLOAD_LIKED, current.autoDownloadLiked)
-                put(KEY_DOWNLOAD_VIDEOS_IF_AVAILABLE, current.downloadVideosIfAvailable)
-                put(KEY_VIDEO_DOWNLOAD_QUALITY, current.videoDownloadQuality.name)
-                put(KEY_SMART_OFFLINE_SYNC_ENABLED, current.smartOfflineSyncEnabled)
-                put(KEY_SMART_SYNC_PINNED_PLAYLISTS, current.smartSyncPinnedPlaylists)
-                put(KEY_SMART_SYNC_LIKED_SONGS, current.smartSyncLikedSongs)
-                put(KEY_SMART_SYNC_WIFI_ONLY, current.smartSyncWifiOnly)
-                put(
-                    KEY_SMART_SYNC_STORAGE_LIMIT_GB,
-                    current.smartSyncStorageLimitGb.coerceIn(MIN_STORAGE_LIMIT_GB, MAX_STORAGE_LIMIT_GB),
-                )
-                put(
-                    KEY_SMART_SYNC_INTERVAL_HOURS,
-                    sanitizeSmartSyncIntervalHours(current.smartSyncIntervalHours),
-                )
-                put(KEY_ANONYMOUS_USAGE_STATS_ENABLED, current.anonymousUsageStatsEnabled)
-
-                put(KEY_HIDE_STATUS_BAR_IN_PLAYER, current.hideStatusBarInPlayer)
-                put(KEY_HIDE_SONG_STATUS, current.hideSongStatus)
-                put(KEY_STOP_MUSIC_ON_CLOSE, current.stopMusicOnClose)
-                put(KEY_SHOW_NERD_STATS, current.showNerdStats)
-                put(KEY_JIOSAAVN_ENABLED, current.jioSaavnEnabled)
-                put(KEY_PERSONAL_ONLY_MODE, current.personalOnlyMode)
-                put(KEY_LOCAL_MUSIC_ENABLED, current.localMusicEnabled)
-                put(KEY_EXCLUDE_NON_MUSIC_AUDIO, current.excludeNonMusicAudio)
-                put(KEY_LOCAL_MUSIC_MIN_DURATION_SECS, current.localMusicMinDurationSecs)
-                put(KEY_LOCAL_MUSIC_FOLDERS, JSONArray().apply { current.localMusicFolders.forEach { put(it) } })
-                put(KEY_ATTRIBUTE_PERSONAL_TO_YTM, current.attributePersonalToYtm)
-                put(KEY_SUPPRESS_VIDEO_AUDIO_WARNING, current.suppressVideoAudioQualityWarning)
-                put(KEY_VIDEO_QUALITY, current.videoQuality.name)
-                put(KEY_DISCORD_RPC_ENABLED, current.discordRpcEnabled)
-                put(KEY_DISCORD_APP_ID, DiscordApplication.DEFAULT_APP_ID)
-                put(KEY_DISCORD_ACTIVITY_TYPE, current.discordActivityType.name)
-                put(KEY_DISCORD_SHOW_TIMESTAMPS, current.discordShowTimestamps)
-                put(KEY_DISCORD_SHOW_ARTWORK, current.discordShowArtwork)
-                put(KEY_DISCORD_SHOW_BUTTONS, current.discordShowButtons)
-                put(KEY_CONNECT_ENABLED, current.connectEnabled)
-                put(KEY_CONNECT_DEVICE_NAME, current.connectDeviceName)
-                put(KEY_LASTFM_ENABLED, current.lastFmEnabled)
-                put(KEY_LISTENBRAINZ_ENABLED, current.listenBrainzEnabled)
-            }
-
-            val offsetsObj = JSONObject().apply {
-                offsets.forEach { (id, offset) -> put(id, offset) }
-            }
-
-            val root = JSONObject().apply {
-                put(BACKUP_KEY_APP, BACKUP_APP_ID)
-                put(BACKUP_KEY_SCHEMA, BACKUP_SCHEMA_VERSION)
-                put(BACKUP_KEY_EXPORTED_AT_MS, exportedAtMs)
-                put(BACKUP_KEY_SETTINGS, settingsObj)
-                put(BACKUP_KEY_TRACK_OFFSETS, offsetsObj)
-            }
-            return root.toString(2)
         }
     }
 }

@@ -1019,6 +1019,8 @@ internal open class UniffiVTableCallbackInterfaceAndroidJsCipherSolver(
 
 
 
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -1090,41 +1092,43 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_export_playlist_js
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_export_playlist_m3u8(
 ): Short
-fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_add_registry_json(
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_add_registry(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_clear_logs(
 ): Short
-fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_clear_session_json(
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_clear_session(
 ): Short
-fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_complete_grant_json(
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_complete_grant(
 ): Short
-fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_fetch_registry_json(
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_fetch_registry(
 ): Short
-fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_install_from_bytes_json(
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_install_from_bytes(
 ): Short
-fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_install_from_registry_json(
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_install_from_registry(
 ): Short
-fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_logs_json(
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_logs(
 ): Short
-fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_pending_verification_json(
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_maintain_sessions(
 ): Short
-fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_remove_registry_json(
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_pending_verification(
 ): Short
-fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_run_action_json(
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_remove_registry(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_run_action(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_search(
 ): Short
-fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_set_allow_local_network_json(
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_set_allow_local_network(
 ): Short
-fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_set_priority_json(
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_set_priority(
 ): Short
-fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_snapshot_json(
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_snapshot(
 ): Short
-fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_start_verification_json(
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_start_verification(
 ): Short
-fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_uninstall_json(
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_uninstall(
 ): Short
-fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_update_config_json(
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_update_config(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_all_lyrics(
 ): Short
@@ -1414,41 +1418,43 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_export_playlist_json(`pt
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_export_playlist_m3u8(`ptr`: Pointer,`name`: RustBuffer.ByValue,`tracks`: RustBuffer.ByValue,
 ): Long
-fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_add_registry_json(`ptr`: Pointer,`url`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_add_registry(`ptr`: Pointer,`url`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_clear_logs(`ptr`: Pointer,
 ): Long
-fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_clear_session_json(`ptr`: Pointer,`extId`: RustBuffer.ByValue,
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_clear_session(`ptr`: Pointer,`extId`: RustBuffer.ByValue,
 ): Long
-fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_complete_grant_json(`ptr`: Pointer,`extId`: RustBuffer.ByValue,`grantOrUrl`: RustBuffer.ByValue,
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_complete_grant(`ptr`: Pointer,`extId`: RustBuffer.ByValue,`grantOrUrl`: RustBuffer.ByValue,
 ): Long
-fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_fetch_registry_json(`ptr`: Pointer,`url`: RustBuffer.ByValue,
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_fetch_registry(`ptr`: Pointer,`url`: RustBuffer.ByValue,
 ): Long
-fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_install_from_bytes_json(`ptr`: Pointer,`bytes`: RustBuffer.ByValue,
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_install_from_bytes(`ptr`: Pointer,`bytes`: RustBuffer.ByValue,
 ): Long
-fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_install_from_registry_json(`ptr`: Pointer,`registryUrl`: RustBuffer.ByValue,`extId`: RustBuffer.ByValue,
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_install_from_registry(`ptr`: Pointer,`registryUrl`: RustBuffer.ByValue,`extId`: RustBuffer.ByValue,
 ): Long
-fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_logs_json(`ptr`: Pointer,
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_logs(`ptr`: Pointer,
 ): Long
-fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_pending_verification_json(`ptr`: Pointer,`extId`: RustBuffer.ByValue,
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_maintain_sessions(`ptr`: Pointer,`allowInteractive`: Byte,`canOfferInteractive`: Byte,
 ): Long
-fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_remove_registry_json(`ptr`: Pointer,`url`: RustBuffer.ByValue,
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_pending_verification(`ptr`: Pointer,`extId`: RustBuffer.ByValue,
 ): Long
-fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_run_action_json(`ptr`: Pointer,`extId`: RustBuffer.ByValue,`action`: RustBuffer.ByValue,
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_remove_registry(`ptr`: Pointer,`url`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_run_action(`ptr`: Pointer,`extId`: RustBuffer.ByValue,`action`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_search(`ptr`: Pointer,`extId`: RustBuffer.ByValue,`query`: RustBuffer.ByValue,`filter`: RustBuffer.ByValue,`limit`: Int,
 ): Long
-fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_set_allow_local_network_json(`ptr`: Pointer,`allow`: Byte,
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_set_allow_local_network(`ptr`: Pointer,`allow`: Byte,
 ): Long
-fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_set_priority_json(`ptr`: Pointer,`kind`: RustBuffer.ByValue,`orderedIds`: RustBuffer.ByValue,
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_set_priority(`ptr`: Pointer,`kind`: RustBuffer.ByValue,`orderedIds`: RustBuffer.ByValue,
 ): Long
-fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_snapshot_json(`ptr`: Pointer,
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_snapshot(`ptr`: Pointer,
 ): Long
-fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_start_verification_json(`ptr`: Pointer,`extId`: RustBuffer.ByValue,
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_start_verification(`ptr`: Pointer,`extId`: RustBuffer.ByValue,
 ): Long
-fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_uninstall_json(`ptr`: Pointer,`extId`: RustBuffer.ByValue,
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_uninstall(`ptr`: Pointer,`extId`: RustBuffer.ByValue,
 ): Long
-fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_update_config_json(`ptr`: Pointer,`extId`: RustBuffer.ByValue,`enabled`: Byte,`rolesJson`: RustBuffer.ByValue,`selectedQuality`: RustBuffer.ByValue,`settingsJson`: RustBuffer.ByValue,
+fun uniffi_sonata_android_fn_method_sonataandroidengine_extensions_update_config(`ptr`: Pointer,`extId`: RustBuffer.ByValue,`enabled`: Byte,`roles`: RustBuffer.ByValue,`selectedQuality`: RustBuffer.ByValue,`settings`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_fetch_all_lyrics(`ptr`: Pointer,`track`: RustBuffer.ByValue,
 ): Long
@@ -1844,58 +1850,61 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_export_playlist_m3u8() != 48954.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_add_registry_json() != 15375.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_add_registry() != 65014.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_clear_logs() != 20336.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_clear_session_json() != 26280.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_clear_session() != 53755.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_complete_grant_json() != 52624.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_complete_grant() != 57313.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_fetch_registry_json() != 38677.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_fetch_registry() != 27661.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_install_from_bytes_json() != 51447.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_install_from_bytes() != 36934.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_install_from_registry_json() != 8023.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_install_from_registry() != 44486.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_logs_json() != 2439.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_logs() != 32252.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_pending_verification_json() != 2875.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_maintain_sessions() != 56387.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_remove_registry_json() != 3102.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_pending_verification() != 37080.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_run_action_json() != 24014.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_remove_registry() != 4754.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_run_action() != 56602.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_search() != 2389.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_set_allow_local_network_json() != 19157.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_set_allow_local_network() != 57978.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_set_priority_json() != 14672.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_set_priority() != 44844.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_snapshot_json() != 14883.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_snapshot() != 28924.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_start_verification_json() != 15878.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_start_verification() != 31850.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_uninstall_json() != 39851.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_uninstall() != 18007.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_update_config_json() != 7849.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_extensions_update_config() != 21188.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_all_lyrics() != 34767.toShort()) {
@@ -1904,7 +1913,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_artist_by_name() != 29186.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_artist_page() != 50708.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_artist_page() != 13632.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_collection_tracks() != 20923.toShort()) {
@@ -2849,9 +2858,9 @@ public interface SonataAndroidEngineInterface {
     suspend fun `exportPlaylistM3u8`(`name`: kotlin.String, `tracks`: List<AndroidTrack>): kotlin.String
     
     /**
-     * Adds a user-supplied HTTPS `registry.json` URL and returns its filtered JS catalog as JSON.
+     * Adds a user-supplied HTTPS `registry.json` URL and returns its filtered JS catalog.
      */
-    suspend fun `extensionsAddRegistryJson`(`url`: kotlin.String, `name`: kotlin.String?): kotlin.String
+    suspend fun `extensionsAddRegistry`(`url`: kotlin.String, `name`: kotlin.String?): AndroidExtensionCatalog
     
     /**
      * Clears the in-memory extension diagnostic log buffer.
@@ -2859,49 +2868,54 @@ public interface SonataAndroidEngineInterface {
     suspend fun `extensionsClearLogs`()
     
     /**
-     * Clears stored signed-session credentials for `ext_id` and returns updated snapshot JSON.
+     * Clears stored signed-session credentials for `ext_id` and returns updated snapshot.
      */
-    suspend fun `extensionsClearSessionJson`(`extId`: kotlin.String): kotlin.String
+    suspend fun `extensionsClearSession`(`extId`: kotlin.String): AndroidExtensionsSnapshot
     
     /**
-     * Exchanges a completed verification grant (token or callback URL) and returns updated snapshot JSON.
+     * Exchanges a completed verification grant (token or callback URL) and returns updated snapshot.
      */
-    suspend fun `extensionsCompleteGrantJson`(`extId`: kotlin.String, `grantOrUrl`: kotlin.String): kotlin.String
+    suspend fun `extensionsCompleteGrant`(`extId`: kotlin.String, `grantOrUrl`: kotlin.String): AndroidExtensionsSnapshot
     
     /**
-     * Fetches a registry catalog JSON without modifying saved registries.
+     * Fetches a registry catalog without modifying saved registries.
      */
-    suspend fun `extensionsFetchRegistryJson`(`url`: kotlin.String): kotlin.String
+    suspend fun `extensionsFetchRegistry`(`url`: kotlin.String): AndroidExtensionCatalog
     
     /**
      * Installs or updates an extension package from raw archive bytes picked by the user.
      */
-    suspend fun `extensionsInstallFromBytesJson`(`bytes`: kotlin.ByteArray): kotlin.String
+    suspend fun `extensionsInstallFromBytes`(`bytes`: kotlin.ByteArray): AndroidInstalledExtension
     
     /**
      * Installs or updates an extension package from a registry URL + ID (SHA-256 verified).
      */
-    suspend fun `extensionsInstallFromRegistryJson`(`registryUrl`: kotlin.String, `extId`: kotlin.String): kotlin.String
+    suspend fun `extensionsInstallFromRegistry`(`registryUrl`: kotlin.String, `extId`: kotlin.String): AndroidInstalledExtension
     
     /**
-     * Returns recent secret-redacted extension diagnostic logs as JSON array.
+     * Returns recent secret-redacted extension diagnostic logs.
      */
-    suspend fun `extensionsLogsJson`(): kotlin.String
+    suspend fun `extensionsLogs`(): List<AndroidExtensionLogEntry>
     
     /**
-     * Returns any active pending verification challenge JSON (for `ext_id` or latest) or `"null"`.
+     * Runs a foreground or background signed-session maintenance pass across enabled extensions.
      */
-    suspend fun `extensionsPendingVerificationJson`(`extId`: kotlin.String?): kotlin.String
+    suspend fun `extensionsMaintainSessions`(`allowInteractive`: kotlin.Boolean, `canOfferInteractive`: kotlin.Boolean): AndroidExtensionMaintenanceReport
     
     /**
-     * Removes a saved registry URL and returns the updated snapshot JSON.
+     * Returns any active pending verification challenge (for `ext_id` or latest).
      */
-    suspend fun `extensionsRemoveRegistryJson`(`url`: kotlin.String): kotlin.String
+    suspend fun `extensionsPendingVerification`(`extId`: kotlin.String?): AndroidPendingExtensionVerification?
+    
+    /**
+     * Removes a saved registry URL and returns the updated snapshot.
+     */
+    suspend fun `extensionsRemoveRegistry`(`url`: kotlin.String): AndroidExtensionsSnapshot
     
     /**
      * Runs a custom action button exported by an extension (e.g. `testConnection`).
      */
-    suspend fun `extensionsRunActionJson`(`extId`: kotlin.String, `action`: kotlin.String): kotlin.String
+    suspend fun `extensionsRunAction`(`extId`: kotlin.String, `action`: kotlin.String): AndroidExtensionActionResult
     
     /**
      * Searches an enabled metadata extension and returns playable `AndroidTrack` results.
@@ -2911,32 +2925,32 @@ public interface SonataAndroidEngineInterface {
     /**
      * Toggles opt-in local network access for extensions (RFC1918/localhost).
      */
-    suspend fun `extensionsSetAllowLocalNetworkJson`(`allow`: kotlin.Boolean): kotlin.String
+    suspend fun `extensionsSetAllowLocalNetwork`(`allow`: kotlin.Boolean): AndroidExtensionsSnapshot
     
     /**
-     * Updates priority order for `"metadata"`, `"stream"`, or `"lyrics"` role.
+     * Updates priority order for `Metadata`, `Stream`, or `Lyrics` role.
      */
-    suspend fun `extensionsSetPriorityJson`(`kind`: kotlin.String, `orderedIds`: List<kotlin.String>): kotlin.String
+    suspend fun `extensionsSetPriority`(`kind`: AndroidExtensionRoleKind, `orderedIds`: List<kotlin.String>): AndroidExtensionsSnapshot
     
     /**
-     * Returns JSON snapshot of user-added registries, installed extensions, and priority lists.
+     * Returns a typed snapshot of user-added registries, installed extensions, and priority lists.
      */
-    suspend fun `extensionsSnapshotJson`(): kotlin.String
+    suspend fun `extensionsSnapshot`(): AndroidExtensionsSnapshot
     
     /**
-     * Starts signed-session bootstrap for `ext_id`, returning pending challenge JSON or `"null"`.
+     * Starts signed-session bootstrap for `ext_id`, returning a pending challenge if verification is needed.
      */
-    suspend fun `extensionsStartVerificationJson`(`extId`: kotlin.String): kotlin.String
+    suspend fun `extensionsStartVerification`(`extId`: kotlin.String): AndroidPendingExtensionVerification?
     
     /**
-     * Uninstalls an extension and returns the updated snapshot JSON.
+     * Uninstalls an extension and returns the updated snapshot.
      */
-    suspend fun `extensionsUninstallJson`(`extId`: kotlin.String): kotlin.String
+    suspend fun `extensionsUninstall`(`extId`: kotlin.String): AndroidExtensionsSnapshot
     
     /**
-     * Updates enablement, per-capability roles JSON, quality selection, and settings patch JSON.
+     * Updates enablement, per-capability roles, quality selection, and typed settings patch.
      */
-    suspend fun `extensionsUpdateConfigJson`(`extId`: kotlin.String, `enabled`: kotlin.Boolean, `rolesJson`: kotlin.String, `selectedQuality`: kotlin.String?, `settingsJson`: kotlin.String): kotlin.String
+    suspend fun `extensionsUpdateConfig`(`extId`: kotlin.String, `enabled`: kotlin.Boolean, `roles`: AndroidExtensionRoles, `selectedQuality`: kotlin.String?, `settings`: List<AndroidExtensionSettingEntry>): AndroidInstalledExtension
     
     /**
      * Queries ALL lyrics providers concurrently (including self-hosted server and extensions)
@@ -2950,7 +2964,7 @@ public interface SonataAndroidEngineInterface {
     suspend fun `fetchArtistByName`(`name`: kotlin.String): AndroidArtistPage
     
     /**
-     * Fetches a full artist page routed strictly by ID origin (WebDAV, Tidal, Qobuz, or YouTube Music).
+     * Fetches a full artist page routed strictly by ID origin (WebDAV, Tidal, Qobuz, Deezer, or YouTube Music).
      */
     suspend fun `fetchArtistPage`(`browseId`: kotlin.String): AndroidArtistPage
     
@@ -4076,14 +4090,14 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Adds a user-supplied HTTPS `registry.json` URL and returns its filtered JS catalog as JSON.
+     * Adds a user-supplied HTTPS `registry.json` URL and returns its filtered JS catalog.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `extensionsAddRegistryJson`(`url`: kotlin.String, `name`: kotlin.String?) : kotlin.String {
+    override suspend fun `extensionsAddRegistry`(`url`: kotlin.String, `name`: kotlin.String?) : AndroidExtensionCatalog {
         return uniffiRustCallAsync(
         callWithPointer { thisPtr ->
-            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_add_registry_json(
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_add_registry(
                 thisPtr,
                 FfiConverterString.lower(`url`),FfiConverterOptionalString.lower(`name`),
             )
@@ -4092,7 +4106,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
         { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
         // lift function
-        { FfiConverterString.lift(it) },
+        { FfiConverterTypeAndroidExtensionCatalog.lift(it) },
         // Error FFI converter
         SonataAndroidException.ErrorHandler,
     )
@@ -4124,14 +4138,14 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Clears stored signed-session credentials for `ext_id` and returns updated snapshot JSON.
+     * Clears stored signed-session credentials for `ext_id` and returns updated snapshot.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `extensionsClearSessionJson`(`extId`: kotlin.String) : kotlin.String {
+    override suspend fun `extensionsClearSession`(`extId`: kotlin.String) : AndroidExtensionsSnapshot {
         return uniffiRustCallAsync(
         callWithPointer { thisPtr ->
-            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_clear_session_json(
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_clear_session(
                 thisPtr,
                 FfiConverterString.lower(`extId`),
             )
@@ -4140,7 +4154,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
         { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
         // lift function
-        { FfiConverterString.lift(it) },
+        { FfiConverterTypeAndroidExtensionsSnapshot.lift(it) },
         // Error FFI converter
         SonataAndroidException.ErrorHandler,
     )
@@ -4148,14 +4162,14 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Exchanges a completed verification grant (token or callback URL) and returns updated snapshot JSON.
+     * Exchanges a completed verification grant (token or callback URL) and returns updated snapshot.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `extensionsCompleteGrantJson`(`extId`: kotlin.String, `grantOrUrl`: kotlin.String) : kotlin.String {
+    override suspend fun `extensionsCompleteGrant`(`extId`: kotlin.String, `grantOrUrl`: kotlin.String) : AndroidExtensionsSnapshot {
         return uniffiRustCallAsync(
         callWithPointer { thisPtr ->
-            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_complete_grant_json(
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_complete_grant(
                 thisPtr,
                 FfiConverterString.lower(`extId`),FfiConverterString.lower(`grantOrUrl`),
             )
@@ -4164,7 +4178,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
         { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
         // lift function
-        { FfiConverterString.lift(it) },
+        { FfiConverterTypeAndroidExtensionsSnapshot.lift(it) },
         // Error FFI converter
         SonataAndroidException.ErrorHandler,
     )
@@ -4172,14 +4186,14 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Fetches a registry catalog JSON without modifying saved registries.
+     * Fetches a registry catalog without modifying saved registries.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `extensionsFetchRegistryJson`(`url`: kotlin.String) : kotlin.String {
+    override suspend fun `extensionsFetchRegistry`(`url`: kotlin.String) : AndroidExtensionCatalog {
         return uniffiRustCallAsync(
         callWithPointer { thisPtr ->
-            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_fetch_registry_json(
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_fetch_registry(
                 thisPtr,
                 FfiConverterString.lower(`url`),
             )
@@ -4188,7 +4202,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
         { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
         // lift function
-        { FfiConverterString.lift(it) },
+        { FfiConverterTypeAndroidExtensionCatalog.lift(it) },
         // Error FFI converter
         SonataAndroidException.ErrorHandler,
     )
@@ -4200,10 +4214,10 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `extensionsInstallFromBytesJson`(`bytes`: kotlin.ByteArray) : kotlin.String {
+    override suspend fun `extensionsInstallFromBytes`(`bytes`: kotlin.ByteArray) : AndroidInstalledExtension {
         return uniffiRustCallAsync(
         callWithPointer { thisPtr ->
-            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_install_from_bytes_json(
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_install_from_bytes(
                 thisPtr,
                 FfiConverterByteArray.lower(`bytes`),
             )
@@ -4212,7 +4226,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
         { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
         // lift function
-        { FfiConverterString.lift(it) },
+        { FfiConverterTypeAndroidInstalledExtension.lift(it) },
         // Error FFI converter
         SonataAndroidException.ErrorHandler,
     )
@@ -4224,10 +4238,10 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `extensionsInstallFromRegistryJson`(`registryUrl`: kotlin.String, `extId`: kotlin.String) : kotlin.String {
+    override suspend fun `extensionsInstallFromRegistry`(`registryUrl`: kotlin.String, `extId`: kotlin.String) : AndroidInstalledExtension {
         return uniffiRustCallAsync(
         callWithPointer { thisPtr ->
-            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_install_from_registry_json(
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_install_from_registry(
                 thisPtr,
                 FfiConverterString.lower(`registryUrl`),FfiConverterString.lower(`extId`),
             )
@@ -4236,7 +4250,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
         { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
         // lift function
-        { FfiConverterString.lift(it) },
+        { FfiConverterTypeAndroidInstalledExtension.lift(it) },
         // Error FFI converter
         SonataAndroidException.ErrorHandler,
     )
@@ -4244,14 +4258,14 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Returns recent secret-redacted extension diagnostic logs as JSON array.
+     * Returns recent secret-redacted extension diagnostic logs.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `extensionsLogsJson`() : kotlin.String {
+    override suspend fun `extensionsLogs`() : List<AndroidExtensionLogEntry> {
         return uniffiRustCallAsync(
         callWithPointer { thisPtr ->
-            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_logs_json(
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_logs(
                 thisPtr,
                 
             )
@@ -4260,7 +4274,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
         { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
         // lift function
-        { FfiConverterString.lift(it) },
+        { FfiConverterSequenceTypeAndroidExtensionLogEntry.lift(it) },
         // Error FFI converter
         SonataAndroidException.ErrorHandler,
     )
@@ -4268,14 +4282,38 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Returns any active pending verification challenge JSON (for `ext_id` or latest) or `"null"`.
+     * Runs a foreground or background signed-session maintenance pass across enabled extensions.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `extensionsPendingVerificationJson`(`extId`: kotlin.String?) : kotlin.String {
+    override suspend fun `extensionsMaintainSessions`(`allowInteractive`: kotlin.Boolean, `canOfferInteractive`: kotlin.Boolean) : AndroidExtensionMaintenanceReport {
         return uniffiRustCallAsync(
         callWithPointer { thisPtr ->
-            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_pending_verification_json(
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_maintain_sessions(
+                thisPtr,
+                FfiConverterBoolean.lower(`allowInteractive`),FfiConverterBoolean.lower(`canOfferInteractive`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeAndroidExtensionMaintenanceReport.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Returns any active pending verification challenge (for `ext_id` or latest).
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `extensionsPendingVerification`(`extId`: kotlin.String?) : AndroidPendingExtensionVerification? {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_pending_verification(
                 thisPtr,
                 FfiConverterOptionalString.lower(`extId`),
             )
@@ -4284,7 +4322,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
         { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
         // lift function
-        { FfiConverterString.lift(it) },
+        { FfiConverterOptionalTypeAndroidPendingExtensionVerification.lift(it) },
         // Error FFI converter
         SonataAndroidException.ErrorHandler,
     )
@@ -4292,14 +4330,14 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Removes a saved registry URL and returns the updated snapshot JSON.
+     * Removes a saved registry URL and returns the updated snapshot.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `extensionsRemoveRegistryJson`(`url`: kotlin.String) : kotlin.String {
+    override suspend fun `extensionsRemoveRegistry`(`url`: kotlin.String) : AndroidExtensionsSnapshot {
         return uniffiRustCallAsync(
         callWithPointer { thisPtr ->
-            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_remove_registry_json(
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_remove_registry(
                 thisPtr,
                 FfiConverterString.lower(`url`),
             )
@@ -4308,7 +4346,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
         { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
         // lift function
-        { FfiConverterString.lift(it) },
+        { FfiConverterTypeAndroidExtensionsSnapshot.lift(it) },
         // Error FFI converter
         SonataAndroidException.ErrorHandler,
     )
@@ -4320,10 +4358,10 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `extensionsRunActionJson`(`extId`: kotlin.String, `action`: kotlin.String) : kotlin.String {
+    override suspend fun `extensionsRunAction`(`extId`: kotlin.String, `action`: kotlin.String) : AndroidExtensionActionResult {
         return uniffiRustCallAsync(
         callWithPointer { thisPtr ->
-            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_run_action_json(
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_run_action(
                 thisPtr,
                 FfiConverterString.lower(`extId`),FfiConverterString.lower(`action`),
             )
@@ -4332,7 +4370,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
         { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
         // lift function
-        { FfiConverterString.lift(it) },
+        { FfiConverterTypeAndroidExtensionActionResult.lift(it) },
         // Error FFI converter
         SonataAndroidException.ErrorHandler,
     )
@@ -4368,10 +4406,10 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `extensionsSetAllowLocalNetworkJson`(`allow`: kotlin.Boolean) : kotlin.String {
+    override suspend fun `extensionsSetAllowLocalNetwork`(`allow`: kotlin.Boolean) : AndroidExtensionsSnapshot {
         return uniffiRustCallAsync(
         callWithPointer { thisPtr ->
-            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_set_allow_local_network_json(
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_set_allow_local_network(
                 thisPtr,
                 FfiConverterBoolean.lower(`allow`),
             )
@@ -4380,7 +4418,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
         { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
         // lift function
-        { FfiConverterString.lift(it) },
+        { FfiConverterTypeAndroidExtensionsSnapshot.lift(it) },
         // Error FFI converter
         SonataAndroidException.ErrorHandler,
     )
@@ -4388,23 +4426,23 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Updates priority order for `"metadata"`, `"stream"`, or `"lyrics"` role.
+     * Updates priority order for `Metadata`, `Stream`, or `Lyrics` role.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `extensionsSetPriorityJson`(`kind`: kotlin.String, `orderedIds`: List<kotlin.String>) : kotlin.String {
+    override suspend fun `extensionsSetPriority`(`kind`: AndroidExtensionRoleKind, `orderedIds`: List<kotlin.String>) : AndroidExtensionsSnapshot {
         return uniffiRustCallAsync(
         callWithPointer { thisPtr ->
-            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_set_priority_json(
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_set_priority(
                 thisPtr,
-                FfiConverterString.lower(`kind`),FfiConverterSequenceString.lower(`orderedIds`),
+                FfiConverterTypeAndroidExtensionRoleKind.lower(`kind`),FfiConverterSequenceString.lower(`orderedIds`),
             )
         },
         { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
         { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
         { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
         // lift function
-        { FfiConverterString.lift(it) },
+        { FfiConverterTypeAndroidExtensionsSnapshot.lift(it) },
         // Error FFI converter
         SonataAndroidException.ErrorHandler,
     )
@@ -4412,14 +4450,14 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Returns JSON snapshot of user-added registries, installed extensions, and priority lists.
+     * Returns a typed snapshot of user-added registries, installed extensions, and priority lists.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `extensionsSnapshotJson`() : kotlin.String {
+    override suspend fun `extensionsSnapshot`() : AndroidExtensionsSnapshot {
         return uniffiRustCallAsync(
         callWithPointer { thisPtr ->
-            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_snapshot_json(
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_snapshot(
                 thisPtr,
                 
             )
@@ -4428,7 +4466,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
         { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
         // lift function
-        { FfiConverterString.lift(it) },
+        { FfiConverterTypeAndroidExtensionsSnapshot.lift(it) },
         // Error FFI converter
         SonataAndroidException.ErrorHandler,
     )
@@ -4436,14 +4474,14 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Starts signed-session bootstrap for `ext_id`, returning pending challenge JSON or `"null"`.
+     * Starts signed-session bootstrap for `ext_id`, returning a pending challenge if verification is needed.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `extensionsStartVerificationJson`(`extId`: kotlin.String) : kotlin.String {
+    override suspend fun `extensionsStartVerification`(`extId`: kotlin.String) : AndroidPendingExtensionVerification? {
         return uniffiRustCallAsync(
         callWithPointer { thisPtr ->
-            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_start_verification_json(
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_start_verification(
                 thisPtr,
                 FfiConverterString.lower(`extId`),
             )
@@ -4452,7 +4490,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
         { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
         // lift function
-        { FfiConverterString.lift(it) },
+        { FfiConverterOptionalTypeAndroidPendingExtensionVerification.lift(it) },
         // Error FFI converter
         SonataAndroidException.ErrorHandler,
     )
@@ -4460,14 +4498,14 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Uninstalls an extension and returns the updated snapshot JSON.
+     * Uninstalls an extension and returns the updated snapshot.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `extensionsUninstallJson`(`extId`: kotlin.String) : kotlin.String {
+    override suspend fun `extensionsUninstall`(`extId`: kotlin.String) : AndroidExtensionsSnapshot {
         return uniffiRustCallAsync(
         callWithPointer { thisPtr ->
-            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_uninstall_json(
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_uninstall(
                 thisPtr,
                 FfiConverterString.lower(`extId`),
             )
@@ -4476,7 +4514,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
         { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
         // lift function
-        { FfiConverterString.lift(it) },
+        { FfiConverterTypeAndroidExtensionsSnapshot.lift(it) },
         // Error FFI converter
         SonataAndroidException.ErrorHandler,
     )
@@ -4484,23 +4522,23 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Updates enablement, per-capability roles JSON, quality selection, and settings patch JSON.
+     * Updates enablement, per-capability roles, quality selection, and typed settings patch.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `extensionsUpdateConfigJson`(`extId`: kotlin.String, `enabled`: kotlin.Boolean, `rolesJson`: kotlin.String, `selectedQuality`: kotlin.String?, `settingsJson`: kotlin.String) : kotlin.String {
+    override suspend fun `extensionsUpdateConfig`(`extId`: kotlin.String, `enabled`: kotlin.Boolean, `roles`: AndroidExtensionRoles, `selectedQuality`: kotlin.String?, `settings`: List<AndroidExtensionSettingEntry>) : AndroidInstalledExtension {
         return uniffiRustCallAsync(
         callWithPointer { thisPtr ->
-            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_update_config_json(
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_extensions_update_config(
                 thisPtr,
-                FfiConverterString.lower(`extId`),FfiConverterBoolean.lower(`enabled`),FfiConverterString.lower(`rolesJson`),FfiConverterOptionalString.lower(`selectedQuality`),FfiConverterString.lower(`settingsJson`),
+                FfiConverterString.lower(`extId`),FfiConverterBoolean.lower(`enabled`),FfiConverterTypeAndroidExtensionRoles.lower(`roles`),FfiConverterOptionalString.lower(`selectedQuality`),FfiConverterSequenceTypeAndroidExtensionSettingEntry.lower(`settings`),
             )
         },
         { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
         { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
         { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
         // lift function
-        { FfiConverterString.lift(it) },
+        { FfiConverterTypeAndroidInstalledExtension.lift(it) },
         // Error FFI converter
         SonataAndroidException.ErrorHandler,
     )
@@ -4556,7 +4594,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Fetches a full artist page routed strictly by ID origin (WebDAV, Tidal, Qobuz, or YouTube Music).
+     * Fetches a full artist page routed strictly by ID origin (WebDAV, Tidal, Qobuz, Deezer, or YouTube Music).
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -7042,6 +7080,502 @@ public object FfiConverterTypeAndroidExploreFeed: FfiConverterRustBuffer<Android
 
 
 
+data class AndroidExtensionActionResult (
+    var `ok`: kotlin.Boolean, 
+    var `message`: kotlin.String?, 
+    var `summary`: kotlin.String, 
+    var `detailJson`: kotlin.String?
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidExtensionActionResult: FfiConverterRustBuffer<AndroidExtensionActionResult> {
+    override fun read(buf: ByteBuffer): AndroidExtensionActionResult {
+        return AndroidExtensionActionResult(
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidExtensionActionResult) = (
+            FfiConverterBoolean.allocationSize(value.`ok`) +
+            FfiConverterOptionalString.allocationSize(value.`message`) +
+            FfiConverterString.allocationSize(value.`summary`) +
+            FfiConverterOptionalString.allocationSize(value.`detailJson`)
+    )
+
+    override fun write(value: AndroidExtensionActionResult, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`ok`, buf)
+            FfiConverterOptionalString.write(value.`message`, buf)
+            FfiConverterString.write(value.`summary`, buf)
+            FfiConverterOptionalString.write(value.`detailJson`, buf)
+    }
+}
+
+
+
+data class AndroidExtensionCatalog (
+    var `version`: kotlin.UInt, 
+    var `updatedAt`: kotlin.String, 
+    var `extensions`: List<AndroidExtensionCatalogEntry>
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidExtensionCatalog: FfiConverterRustBuffer<AndroidExtensionCatalog> {
+    override fun read(buf: ByteBuffer): AndroidExtensionCatalog {
+        return AndroidExtensionCatalog(
+            FfiConverterUInt.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterSequenceTypeAndroidExtensionCatalogEntry.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidExtensionCatalog) = (
+            FfiConverterUInt.allocationSize(value.`version`) +
+            FfiConverterString.allocationSize(value.`updatedAt`) +
+            FfiConverterSequenceTypeAndroidExtensionCatalogEntry.allocationSize(value.`extensions`)
+    )
+
+    override fun write(value: AndroidExtensionCatalog, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`version`, buf)
+            FfiConverterString.write(value.`updatedAt`, buf)
+            FfiConverterSequenceTypeAndroidExtensionCatalogEntry.write(value.`extensions`, buf)
+    }
+}
+
+
+
+data class AndroidExtensionCatalogEntry (
+    var `id`: kotlin.String, 
+    var `name`: kotlin.String, 
+    var `displayName`: kotlin.String, 
+    var `version`: kotlin.String, 
+    var `description`: kotlin.String, 
+    var `downloadUrl`: kotlin.String, 
+    var `sha256`: kotlin.String, 
+    var `iconUrl`: kotlin.String?, 
+    var `category`: kotlin.String, 
+    var `tags`: List<kotlin.String>, 
+    var `updatedAt`: kotlin.String, 
+    var `minAppVersion`: kotlin.String?, 
+    var `runtime`: kotlin.String?
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidExtensionCatalogEntry: FfiConverterRustBuffer<AndroidExtensionCatalogEntry> {
+    override fun read(buf: ByteBuffer): AndroidExtensionCatalogEntry {
+        return AndroidExtensionCatalogEntry(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidExtensionCatalogEntry) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterString.allocationSize(value.`displayName`) +
+            FfiConverterString.allocationSize(value.`version`) +
+            FfiConverterString.allocationSize(value.`description`) +
+            FfiConverterString.allocationSize(value.`downloadUrl`) +
+            FfiConverterString.allocationSize(value.`sha256`) +
+            FfiConverterOptionalString.allocationSize(value.`iconUrl`) +
+            FfiConverterString.allocationSize(value.`category`) +
+            FfiConverterSequenceString.allocationSize(value.`tags`) +
+            FfiConverterString.allocationSize(value.`updatedAt`) +
+            FfiConverterOptionalString.allocationSize(value.`minAppVersion`) +
+            FfiConverterOptionalString.allocationSize(value.`runtime`)
+    )
+
+    override fun write(value: AndroidExtensionCatalogEntry, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterString.write(value.`displayName`, buf)
+            FfiConverterString.write(value.`version`, buf)
+            FfiConverterString.write(value.`description`, buf)
+            FfiConverterString.write(value.`downloadUrl`, buf)
+            FfiConverterString.write(value.`sha256`, buf)
+            FfiConverterOptionalString.write(value.`iconUrl`, buf)
+            FfiConverterString.write(value.`category`, buf)
+            FfiConverterSequenceString.write(value.`tags`, buf)
+            FfiConverterString.write(value.`updatedAt`, buf)
+            FfiConverterOptionalString.write(value.`minAppVersion`, buf)
+            FfiConverterOptionalString.write(value.`runtime`, buf)
+    }
+}
+
+
+
+data class AndroidExtensionLogEntry (
+    var `timestampMs`: kotlin.ULong, 
+    var `level`: kotlin.String, 
+    var `extId`: kotlin.String, 
+    var `message`: kotlin.String
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidExtensionLogEntry: FfiConverterRustBuffer<AndroidExtensionLogEntry> {
+    override fun read(buf: ByteBuffer): AndroidExtensionLogEntry {
+        return AndroidExtensionLogEntry(
+            FfiConverterULong.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidExtensionLogEntry) = (
+            FfiConverterULong.allocationSize(value.`timestampMs`) +
+            FfiConverterString.allocationSize(value.`level`) +
+            FfiConverterString.allocationSize(value.`extId`) +
+            FfiConverterString.allocationSize(value.`message`)
+    )
+
+    override fun write(value: AndroidExtensionLogEntry, buf: ByteBuffer) {
+            FfiConverterULong.write(value.`timestampMs`, buf)
+            FfiConverterString.write(value.`level`, buf)
+            FfiConverterString.write(value.`extId`, buf)
+            FfiConverterString.write(value.`message`, buf)
+    }
+}
+
+
+
+data class AndroidExtensionMaintenanceReport (
+    var `hasSignedSessionExtension`: kotlin.Boolean, 
+    var `pendingVerification`: AndroidPendingExtensionVerification?, 
+    var `refreshedIds`: List<kotlin.String>, 
+    var `failedIds`: List<kotlin.String>
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidExtensionMaintenanceReport: FfiConverterRustBuffer<AndroidExtensionMaintenanceReport> {
+    override fun read(buf: ByteBuffer): AndroidExtensionMaintenanceReport {
+        return AndroidExtensionMaintenanceReport(
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalTypeAndroidPendingExtensionVerification.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterSequenceString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidExtensionMaintenanceReport) = (
+            FfiConverterBoolean.allocationSize(value.`hasSignedSessionExtension`) +
+            FfiConverterOptionalTypeAndroidPendingExtensionVerification.allocationSize(value.`pendingVerification`) +
+            FfiConverterSequenceString.allocationSize(value.`refreshedIds`) +
+            FfiConverterSequenceString.allocationSize(value.`failedIds`)
+    )
+
+    override fun write(value: AndroidExtensionMaintenanceReport, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`hasSignedSessionExtension`, buf)
+            FfiConverterOptionalTypeAndroidPendingExtensionVerification.write(value.`pendingVerification`, buf)
+            FfiConverterSequenceString.write(value.`refreshedIds`, buf)
+            FfiConverterSequenceString.write(value.`failedIds`, buf)
+    }
+}
+
+
+
+data class AndroidExtensionQualityOption (
+    var `id`: kotlin.String, 
+    var `label`: kotlin.String, 
+    var `description`: kotlin.String, 
+    var `kind`: kotlin.String?
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidExtensionQualityOption: FfiConverterRustBuffer<AndroidExtensionQualityOption> {
+    override fun read(buf: ByteBuffer): AndroidExtensionQualityOption {
+        return AndroidExtensionQualityOption(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidExtensionQualityOption) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`label`) +
+            FfiConverterString.allocationSize(value.`description`) +
+            FfiConverterOptionalString.allocationSize(value.`kind`)
+    )
+
+    override fun write(value: AndroidExtensionQualityOption, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`label`, buf)
+            FfiConverterString.write(value.`description`, buf)
+            FfiConverterOptionalString.write(value.`kind`, buf)
+    }
+}
+
+
+
+data class AndroidExtensionRegistry (
+    var `url`: kotlin.String, 
+    var `name`: kotlin.String?, 
+    var `addedAt`: kotlin.String
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidExtensionRegistry: FfiConverterRustBuffer<AndroidExtensionRegistry> {
+    override fun read(buf: ByteBuffer): AndroidExtensionRegistry {
+        return AndroidExtensionRegistry(
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidExtensionRegistry) = (
+            FfiConverterString.allocationSize(value.`url`) +
+            FfiConverterOptionalString.allocationSize(value.`name`) +
+            FfiConverterString.allocationSize(value.`addedAt`)
+    )
+
+    override fun write(value: AndroidExtensionRegistry, buf: ByteBuffer) {
+            FfiConverterString.write(value.`url`, buf)
+            FfiConverterOptionalString.write(value.`name`, buf)
+            FfiConverterString.write(value.`addedAt`, buf)
+    }
+}
+
+
+
+data class AndroidExtensionRoles (
+    var `metadata`: kotlin.Boolean, 
+    var `download`: kotlin.Boolean, 
+    var `lyrics`: kotlin.Boolean, 
+    var `enrichment`: kotlin.Boolean, 
+    var `urlHandler`: kotlin.Boolean
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidExtensionRoles: FfiConverterRustBuffer<AndroidExtensionRoles> {
+    override fun read(buf: ByteBuffer): AndroidExtensionRoles {
+        return AndroidExtensionRoles(
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidExtensionRoles) = (
+            FfiConverterBoolean.allocationSize(value.`metadata`) +
+            FfiConverterBoolean.allocationSize(value.`download`) +
+            FfiConverterBoolean.allocationSize(value.`lyrics`) +
+            FfiConverterBoolean.allocationSize(value.`enrichment`) +
+            FfiConverterBoolean.allocationSize(value.`urlHandler`)
+    )
+
+    override fun write(value: AndroidExtensionRoles, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`metadata`, buf)
+            FfiConverterBoolean.write(value.`download`, buf)
+            FfiConverterBoolean.write(value.`lyrics`, buf)
+            FfiConverterBoolean.write(value.`enrichment`, buf)
+            FfiConverterBoolean.write(value.`urlHandler`, buf)
+    }
+}
+
+
+
+data class AndroidExtensionSettingEntry (
+    var `key`: kotlin.String, 
+    var `value`: AndroidExtensionSettingValue
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidExtensionSettingEntry: FfiConverterRustBuffer<AndroidExtensionSettingEntry> {
+    override fun read(buf: ByteBuffer): AndroidExtensionSettingEntry {
+        return AndroidExtensionSettingEntry(
+            FfiConverterString.read(buf),
+            FfiConverterTypeAndroidExtensionSettingValue.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidExtensionSettingEntry) = (
+            FfiConverterString.allocationSize(value.`key`) +
+            FfiConverterTypeAndroidExtensionSettingValue.allocationSize(value.`value`)
+    )
+
+    override fun write(value: AndroidExtensionSettingEntry, buf: ByteBuffer) {
+            FfiConverterString.write(value.`key`, buf)
+            FfiConverterTypeAndroidExtensionSettingValue.write(value.`value`, buf)
+    }
+}
+
+
+
+data class AndroidExtensionSettingField (
+    var `key`: kotlin.String, 
+    var `label`: kotlin.String, 
+    var `fieldType`: kotlin.String, 
+    var `defaultValue`: AndroidExtensionSettingValue?, 
+    var `required`: kotlin.Boolean, 
+    var `secret`: kotlin.Boolean, 
+    var `options`: List<kotlin.String>, 
+    var `grantsNetwork`: kotlin.Boolean, 
+    var `action`: kotlin.String?, 
+    var `description`: kotlin.String
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidExtensionSettingField: FfiConverterRustBuffer<AndroidExtensionSettingField> {
+    override fun read(buf: ByteBuffer): AndroidExtensionSettingField {
+        return AndroidExtensionSettingField(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalTypeAndroidExtensionSettingValue.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidExtensionSettingField) = (
+            FfiConverterString.allocationSize(value.`key`) +
+            FfiConverterString.allocationSize(value.`label`) +
+            FfiConverterString.allocationSize(value.`fieldType`) +
+            FfiConverterOptionalTypeAndroidExtensionSettingValue.allocationSize(value.`defaultValue`) +
+            FfiConverterBoolean.allocationSize(value.`required`) +
+            FfiConverterBoolean.allocationSize(value.`secret`) +
+            FfiConverterSequenceString.allocationSize(value.`options`) +
+            FfiConverterBoolean.allocationSize(value.`grantsNetwork`) +
+            FfiConverterOptionalString.allocationSize(value.`action`) +
+            FfiConverterString.allocationSize(value.`description`)
+    )
+
+    override fun write(value: AndroidExtensionSettingField, buf: ByteBuffer) {
+            FfiConverterString.write(value.`key`, buf)
+            FfiConverterString.write(value.`label`, buf)
+            FfiConverterString.write(value.`fieldType`, buf)
+            FfiConverterOptionalTypeAndroidExtensionSettingValue.write(value.`defaultValue`, buf)
+            FfiConverterBoolean.write(value.`required`, buf)
+            FfiConverterBoolean.write(value.`secret`, buf)
+            FfiConverterSequenceString.write(value.`options`, buf)
+            FfiConverterBoolean.write(value.`grantsNetwork`, buf)
+            FfiConverterOptionalString.write(value.`action`, buf)
+            FfiConverterString.write(value.`description`, buf)
+    }
+}
+
+
+
+data class AndroidExtensionsSnapshot (
+    var `registries`: List<AndroidExtensionRegistry>, 
+    var `installed`: List<AndroidInstalledExtension>, 
+    var `streamPriority`: List<kotlin.String>, 
+    var `lyricsPriority`: List<kotlin.String>, 
+    var `metadataPriority`: List<kotlin.String>, 
+    var `allowLocalNetwork`: kotlin.Boolean
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidExtensionsSnapshot: FfiConverterRustBuffer<AndroidExtensionsSnapshot> {
+    override fun read(buf: ByteBuffer): AndroidExtensionsSnapshot {
+        return AndroidExtensionsSnapshot(
+            FfiConverterSequenceTypeAndroidExtensionRegistry.read(buf),
+            FfiConverterSequenceTypeAndroidInstalledExtension.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidExtensionsSnapshot) = (
+            FfiConverterSequenceTypeAndroidExtensionRegistry.allocationSize(value.`registries`) +
+            FfiConverterSequenceTypeAndroidInstalledExtension.allocationSize(value.`installed`) +
+            FfiConverterSequenceString.allocationSize(value.`streamPriority`) +
+            FfiConverterSequenceString.allocationSize(value.`lyricsPriority`) +
+            FfiConverterSequenceString.allocationSize(value.`metadataPriority`) +
+            FfiConverterBoolean.allocationSize(value.`allowLocalNetwork`)
+    )
+
+    override fun write(value: AndroidExtensionsSnapshot, buf: ByteBuffer) {
+            FfiConverterSequenceTypeAndroidExtensionRegistry.write(value.`registries`, buf)
+            FfiConverterSequenceTypeAndroidInstalledExtension.write(value.`installed`, buf)
+            FfiConverterSequenceString.write(value.`streamPriority`, buf)
+            FfiConverterSequenceString.write(value.`lyricsPriority`, buf)
+            FfiConverterSequenceString.write(value.`metadataPriority`, buf)
+            FfiConverterBoolean.write(value.`allowLocalNetwork`, buf)
+    }
+}
+
+
+
 data class AndroidFlacHeaderMetadata (
     var `title`: kotlin.String?, 
     var `artist`: kotlin.String?, 
@@ -7229,6 +7763,154 @@ public object FfiConverterTypeAndroidHomeShelf: FfiConverterRustBuffer<AndroidHo
             FfiConverterString.write(value.`title`, buf)
             FfiConverterSequenceTypeAndroidTrack.write(value.`tracks`, buf)
             FfiConverterSequenceTypeAndroidHomeCard.write(value.`cards`, buf)
+    }
+}
+
+
+
+data class AndroidInstalledExtension (
+    var `id`: kotlin.String, 
+    var `displayName`: kotlin.String, 
+    var `version`: kotlin.String, 
+    var `description`: kotlin.String, 
+    var `author`: kotlin.String, 
+    var `homepage`: kotlin.String, 
+    var `registryUrl`: kotlin.String?, 
+    var `registryEntryId`: kotlin.String?, 
+    var `sha256`: kotlin.String, 
+    var `installedAt`: kotlin.String, 
+    var `enabled`: kotlin.Boolean, 
+    var `types`: List<kotlin.String>, 
+    var `supportsMetadata`: kotlin.Boolean, 
+    var `supportsDownload`: kotlin.Boolean, 
+    var `supportsLyrics`: kotlin.Boolean, 
+    var `supportsEnrichment`: kotlin.Boolean, 
+    var `supportsUrlHandler`: kotlin.Boolean, 
+    var `searchEnabled`: kotlin.Boolean, 
+    var `urlHandlerEnabled`: kotlin.Boolean, 
+    var `roles`: AndroidExtensionRoles, 
+    var `selectedQuality`: kotlin.String?, 
+    var `qualityOptions`: List<AndroidExtensionQualityOption>, 
+    var `settingsFields`: List<AndroidExtensionSettingField>, 
+    var `settings`: List<AndroidExtensionSettingEntry>, 
+    var `populatedSecretKeys`: List<kotlin.String>, 
+    var `requiresSignedSession`: kotlin.Boolean, 
+    var `sessionPresent`: kotlin.Boolean, 
+    var `sessionAuthenticated`: kotlin.Boolean, 
+    var `sessionExpiresAt`: kotlin.String?, 
+    var `pendingAuthUrl`: kotlin.String?, 
+    var `actions`: List<kotlin.String>
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidInstalledExtension: FfiConverterRustBuffer<AndroidInstalledExtension> {
+    override fun read(buf: ByteBuffer): AndroidInstalledExtension {
+        return AndroidInstalledExtension(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterTypeAndroidExtensionRoles.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterSequenceTypeAndroidExtensionQualityOption.read(buf),
+            FfiConverterSequenceTypeAndroidExtensionSettingField.read(buf),
+            FfiConverterSequenceTypeAndroidExtensionSettingEntry.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterSequenceString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidInstalledExtension) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`displayName`) +
+            FfiConverterString.allocationSize(value.`version`) +
+            FfiConverterString.allocationSize(value.`description`) +
+            FfiConverterString.allocationSize(value.`author`) +
+            FfiConverterString.allocationSize(value.`homepage`) +
+            FfiConverterOptionalString.allocationSize(value.`registryUrl`) +
+            FfiConverterOptionalString.allocationSize(value.`registryEntryId`) +
+            FfiConverterString.allocationSize(value.`sha256`) +
+            FfiConverterString.allocationSize(value.`installedAt`) +
+            FfiConverterBoolean.allocationSize(value.`enabled`) +
+            FfiConverterSequenceString.allocationSize(value.`types`) +
+            FfiConverterBoolean.allocationSize(value.`supportsMetadata`) +
+            FfiConverterBoolean.allocationSize(value.`supportsDownload`) +
+            FfiConverterBoolean.allocationSize(value.`supportsLyrics`) +
+            FfiConverterBoolean.allocationSize(value.`supportsEnrichment`) +
+            FfiConverterBoolean.allocationSize(value.`supportsUrlHandler`) +
+            FfiConverterBoolean.allocationSize(value.`searchEnabled`) +
+            FfiConverterBoolean.allocationSize(value.`urlHandlerEnabled`) +
+            FfiConverterTypeAndroidExtensionRoles.allocationSize(value.`roles`) +
+            FfiConverterOptionalString.allocationSize(value.`selectedQuality`) +
+            FfiConverterSequenceTypeAndroidExtensionQualityOption.allocationSize(value.`qualityOptions`) +
+            FfiConverterSequenceTypeAndroidExtensionSettingField.allocationSize(value.`settingsFields`) +
+            FfiConverterSequenceTypeAndroidExtensionSettingEntry.allocationSize(value.`settings`) +
+            FfiConverterSequenceString.allocationSize(value.`populatedSecretKeys`) +
+            FfiConverterBoolean.allocationSize(value.`requiresSignedSession`) +
+            FfiConverterBoolean.allocationSize(value.`sessionPresent`) +
+            FfiConverterBoolean.allocationSize(value.`sessionAuthenticated`) +
+            FfiConverterOptionalString.allocationSize(value.`sessionExpiresAt`) +
+            FfiConverterOptionalString.allocationSize(value.`pendingAuthUrl`) +
+            FfiConverterSequenceString.allocationSize(value.`actions`)
+    )
+
+    override fun write(value: AndroidInstalledExtension, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`displayName`, buf)
+            FfiConverterString.write(value.`version`, buf)
+            FfiConverterString.write(value.`description`, buf)
+            FfiConverterString.write(value.`author`, buf)
+            FfiConverterString.write(value.`homepage`, buf)
+            FfiConverterOptionalString.write(value.`registryUrl`, buf)
+            FfiConverterOptionalString.write(value.`registryEntryId`, buf)
+            FfiConverterString.write(value.`sha256`, buf)
+            FfiConverterString.write(value.`installedAt`, buf)
+            FfiConverterBoolean.write(value.`enabled`, buf)
+            FfiConverterSequenceString.write(value.`types`, buf)
+            FfiConverterBoolean.write(value.`supportsMetadata`, buf)
+            FfiConverterBoolean.write(value.`supportsDownload`, buf)
+            FfiConverterBoolean.write(value.`supportsLyrics`, buf)
+            FfiConverterBoolean.write(value.`supportsEnrichment`, buf)
+            FfiConverterBoolean.write(value.`supportsUrlHandler`, buf)
+            FfiConverterBoolean.write(value.`searchEnabled`, buf)
+            FfiConverterBoolean.write(value.`urlHandlerEnabled`, buf)
+            FfiConverterTypeAndroidExtensionRoles.write(value.`roles`, buf)
+            FfiConverterOptionalString.write(value.`selectedQuality`, buf)
+            FfiConverterSequenceTypeAndroidExtensionQualityOption.write(value.`qualityOptions`, buf)
+            FfiConverterSequenceTypeAndroidExtensionSettingField.write(value.`settingsFields`, buf)
+            FfiConverterSequenceTypeAndroidExtensionSettingEntry.write(value.`settings`, buf)
+            FfiConverterSequenceString.write(value.`populatedSecretKeys`, buf)
+            FfiConverterBoolean.write(value.`requiresSignedSession`, buf)
+            FfiConverterBoolean.write(value.`sessionPresent`, buf)
+            FfiConverterBoolean.write(value.`sessionAuthenticated`, buf)
+            FfiConverterOptionalString.write(value.`sessionExpiresAt`, buf)
+            FfiConverterOptionalString.write(value.`pendingAuthUrl`, buf)
+            FfiConverterSequenceString.write(value.`actions`, buf)
     }
 }
 
@@ -7717,6 +8399,58 @@ public object FfiConverterTypeAndroidMusicVideoSyncSegment: FfiConverterRustBuff
             FfiConverterULong.write(value.`musicStartMs`, buf)
             FfiConverterULong.write(value.`videoStartMs`, buf)
             FfiConverterULong.write(value.`durationMs`, buf)
+    }
+}
+
+
+
+data class AndroidPendingExtensionVerification (
+    var `extensionId`: kotlin.String, 
+    var `authUrl`: kotlin.String, 
+    var `callbackUrl`: kotlin.String, 
+    var `state`: kotlin.String, 
+    var `createdAtSecs`: kotlin.ULong, 
+    var `scope`: kotlin.String, 
+    var `revision`: kotlin.ULong
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidPendingExtensionVerification: FfiConverterRustBuffer<AndroidPendingExtensionVerification> {
+    override fun read(buf: ByteBuffer): AndroidPendingExtensionVerification {
+        return AndroidPendingExtensionVerification(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidPendingExtensionVerification) = (
+            FfiConverterString.allocationSize(value.`extensionId`) +
+            FfiConverterString.allocationSize(value.`authUrl`) +
+            FfiConverterString.allocationSize(value.`callbackUrl`) +
+            FfiConverterString.allocationSize(value.`state`) +
+            FfiConverterULong.allocationSize(value.`createdAtSecs`) +
+            FfiConverterString.allocationSize(value.`scope`) +
+            FfiConverterULong.allocationSize(value.`revision`)
+    )
+
+    override fun write(value: AndroidPendingExtensionVerification, buf: ByteBuffer) {
+            FfiConverterString.write(value.`extensionId`, buf)
+            FfiConverterString.write(value.`authUrl`, buf)
+            FfiConverterString.write(value.`callbackUrl`, buf)
+            FfiConverterString.write(value.`state`, buf)
+            FfiConverterULong.write(value.`createdAtSecs`, buf)
+            FfiConverterString.write(value.`scope`, buf)
+            FfiConverterULong.write(value.`revision`, buf)
     }
 }
 
@@ -9047,6 +9781,161 @@ public object FfiConverterTypeAndroidCatalogProvider: FfiConverterRustBuffer<And
 
 
 
+enum class AndroidExtensionRoleKind {
+    
+    METADATA,
+    STREAM,
+    LYRICS;
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidExtensionRoleKind: FfiConverterRustBuffer<AndroidExtensionRoleKind> {
+    override fun read(buf: ByteBuffer) = try {
+        AndroidExtensionRoleKind.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: AndroidExtensionRoleKind) = 4UL
+
+    override fun write(value: AndroidExtensionRoleKind, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+sealed class AndroidExtensionSettingValue {
+    
+    data class String(
+        val `value`: kotlin.String) : AndroidExtensionSettingValue() {
+        companion object
+    }
+    
+    data class Bool(
+        val `value`: kotlin.Boolean) : AndroidExtensionSettingValue() {
+        companion object
+    }
+    
+    data class Int(
+        val `value`: kotlin.Long) : AndroidExtensionSettingValue() {
+        companion object
+    }
+    
+    data class Float(
+        val `value`: kotlin.Double) : AndroidExtensionSettingValue() {
+        companion object
+    }
+    
+    object Null : AndroidExtensionSettingValue()
+    
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidExtensionSettingValue : FfiConverterRustBuffer<AndroidExtensionSettingValue>{
+    override fun read(buf: ByteBuffer): AndroidExtensionSettingValue {
+        return when(buf.getInt()) {
+            1 -> AndroidExtensionSettingValue.String(
+                FfiConverterString.read(buf),
+                )
+            2 -> AndroidExtensionSettingValue.Bool(
+                FfiConverterBoolean.read(buf),
+                )
+            3 -> AndroidExtensionSettingValue.Int(
+                FfiConverterLong.read(buf),
+                )
+            4 -> AndroidExtensionSettingValue.Float(
+                FfiConverterDouble.read(buf),
+                )
+            5 -> AndroidExtensionSettingValue.Null
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: AndroidExtensionSettingValue) = when(value) {
+        is AndroidExtensionSettingValue.String -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`value`)
+            )
+        }
+        is AndroidExtensionSettingValue.Bool -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterBoolean.allocationSize(value.`value`)
+            )
+        }
+        is AndroidExtensionSettingValue.Int -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterLong.allocationSize(value.`value`)
+            )
+        }
+        is AndroidExtensionSettingValue.Float -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterDouble.allocationSize(value.`value`)
+            )
+        }
+        is AndroidExtensionSettingValue.Null -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+    }
+
+    override fun write(value: AndroidExtensionSettingValue, buf: ByteBuffer) {
+        when(value) {
+            is AndroidExtensionSettingValue.String -> {
+                buf.putInt(1)
+                FfiConverterString.write(value.`value`, buf)
+                Unit
+            }
+            is AndroidExtensionSettingValue.Bool -> {
+                buf.putInt(2)
+                FfiConverterBoolean.write(value.`value`, buf)
+                Unit
+            }
+            is AndroidExtensionSettingValue.Int -> {
+                buf.putInt(3)
+                FfiConverterLong.write(value.`value`, buf)
+                Unit
+            }
+            is AndroidExtensionSettingValue.Float -> {
+                buf.putInt(4)
+                FfiConverterDouble.write(value.`value`, buf)
+                Unit
+            }
+            is AndroidExtensionSettingValue.Null -> {
+                buf.putInt(5)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+
 enum class AndroidHomeCardKind {
     
     PLAYLIST,
@@ -10016,6 +10905,38 @@ public object FfiConverterOptionalTypeAndroidMusicVideoCandidate: FfiConverterRu
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeAndroidPendingExtensionVerification: FfiConverterRustBuffer<AndroidPendingExtensionVerification?> {
+    override fun read(buf: ByteBuffer): AndroidPendingExtensionVerification? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeAndroidPendingExtensionVerification.read(buf)
+    }
+
+    override fun allocationSize(value: AndroidPendingExtensionVerification?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeAndroidPendingExtensionVerification.allocationSize(value)
+        }
+    }
+
+    override fun write(value: AndroidPendingExtensionVerification?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeAndroidPendingExtensionVerification.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeAndroidReplayGain: FfiConverterRustBuffer<AndroidReplayGain?> {
     override fun read(buf: ByteBuffer): AndroidReplayGain? {
         if (buf.get().toInt() == 0) {
@@ -10176,6 +11097,38 @@ public object FfiConverterOptionalTypeAndroidTrackAnalysis: FfiConverterRustBuff
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeAndroidExtensionSettingValue: FfiConverterRustBuffer<AndroidExtensionSettingValue?> {
+    override fun read(buf: ByteBuffer): AndroidExtensionSettingValue? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeAndroidExtensionSettingValue.read(buf)
+    }
+
+    override fun allocationSize(value: AndroidExtensionSettingValue?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeAndroidExtensionSettingValue.allocationSize(value)
+        }
+    }
+
+    override fun write(value: AndroidExtensionSettingValue?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeAndroidExtensionSettingValue.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceFloat: FfiConverterRustBuffer<List<kotlin.Float>> {
     override fun read(buf: ByteBuffer): List<kotlin.Float> {
         val len = buf.getInt()
@@ -10316,6 +11269,174 @@ public object FfiConverterSequenceTypeAndroidArtistStat: FfiConverterRustBuffer<
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeAndroidExtensionCatalogEntry: FfiConverterRustBuffer<List<AndroidExtensionCatalogEntry>> {
+    override fun read(buf: ByteBuffer): List<AndroidExtensionCatalogEntry> {
+        val len = buf.getInt()
+        return List<AndroidExtensionCatalogEntry>(len) {
+            FfiConverterTypeAndroidExtensionCatalogEntry.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<AndroidExtensionCatalogEntry>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeAndroidExtensionCatalogEntry.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<AndroidExtensionCatalogEntry>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeAndroidExtensionCatalogEntry.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeAndroidExtensionLogEntry: FfiConverterRustBuffer<List<AndroidExtensionLogEntry>> {
+    override fun read(buf: ByteBuffer): List<AndroidExtensionLogEntry> {
+        val len = buf.getInt()
+        return List<AndroidExtensionLogEntry>(len) {
+            FfiConverterTypeAndroidExtensionLogEntry.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<AndroidExtensionLogEntry>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeAndroidExtensionLogEntry.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<AndroidExtensionLogEntry>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeAndroidExtensionLogEntry.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeAndroidExtensionQualityOption: FfiConverterRustBuffer<List<AndroidExtensionQualityOption>> {
+    override fun read(buf: ByteBuffer): List<AndroidExtensionQualityOption> {
+        val len = buf.getInt()
+        return List<AndroidExtensionQualityOption>(len) {
+            FfiConverterTypeAndroidExtensionQualityOption.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<AndroidExtensionQualityOption>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeAndroidExtensionQualityOption.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<AndroidExtensionQualityOption>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeAndroidExtensionQualityOption.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeAndroidExtensionRegistry: FfiConverterRustBuffer<List<AndroidExtensionRegistry>> {
+    override fun read(buf: ByteBuffer): List<AndroidExtensionRegistry> {
+        val len = buf.getInt()
+        return List<AndroidExtensionRegistry>(len) {
+            FfiConverterTypeAndroidExtensionRegistry.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<AndroidExtensionRegistry>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeAndroidExtensionRegistry.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<AndroidExtensionRegistry>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeAndroidExtensionRegistry.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeAndroidExtensionSettingEntry: FfiConverterRustBuffer<List<AndroidExtensionSettingEntry>> {
+    override fun read(buf: ByteBuffer): List<AndroidExtensionSettingEntry> {
+        val len = buf.getInt()
+        return List<AndroidExtensionSettingEntry>(len) {
+            FfiConverterTypeAndroidExtensionSettingEntry.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<AndroidExtensionSettingEntry>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeAndroidExtensionSettingEntry.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<AndroidExtensionSettingEntry>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeAndroidExtensionSettingEntry.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeAndroidExtensionSettingField: FfiConverterRustBuffer<List<AndroidExtensionSettingField>> {
+    override fun read(buf: ByteBuffer): List<AndroidExtensionSettingField> {
+        val len = buf.getInt()
+        return List<AndroidExtensionSettingField>(len) {
+            FfiConverterTypeAndroidExtensionSettingField.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<AndroidExtensionSettingField>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeAndroidExtensionSettingField.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<AndroidExtensionSettingField>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeAndroidExtensionSettingField.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeAndroidHeader: FfiConverterRustBuffer<List<AndroidHeader>> {
     override fun read(buf: ByteBuffer): List<AndroidHeader> {
         val len = buf.getInt()
@@ -10390,6 +11511,34 @@ public object FfiConverterSequenceTypeAndroidHomeShelf: FfiConverterRustBuffer<L
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeAndroidHomeShelf.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeAndroidInstalledExtension: FfiConverterRustBuffer<List<AndroidInstalledExtension>> {
+    override fun read(buf: ByteBuffer): List<AndroidInstalledExtension> {
+        val len = buf.getInt()
+        return List<AndroidInstalledExtension>(len) {
+            FfiConverterTypeAndroidInstalledExtension.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<AndroidInstalledExtension>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeAndroidInstalledExtension.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<AndroidInstalledExtension>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeAndroidInstalledExtension.write(it, buf)
         }
     }
 }

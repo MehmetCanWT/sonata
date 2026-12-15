@@ -14,9 +14,11 @@ import dev.sonata.android.SonataViewModel
 import dev.sonata.android.data.DownloadedTrackRecord
 import dev.sonata.android.data.HomeFeedSwrCache
 import dev.sonata.android.data.LocalMusicLibrary
+import dev.sonata.android.data.CatalogAuthGateway
+import dev.sonata.android.data.PersonalStatsGateway
+import dev.sonata.android.data.ServersGateway
 import dev.sonata.android.data.SmbClient
 import dev.sonata.android.data.SonataDownloadManager
-import dev.sonata.android.data.SonataEngineGateway
 import dev.sonata.android.data.SonataPreferences
 import dev.sonata.android.data.isLocalTrackId
 import dev.sonata.android.data.isPersonalTrackId
@@ -109,84 +111,100 @@ internal fun belongsToActiveProviderOrPersonal(
 }
 
 internal class LibraryAndPlaylistsController(
-    private val scope: CoroutineScope,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
-    private val preferences: SonataPreferences,
+    private val env: CoreControllerEnv,
+    private val slices: SharedStateSlices,
     private val storage: PlaylistStorageAndHistory,
-    private val engineProvider: suspend () -> SonataEngineGateway?,
-    private val engineUnavailableMessage: () -> String,
-    private val stringsProvider: () -> SonataStrings,
-    private val statusMessageFlow: MutableStateFlow<String>,
-    private val signedInProvider: () -> Boolean,
-    private val accountProfileProvider: () -> AndroidAccountProfile?,
-    private val serversProvider: () -> List<AndroidServerProfile>,
-    private val serverSourceSnapshotsProvider: () -> Map<String, ServerSourceSummary>,
-    private val localMusicLibraryProvider: () -> LocalMusicLibrary,
-    private val downloadsProvider: () -> List<DownloadedTrackRecord>,
-    private val downloadedRecordToTrack: (DownloadedTrackRecord) -> AndroidTrack,
-    private val isDownloadedProvider: (String) -> Boolean,
-    private val shelvesProvider: () -> List<AndroidHomeShelf>,
-    private val exploreShelvesProvider: () -> List<AndroidHomeShelf>,
-    private val radioMixShelvesProvider: () -> List<AndroidHomeShelf>,
-    private val moodCategoryShelvesProvider: () -> List<AndroidHomeShelf>,
-    private val searchTracksProvider: () -> List<AndroidTrack>,
-    private val activeTrackProvider: () -> AndroidTrack?,
-    private val queueProvider: () -> List<AndroidTrack>,
-    private val originalQueueProvider: () -> List<AndroidTrack>,
-    private val queueIndexProvider: () -> Int,
-    private val isPlayingProvider: () -> Boolean,
-    private val shuffleEnabledProvider: () -> Boolean,
-    private val shuffledPlaylistIdsProvider: () -> Set<String>,
-    private val activeQueuePlaylistIdProvider: () -> String?,
-    private val onUpdatePlaybackShuffleAndQueue: (
+    private val downloadsPort: DownloadsPort,
+    private val playbackActionsPort: PlaybackActionsPort,
+    private val searchExplorePort: SearchExplorePort,
+    private val connectTelemetryPort: ConnectTelemetryPort,
+) : LibraryActionsPort, SessionLibraryTarget {
+    private val scope get() = env.scope
+    private val ioDispatcher get() = env.ioDispatcher
+    private val mainDispatcher get() = env.mainDispatcher
+    private val preferences get() = env.preferences
+    private val cacheDirProvider get() = env.cacheDirProvider
+    private val statusMessageFlow get() = env.statusMessage
+    private suspend fun catalogAuthProvider(): CatalogAuthGateway? = env.engineAccess.requireCatalogAuthOrNull()
+    private suspend fun serversGatewayProvider(): ServersGateway? = env.engineAccess.requireServersOrNull()
+    private suspend fun personalStatsProvider(): PersonalStatsGateway? = env.engineAccess.requirePersonalStatsOrNull()
+    private fun engineUnavailableMessage(): String = env.engineAccess.engineUnavailableMessage()
+    private fun stringsProvider(): SonataStrings = env.stringsProvider()
+    private fun signedInProvider(): Boolean = slices.authState.value.signedIn
+    private fun accountProfileProvider(): AndroidAccountProfile? = slices.authState.value.accountProfile
+    private fun activeProviderKeyProvider(): String = slices.authState.value.activeProvider.toKey()
+    private fun serversProvider(): List<AndroidServerProfile> = slices.serversState.value.servers
+    private fun serverSourceSnapshotsProvider(): Map<String, ServerSourceSummary> = slices.serversState.value.serverSourceSnapshots
+    private fun localMusicLibraryProvider(): LocalMusicLibrary = slices.serversState.value.localMusicLibrary
+    private fun downloadsProvider(): List<DownloadedTrackRecord> = slices.downloads.value
+    private fun downloadedRecordToTrack(record: DownloadedTrackRecord): AndroidTrack = downloadsPort.downloadedRecordToTrack(record)
+    private fun isDownloadedProvider(id: String): Boolean = downloadsPort.isDownloaded(id)
+    private fun shelvesProvider(): List<AndroidHomeShelf> = slices.homeExploreState.value.shelves
+    private fun exploreShelvesProvider(): List<AndroidHomeShelf> = slices.homeExploreState.value.exploreShelves
+    private fun radioMixShelvesProvider(): List<AndroidHomeShelf> = slices.homeExploreState.value.radioMixShelves
+    private fun moodCategoryShelvesProvider(): List<AndroidHomeShelf> = slices.homeExploreState.value.moodCategoryShelves
+    private fun searchTracksProvider(): List<AndroidTrack> = slices.searchState.value.tracks
+    private fun activeTrackProvider(): AndroidTrack? = slices.playbackState.value.activeTrack
+    private fun queueProvider(): List<AndroidTrack> = slices.playbackState.value.queue
+    private fun originalQueueProvider(): List<AndroidTrack> = slices.playbackState.value.originalQueue
+    private fun queueIndexProvider(): Int = slices.playbackState.value.queueIndex
+    private fun isPlayingProvider(): Boolean = slices.playbackState.value.isPlaying
+    private fun shuffleEnabledProvider(): Boolean = slices.playbackState.value.shuffleEnabled
+    private fun shuffledPlaylistIdsProvider(): Set<String> = slices.playbackState.value.shuffledPlaylistIds
+    private fun activeQueuePlaylistIdProvider(): String? = playbackActionsPort.activeQueuePlaylistId
+    private fun onUpdatePlaybackShuffleAndQueue(
         shuffleEnabled: Boolean,
         queue: List<AndroidTrack>?,
         originalQueue: List<AndroidTrack>?,
         queueIndex: Int?,
         shuffledPlaylistIds: Set<String>?,
-    ) -> Unit,
-    private val onPlayTrack: (
+    ) = playbackActionsPort.updateShuffleAndQueueFromLibrary(shuffleEnabled, queue, originalQueue, queueIndex, shuffledPlaylistIds)
+    private fun onPlayTrack(
         track: AndroidTrack,
         queueList: List<AndroidTrack>?,
         preserveOrder: Boolean,
         explicitQueueIndex: Int?,
         originalQueueOverride: List<AndroidTrack>?,
         startInVideoMode: Boolean,
-    ) -> Unit,
-    private val onToggleGlobalShuffle: () -> Unit,
-    private val onStageCrossfadeNextIfEligible: () -> Unit,
-    private val onSyncRemoteQueueIfConnected: (List<AndroidTrack>, Int, Boolean) -> Unit,
-    private val onDownloadTrack: (AndroidTrack) -> Unit,
-    private val onDownloadCollection: (List<AndroidTrack>, String) -> Unit,
-    private val isCollectionSyncedProvider: (String) -> Boolean = { false },
-    private val onCollectionTracksAdded: (String, List<AndroidTrack>) -> Unit = { _, _ -> },
-    private val onCollectionTrackRemoved: (String, String) -> Unit = { _, _ -> },
-    private val onReconcileSyncedCollection: (String, List<AndroidTrack>) -> Unit = { _, _ -> },
-    private val onAutoDownloadLikedTrack: (AndroidTrack) -> Unit = {},
-    private val onDetachLikedAutoDownload: (String) -> Unit = {},
-    private val onSyncLikedAutoDownloads: (List<AndroidTrack>, Boolean) -> Unit = { _, _ -> },
-    private val onTriggerSmartOfflineSync: (Boolean) -> Unit,
-    private val onOpenMoodCategory: (title: String, browseId: String, params: String) -> Unit,
-    private val onClearMoodCategory: () -> Unit,
-    private val onSearchFallback: (String) -> Unit,
-    private val onPrefetchTracks: (List<AndroidTrack>, Long) -> Unit,
-    private val onCancelPrefetch: () -> Unit,
-    private val onFilterHomeShelvesDisliked: (Set<String>) -> Unit,
-    private val onRateLimitError: (Throwable) -> Unit,
-    private val cacheDirProvider: (() -> File)? = null,
-    private val activeProviderKeyProvider: () -> String = { "ytm" },
-) {
-    internal val _libraryState = MutableStateFlow(LibraryUiState())
+    ) = playbackActionsPort.playTrack(track, queueList, preserveOrder, explicitQueueIndex, originalQueueOverride, startInVideoMode)
+    private fun onToggleGlobalShuffle() = playbackActionsPort.toggleShuffle()
+    private fun onStageCrossfadeNextIfEligible() = playbackActionsPort.stageCrossfadeNextIfEligible()
+    private fun onSyncRemoteQueueIfConnected(queue: List<AndroidTrack>, queueIndex: Int, isPlaying: Boolean) =
+        connectTelemetryPort.syncRemoteQueueIfConnected(queue, queueIndex, isPlaying)
+    private fun onDownloadTrack(track: AndroidTrack) = downloadsPort.downloadTrack(track)
+    private fun onDownloadCollection(tracks: List<AndroidTrack>, id: String) = downloadsPort.downloadCollection(tracks, id)
+    private fun isCollectionSyncedProvider(id: String): Boolean = downloadsPort.isCollectionSynced(id)
+    private fun onCollectionTracksAdded(collectionId: String, tracks: List<AndroidTrack>) =
+        downloadsPort.onTracksAddedToCollection(collectionId, tracks)
+    private fun onCollectionTrackRemoved(collectionId: String, trackId: String) =
+        downloadsPort.onTrackRemovedFromCollection(collectionId, trackId)
+    private fun onReconcileSyncedCollection(collectionId: String, tracks: List<AndroidTrack>) =
+        downloadsPort.reconcileSyncedCollection(collectionId, tracks)
+    private fun onAutoDownloadLikedTrack(track: AndroidTrack) =
+        downloadsPort.downloadTrack(track, collectionId = SonataDownloadManager.LIKED_MUSIC_COLLECTION_ID)
+    private fun onDetachLikedAutoDownload(trackId: String) = downloadsPort.detachLikedTrackAndPruneIfOrphaned(trackId)
+    private fun onSyncLikedAutoDownloads(tracks: List<AndroidTrack>, pruneRemoved: Boolean) =
+        downloadsPort.syncLikedMusicAutoDownloads(tracks, pruneRemoved)
+    private fun onTriggerSmartOfflineSync(manual: Boolean) = downloadsPort.triggerSmartOfflineSync(manual)
+    private fun onOpenMoodCategory(title: String, browseId: String, params: String) =
+        searchExplorePort.openMoodCategory(title, browseId, params)
+    private fun onClearMoodCategory() = searchExplorePort.clearMoodStateForOverlay()
+    private fun onSearchFallback(query: String) = searchExplorePort.search(query)
+    private fun onPrefetchTracks(tracks: List<AndroidTrack>, delayMs: Long) = playbackActionsPort.prefetchStreams(tracks, delayMs)
+    private fun onCancelPrefetch() = playbackActionsPort.cancelPrefetch()
+    private fun onFilterHomeShelvesDisliked(dislikedIds: Set<String>) = searchExplorePort.filterDislikedShelves(dislikedIds)
+    private fun onRateLimitError(err: Throwable) = searchExplorePort.handleRateLimitIfNeeded(err)
+
+    private val _libraryState = MutableStateFlow(LibraryUiState())
     val libraryState: StateFlow<LibraryUiState> = _libraryState.asStateFlow()
 
-    internal val _detailState = MutableStateFlow(CollectionDetailUiState())
+    private val _detailState = MutableStateFlow(CollectionDetailUiState())
     val detailState: StateFlow<CollectionDetailUiState> = _detailState.asStateFlow()
 
-    internal val _lastPlayedTracks = MutableStateFlow<List<AndroidTrack>>(emptyList())
+    private val _lastPlayedTracks = MutableStateFlow<List<AndroidTrack>>(emptyList())
     val lastPlayedTracks: StateFlow<List<AndroidTrack>> = _lastPlayedTracks.asStateFlow()
 
-    internal val artistPageCache = TimedBoundedCache<String, AndroidArtistPage>(
+    private val artistPageCache = TimedBoundedCache<String, AndroidArtistPage>(
         maxEntries = MAX_ARTIST_PAGE_CACHE_ENTRIES,
         ttlMs = ARTIST_CACHE_TTL_MS,
     )
@@ -194,7 +212,7 @@ internal class LibraryAndPlaylistsController(
     internal val inFlightArtistLookups = ConcurrentHashMap.newKeySet<String>()
     internal val pendingDownloadCollectionFetches = ConcurrentHashMap.newKeySet<String>()
     internal val jioToYtmIdCache = ConcurrentHashMap<String, String>()
-    internal val trackCollectionContext = ConcurrentHashMap<String, String>()
+    private val trackCollectionContext = ConcurrentHashMap<String, String>()
     internal val autoPlaylistTracksCache = ConcurrentHashMap<String, List<AndroidTrack>>()
     internal val collectionFetchedAtMs = ConcurrentHashMap<String, Long>()
     internal val albumBrowseIdCache = ConcurrentHashMap<String, String>()
@@ -204,9 +222,22 @@ internal class LibraryAndPlaylistsController(
     internal val pendingArtistSubscriptionOverrides = ConcurrentHashMap<String, Pair<Boolean, Long>>()
     internal val pendingSavedPlaylistOverrides = ConcurrentHashMap<String, Pair<Boolean, Long>>()
 
-    @Volatile internal var personalPlaylistsCache: List<AndroidPersonalPlaylist> = emptyList()
-    @Volatile internal var likedTracksCache: List<AndroidTrack> = emptyList()
-    @Volatile internal var latestLikedCoverUrl: String? = null
+    @Volatile private var personalPlaylistsCache: List<AndroidPersonalPlaylist> = emptyList()
+    @Volatile private var likedTracksCache: List<AndroidTrack> = emptyList()
+    @Volatile private var latestLikedCoverUrl: String? = null
+
+    fun currentLikedTracksSnapshot(): List<AndroidTrack> = likedTracksCache
+    fun currentPersonalPlaylistsSnapshot(): List<AndroidPersonalPlaylist> = personalPlaylistsCache
+    fun initSavedLikedCoverUrl(url: String?) {
+        latestLikedCoverUrl = url?.takeIf { it.isNotBlank() }
+    }
+    override fun clearArtistPageCache() {
+        artistPageCache.clear()
+    }
+    override fun resolveTrackCollectionContext(trackId: String): String? = trackCollectionContext[trackId]
+    override fun clearTrackCollectionContext(trackId: String) {
+        trackCollectionContext.remove(trackId)
+    }
 
     internal val playlistReorderEnqueueLock = Any()
     internal val playlistReorderChannel = Channel<PlaylistReorderOp>(Channel.UNLIMITED)
@@ -217,14 +248,14 @@ internal class LibraryAndPlaylistsController(
     internal var collectionJob: Job? = null
     internal var listeningHistoryJob: Job? = null
 
-    fun setAddToPlaylistStatus(msg: String?) {
+    override fun setAddToPlaylistStatus(msg: String?) {
         _libraryState.update { it.copy(addToPlaylistStatus = msg) }
     }
 
     fun getAutoPlaylistTracks(playlistId: String): List<AndroidTrack> =
         autoPlaylistTracksCache[playlistId].orEmpty()
 
-    fun putAutoPlaylistTracks(playlistId: String, tracks: List<AndroidTrack>) {
+    override fun putAutoPlaylistTracks(playlistId: String, tracks: List<AndroidTrack>) {
         putBounded(autoPlaylistTracksCache, playlistId, tracks, MAX_AUTO_PLAYLIST_CACHE_ENTRIES)
     }
 
@@ -438,7 +469,7 @@ internal class LibraryAndPlaylistsController(
         }
     }
 
-    fun applyFetchedRemotePlaylists(remotePlaylists: List<AndroidPlaylist>?) {
+    override fun applyFetchedRemotePlaylists(remotePlaylists: List<AndroidPlaylist>?) {
         if (remotePlaylists != null) {
             val reconciled = reconcileRemotePlaylistsWithOverrides(
                 remotePlaylists = remotePlaylists,
@@ -454,7 +485,7 @@ internal class LibraryAndPlaylistsController(
         }
     }
 
-    fun applyFetchedSavedAlbumsAndFollowedArtists(
+    override fun applyFetchedSavedAlbumsAndFollowedArtists(
         albums: List<AndroidHomeCard>,
         artists: List<AndroidHomeCard>,
     ) {
@@ -565,7 +596,7 @@ internal class LibraryAndPlaylistsController(
     fun refreshFollowedArtists() {
         if (preferences.state.value.personalOnlyMode) return
         scope.launch(ioDispatcher) {
-            val engine = engineProvider() ?: return@launch
+            val engine = catalogAuthProvider() ?: return@launch
             if (!runCatching { engine.isSignedIn() }.getOrDefault(false)) return@launch
             runSuspendCatching { engine.fetchFollowedArtists() }
                 .onSuccess { remoteArtists ->
@@ -598,7 +629,8 @@ internal class LibraryAndPlaylistsController(
         }
     }
 
-    fun applyPersonalOnlyLibraryClear(personalOnlyHistory: List<AndroidTrack>) {
+    override fun applyPersonalOnlyLibraryClear() {
+        val personalOnlyHistory = _lastPlayedTracks.value.filter { isPersonalTrackId(it.id) }
         listeningHistoryJob?.cancel()
         artistJob?.cancel()
         _lastPlayedTracks.value = personalOnlyHistory
@@ -628,13 +660,33 @@ internal class LibraryAndPlaylistsController(
         }
     }
 
-    fun restoreHistoryOnPersonalOnlyDisabled() {
+    override fun restoreHistoryOnPersonalOnlyDisabled() {
         val restored = storage.loadLocalLastPlayedHistory(signedInProvider(), activeProviderKeyProvider())
         _lastPlayedTracks.value = restored
         _libraryState.update { it.copy(lastPlayedTracks = restored) }
     }
 
-    fun refreshRecentArtistCardsForShelves(shelves: List<AndroidHomeShelf>) {
+    override fun restoreLocalLastPlayedHistory(signedIn: Boolean, providerKey: String) {
+        val restored = storage.loadLocalLastPlayedHistory(signedIn, providerKey)
+        _lastPlayedTracks.value = restored
+        _libraryState.update { it.copy(lastPlayedTracks = restored) }
+    }
+
+    override fun resetRemotePlaylistsToLocalOnly() {
+        val localOnly = mergePlaylistsWithLocal(emptyList())
+        _libraryState.update {
+            it.copy(playlists = localOnly, ownedPlaylistIds = emptySet())
+        }
+    }
+
+    override fun reconcileAndApplyHomeLikedTracks(likedTracks: List<AndroidTrack>) {
+        val reconciled = reconcileRemoteLikedTracks(likedTracks)
+        updateLatestLikedCover(
+            reconciled.firstNotNullOfOrNull { resolveTrackCoverUrl(it) },
+        )
+    }
+
+    override fun refreshRecentArtistCardsForShelves(shelves: List<AndroidHomeShelf>) {
         val updatedArtists = buildRecentArtistCards(_lastPlayedTracks.value, shelves)
         _libraryState.update { it.copy(recentArtistCards = updatedArtists) }
     }
@@ -811,7 +863,7 @@ internal class LibraryAndPlaylistsController(
         if (!inFlightArtistLookups.add(key)) return
         scope.launch(ioDispatcher) {
             try {
-                val engine = engineProvider() ?: return@launch
+                val engine = catalogAuthProvider() ?: return@launch
                 val page = getCachedArtistPage("name:$key")
                     ?: runSuspendCatching { engine.fetchArtistByName(primary) }.getOrNull()
                         ?.also { putCachedArtistPage(it, primary) }
@@ -825,7 +877,7 @@ internal class LibraryAndPlaylistsController(
         }
     }
 
-    fun recordLastPlayed(track: AndroidTrack) {
+    override fun recordLastPlayed(track: AndroidTrack) {
         if (track.id.isBlank() || track.title.isBlank()) return
         val signedIn = signedInProvider()
         val trackKey = SonataViewModel.canonicalTrackKey(track)
@@ -896,7 +948,7 @@ internal class LibraryAndPlaylistsController(
 
         if (signedIn && !preferences.state.value.personalOnlyMode && !isPersonalTrackId(track.id)) {
             scope.launch(ioDispatcher) {
-                val engine = engineProvider() ?: return@launch
+                val engine = catalogAuthProvider() ?: return@launch
                 runSuspendCatching { engine.removeFromListeningHistory(track.id) }
                     .onFailure { err ->
                         onRateLimitError(err)
@@ -906,7 +958,7 @@ internal class LibraryAndPlaylistsController(
         }
     }
 
-    fun mergeYtmListeningHistory(ytmHistory: List<AndroidTrack>) {
+    override fun mergeYtmListeningHistory(ytmHistory: List<AndroidTrack>) {
         if (ytmHistory.isEmpty()) return
         val activeProviderKey = activeProviderKeyProvider()
         if (preferences.state.value.personalOnlyMode || !signedInProvider()) return
@@ -935,11 +987,11 @@ internal class LibraryAndPlaylistsController(
         _libraryState.update { it.copy(lastPlayedTracks = merged, recentArtistCards = updatedArtists) }
     }
 
-    fun refreshListeningHistory() {
+    override fun refreshListeningHistory() {
         if (preferences.state.value.personalOnlyMode) return
         if (listeningHistoryJob?.isActive == true) return
         listeningHistoryJob = scope.launch(ioDispatcher) {
-            val engine = engineProvider() ?: return@launch
+            val engine = catalogAuthProvider() ?: return@launch
             if (!runCatching { engine.isSignedIn() }.getOrDefault(false)) return@launch
             runSuspendCatching { engine.fetchListeningHistory() }
                 .onSuccess { history -> mergeYtmListeningHistory(history) }
@@ -950,8 +1002,8 @@ internal class LibraryAndPlaylistsController(
         }
     }
 
-    suspend fun resolveYtmVideoIdForTrack(
-        engine: SonataEngineGateway,
+    override suspend fun resolveYtmVideoIdForTrack(
+        catalogAuth: CatalogAuthGateway,
         track: AndroidTrack,
     ): String? {
         if (preferences.state.value.personalOnlyMode) return null
@@ -979,7 +1031,7 @@ internal class LibraryAndPlaylistsController(
             .joinToString(" ")
         if (query.isBlank()) return null
 
-        val match = runSuspendCatching { engine.searchSongs(query) }
+        val match = runSuspendCatching { catalogAuth.searchSongs(query) }
             .getOrNull()
             ?.firstOrNull { cand ->
                 cand.id.isNotBlank() &&
@@ -997,9 +1049,9 @@ internal class LibraryAndPlaylistsController(
     }
 
     suspend fun resolveYtmVideoIds(
-        engine: SonataEngineGateway,
+        catalogAuth: CatalogAuthGateway,
         tracks: List<AndroidTrack>,
-    ): List<String> = tracks.mapNotNull { resolveYtmVideoIdForTrack(engine, it) }.distinct()
+    ): List<String> = tracks.mapNotNull { resolveYtmVideoIdForTrack(catalogAuth, it) }.distinct()
 
     private fun persistLocalLikedIdChange(trackId: String, nowLiked: Boolean) {
         val cleanId = trackId.trim()
@@ -1048,7 +1100,7 @@ internal class LibraryAndPlaylistsController(
         return reconciled.tracks
     }
 
-    fun toggleStarTrack(trackId: String) {
+    override fun toggleStarTrack(trackId: String) {
         val nowLiked = trackId !in _libraryState.value.likedTrackIds
         val nowMs = System.currentTimeMillis()
         putBounded(pendingLikeOverrides, trackId, nowLiked to nowMs, MAX_PENDING_OVERRIDE_ENTRIES)
@@ -1157,7 +1209,7 @@ internal class LibraryAndPlaylistsController(
             onAutoDownloadLikedTrack(snapshotTrack)
         } else if (!nowLiked) {
             onDetachLikedAutoDownload(trackId)
-            jioToYtmIdCache[trackId]?.let(onDetachLikedAutoDownload)
+            jioToYtmIdCache[trackId]?.let { onDetachLikedAutoDownload(it) }
             jioToYtmIdCache.forEach { (jioId, ytmId) ->
                 if (ytmId == trackId) onDetachLikedAutoDownload(jioId)
             }
@@ -1172,7 +1224,7 @@ internal class LibraryAndPlaylistsController(
         if (isNativeProviderLike) {
             scope.launch(ioDispatcher) {
                 if (preferences.state.value.personalOnlyMode) return@launch
-                val engine = engineProvider() ?: return@launch
+                val engine = catalogAuthProvider() ?: return@launch
                 if (runCatching { engine.isSignedIn() }.getOrDefault(false)) {
                     runSuspendCatching { engine.setLikeStatus(trackId, nowLiked) }
                         .onSuccess {
@@ -1198,7 +1250,7 @@ internal class LibraryAndPlaylistsController(
         } else if (canSyncYtmLike) {
             scope.launch(ioDispatcher) {
                 if (preferences.state.value.personalOnlyMode) return@launch
-                val engine = engineProvider() ?: return@launch
+                val engine = catalogAuthProvider() ?: return@launch
                 if (runCatching { engine.isSignedIn() }.getOrDefault(false)) {
                     val ytmId: String = (if (snapshotTrack != null) {
                         resolveYtmVideoIdForTrack(engine, snapshotTrack)
@@ -1348,7 +1400,7 @@ internal class LibraryAndPlaylistsController(
 
         scope.launch(ioDispatcher) {
             if (preferences.state.value.personalOnlyMode) return@launch
-            val engine = engineProvider() ?: return@launch
+            val engine = catalogAuthProvider() ?: return@launch
             if (!runCatching { engine.isSignedIn() }.getOrDefault(false)) return@launch
             val resolvedChannelId = when {
                 isRemoteArtistId(key) -> key
@@ -1514,7 +1566,7 @@ internal class LibraryAndPlaylistsController(
             }
             val canSyncYtm = shouldSyncLikeToYtm(track.id, preferences.state.value.personalOnlyMode)
             if (!canSyncYtm) return@launch
-            val engine = engineProvider() ?: return@launch
+            val engine = catalogAuthProvider() ?: return@launch
             if (!runCatching { engine.isSignedIn() }.getOrDefault(false)) return@launch
             val ytmId = resolveYtmVideoIdForTrack(engine, track) ?: return@launch
             runSuspendCatching { engine.setDislikeStatus(ytmId, nowDisliked) }
@@ -1553,7 +1605,7 @@ internal class LibraryAndPlaylistsController(
     private suspend fun executePlaylistReorderOp(op: PlaylistReorderOp) {
         when {
             op.browseId.startsWith(PERSONAL_PLAYLIST_ID_PREFIX) -> {
-                val engine = engineProvider() ?: return
+                val engine = personalStatsProvider() ?: return
                 runSuspendCatching {
                     engine.reorderPersonalPlaylistTrack(op.browseId, op.fromIndex, op.toIndex)
                 }.onSuccess { updated ->
@@ -1657,7 +1709,7 @@ internal class LibraryAndPlaylistsController(
             }
             statusMessageFlow.value = s.removedFromPlaylistStatus
             scope.launch(ioDispatcher) {
-                val engine = engineProvider() ?: run {
+                val engine = personalStatsProvider() ?: run {
                     _detailState.update { d ->
                         if (d.collectionBrowseId == browseId) d.copy(collectionTracks = previousTracks) else d
                     }
@@ -1727,7 +1779,7 @@ internal class LibraryAndPlaylistsController(
         }
         statusMessageFlow.value = s.removedFromPlaylistStatus
         scope.launch(ioDispatcher) {
-            val engine = engineProvider() ?: run {
+            val engine = catalogAuthProvider() ?: run {
                 _detailState.update { d ->
                     if (d.collectionBrowseId == browseId) d.copy(collectionTracks = previousTracks) else d
                 }
@@ -1848,13 +1900,14 @@ internal class LibraryAndPlaylistsController(
         val hasPersonalTrack = cleanTracks.any { isPersonalTrackId(it.id) }
         val ytmOnlyTracks = cleanTracks.filterNot { isPersonalTrackId(it.id) }
         scope.launch(ioDispatcher) {
-            val engine = engineProvider() ?: run {
+            val engine = catalogAuthProvider() ?: run {
                 val msg = engineUnavailableMessage()
                 statusMessageFlow.value = msg
                 _libraryState.update { it.copy(addToPlaylistStatus = msg) }
                 withContext(mainDispatcher) { onComplete(false, msg) }
                 return@launch
             }
+            val personalStats = personalStatsProvider()
             val personalOnly = preferences.state.value.personalOnlyMode
             val signedIn = !personalOnly && runCatching { engine.isSignedIn() }.getOrDefault(false)
             val resolvedVideoIds = if (signedIn && !hasPersonalTrack && ytmOnlyTracks.isNotEmpty() &&
@@ -1873,7 +1926,8 @@ internal class LibraryAndPlaylistsController(
                     async {
                         when {
                             plId.startsWith(PERSONAL_PLAYLIST_ID_PREFIX) -> runSuspendCatching {
-                                cleanTracks.forEach { tr -> engine.addTrackToPersonalPlaylist(plId, tr) }
+                                val personal = personalStats ?: throw IllegalStateException(engineUnavailableMessage())
+                                cleanTracks.forEach { tr -> personal.addTrackToPersonalPlaylist(plId, tr) }
                             }
                             plId.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) -> {
                                 if (storage.appendTracksToLocalPlaylist(plId, cleanTracks)) {
@@ -1905,9 +1959,11 @@ internal class LibraryAndPlaylistsController(
                 }
                     .onFailure { err -> if (firstError == null) firstError = err.message ?: s.failedUpdatePlaylist }
             }
-            val updatedPersonal = runSuspendCatching { engine.listPersonalPlaylists() }
-                .getOrNull()
-                ?.also { personalPlaylistsCache = it }
+            val updatedPersonal = personalStats?.let { personal ->
+                runSuspendCatching { personal.listPersonalPlaylists() }
+                    .getOrNull()
+                    ?.also { personalPlaylistsCache = it }
+            }
             val updatedRemote = if (signedIn && successCount > 0 &&
                 cleanPlaylistIds.any { !it.startsWith(PERSONAL_PLAYLIST_ID_PREFIX) && !it.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) }
             ) {
@@ -1970,7 +2026,7 @@ internal class LibraryAndPlaylistsController(
         val cleanTracks = tracks.filter { it.id.isNotBlank() }.distinctBy { it.id }
         val hasPersonalTrack = cleanTracks.any { isPersonalTrackId(it.id) }
         scope.launch(ioDispatcher) {
-            val engine = engineProvider() ?: run {
+            val engine = catalogAuthProvider() ?: run {
                 val msg = engineUnavailableMessage()
                 statusMessageFlow.value = msg
                 _libraryState.update { it.copy(addToPlaylistStatus = msg) }
@@ -1982,13 +2038,20 @@ internal class LibraryAndPlaylistsController(
             _libraryState.update { it.copy(addToPlaylistStatus = s.creatingPlaylistStatus(cleanTitle)) }
 
             if (shouldCreatePersonalPlaylist(forcePersonal, hasPersonalTrack, signedIn)) {
+                val personal = personalStatsProvider() ?: run {
+                    val msg = engineUnavailableMessage()
+                    statusMessageFlow.value = msg
+                    _libraryState.update { it.copy(addToPlaylistStatus = msg) }
+                    withContext(mainDispatcher) { onComplete(false, msg) }
+                    return@launch
+                }
                 val createRes = runSuspendCatching {
-                    var created = engine.createPersonalPlaylist(cleanTitle)
-                    cleanTracks.forEach { tr -> created = engine.addTrackToPersonalPlaylist(created.id, tr) }
+                    var created = personal.createPersonalPlaylist(cleanTitle)
+                    cleanTracks.forEach { tr -> created = personal.addTrackToPersonalPlaylist(created.id, tr) }
                     created
                 }
                 if (createRes.isSuccess) {
-                    val updatedPersonal = runSuspendCatching { engine.listPersonalPlaylists() }
+                    val updatedPersonal = runSuspendCatching { personal.listPersonalPlaylists() }
                         .getOrDefault(personalPlaylistsCache)
                         .also { personalPlaylistsCache = it }
                     val message = srcStrings.personalPlaylistCreated(cleanTitle)
@@ -2077,7 +2140,7 @@ internal class LibraryAndPlaylistsController(
         }
         if (!isDeletablePlaylist(cleanId)) return
         scope.launch(ioDispatcher) {
-            val engine = engineProvider() ?: run {
+            val engine = catalogAuthProvider() ?: run {
                 statusMessageFlow.value = engineUnavailableMessage()
                 return@launch
             }
@@ -2147,7 +2210,7 @@ internal class LibraryAndPlaylistsController(
         val srcStrings = sourcesStrings(preferences.state.value.appLanguage)
         val existingName = _libraryState.value.personalPlaylists.firstOrNull { it.id == playlistId }?.name ?: playlistId
         scope.launch(ioDispatcher) {
-            val engine = engineProvider() ?: run {
+            val engine = personalStatsProvider() ?: run {
                 statusMessageFlow.value = engineUnavailableMessage()
                 return@launch
             }
@@ -2181,7 +2244,7 @@ internal class LibraryAndPlaylistsController(
     fun removeTrackFromPersonalPlaylist(playlistId: String, trackId: String) {
         if (!playlistId.startsWith(PERSONAL_PLAYLIST_ID_PREFIX) || trackId.isBlank()) return
         scope.launch(ioDispatcher) {
-            val engine = engineProvider() ?: run {
+            val engine = personalStatsProvider() ?: run {
                 statusMessageFlow.value = engineUnavailableMessage()
                 return@launch
             }
@@ -2211,7 +2274,7 @@ internal class LibraryAndPlaylistsController(
         tracks: List<AndroidTrack>,
         format: String,
     ): Result<String> = withContext(ioDispatcher) {
-        val engine = engineProvider() ?: run {
+        val engine = personalStatsProvider() ?: run {
             val msg = engineUnavailableMessage()
             statusMessageFlow.value = msg
             _libraryState.update { it.copy(addToPlaylistStatus = msg) }
@@ -2230,7 +2293,7 @@ internal class LibraryAndPlaylistsController(
 
     fun importPersonalPlaylistContent(content: String, fallbackName: String) {
         scope.launch(ioDispatcher) {
-            val engine = engineProvider() ?: run {
+            val engine = personalStatsProvider() ?: run {
                 val msg = engineUnavailableMessage()
                 statusMessageFlow.value = msg
                 _libraryState.update { it.copy(addToPlaylistStatus = msg) }
@@ -2252,7 +2315,7 @@ internal class LibraryAndPlaylistsController(
 
     fun deduplicatePersonalPlaylist(playlistId: String) {
         scope.launch(ioDispatcher) {
-            val engine = engineProvider() ?: run {
+            val engine = personalStatsProvider() ?: run {
                 val msg = engineUnavailableMessage()
                 statusMessageFlow.value = msg
                 _libraryState.update { it.copy(addToPlaylistStatus = msg) }
@@ -2310,20 +2373,20 @@ internal class LibraryAndPlaylistsController(
             return
         }
         scope.launch(ioDispatcher) {
-            val engine = engineProvider() ?: run {
-                val msg = engineUnavailableMessage()
-                statusMessageFlow.value = msg
-                withContext(mainDispatcher) { onComplete(false, msg) }
-                return@launch
-            }
             if (cleanId.startsWith(PERSONAL_PLAYLIST_ID_PREFIX)) {
+                val personal = personalStatsProvider() ?: run {
+                    val msg = engineUnavailableMessage()
+                    statusMessageFlow.value = msg
+                    withContext(mainDispatcher) { onComplete(false, msg) }
+                    return@launch
+                }
                 if (cleanTitle == null) {
                     withContext(mainDispatcher) { onComplete(false, s.nothingToUpdate) }
                     return@launch
                 }
-                val renameRes = runSuspendCatching { engine.renamePersonalPlaylist(cleanId, cleanTitle) }
+                val renameRes = runSuspendCatching { personal.renamePersonalPlaylist(cleanId, cleanTitle) }
                 if (renameRes.isSuccess) {
-                    val updatedPersonal = runSuspendCatching { engine.listPersonalPlaylists() }
+                    val updatedPersonal = runSuspendCatching { personal.listPersonalPlaylists() }
                         .getOrDefault(personalPlaylistsCache)
                         .also { personalPlaylistsCache = it }
                     statusMessageFlow.value = s.updatedPlaylist
@@ -2345,6 +2408,12 @@ internal class LibraryAndPlaylistsController(
                     statusMessageFlow.value = err
                     withContext(mainDispatcher) { onComplete(false, err) }
                 }
+                return@launch
+            }
+            val engine = catalogAuthProvider() ?: run {
+                val msg = engineUnavailableMessage()
+                statusMessageFlow.value = msg
+                withContext(mainDispatcher) { onComplete(false, msg) }
                 return@launch
             }
             if (!runCatching { engine.isSignedIn() }.getOrDefault(false)) {
@@ -2415,13 +2484,12 @@ internal class LibraryAndPlaylistsController(
         }
     }
 
-    suspend fun fetchTracksForCollectionAction(
-        engine: SonataEngineGateway,
+    override suspend fun fetchTracksForCollectionAction(
         browseId: String,
     ): List<AndroidTrack> {
         return when {
             browseId == SonataViewModel.DOWNLOADS_PLAYLIST_ID -> {
-                val base = downloadsProvider().map(downloadedRecordToTrack)
+                val base = downloadsProvider().map(::downloadedRecordToTrack)
                 applyCustomTrackOrder(base, storage.loadCustomPlaylistOrder(browseId))
             }
             browseId == SonataViewModel.DISLIKED_PLAYLIST_ID -> _libraryState.value.dislikedTracks
@@ -2429,7 +2497,7 @@ internal class LibraryAndPlaylistsController(
                 _libraryState.value.personalPlaylists.firstOrNull { it.id == browseId }?.tracks
                     ?: personalPlaylistsCache.firstOrNull { it.id == browseId }?.tracks
                     ?: runSuspendCatching {
-                        engine.listPersonalPlaylists().firstOrNull { it.id == browseId }?.tracks
+                        personalStatsProvider()?.listPersonalPlaylists()?.firstOrNull { it.id == browseId }?.tracks
                     }.getOrNull().orEmpty()
             }
             browseId.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) -> getLocalPlaylistTracks(browseId)
@@ -2447,12 +2515,16 @@ internal class LibraryAndPlaylistsController(
                 if (srv != null) {
                     runSuspendCatching { SmbClient.getAlbumTracks(srv, browseId) }.getOrDefault(emptyList())
                 } else {
-                    runSuspendCatching { engine.getServerPlaylistTracks(browseId) }.getOrDefault(emptyList())
+                    runSuspendCatching { serversGatewayProvider()?.getServerPlaylistTracks(browseId) }.getOrNull().orEmpty()
                 }
             }
-            isSelfHostedId(browseId) -> runSuspendCatching { engine.getServerPlaylistTracks(browseId) }.getOrDefault(emptyList())
+            isSelfHostedId(browseId) -> runSuspendCatching {
+                serversGatewayProvider()?.getServerPlaylistTracks(browseId)
+            }.getOrNull().orEmpty()
             preferences.state.value.personalOnlyMode -> emptyList()
-            else -> runSuspendCatching { engine.fetchCollectionTracks(browseId) }.getOrDefault(emptyList())
+            else -> runSuspendCatching {
+                catalogAuthProvider()?.fetchCollectionTracks(browseId)
+            }.getOrNull().orEmpty()
         }
     }
 
@@ -2464,11 +2536,7 @@ internal class LibraryAndPlaylistsController(
     ) {
         if (browseId.isBlank()) return
         scope.launch(ioDispatcher) {
-            val engine = engineProvider() ?: run {
-                statusMessageFlow.value = engineUnavailableMessage()
-                return@launch
-            }
-            val tracks = fetchTracksForCollectionAction(engine, browseId)
+            val tracks = fetchTracksForCollectionAction(browseId)
             if (tracks.isEmpty()) {
                 statusMessageFlow.value = stringsProvider().noTracksInCollection(title)
                 return@launch
@@ -2495,11 +2563,7 @@ internal class LibraryAndPlaylistsController(
     private fun enqueueCollectionTracks(browseId: String, asPlayNext: Boolean) {
         if (browseId.isBlank()) return
         scope.launch(ioDispatcher) {
-            val engine = engineProvider() ?: run {
-                statusMessageFlow.value = engineUnavailableMessage()
-                return@launch
-            }
-            val tracks = fetchTracksForCollectionAction(engine, browseId)
+            val tracks = fetchTracksForCollectionAction(browseId)
             if (tracks.isEmpty()) return@launch
             val existingQueue = queueProvider()
             val active = activeTrackProvider()
@@ -2542,11 +2606,7 @@ internal class LibraryAndPlaylistsController(
         if (!pendingDownloadCollectionFetches.add(normId)) return
         scope.launch(ioDispatcher) {
             try {
-                val engine = engineProvider() ?: run {
-                    statusMessageFlow.value = engineUnavailableMessage()
-                    return@launch
-                }
-                val tracks = fetchTracksForCollectionAction(engine, browseId)
+                val tracks = fetchTracksForCollectionAction(browseId)
                 if (tracks.isNotEmpty()) {
                     onDownloadCollection(tracks, normId)
                 }
@@ -2787,7 +2847,7 @@ internal class LibraryAndPlaylistsController(
                     )
                 }
             }
-            val engine = engineProvider() ?: return@launch
+            val engine = catalogAuthProvider() ?: return@launch
             if (runCatching { engine.isSignedIn() }.getOrDefault(false)) {
                 runSuspendCatching { engine.setPlaylistSaved(id, nowSaved) }
                     .onFailure { err ->
@@ -2836,13 +2896,13 @@ internal class LibraryAndPlaylistsController(
         )
     }
 
-    fun refreshOpenDownloadsCollectionIfVisible() {
+    override fun refreshOpenDownloadsCollectionIfVisible() {
         if (_detailState.value.collectionBrowseId != SonataViewModel.DOWNLOADS_PLAYLIST_ID) return
         val s = stringsProvider()
         val currentDownloads = downloadsProvider()
         val latestDownloadCover = currentDownloads.maxByOrNull { it.downloadedAtMs }?.coverUrl?.takeIf { it.isNotBlank() }
         val offlineTracks = applyCustomTrackOrder(
-            currentDownloads.map(downloadedRecordToTrack),
+            currentDownloads.map(::downloadedRecordToTrack),
             storage.loadCustomPlaylistOrder(SonataViewModel.DOWNLOADS_PLAYLIST_ID),
         )
         val resolvedCover = latestDownloadCover
@@ -2961,7 +3021,7 @@ internal class LibraryAndPlaylistsController(
             return
         }
         scope.launch(ioDispatcher) {
-            val engine = engineProvider() ?: run {
+            val engine = catalogAuthProvider() ?: run {
                 _detailState.update { it.copy(loading = false) }
                 statusMessageFlow.value = engineUnavailableMessage()
                 return@launch
@@ -3003,12 +3063,12 @@ internal class LibraryAndPlaylistsController(
         }
     }
 
-    fun openServerAlbumById(
+    override fun openServerAlbumById(
         albumId: String,
         albumTitle: String,
-        artistName: String = "",
-        coverUrl: String? = null,
-        year: String? = null,
+        artistName: String,
+        coverUrl: String?,
+        year: String?,
     ) {
         val s = stringsProvider()
         collectionJob?.cancel()
@@ -3045,7 +3105,7 @@ internal class LibraryAndPlaylistsController(
                     return@launch
                 }
             }
-            val engine = engineProvider() ?: run {
+            val engine = serversGatewayProvider() ?: run {
                 _detailState.update { it.copy(loading = false) }
                 statusMessageFlow.value = engineUnavailableMessage()
                 return@launch
@@ -3075,7 +3135,7 @@ internal class LibraryAndPlaylistsController(
         }
     }
 
-    fun openArtist(browseId: String, name: String = "") {
+    override fun openArtist(browseId: String, name: String) {
         val cleanBrowseId = browseId.trim()
         val rawName = name.trim().ifBlank { cleanBrowseId.substringAfter(":artist:", "").trim() }
         if (cleanBrowseId.isBlank() && rawName.isBlank()) return
@@ -3190,7 +3250,7 @@ internal class LibraryAndPlaylistsController(
                 }
             }
 
-            val engine = engineProvider() ?: run {
+            val engine = catalogAuthProvider() ?: run {
                 _detailState.update { it.copy(artistLoading = false) }
                 statusMessageFlow.value = engineUnavailableMessage()
                 return@launch
@@ -3286,9 +3346,10 @@ internal class LibraryAndPlaylistsController(
 
         val otherServers = enabledServers.filter { it.kind != AndroidServerKind.SMB }
         if (otherServers.isNotEmpty()) {
-            val engine = engineProvider()
-            if (engine != null && cleanBrowseId.startsWith("webdav:")) {
-                val webdavArtist = runSuspendCatching { engine.fetchArtistPage(cleanBrowseId) }.getOrNull()
+            val catalogAuth = catalogAuthProvider()
+            val serversGate = serversGatewayProvider()
+            if (catalogAuth != null && cleanBrowseId.startsWith("webdav:")) {
+                val webdavArtist = runSuspendCatching { catalogAuth.fetchArtistPage(cleanBrowseId) }.getOrNull()
                 if (webdavArtist != null) {
                     if (resolvedName.isBlank()) resolvedName = webdavArtist.name
                     if (metaAvatar == null) metaAvatar = webdavArtist.thumbnailUrl
@@ -3300,10 +3361,10 @@ internal class LibraryAndPlaylistsController(
                 }
             }
             for (srv in otherServers) {
-                if (engine != null && srv.kind == AndroidServerKind.WEB_DAV && resolvedName.isNotBlank()) {
+                if (catalogAuth != null && srv.kind == AndroidServerKind.WEB_DAV && resolvedName.isNotBlank()) {
                     val webdavId = "webdav:${srv.id}:artist:$resolvedName"
                     if (webdavId != cleanBrowseId) {
-                        val webdavArtist = runSuspendCatching { engine.fetchArtistPage(webdavId) }.getOrNull()
+                        val webdavArtist = runSuspendCatching { catalogAuth.fetchArtistPage(webdavId) }.getOrNull()
                         if (webdavArtist != null) {
                             if (metaAvatar == null) metaAvatar = webdavArtist.thumbnailUrl
                             if (metaBio == null) metaBio = webdavArtist.description
@@ -3332,9 +3393,9 @@ internal class LibraryAndPlaylistsController(
                     }
                     collectedRelated.addAll(snap.artists.filterNot { it.title.equals(resolvedName, ignoreCase = true) })
                 }
-                if (engine != null && srv.id == preferredSrvId && cleanBrowseId.isNotBlank()) {
+                if (serversGate != null && srv.id == preferredSrvId && cleanBrowseId.isNotBlank()) {
                     val directAlbums = runSuspendCatching {
-                        engine.listServerAlbums(srv.id, null, cleanBrowseId)
+                        serversGate.listServerAlbums(srv.id, null, cleanBrowseId)
                     }.getOrDefault(emptyList())
                     collectedAlbums.addAll(directAlbums)
                 }
@@ -3462,7 +3523,7 @@ internal class LibraryAndPlaylistsController(
             val currentDownloads = downloadsProvider()
             val latestDownloadCover = currentDownloads.maxByOrNull { it.downloadedAtMs }?.coverUrl?.takeIf { it.isNotBlank() }
             val offlineTracks = applyCustomTrackOrder(
-                currentDownloads.map(downloadedRecordToTrack),
+                currentDownloads.map(::downloadedRecordToTrack),
                 storage.loadCustomPlaylistOrder(id),
             )
             val resolvedCover = coverUrl ?: latestDownloadCover ?: offlineTracks.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl
@@ -3587,7 +3648,21 @@ internal class LibraryAndPlaylistsController(
             }
         }
         collectionJob = scope.launch(ioDispatcher) {
-            val engine = engineProvider() ?: run {
+            if (id.startsWith("smb:")) {
+                val srvId = id.removePrefix("smb:").substringBefore(':')
+                val srv = serversProvider().firstOrNull { it.id == srvId }
+                if (srv == null && serversGatewayProvider() == null) {
+                    _detailState.update { it.copy(loading = false) }
+                    statusMessageFlow.value = engineUnavailableMessage()
+                    return@launch
+                }
+            } else if (isSelfHostedId(id)) {
+                if (serversGatewayProvider() == null) {
+                    _detailState.update { it.copy(loading = false) }
+                    statusMessageFlow.value = engineUnavailableMessage()
+                    return@launch
+                }
+            } else if (catalogAuthProvider() == null) {
                 _detailState.update { it.copy(loading = false) }
                 statusMessageFlow.value = engineUnavailableMessage()
                 return@launch
@@ -3614,11 +3689,11 @@ internal class LibraryAndPlaylistsController(
                     val srvId = id.removePrefix("smb:").substringBefore(':')
                     val srv = serversProvider().firstOrNull { it.id == srvId }
                     if (srv != null) SmbClient.getAlbumTracks(srv, id)
-                    else engine.getServerPlaylistTracks(id)
+                    else serversGatewayProvider()!!.getServerPlaylistTracks(id)
                 } else if (isSelfHostedId(id)) {
-                    engine.getServerPlaylistTracks(id)
+                    serversGatewayProvider()!!.getServerPlaylistTracks(id)
                 } else {
-                    engine.fetchCollectionTracks(id)
+                    catalogAuthProvider()!!.fetchCollectionTracks(id)
                 }
             }.onSuccess { rawTracks ->
                 collectionFetchedAtMs[id] = SystemClock.elapsedRealtime()
@@ -3677,7 +3752,7 @@ internal class LibraryAndPlaylistsController(
         }
     }
 
-    fun closeCollection() {
+    override fun closeCollection() {
         _detailState.update {
             it.copy(
                 collectionBrowseId = null,
@@ -3697,7 +3772,7 @@ internal class LibraryAndPlaylistsController(
         _detailState.update { it.copy(artistPage = null, artistLoading = false) }
     }
 
-    fun clearSessionCachesAndState(isSignOut: Boolean) {
+    override fun clearSessionCachesAndState(isSignOut: Boolean) {
         artistPageCache.clear()
         resolvedArtistCardCache.clear()
         jioToYtmIdCache.clear()
@@ -3754,7 +3829,7 @@ internal class LibraryAndPlaylistsController(
         _detailState.value = CollectionDetailUiState()
     }
 
-    fun onLanguageChanged() {
+    override fun onLanguageChanged() {
         artistPageCache.clear()
         resolvedArtistCardCache.clear()
         albumBrowseIdCache.clear()

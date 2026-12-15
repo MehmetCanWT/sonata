@@ -190,15 +190,15 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
     override fun onConfigure(
         inputAudioFormat: AudioProcessor.AudioFormat,
     ): AudioProcessor.AudioFormat {
-        val supported = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT ||
-            inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT ||
-            inputAudioFormat.encoding == C.ENCODING_PCM_24BIT ||
-            inputAudioFormat.encoding == C.ENCODING_PCM_32BIT
         if (bitPerfectBypass) {
             // Let Media3 skip this processor completely so native 16/24/32-bit PCM reaches
             // Android 14+ MIXER_BEHAVIOR_BIT_PERFECT AudioTrack without float conversion.
             return AudioProcessor.AudioFormat.NOT_SET
         }
+        val supported = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT ||
+            inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT ||
+            inputAudioFormat.encoding == C.ENCODING_PCM_24BIT ||
+            inputAudioFormat.encoding == C.ENCODING_PCM_32BIT
         if (!supported) {
             return AudioProcessor.AudioFormat.NOT_SET
         }

@@ -111,7 +111,6 @@ export function TopBar({ heroOverlay = false, isCompactQueue = false }: TopBarPr
       )}
       data-tauri-drag-region
     >
-      {/* Left: Nav arrows, Sidebar toggle + Deezer-inspired embedded Search input */}
       <div className="flex min-w-0 flex-1 items-center gap-2.5" data-no-drag>
         <button
           type="button"
@@ -148,7 +147,6 @@ export function TopBar({ heroOverlay = false, isCompactQueue = false }: TopBarPr
           </button>
         </div>
 
-        {/* Clean 360px rounded-xl Search Input (matching Deezer 01-07 TopBar) */}
         <form onSubmit={submitSearch} className="relative ml-1 min-w-0 flex-1 max-w-[380px]">
           <Search className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-[var(--md-outline)]" />
           <input
@@ -197,7 +195,6 @@ export function TopBar({ heroOverlay = false, isCompactQueue = false }: TopBarPr
         </form>
       </div>
 
-      {/* Right: Calm utility cluster + Bit-Perfect DAC badge + WindowControls */}
       <div className="flex shrink-0 items-center gap-1" data-no-drag>
         <button
           type="button"

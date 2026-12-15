@@ -19,7 +19,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import org.json.JSONObject
 import uniffi.sonata_android.SonataAndroidEngine
 
 object ExtensionSessionKeepAliveScheduler {
@@ -82,22 +81,14 @@ class ExtensionSessionKeepAliveJobService : JobService() {
                 configDir = appContext.filesDir.absolutePath,
                 cacheDir = appContext.cacheDir.absolutePath,
             ).also { rawEngine = it }
-            val engine = NativeSonataEngineGateway(raw)
-            val snapshotRaw = runSuspendCatching { engine.extensionsSnapshotJson() }.getOrNull() ?: return
-            val installed = runCatching { JSONObject(snapshotRaw).optJSONArray("installed") }.getOrNull()
-                ?: return
-            var hasSignedSessionExtension = false
-            for (i in 0 until installed.length()) {
-                val ext = installed.optJSONObject(i) ?: continue
-                if (!ext.optBoolean("enabled") || !ext.optBoolean("requiresSignedSession")) continue
-                hasSignedSessionExtension = true
-                // Only refresh currently authenticated sessions in background so we never
-                // spawn unprompted interactive challenges while the user is away.
-                if (!ext.optBoolean("sessionAuthenticated")) continue
-                val id = ext.optString("id").takeIf { it.isNotBlank() } ?: continue
-                runSuspendCatching { engine.extensionsStartVerificationJson(id) }
-            }
-            if (!hasSignedSessionExtension) {
+            val extensions: ExtensionsGateway = NativeSonataEngineGateway(raw)
+            val report = runSuspendCatching {
+                extensions.extensionsMaintainSessions(
+                    allowInteractive = false,
+                    canOfferInteractive = false,
+                )
+            }.getOrNull() ?: return
+            if (!report.hasSignedSessionExtension) {
                 ExtensionSessionKeepAliveScheduler.syncSchedule(appContext, enabled = false)
             }
         } finally {

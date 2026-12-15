@@ -211,11 +211,46 @@ export const ArtworkImage = memo(function ArtworkImage({
 
   useEffect(() => {
     if (!videoSrc || videoFailed || motionPaused) return;
+    let lastTime = -1;
+    let frozenTicks = 0;
+    let recoveryAttempts = 0;
+    const watchdog = window.setInterval(() => {
+      if (document.visibilityState === "hidden") return;
+      const el = videoRef.current;
+      if (!el || el.readyState < 2) return;
+      const cur = el.currentTime;
+      if (Number.isFinite(cur) && lastTime >= 0 && Math.abs(cur - lastTime) < 0.01) {
+        frozenTicks += 1;
+        if (frozenTicks >= 2) {
+          frozenTicks = 0;
+          recoveryAttempts += 1;
+          if (recoveryAttempts > 2) {
+            setVideoFailed(true);
+            setVideoReady(false);
+            return;
+          }
+          try {
+            el.currentTime = el.seekable.length > 0 ? el.seekable.start(0) : 0;
+          } catch {
+            // ignore unseekable transient state
+          }
+          void el.play().catch(() => {});
+        }
+      } else {
+        frozenTicks = 0;
+        if (lastTime >= 0) {
+          recoveryAttempts = 0;
+        }
+      }
+      lastTime = cur;
+    }, 1500);
+
     const onResume = () => {
       if (document.visibilityState === "hidden") {
         videoRef.current?.pause();
         evictUnreferencedMotionBlobs(directMotionUrl, true);
       } else {
+        frozenTicks = 0;
         ensurePlaying();
       }
     };
@@ -223,6 +258,7 @@ export const ArtworkImage = memo(function ArtworkImage({
     window.addEventListener("resize", onResume);
     document.addEventListener("visibilitychange", onResume);
     return () => {
+      window.clearInterval(watchdog);
       window.removeEventListener("focus", onResume);
       window.removeEventListener("resize", onResume);
       document.removeEventListener("visibilitychange", onResume);
@@ -335,16 +371,23 @@ export const ArtworkImage = memo(function ArtworkImage({
           muted
           playsInline
           preload="auto"
-          onCanPlay={(e) => {
-            setVideoReady(true);
+          onLoadedData={(e) => {
+            const el = e.currentTarget;
             if (motionPaused) {
-              e.currentTarget.pause();
+              el.pause();
+              if (el.videoWidth > 0) setVideoReady(true);
             } else {
-              void e.currentTarget.play().catch(() => {});
+              void el.play().catch(() => {});
+            }
+          }}
+          onPlaying={(e) => {
+            if (e.currentTarget.videoWidth > 0) {
+              setVideoReady(true);
             }
           }}
           onEnded={(e) => {
             const el = e.currentTarget;
+            if (!el.ended) return;
             el.currentTime = el.seekable.length > 0 ? el.seekable.start(0) : 0;
             if (!motionPaused) {
               void el.play().catch(() => {});

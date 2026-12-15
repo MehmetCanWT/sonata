@@ -19,8 +19,8 @@ import android.widget.RemoteViews
 import androidx.core.os.BundleCompat
 import androidx.media3.common.Player
 import dev.sonata.android.MainActivity
-import dev.sonata.android.PlaybackQueueBridge
 import dev.sonata.android.R
+import dev.sonata.android.playback.AudioPipelineCoordinator
 import dev.sonata.android.data.WidgetTheme
 import dev.sonata.android.trackShareChooser
 import dev.sonata.android.ui.i18n.resolveAppSonataStrings
@@ -160,8 +160,9 @@ object SonataWidgetUpdater {
         val isPlaying = player?.isPlaying == true
         val speed = player?.playbackParameters?.speed ?: 1f
         val now = SystemClock.elapsedRealtime()
-        val hasNext = PlaybackQueueBridge.canSkipNext()
-        val hasPrevious = PlaybackQueueBridge.canSkipPrevious()
+        val callbacks = AudioPipelineCoordinator.shared.queueCallbacks
+        val hasNext = callbacks.canSkipNext()
+        val hasPrevious = callbacks.canSkipPrevious()
         scope.launch {
             val current = SonataWidgetStateStore.readSnapshot(app)
             if (usingAppClock) return@launch

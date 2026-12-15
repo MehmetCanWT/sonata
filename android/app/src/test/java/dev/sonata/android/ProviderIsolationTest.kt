@@ -326,7 +326,7 @@ class ProviderIsolationTest {
         assertFalse(defaults.autoUpgradeDownloadsToFlac)
         assertTrue(defaults.anonymousUsageStatsEnabled)
         assertEquals(6, defaults.smartSyncIntervalHours)
-        assertEquals("netease", defaults.lyricsProviderOrder.first())
+        assertEquals("lrcred", defaults.lyricsProviderOrder.first())
 
         assertEquals(1, sanitizeSmartSyncIntervalHours(0))
         assertEquals(3, sanitizeSmartSyncIntervalHours(3))
@@ -350,25 +350,26 @@ class ProviderIsolationTest {
     }
 
     @Test
-    fun lyricsProviderPriorityDefaultsToNetEaseAndFallsBackInOrder() {
+    fun lyricsProviderPriorityDefaultsToLrcRedAndFallsBackInOrder() {
         val line = uniffi.sonata_android.AndroidLyricLine(
             timeSecs = 1.0,
             text = "Hello",
             words = emptyList(),
             isCounterVoice = false,
         )
+        val lrcred = dev.sonata.android.viewmodel.LyricsProviderResult("lrcred", "lrc.red", listOf(line), true, false)
         val lrclib = dev.sonata.android.viewmodel.LyricsProviderResult("lrclib", "LRCLIB", listOf(line), true, false)
         val netease = dev.sonata.android.viewmodel.LyricsProviderResult("netease", "NetEase", listOf(line), true, false)
         val kugou = dev.sonata.android.viewmodel.LyricsProviderResult("kugou", "KuGou", listOf(line), true, false)
 
-        // Default order puts NetEase first even if LRCLIB is also present.
+        // Default order puts lrc.red first even if NetEase and LRCLIB are also present.
         val pickedDefault = dev.sonata.android.viewmodel.selectLyricsProviderByOrder(
-            listOf(lrclib, netease, kugou),
+            listOf(lrclib, netease, lrcred, kugou),
             dev.sonata.android.data.SonataPreferences.DEFAULT_LYRICS_PROVIDER_ORDER,
         )
-        assertEquals("netease", pickedDefault?.providerId)
+        assertEquals("lrcred", pickedDefault?.providerId)
 
-        // When NetEase is unavailable for a track, falls back to the next provider in order (LRCLIB).
+        // When lrc.red is unavailable for a track, falls back to the next provider in order (NetEase -> LRCLIB).
         val pickedFallback = dev.sonata.android.viewmodel.selectLyricsProviderByOrder(
             listOf(kugou, lrclib),
             dev.sonata.android.data.SonataPreferences.DEFAULT_LYRICS_PROVIDER_ORDER,
@@ -377,8 +378,8 @@ class ProviderIsolationTest {
 
         // Reordering KuGou to #1 immediately selects KuGou.
         val pickedReordered = dev.sonata.android.viewmodel.selectLyricsProviderByOrder(
-            listOf(lrclib, netease, kugou),
-            listOf("kugou", "netease", "lrclib"),
+            listOf(lrcred, lrclib, netease, kugou),
+            listOf("kugou", "lrcred", "netease", "lrclib"),
         )
         assertEquals("kugou", pickedReordered?.providerId)
     }

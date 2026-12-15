@@ -341,7 +341,6 @@ pub const TR: UiStrings = UiStrings {
     mini_mode_hint: "Mini Mod (geri dönmek için Albüm Kapağına çift tıkla veya m bas)",
     full_mode: "Tam Mod",
     hyprland_opacity_locked_msg: "Hyprland dışında pencere opaklığı %100 Opak olarak kilitlidir",
-    tui_opacity_locked: "Opak (%100 · Kilitli)",
     tui_search_heading_prompt: "Ara (/ tuşuna bas)",
     tui_search_hint_wide:
         "YouTube Music & Spotify'da aramak için / veya Spotify listesi için i bas...",

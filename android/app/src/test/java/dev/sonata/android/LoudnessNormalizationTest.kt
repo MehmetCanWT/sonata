@@ -379,9 +379,9 @@ class LoudnessNormalizationTest {
 
     @Test
     fun replayGainLookupRespectsCancellationAndGenerationCounter() = runTest {
-        val gateway = FakeSonataEngineGateway()
+        val gateway = FakeMediaStreamGateway()
         val gate = CompletableDeferred<Unit>()
-        gateway.replayGainTagsHandler = { path ->
+        gateway.readReplayGainTagsHandler = { path ->
             gate.await()
             ReplayGainMetadata(trackGainDb = -4.0f, albumGainDb = -5.5f, trackPeak = 0.9f, albumPeak = 0.95f)
         }
@@ -404,7 +404,7 @@ class LoudnessNormalizationTest {
 
         // Matching current generation applies result cleanly.
         val currentGen = genCounter.next()
-        gateway.replayGainTagsHandler = {
+        gateway.readReplayGainTagsHandler = {
             ReplayGainMetadata(trackGainDb = -3.0f, albumGainDb = -6.0f, trackPeak = 0.8f, albumPeak = 0.9f)
         }
         val res = gateway.readReplayGainTags("/music/track2.flac")

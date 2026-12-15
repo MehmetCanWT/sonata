@@ -25,13 +25,10 @@ import {
   TrendingUp,
   User,
 } from "lucide-react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ArtworkImage } from "@/components/ArtworkImage";
-import {
-  getCatalogProviderLabel,
-  ProviderBrandIcon,
-} from "@/components/StreamingPlatformPicker";
+import { ProviderBrandIcon } from "@/components/StreamingPlatformPicker";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -39,15 +36,95 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
-import { getStrings } from "@/i18n";
+import { getStrings, type UiStrings } from "@/i18n";
+import { isLikedPlaylistId, resolveActiveProviderSession } from "@/lib/providerSession";
 import { cn } from "@/lib/utils";
 import { type LibrarySection, useSonataStore } from "@/store/useSonataStore";
 import type { NavTargetDto } from "@/types/sonata";
 
-const LIKED_PLAYLIST_IDS = new Set(["VLLM", "LM", "TIDAL:LIKED", "QOBUZ:LIKED", "DEEZER:LIKED"]);
-
 function isActiveNav(active: NavTargetDto, kind: NavTargetDto["kind"]): boolean {
   return active.kind === kind;
+}
+
+interface SidebarPlaylistRowProps {
+  name: string;
+  icon: ReactNode;
+  active: boolean;
+  isPinned: boolean;
+  navItemClass: (active: boolean) => string;
+  t: UiStrings;
+  onOpen: () => void;
+  onTogglePin: () => void;
+  onPlay?: () => void;
+  onShuffle?: () => void;
+  onEdit?: () => void;
+  onDelete?: () => void;
+}
+
+function SidebarPlaylistRow({
+  name,
+  icon,
+  active,
+  isPinned,
+  navItemClass,
+  t,
+  onOpen,
+  onTogglePin,
+  onPlay,
+  onShuffle,
+  onEdit,
+  onDelete,
+}: SidebarPlaylistRowProps) {
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger asChild>
+        <button type="button" onClick={onOpen} className={navItemClass(active)}>
+          {icon}
+          <span className="truncate">{name}</span>
+        </button>
+      </ContextMenuTrigger>
+      <ContextMenuContent>
+        <ContextMenuItem onSelect={onOpen}>
+          <ExternalLink className="h-3.5 w-3.5" />
+          {t.openLabel}
+        </ContextMenuItem>
+        {onPlay && onShuffle && (
+          <>
+            <ContextMenuItem onSelect={onPlay}>
+              <Play className="h-3.5 w-3.5" />
+              {t.play}
+            </ContextMenuItem>
+            <ContextMenuItem onSelect={onShuffle}>
+              <Shuffle className="h-3.5 w-3.5" />
+              {t.shuffle}
+            </ContextMenuItem>
+            <ContextMenuSeparator />
+          </>
+        )}
+        <ContextMenuItem onSelect={onTogglePin}>
+          {isPinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
+          {isPinned ? t.unpinFromSidebar : t.pinToSidebar}
+        </ContextMenuItem>
+        {(onEdit || onDelete) && (
+          <>
+            <ContextMenuSeparator />
+            {onEdit && (
+              <ContextMenuItem onSelect={onEdit}>
+                <Pencil className="h-3.5 w-3.5" />
+                {t.editPlaylist}
+              </ContextMenuItem>
+            )}
+            {onDelete && (
+              <ContextMenuItem onSelect={onDelete}>
+                <Trash2 className="h-3.5 w-3.5 text-[var(--md-error)]" />
+                {t.deletePlaylist}
+              </ContextMenuItem>
+            )}
+          </>
+        )}
+      </ContextMenuContent>
+    </ContextMenu>
+  );
 }
 
 export function Sidebar() {
@@ -80,16 +157,18 @@ export function Sidebar() {
   const pinnedCollectionsCount = pinnedCollections.length;
   const togglePin = useSonataStore((s) => s.togglePinCollection);
   const t = getStrings(language);
-  const activeProvider = providerState?.active_provider ?? "you_tube_music";
-  const providerDisplayName = getCatalogProviderLabel(activeProvider);
-  const activeAccount = providerState?.accounts.find((a) => a.provider === activeProvider);
-  const isActiveSignedIn = Boolean(
-    activeAccount?.signed_in || (activeProvider === "you_tube_music" && signedInBrowser),
-  );
-  const effectiveProfile = isActiveSignedIn ? (userProfile ?? activeAccount?.profile ?? null) : null;
-  const effectiveAvatar = isActiveSignedIn
-    ? userAvatarPath || effectiveProfile?.avatar_url || null
-    : null;
+  const {
+    provider: activeProvider,
+    label: providerDisplayName,
+    signedIn: isActiveSignedIn,
+    profile: effectiveProfile,
+    avatar: effectiveAvatar,
+  } = resolveActiveProviderSession({
+    providerState,
+    signedInBrowser,
+    userProfile,
+    userAvatarPath,
+  });
   const accountDisplayName = isActiveSignedIn
     ? effectiveProfile?.name?.trim() ||
       effectiveProfile?.handle?.trim() ||
@@ -129,7 +208,6 @@ export function Sidebar() {
         platform === "macos" ? "pt-9" : "pt-0",
       )}
     >
-      {/* Clean brand header matching Deezer 68px top rhythm + collapse control */}
       <div
         className="flex h-[68px] shrink-0 items-center justify-between px-4"
         data-tauri-drag-region
@@ -164,7 +242,6 @@ export function Sidebar() {
         </button>
       </div>
 
-      {/* Main scrollable M3 Navigation Rail sections */}
       <div className="sonata-scroll flex-1 space-y-5 overflow-y-auto px-3 pb-3 pt-1">
         <div className="space-y-1">
           <button
@@ -209,7 +286,6 @@ export function Sidebar() {
           </button>
         </div>
 
-        {/* Library collapsible section */}
         <div>
           <button
             type="button"
@@ -304,7 +380,6 @@ export function Sidebar() {
           )}
         </div>
 
-        {/* Playlists section */}
         <div>
           <button
             type="button"
@@ -344,270 +419,162 @@ export function Sidebar() {
                 <span className="truncate">{t.allPlaylists}</span>
               </button>
               {ytmPlaylists
-                .filter((p) => LIKED_PLAYLIST_IDS.has(p.id))
+                .filter((p) => isLikedPlaylistId(p.id))
                 .map((pl) => (
-                  <ContextMenu key={pl.id}>
-                    <ContextMenuTrigger asChild>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void dispatch({
-                            type: "OpenCollection",
-                            id: pl.id,
-                            title: pl.name,
-                            subtitle: providerDisplayName,
-                            thumbnail_url: pl.thumbnail_url,
-                            editable: true,
-                          })
-                        }
-                        className={navItemClass(
-                          activeNav.kind === "Playlist" && playlistId === pl.id,
-                        )}
-                      >
-                        <Heart className="h-4 w-4 shrink-0 text-[var(--md-tertiary)]" />
-                        <span className="truncate">{pl.name}</span>
-                      </button>
-                    </ContextMenuTrigger>
-                    <ContextMenuContent>
-                      <ContextMenuItem
-                        onSelect={() =>
-                          void dispatch({
-                            type: "OpenCollection",
-                            id: pl.id,
-                            title: pl.name,
-                            subtitle: providerDisplayName,
-                            thumbnail_url: pl.thumbnail_url,
-                            editable: true,
-                          })
-                        }
-                      >
-                        <ExternalLink className="h-3.5 w-3.5" />
-                        {t.openLabel}
-                      </ContextMenuItem>
-                      <ContextMenuItem
-                        onSelect={() =>
-                          void togglePin({
-                            id: pl.id,
-                            title: pl.name,
-                            subtitle: providerDisplayName,
-                            thumbnail_url: pl.thumbnail_url,
-                            is_album: false,
-                            is_artist: false,
-                          })
-                        }
-                      >
-                        {pinnedCollections.some((p) => p.id === pl.id) ? (
-                          <PinOff className="h-3.5 w-3.5" />
-                        ) : (
-                          <Pin className="h-3.5 w-3.5" />
-                        )}
-                        {pinnedCollections.some((p) => p.id === pl.id)
-                          ? t.unpinFromSidebar
-                          : t.pinToSidebar}
-                      </ContextMenuItem>
-                    </ContextMenuContent>
-                  </ContextMenu>
+                  <SidebarPlaylistRow
+                    key={pl.id}
+                    name={pl.name}
+                    icon={<Heart className="h-4 w-4 shrink-0 text-[var(--md-tertiary)]" />}
+                    active={activeNav.kind === "Playlist" && playlistId === pl.id}
+                    isPinned={pinnedCollections.some((p) => p.id === pl.id)}
+                    navItemClass={navItemClass}
+                    t={t}
+                    onOpen={() =>
+                      void dispatch({
+                        type: "OpenCollection",
+                        id: pl.id,
+                        title: pl.name,
+                        subtitle: providerDisplayName,
+                        thumbnail_url: pl.thumbnail_url,
+                        editable: true,
+                      })
+                    }
+                    onTogglePin={() =>
+                      void togglePin({
+                        id: pl.id,
+                        title: pl.name,
+                        subtitle: providerDisplayName,
+                        thumbnail_url: pl.thumbnail_url,
+                        is_album: false,
+                        is_artist: false,
+                      })
+                    }
+                  />
                 ))}
 
               {personalPlaylists.map((pl) => {
-                const isPinned = pinnedCollections.some((p) => p.id === pl.id);
                 const subtitle = `${pl.tracks.length} ${t.tracks} • ${t.localTag}`;
-                const openPersonal = () =>
-                  void dispatch({
-                    type: "OpenCollection",
-                    id: pl.id,
-                    title: pl.name,
-                    subtitle,
-                    editable: true,
-                  });
                 return (
-                  <ContextMenu key={pl.id}>
-                    <ContextMenuTrigger asChild>
-                      <button
-                        type="button"
-                        onClick={openPersonal}
-                        className={navItemClass(
-                          activeNav.kind === "Playlist" && playlistId === pl.id,
-                        )}
-                      >
-                        <ListMusic className="h-4 w-4 shrink-0 text-[var(--md-outline)]" />
-                        <span className="truncate">{pl.name}</span>
-                      </button>
-                    </ContextMenuTrigger>
-                    <ContextMenuContent>
-                      <ContextMenuItem onSelect={openPersonal}>
-                        <ExternalLink className="h-3.5 w-3.5" />
-                        {t.openLabel}
-                      </ContextMenuItem>
-                      {pl.tracks.length > 0 && (
-                        <>
-                          <ContextMenuItem
-                            onSelect={() =>
-                              void dispatch({
-                                type: "PlayTracks",
-                                tracks: pl.tracks,
-                                start_index: 0,
-                                shuffle: false,
-                              })
-                            }
-                          >
-                            <Play className="h-3.5 w-3.5" />
-                            {t.play}
-                          </ContextMenuItem>
-                          <ContextMenuItem
-                            onSelect={() =>
-                              void dispatch({
-                                type: "PlayTracks",
-                                tracks: pl.tracks,
-                                start_index: 0,
-                                shuffle: true,
-                              })
-                            }
-                          >
-                            <Shuffle className="h-3.5 w-3.5" />
-                            {t.shuffle}
-                          </ContextMenuItem>
-                        </>
-                      )}
-                      <ContextMenuSeparator />
-                      <ContextMenuItem
-                        onSelect={() =>
-                          void togglePin({
-                            id: pl.id,
-                            title: pl.name,
-                            subtitle,
-                            thumbnail_url: pl.tracks[0]?.thumbnail_url ?? null,
-                            is_album: false,
-                            is_artist: false,
-                          })
+                  <SidebarPlaylistRow
+                    key={pl.id}
+                    name={pl.name}
+                    icon={<ListMusic className="h-4 w-4 shrink-0 text-[var(--md-outline)]" />}
+                    active={activeNav.kind === "Playlist" && playlistId === pl.id}
+                    isPinned={pinnedCollections.some((p) => p.id === pl.id)}
+                    navItemClass={navItemClass}
+                    t={t}
+                    onOpen={() =>
+                      void dispatch({
+                        type: "OpenCollection",
+                        id: pl.id,
+                        title: pl.name,
+                        subtitle,
+                        editable: true,
+                      })
+                    }
+                    onTogglePin={() =>
+                      void togglePin({
+                        id: pl.id,
+                        title: pl.name,
+                        subtitle,
+                        thumbnail_url: pl.tracks[0]?.thumbnail_url ?? null,
+                        is_album: false,
+                        is_artist: false,
+                      })
+                    }
+                    {...(pl.tracks.length > 0
+                      ? {
+                          onPlay: () =>
+                            void dispatch({
+                              type: "PlayTracks",
+                              tracks: pl.tracks,
+                              start_index: 0,
+                              shuffle: false,
+                            }),
+                          onShuffle: () =>
+                            void dispatch({
+                              type: "PlayTracks",
+                              tracks: pl.tracks,
+                              start_index: 0,
+                              shuffle: true,
+                            }),
                         }
-                      >
-                        {isPinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
-                        {isPinned ? t.unpinFromSidebar : t.pinToSidebar}
-                      </ContextMenuItem>
-                      <ContextMenuItem
-                        onSelect={() =>
-                          setModal({
-                            type: "editPlaylist",
-                            playlistId: pl.id,
-                            currentTitle: pl.name,
-                            isPersonal: true,
-                          })
-                        }
-                      >
-                        <Pencil className="h-3.5 w-3.5" />
-                        {t.editPlaylist}
-                      </ContextMenuItem>
-                      <ContextMenuSeparator />
-                      <ContextMenuItem
-                        onSelect={() =>
-                          setModal({
-                            type: "deletePlaylist",
-                            playlistId: pl.id,
-                            title: pl.name,
-                          })
-                        }
-                      >
-                        <Trash2 className="h-3.5 w-3.5 text-[var(--md-error)]" />
-                        {t.deletePlaylist}
-                      </ContextMenuItem>
-                    </ContextMenuContent>
-                  </ContextMenu>
+                      : {})}
+                    onEdit={() =>
+                      setModal({
+                        type: "editPlaylist",
+                        playlistId: pl.id,
+                        currentTitle: pl.name,
+                        isPersonal: true,
+                      })
+                    }
+                    onDelete={() =>
+                      setModal({
+                        type: "deletePlaylist",
+                        playlistId: pl.id,
+                        title: pl.name,
+                      })
+                    }
+                  />
                 );
               })}
 
               {ytmPlaylists
-                .filter((p) => !LIKED_PLAYLIST_IDS.has(p.id))
-                .map((pl) => {
-                  const isPinned = pinnedCollections.some((p) => p.id === pl.id);
-                  const openRemote = () =>
-                    void dispatch({
-                      type: "OpenCollection",
-                      id: pl.id,
-                      title: pl.name,
-                      subtitle: providerDisplayName,
-                      thumbnail_url: pl.thumbnail_url,
-                      editable: pl.is_owned,
-                    });
-                  return (
-                    <ContextMenu key={pl.id}>
-                      <ContextMenuTrigger asChild>
-                        <button
-                          type="button"
-                          onClick={openRemote}
-                          className={navItemClass(
-                            activeNav.kind === "Playlist" && playlistId === pl.id,
-                          )}
-                        >
-                          <ListMusic className="h-4 w-4 shrink-0 text-[var(--md-outline)]" />
-                          <span className="truncate">{pl.name}</span>
-                        </button>
-                      </ContextMenuTrigger>
-                      <ContextMenuContent>
-                        <ContextMenuItem onSelect={openRemote}>
-                          <ExternalLink className="h-3.5 w-3.5" />
-                          {t.openLabel}
-                        </ContextMenuItem>
-                        <ContextMenuItem
-                          onSelect={() =>
-                            void togglePin({
-                              id: pl.id,
+                .filter((p) => !isLikedPlaylistId(p.id))
+                .map((pl) => (
+                  <SidebarPlaylistRow
+                    key={pl.id}
+                    name={pl.name}
+                    icon={<ListMusic className="h-4 w-4 shrink-0 text-[var(--md-outline)]" />}
+                    active={activeNav.kind === "Playlist" && playlistId === pl.id}
+                    isPinned={pinnedCollections.some((p) => p.id === pl.id)}
+                    navItemClass={navItemClass}
+                    t={t}
+                    onOpen={() =>
+                      void dispatch({
+                        type: "OpenCollection",
+                        id: pl.id,
+                        title: pl.name,
+                        subtitle: providerDisplayName,
+                        thumbnail_url: pl.thumbnail_url,
+                        editable: pl.is_owned,
+                      })
+                    }
+                    onTogglePin={() =>
+                      void togglePin({
+                        id: pl.id,
+                        title: pl.name,
+                        subtitle: providerDisplayName,
+                        thumbnail_url: pl.thumbnail_url,
+                        is_album: false,
+                        is_artist: false,
+                      })
+                    }
+                    {...(pl.is_owned
+                      ? {
+                          onEdit: () =>
+                            setModal({
+                              type: "editPlaylist",
+                              playlistId: pl.id,
+                              currentTitle: pl.name,
+                              isPersonal: false,
+                              ...(pl.thumbnail_url ? { currentCoverUrl: pl.thumbnail_url } : {}),
+                            }),
+                          onDelete: () =>
+                            setModal({
+                              type: "deletePlaylist",
+                              playlistId: pl.id,
                               title: pl.name,
-                              subtitle: providerDisplayName,
-                              thumbnail_url: pl.thumbnail_url,
-                              is_album: false,
-                              is_artist: false,
-                            })
-                          }
-                        >
-                          {isPinned ? (
-                            <PinOff className="h-3.5 w-3.5" />
-                          ) : (
-                            <Pin className="h-3.5 w-3.5" />
-                          )}
-                          {isPinned ? t.unpinFromSidebar : t.pinToSidebar}
-                        </ContextMenuItem>
-                        {pl.is_owned && (
-                          <>
-                            <ContextMenuSeparator />
-                            <ContextMenuItem
-                              onSelect={() =>
-                                setModal({
-                                  type: "editPlaylist",
-                                  playlistId: pl.id,
-                                  currentTitle: pl.name,
-                                  isPersonal: false,
-                                  ...(pl.thumbnail_url ? { currentCoverUrl: pl.thumbnail_url } : {}),
-                                })
-                              }
-                            >
-                              <Pencil className="h-3.5 w-3.5" />
-                              {t.editPlaylist}
-                            </ContextMenuItem>
-                            <ContextMenuItem
-                              onSelect={() =>
-                                setModal({
-                                  type: "deletePlaylist",
-                                  playlistId: pl.id,
-                                  title: pl.name,
-                                })
-                              }
-                            >
-                              <Trash2 className="h-3.5 w-3.5 text-[var(--md-error)]" />
-                              {t.deletePlaylist}
-                            </ContextMenuItem>
-                          </>
-                        )}
-                      </ContextMenuContent>
-                    </ContextMenu>
-                  );
-                })}
+                            }),
+                        }
+                      : {})}
+                  />
+                ))}
             </div>
           )}
         </div>
       </div>
 
-      {/* Bottom pinned M3 Account & Settings capsule */}
       <div className="p-3 pt-1.5">
         <div className="flex items-center gap-2">
           <button

@@ -33,6 +33,7 @@ import {
   sanitizePlaylistFilename,
   triggerTextFileDownload,
 } from "@/lib/ipc";
+import { isLikedPlaylistId } from "@/lib/providerSession";
 import { useSonataStore } from "@/store/useSonataStore";
 
 interface AlbumViewProps {
@@ -92,13 +93,7 @@ export function AlbumView({ mode }: AlbumViewProps) {
   const navPlaylistId = activeNav.kind === "Playlist" ? activeNav.id : "";
   const id = isPlaylist ? (playlistId || navPlaylistId) : (album?.id ?? "");
   const isPersonalPlaylist = isPlaylist && id.startsWith("personal:");
-  const isSystemPlaylist =
-    id === "VLLM" ||
-    id === "LM" ||
-    id === "TIDAL:LIKED" ||
-    id === "QOBUZ:LIKED" ||
-    id === "DEEZER:LIKED" ||
-    id === "SONATA:DOWNLOADS";
+  const isSystemPlaylist = isLikedPlaylistId(id) || id === "SONATA:DOWNLOADS";
   const canEditPlaylist = isPlaylist && playlistEditable && Boolean(id) && !isSystemPlaylist;
   const title = isPlaylist ? playlistHeading : (album?.title ?? t.albumLabel);
   const subtitle = isPlaylist ? playlistSubtitle : (album?.artist ?? "");
@@ -221,7 +216,6 @@ export function AlbumView({ mode }: AlbumViewProps) {
 
   return (
     <div className="sonata-scroll h-full overflow-y-auto pb-12">
-      {/* Zero-noise flat-canvas detail hero (Deezer 04 & 06 proportions in M3 Expressive) */}
       <div className="px-6 @md:px-10 pt-8 pb-6">
         <div className="flex flex-col @md:flex-row items-start @md:items-center gap-6 @lg:gap-8">
           <ArtworkImage
@@ -524,7 +518,6 @@ export function AlbumView({ mode }: AlbumViewProps) {
         </DropdownMenu>
       </div>
 
-      {/* Crisp table column header with single 1px hairline (Deezer 04 & 06) */}
       <div className="px-6 @md:px-10">
         {filteredTracks.length > 0 && (
           <div className="mb-1.5 flex items-center gap-3 border-b border-[var(--border-hairline)] px-3 pb-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--md-outline)]">

@@ -5,10 +5,6 @@ import androidx.compose.runtime.Immutable
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import dev.sonata.android.playback.AndroidBitPerfectState
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -48,6 +44,7 @@ data class AudioPipelineInfo(
     val usbDacConnected: Boolean = false,
     val bitPerfectState: AndroidBitPerfectState = AndroidBitPerfectState.DISABLED,
     val negotiatedMixerSampleRateHz: Int = 0,
+    val negotiatedMixerBitPerfect: Boolean = false,
 ) {
     val isBitTransparentDsp: Boolean
         get() = (usbBitPerfectRequested && usbDacConnected) || (
@@ -559,25 +556,4 @@ fun formatCompactQualityBadge(rawBadge: String, fallbackBaseBadge: String = ""):
         if (!effectiveProvider.isNullOrBlank()) add(effectiveProvider)
     }
     return parts.joinToString(" · ")
-}
-
-/**
- * Process-wide reactive bus connecting Media3 `AnalyticsListener` format callbacks in
- * `PlaybackService` with Jetpack Compose UI observers.
- */
-object AudioPipelineBus {
-    private val _info = MutableStateFlow(AudioPipelineInfo())
-    val info: StateFlow<AudioPipelineInfo> = _info.asStateFlow()
-
-    fun update(transform: (AudioPipelineInfo) -> AudioPipelineInfo) {
-        _info.update(transform)
-    }
-
-    fun set(next: AudioPipelineInfo) {
-        _info.value = next
-    }
-
-    fun reset() {
-        _info.value = AudioPipelineInfo()
-    }
 }

@@ -4,40 +4,32 @@
 //! 2. **Audio DSP & Playlists**: exercises equalizer/normalization state, custom presets, Auto-EQ, and personal playlists.
 //! 3. **Revisions & Lifecycle**: verifies selective `SnapshotRevisions` updates, Connect commands, and sign-out cleanup.
 
-use super::audio_dsp::{
-    apply_equalizer_state, apply_normalization_state, compute_bit_transparent_dsp,
-    delete_custom_eq_preset_state, resolve_and_apply_device_auto_eq, resolve_connect_eq_bands,
-    save_custom_eq_preset_state, set_device_auto_eq_enabled_state, set_device_eq_profile_state,
-};
 use super::commands::{
-    apply_lyrics_offset_update, filter_playable_tracks_for_mode, format_dedup_status,
-    sync_personal_playlists_state, validate_save_queue_as_playlist, LyricsOffsetAction,
+    filter_playable_tracks_for_mode, format_dedup_status, sync_personal_playlists_state,
+    validate_save_queue_as_playlist,
 };
 use super::events::ytm_playlist_ids_match;
+use super::published::{AudioSlice, PlaybackSlice, PublishedState, VersionedSlice};
 use super::state::{initial_audio_pipeline, linux_resolver_profile, upsert_server_profile};
-use super::types::{
-    BackendCmd, BackendHandle, DesktopSnapshot, InternalEvent, NavTarget, SnapshotRevisions,
-};
+use super::types::{BackendCmd, BackendHandle, DesktopSnapshot, InternalEvent, NavTarget};
 use super::BackendEngine;
 use sonata_core::auth::ExtractedCookies;
 use sonata_core::cache::{lyric_offset_storage_key, CacheDb};
 use sonata_core::connect::ConnectCommand;
-use sonata_core::lyrics::LyricsState;
 use sonata_core::paths::CorePaths;
-use sonata_core::player::{PlaybackGeneration, PlaybackState, PlaybackTaskSet};
-use sonata_core::providers::local::LocalScanResult;
+use sonata_core::player::PlaybackGeneration;
 use sonata_core::providers::servers::{ServerClient, ServerProfile};
-use sonata_core::providers::ytmusic::{AlbumDetail, HomeShelf, RichSearchResult, YtMusicClient};
+use sonata_core::providers::ytmusic::{AlbumDetail, HomeShelf, YtMusicClient};
 use sonata_core::providers::{build_http_client, Playlist, Track};
 use sonata_core::scrobble::{ScrobbleClient, ScrobbleConfig};
-use sonata_core::stats::{StatsSummary, StatsWindow};
 use sonata_runtime::automix::AutomixService;
 use sonata_runtime::config::{AppConfig, NormalizationMode, EQ_BAND_COUNT};
 use sonata_runtime::discord::DiscordRpcHandle;
 use sonata_runtime::downloads::{DownloadCollectionRef, DownloadStore, DownloadTrackInput};
 use sonata_runtime::player::{
-    AudioOutputDevice, PlaybackAudioDriver, PlaybackSession, PlaybackSessionConfig,
-    PlaybackStreamSource,
+    AudioDspController, AudioOutputDevice, ListenTelemetryController, LyricsOffsetAction,
+    PlaybackAudioDriver, PlaybackSession, PlaybackSessionConfig, PlaybackStreamSource,
+    TrackMediaLoader,
 };
 use sonata_runtime::process::LinuxStreamResolver;
 use std::collections::{HashMap, HashSet};
@@ -221,114 +213,118 @@ fn upsert_server_profile_preserves_concurrent_changes() {
 
 #[test]
 fn equalizer_and_normalization_updates_respect_persist_and_sanitization() {
+    let mut dsp = AudioDspController::new();
     let mut cfg = AppConfig::default();
-    let mut dirty = false;
-    let mut status = "Ready".to_string();
 
-    let live_bands = apply_equalizer_state(
+    let live = dsp.apply_equalizer(
         &mut cfg,
-        &mut dirty,
-        &mut status,
-        sonata_runtime::i18n::AppLanguage::En,
         true,
         [18.0, -15.0, f32::NAN, 1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         false,
     );
     assert!(cfg.eq_enabled);
     assert_eq!(
-        live_bands,
-        [12.0, -12.0, 0.0, 1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    );
-    assert_eq!(
         cfg.eq_bands_db,
         [12.0, -12.0, 0.0, 1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     );
-    assert!(!dirty);
-    assert_eq!(status, "Ready");
+    assert!(!live.config_dirty);
+    assert!(live.status_line.is_none());
 
-    let committed_bands = apply_equalizer_state(
+    let committed = dsp.apply_equalizer(
         &mut cfg,
-        &mut dirty,
-        &mut status,
-        sonata_runtime::i18n::AppLanguage::En,
         true,
         [5.0, 4.5, 3.0, 1.5, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0],
         true,
     );
     assert_eq!(
-        committed_bands,
+        cfg.eq_bands_db,
         [5.0, 4.5, 3.0, 1.5, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0]
     );
-    assert!(dirty);
+    assert!(committed.config_dirty);
+    let status = committed.status_line.expect("status");
     assert!(status.contains("Equalizer"));
     assert!(status.contains("Bass Boost"));
 
-    dirty = false;
-    apply_normalization_state(
-        &mut cfg,
-        &mut dirty,
-        &mut status,
-        sonata_runtime::i18n::AppLanguage::En,
-        NormalizationMode::Dynamic,
-    );
+    let norm = dsp.apply_normalization(&mut cfg, NormalizationMode::Dynamic);
     assert_eq!(cfg.normalization_mode, NormalizationMode::Dynamic);
-    assert!(dirty);
-    assert!(status.contains("Dynamic"));
+    assert!(norm.config_dirty);
+    assert!(norm.status_line.expect("status").contains("Dynamic"));
 }
 
 #[test]
 fn bit_transparent_dsp_tracks_video_mode_and_active_stages() {
     let mut cfg = AppConfig::default();
-    assert!(compute_bit_transparent_dsp(&cfg, false, 1.0));
-    assert!(compute_bit_transparent_dsp(&cfg, true, 1.0));
+    assert!(AudioDspController::compute_bit_transparent_dsp(
+        &cfg, false, 1.0
+    ));
+    assert!(AudioDspController::compute_bit_transparent_dsp(
+        &cfg, true, 1.0
+    ));
 
     cfg.skip_silence = true;
-    assert!(!compute_bit_transparent_dsp(&cfg, false, 1.0));
-    assert!(compute_bit_transparent_dsp(&cfg, true, 1.0));
+    assert!(!AudioDspController::compute_bit_transparent_dsp(
+        &cfg, false, 1.0
+    ));
+    assert!(AudioDspController::compute_bit_transparent_dsp(
+        &cfg, true, 1.0
+    ));
 
     cfg.eq_enabled = true;
     cfg.eq_bands_db = [2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-    assert!(!compute_bit_transparent_dsp(&cfg, true, 1.0));
+    assert!(!AudioDspController::compute_bit_transparent_dsp(
+        &cfg, true, 1.0
+    ));
 
     cfg.eq_bands_db = [0.0; EQ_BAND_COUNT];
-    assert!(compute_bit_transparent_dsp(&cfg, true, 1.0));
-    assert!(!compute_bit_transparent_dsp(&cfg, false, 1.0));
+    assert!(AudioDspController::compute_bit_transparent_dsp(
+        &cfg, true, 1.0
+    ));
+    assert!(!AudioDspController::compute_bit_transparent_dsp(
+        &cfg, false, 1.0
+    ));
 
     cfg.normalization_mode = NormalizationMode::ReplayGainTrack;
-    assert!(!compute_bit_transparent_dsp(&cfg, true, 1.0));
+    assert!(!AudioDspController::compute_bit_transparent_dsp(
+        &cfg, true, 1.0
+    ));
 
     cfg.eq_enabled = false;
     cfg.skip_silence = false;
     cfg.normalization_mode = NormalizationMode::Off;
     cfg.crossfade_secs = 4;
     cfg.audio_exclusive = false;
-    assert!(!compute_bit_transparent_dsp(&cfg, false, 1.0));
+    assert!(!AudioDspController::compute_bit_transparent_dsp(
+        &cfg, false, 1.0
+    ));
     cfg.audio_exclusive = true;
-    assert!(compute_bit_transparent_dsp(&cfg, false, 1.0));
+    assert!(AudioDspController::compute_bit_transparent_dsp(
+        &cfg, false, 1.0
+    ));
 }
 
 #[test]
 fn custom_eq_presets_save_delete_and_protect_builtins() {
+    let mut dsp = AudioDspController::new();
     let mut cfg = AppConfig::default();
-    let mut status = String::new();
-    let lang = sonata_runtime::i18n::AppLanguage::En;
 
-    assert!(!save_custom_eq_preset_state(
-        &mut cfg,
-        &mut status,
-        lang,
-        "Bass Boost",
-        [3.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    ));
+    assert!(
+        !dsp.save_custom_eq_preset(
+            &mut cfg,
+            "Bass Boost",
+            [3.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        )
+        .ok
+    );
     assert!(cfg.custom_eq_presets.is_empty());
 
-    assert!(save_custom_eq_preset_state(
-        &mut cfg,
-        &mut status,
-        lang,
-        "  Desk Studio  ",
-        [18.0, 2.0, -1.5, 0.0, -20.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    ));
+    assert!(
+        dsp.save_custom_eq_preset(
+            &mut cfg,
+            "  Desk Studio  ",
+            [18.0, 2.0, -1.5, 0.0, -20.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        )
+        .ok
+    );
     assert_eq!(cfg.custom_eq_presets.len(), 1);
     assert_eq!(cfg.custom_eq_presets[0].name, "Desk Studio");
     assert_eq!(
@@ -336,13 +332,10 @@ fn custom_eq_presets_save_delete_and_protect_builtins() {
         [12.0, 2.0, -1.5, 0.0, -12.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     );
 
-    assert!(set_device_eq_profile_state(
-        &mut cfg,
-        &mut status,
-        lang,
-        "pipewire/desk-dac",
-        Some("desk studio"),
-    ));
+    assert!(
+        dsp.set_device_eq_profile(&mut cfg, &[], "pipewire/desk-dac", Some("desk studio"))
+            .changed
+    );
     assert_eq!(
         cfg.device_eq_profiles
             .get("pipewire/desk-dac")
@@ -350,109 +343,68 @@ fn custom_eq_presets_save_delete_and_protect_builtins() {
         Some("Desk Studio")
     );
 
-    assert!(!delete_custom_eq_preset_state(
-        &mut cfg,
-        &mut status,
-        lang,
-        "Flat"
-    ));
-    assert!(status.contains("Built-in"));
+    let builtin_del = dsp.delete_custom_eq_preset(&mut cfg, "Flat");
+    assert!(!builtin_del.ok);
+    assert!(builtin_del.status_line.contains("Built-in"));
 
-    assert!(delete_custom_eq_preset_state(
-        &mut cfg,
-        &mut status,
-        lang,
-        "Desk Studio",
-    ));
+    assert!(dsp.delete_custom_eq_preset(&mut cfg, "Desk Studio").ok);
     assert!(cfg.custom_eq_presets.is_empty());
     assert!(!cfg.device_eq_profiles.contains_key("pipewire/desk-dac"));
 }
 
 #[test]
 fn device_auto_eq_switches_on_device_change_and_deduplicates_same_device() {
+    let mut dsp = AudioDspController::new();
     let mut cfg = AppConfig::default();
-    let mut last_device: Option<String> = None;
-    let mut status = String::new();
-    let lang = sonata_runtime::i18n::AppLanguage::En;
 
-    assert!(save_custom_eq_preset_state(
-        &mut cfg,
-        &mut status,
-        lang,
-        "Headphones",
-        [3.5, 1.5, 0.0, 1.0, 2.5, 0.0, 0.0, 0.0, 0.0, 0.0],
-    ));
-    assert!(set_device_eq_profile_state(
-        &mut cfg,
-        &mut status,
-        lang,
-        "pipewire/headphones",
-        Some("Headphones"),
-    ));
-    assert!(set_device_eq_profile_state(
-        &mut cfg,
-        &mut status,
-        lang,
-        "alsa/speakers",
-        Some("Flat"),
-    ));
+    assert!(
+        dsp.save_custom_eq_preset(
+            &mut cfg,
+            "Headphones",
+            [3.5, 1.5, 0.0, 1.0, 2.5, 0.0, 0.0, 0.0, 0.0, 0.0],
+        )
+        .ok
+    );
+    assert!(
+        dsp.set_device_eq_profile(&mut cfg, &[], "pipewire/headphones", Some("Headphones"))
+            .changed
+    );
+    assert!(
+        dsp.set_device_eq_profile(&mut cfg, &[], "alsa/speakers", Some("Flat"))
+            .changed
+    );
 
-    let first = resolve_and_apply_device_auto_eq(
-        &mut cfg,
-        &mut last_device,
-        &mut status,
-        lang,
-        "pipewire/headphones",
-    );
-    assert_eq!(
-        first,
-        Some((true, [3.5, 1.5, 0.0, 1.0, 2.5, 0.0, 0.0, 0.0, 0.0, 0.0]))
-    );
+    let first = dsp.resolve_and_apply_device_auto_eq(&mut cfg, &[], "pipewire/headphones");
+    assert!(first.is_some());
     assert!(cfg.eq_enabled);
+    assert_eq!(
+        cfg.eq_bands_db,
+        [3.5, 1.5, 0.0, 1.0, 2.5, 0.0, 0.0, 0.0, 0.0, 0.0]
+    );
 
     cfg.eq_bands_db = [6.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-    let dup = resolve_and_apply_device_auto_eq(
-        &mut cfg,
-        &mut last_device,
-        &mut status,
-        lang,
-        "pipewire/headphones",
-    );
-    assert_eq!(dup, None);
+    let dup = dsp.resolve_and_apply_device_auto_eq(&mut cfg, &[], "pipewire/headphones");
+    assert!(dup.is_none());
     assert_eq!(
         cfg.eq_bands_db,
         [6.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     );
 
-    let speakers = resolve_and_apply_device_auto_eq(
-        &mut cfg,
-        &mut last_device,
-        &mut status,
-        lang,
-        "alsa/speakers",
-    );
-    assert_eq!(speakers, Some((false, [0.0; EQ_BAND_COUNT])));
+    let speakers = dsp.resolve_and_apply_device_auto_eq(&mut cfg, &[], "alsa/speakers");
+    assert!(speakers.is_some());
     assert!(!cfg.eq_enabled);
+    assert_eq!(cfg.eq_bands_db, [0.0; EQ_BAND_COUNT]);
 
-    let unbound =
-        resolve_and_apply_device_auto_eq(&mut cfg, &mut last_device, &mut status, lang, "auto");
-    assert_eq!(unbound, None);
+    let unbound = dsp.resolve_and_apply_device_auto_eq(&mut cfg, &[], "auto");
+    assert!(unbound.is_none());
 
-    let back = resolve_and_apply_device_auto_eq(
-        &mut cfg,
-        &mut last_device,
-        &mut status,
-        lang,
-        "pipewire/headphones",
-    );
-    assert_eq!(
-        back,
-        Some((true, [3.5, 1.5, 0.0, 1.0, 2.5, 0.0, 0.0, 0.0, 0.0, 0.0]))
-    );
+    let back = dsp.resolve_and_apply_device_auto_eq(&mut cfg, &[], "pipewire/headphones");
+    assert!(back.is_some());
+    assert!(cfg.eq_enabled);
 
-    set_device_auto_eq_enabled_state(&mut cfg, &mut last_device, &mut status, lang, false);
+    dsp.set_device_auto_eq_enabled(&mut cfg, false);
     assert!(!cfg.device_auto_eq_enabled);
-    assert_eq!(last_device, None);
+    assert!(dsp.last_auto_eq_device().is_none());
 }
 
 #[test]
@@ -463,95 +415,105 @@ fn lyrics_offset_update_steps_sets_clamps_persists_and_resets() {
     ));
     let _ = std::fs::remove_file(&tmp);
     let db = CacheDb::open_at(&tmp).expect("open test CacheDb");
-    let mut status = String::new();
+    let mut loader = TrackMediaLoader::new();
     let lang = sonata_runtime::i18n::AppLanguage::En;
 
-    assert_eq!(
-        apply_lyrics_offset_update(
-            Some(&db),
+    assert!(loader
+        .update_lyrics_offset(
+            Some(db.clone()),
             None,
             false,
             LyricsOffsetAction::Step {
                 current_ms: 200,
                 delta_ms: 100
             },
-            &mut status,
-            lang
-        ),
-        0
-    );
+            lang,
+        )
+        .is_none());
 
-    let step1 = apply_lyrics_offset_update(
-        Some(&db),
-        Some("test-track-1"),
-        false,
-        LyricsOffsetAction::Step {
-            current_ms: 0,
-            delta_ms: 100,
-        },
-        &mut status,
-        lang,
-    );
-    assert_eq!(step1, 100);
+    let step1 = loader
+        .update_lyrics_offset(
+            Some(db.clone()),
+            Some("test-track-1"),
+            false,
+            LyricsOffsetAction::Step {
+                current_ms: 0,
+                delta_ms: 100,
+            },
+            lang,
+        )
+        .expect("step1");
+    assert_eq!(step1.offset_ms, 100);
     assert_eq!(db.get_lyric_offset_ms("test-track-1"), 100);
 
-    let step2 = apply_lyrics_offset_update(
-        Some(&db),
-        Some("test-track-1"),
-        false,
-        LyricsOffsetAction::Step {
-            current_ms: step1,
-            delta_ms: 100,
-        },
-        &mut status,
-        lang,
-    );
-    assert_eq!(step2, 200);
+    let step2 = loader
+        .update_lyrics_offset(
+            Some(db.clone()),
+            Some("test-track-1"),
+            false,
+            LyricsOffsetAction::Step {
+                current_ms: step1.offset_ms,
+                delta_ms: 100,
+            },
+            lang,
+        )
+        .expect("step2");
+    assert_eq!(step2.offset_ms, 200);
 
-    let clamped_hi = apply_lyrics_offset_update(
-        Some(&db),
-        Some("test-track-1"),
-        false,
-        LyricsOffsetAction::Set(9_500),
-        &mut status,
-        lang,
+    let clamped_hi = loader
+        .update_lyrics_offset(
+            Some(db.clone()),
+            Some("test-track-1"),
+            false,
+            LyricsOffsetAction::Set(9_500),
+            lang,
+        )
+        .expect("clamp hi");
+    assert_eq!(
+        clamped_hi.offset_ms,
+        sonata_core::cache::MAX_LYRIC_OFFSET_MS
     );
-    assert_eq!(clamped_hi, sonata_core::cache::MAX_LYRIC_OFFSET_MS);
 
-    let clamped_lo = apply_lyrics_offset_update(
-        Some(&db),
-        Some("test-track-1"),
-        false,
-        LyricsOffsetAction::Set(-9_500),
-        &mut status,
-        lang,
+    let clamped_lo = loader
+        .update_lyrics_offset(
+            Some(db.clone()),
+            Some("test-track-1"),
+            false,
+            LyricsOffsetAction::Set(-9_500),
+            lang,
+        )
+        .expect("clamp lo");
+    assert_eq!(
+        clamped_lo.offset_ms,
+        sonata_core::cache::MIN_LYRIC_OFFSET_MS
     );
-    assert_eq!(clamped_lo, sonata_core::cache::MIN_LYRIC_OFFSET_MS);
 
-    let video_offset = apply_lyrics_offset_update(
-        Some(&db),
-        Some("test-track-1"),
-        true,
-        LyricsOffsetAction::Set(-300),
-        &mut status,
-        lang,
-    );
-    assert_eq!(video_offset, -300);
+    let video_offset = loader
+        .update_lyrics_offset(
+            Some(db.clone()),
+            Some("test-track-1"),
+            true,
+            LyricsOffsetAction::Set(-300),
+            lang,
+        )
+        .expect("video offset");
+    assert_eq!(video_offset.offset_ms, -300);
     assert_eq!(
         db.get_lyric_offset_ms(&lyric_offset_storage_key("test-track-1", true)),
         -300
     );
 
-    let reset = apply_lyrics_offset_update(
-        Some(&db),
-        Some("test-track-1"),
-        false,
-        LyricsOffsetAction::Set(0),
-        &mut status,
-        lang,
-    );
-    assert_eq!(reset, 0);
-    assert_eq!(status, "Lyrics sync offset reset");
+    let reset = loader
+        .update_lyrics_offset(
+            Some(db.clone()),
+            Some("test-track-1"),
+            false,
+            LyricsOffsetAction::Set(0),
+            lang,
+        )
+        .expect("reset");
+    assert_eq!(reset.offset_ms, 0);
+    assert_eq!(reset.status_line, "Lyrics sync offset reset");
 
     drop(db);
     let _ = std::fs::remove_file(&tmp);
@@ -811,8 +773,31 @@ fn build_test_engine(
         config.audio_quality,
     ));
     let provider_state = catalog.active_provider_state(None);
+    let mut published = PublishedState {
+        config: VersionedSlice::new(config.clone()),
+        playback: VersionedSlice::new(PlaybackSlice {
+            volume: config.volume,
+            shuffle: config.shuffle,
+            repeat: config.repeat_mode,
+            autoplay: config.autoplay,
+            playback_speed: sonata_runtime::config::sanitize_playback_speed(config.playback_speed),
+            skip_silence: config.skip_silence,
+            ..PlaybackSlice::default()
+        }),
+        audio: VersionedSlice::new(AudioSlice {
+            audio_devices: vec![
+                AudioOutputDevice::new("auto", "System Default"),
+                AudioOutputDevice::new("alsa/hw:1,0", "Test USB DAC"),
+            ],
+            audio_pipeline: initial_audio_pipeline(&config),
+        }),
+        ..PublishedState::default()
+    };
+    published.auth.mutate(|a| a.provider_state = provider_state);
+    // Reset test baseline auth revision to 0 after seeding provider_state.
+    published.auth = VersionedSlice::new(published.auth.as_ref().clone());
     let engine = BackendEngine {
-        config: config.clone(),
+        published,
         paths,
         cache_limit_bytes: Arc::new(AtomicU64::new(0)),
         http: http.clone(),
@@ -824,8 +809,6 @@ fn build_test_engine(
         session,
         int_tx,
         snap_tx,
-        snapshot_revision: 0,
-        revisions: SnapshotRevisions::default(),
         progress_tx,
         mpris_tx,
         win_tx,
@@ -833,79 +816,14 @@ fn build_test_engine(
         last_tray_state: TrayState::default(),
         window_visible: true,
         ui_compact: false,
-        deferred_media_play_seq: None,
         hyprland_window: None,
-        active_nav: NavTarget::Home,
-        status_line: String::new(),
-        available_browsers: Vec::new(),
-        signed_in_browser: None,
         ytm_profile: None,
-        user_profile: None,
-        user_avatar_path: None,
-        signing_in: false,
-        sign_in_error: None,
-        provider_state,
-        tidal_device_auth: None,
         auth_req_id: 0,
-        ytm_playlists: Vec::new(),
-        library_albums: Vec::new(),
-        library_artists: Vec::new(),
-        library_extras_loading: false,
-        home_chips: Vec::new(),
-        active_home_chip: None,
-        home_shelves: Vec::new(),
-        home_loading: false,
-        home_error: None,
-        explore_shelves: Vec::new(),
-        mood_tiles: Vec::new(),
-        explore_loading: false,
-        mood_page_title: String::new(),
-        mood_page_shelves: Vec::new(),
-        mood_page_loading: false,
-        shelf_detail: None,
-        radio_shelves: Vec::new(),
-        radio_loading: false,
-        history_tracks: Vec::new(),
-        history_loading: false,
-        last_played_tracks: Vec::new(),
-        recent_searches: Vec::new(),
-        search_suggestions: Vec::new(),
-        search_query: String::new(),
-        search_results: Vec::new(),
-        search_rich: RichSearchResult::default(),
-        search_loading: false,
-        playlist_id: None,
-        playlist_heading: String::new(),
-        playlist_subtitle: String::new(),
-        playlist_cover_url: None,
-        playlist_editable: false,
-        playlist_tracks: Vec::new(),
-        playlist_loading: false,
         active_queue_playlist_id: None,
         prefetched_autoplay_seed: None,
         prefetched_autoplay_tracks: Vec::new(),
-        album_detail: None,
-        album_loading: false,
-        album_error: None,
-        artist_page: None,
-        artist_banner_url: None,
-        artist_loading: false,
-        artist_error: None,
-        liked_track_ids: HashSet::new(),
-        playback: PlaybackState::new(config.volume),
-        muted: false,
-        lyrics: LyricsState::Idle,
-        lyrics_providers: Vec::new(),
-        active_lyrics_provider_id: None,
-        lyrics_offset_ms: 0,
-        art_path: None,
-        motion_cover_path: None,
-        motion_cover_attempted_play_seq: None,
-        missing_motion_covers: HashMap::new(),
-        ambient_rgb: (0, 0, 0),
-        spotify_notice: None,
-        update_info: None,
-        checking_updates: false,
+        playback_history: Vec::new(),
+        playback_position_secs: 0.0,
         home_req_id: 0,
         explore_req_id: 0,
         mood_req_id: 0,
@@ -916,80 +834,30 @@ fn build_test_engine(
         album_req_id: 0,
         artist_req_id: 0,
         play_seq: 0,
-        media_tasks: PlaybackTaskSet::default(),
-        upgrading_quality: false,
-        cover_started_play_seq: None,
         config_dirty: false,
-        last_exported_state: None,
-        last_lyrics_export_key: None,
-        playback_speed: 1.0,
-        skip_silence: config.skip_silence,
-        bit_transparent_dsp: true,
-        audio_devices: vec![
-            AudioOutputDevice::new("auto", "System Default"),
-            AudioOutputDevice::new("alsa/hw:1,0", "Test USB DAC"),
-        ],
-        audio_pipeline: initial_audio_pipeline(&config),
-        mixing_state: None,
-        last_auto_eq_device: None,
+        listen_telemetry: ListenTelemetryController::new("desktop"),
+        audio_dsp: AudioDspController::new(),
+        media_loader: TrackMediaLoader::new(),
         sleep_timer_deadline: None,
         last_published_sleep_mins: None,
-        video_mode: false,
-        video_loading: false,
         music_video_candidate: None,
         resolved_music_video: None,
         audio_stream_badge_backup: None,
-        translated_lyrics: None,
-        romanized_lyrics: None,
         discord_rpc,
         download_store: None,
-        downloaded_tracks: Vec::new(),
-        downloaded_collections: Vec::new(),
-        synced_collection_ids: HashSet::new(),
-        downloaded_track_ids: HashSet::new(),
-        downloading_track_ids: HashSet::new(),
-        upgrading_downloads: false,
         last_smart_sync_at: None,
         in_flight_collection_owners: HashMap::new(),
         collection_download_tasks: HashMap::new(),
-        downloads_total_bytes: 0,
         server_client: ServerClient::new(),
-        server_profiles: Vec::new(),
-        server_statuses: HashMap::new(),
-        server_health: HashMap::new(),
-        server_speed_tests: HashMap::new(),
-        server_speed_testing: HashSet::new(),
-        active_server_id: None,
-        server_libraries: Vec::new(),
-        server_artists: Vec::new(),
-        server_albums: Vec::new(),
-        server_playlists: Vec::new(),
-        server_tracks: Vec::new(),
-        server_current_folder: None,
-        server_loading: false,
         server_req_id: 0,
-        server_test_result: None,
-        local_scan: LocalScanResult::default(),
-        local_scanning: false,
         local_scan_req_id: 0,
-        personal_playlists: Vec::new(),
         scrobble_config: ScrobbleConfig::default(),
         scrobble_client: ScrobbleClient::new(),
-        scrobble_tracker: None,
         scrobble_last_error: None,
-        active_listen_session: None,
         stats_db: None,
-        stats_window: StatsWindow::Week,
-        stats_summary: StatsSummary::default(),
-        stats_loading: false,
         connect_handle: None,
         connect_cmd_rx: None,
         connect_pair_rx: None,
-        connect_pin: None,
-        connect_http_port: None,
-        connect_paired_devices: Vec::new(),
-        connect_pending_pair: None,
-        connect_error: None,
         pending_connect_seek: None,
         automix_service,
         automix_downloading: false,
@@ -1046,19 +914,23 @@ fn resolve_connect_eq_bands_supports_presets_custom_and_raw_bands() {
     );
 
     assert_eq!(
-        resolve_connect_eq_bands(&cfg, Some("Bass Boost"), None),
+        AudioDspController::resolve_connect_eq_bands_stateless(&cfg, Some("Bass Boost"), None),
         [5.0, 4.5, 3.0, 1.5, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0]
     );
     assert_eq!(
-        resolve_connect_eq_bands(&cfg, Some("studio test"), None),
+        AudioDspController::resolve_connect_eq_bands_stateless(&cfg, Some("studio test"), None),
         [3.0, 1.5, 0.0, -0.5, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     );
     assert_eq!(
-        resolve_connect_eq_bands(&cfg, None, Some(&[18.0, -15.0, f32::NAN, 1.5])),
+        AudioDspController::resolve_connect_eq_bands_stateless(
+            &cfg,
+            None,
+            Some(&[18.0, -15.0, f32::NAN, 1.5])
+        ),
         [12.0, -12.0, 0.0, 1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     );
     assert_eq!(
-        resolve_connect_eq_bands(&cfg, None, None),
+        AudioDspController::resolve_connect_eq_bands_stateless(&cfg, None, None),
         [1.0, 2.0, 0.0, -1.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0]
     );
 }
@@ -1081,13 +953,13 @@ fn handle_connect_command_applies_audio_controls_and_forwards_to_session() {
                 bands_db: None,
             })
             .await;
-        assert!(engine.config.eq_enabled);
+        assert!(engine.published.config.eq_enabled);
         assert_eq!(
-            engine.config.eq_bands_db,
+            engine.published.config.eq_bands_db,
             [5.0, 4.5, 3.0, 1.5, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0]
         );
         assert!(engine.config_dirty);
-        assert!(!engine.bit_transparent_dsp);
+        assert!(!engine.published.playback.bit_transparent_dsp);
 
         engine
             .handle_connect_command(ConnectCommand::SetEqualizer {
@@ -1096,8 +968,8 @@ fn handle_connect_command_applies_audio_controls_and_forwards_to_session() {
                 bands_db: None,
             })
             .await;
-        assert!(!engine.config.eq_enabled);
-        assert!(engine.bit_transparent_dsp);
+        assert!(!engine.published.config.eq_enabled);
+        assert!(engine.published.playback.bit_transparent_dsp);
 
         engine
             .handle_connect_command(ConnectCommand::SetNormalization {
@@ -1105,7 +977,7 @@ fn handle_connect_command_applies_audio_controls_and_forwards_to_session() {
             })
             .await;
         assert_eq!(
-            engine.config.normalization_mode,
+            engine.published.config.normalization_mode,
             NormalizationMode::ReplayGainAlbum
         );
 
@@ -1115,27 +987,30 @@ fn handle_connect_command_applies_audio_controls_and_forwards_to_session() {
             })
             .await;
         assert_eq!(
-            engine.config.normalization_mode,
+            engine.published.config.normalization_mode,
             NormalizationMode::ReplayGainAlbum
         );
 
         engine
             .handle_connect_command(ConnectCommand::SetAudioExclusive { enabled: true })
             .await;
-        assert!(engine.config.audio_exclusive);
-        assert!(engine.audio_pipeline.audio_exclusive);
+        assert!(engine.published.config.audio_exclusive);
+        assert!(engine.published.audio.audio_pipeline.audio_exclusive);
 
         engine
             .handle_connect_command(ConnectCommand::SetAudioDevice {
                 device: "alsa/hw:1,0".to_string(),
             })
             .await;
-        assert_eq!(engine.config.audio_device, "alsa/hw:1,0");
-        assert_eq!(engine.audio_pipeline.configured_device, "alsa/hw:1,0");
-        assert!(engine.audio_pipeline.exclusive_supported);
-        assert!(engine.config.eq_enabled);
+        assert_eq!(engine.published.config.audio_device, "alsa/hw:1,0");
         assert_eq!(
-            engine.config.eq_bands_db,
+            engine.published.audio.audio_pipeline.configured_device,
+            "alsa/hw:1,0"
+        );
+        assert!(engine.published.audio.audio_pipeline.exclusive_supported);
+        assert!(engine.published.config.eq_enabled);
+        assert_eq!(
+            engine.published.config.eq_bands_db,
             [2.5, 1.0, 0.0, -0.5, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
         );
 
@@ -1172,14 +1047,18 @@ fn handle_connect_command_applies_audio_controls_and_forwards_to_session() {
 fn toggle_automix_updates_config_status_and_snapshot_default_false() {
     run_async_test(|| async {
         let (mut engine, _calls, root) = build_test_engine(AppConfig::default());
-        assert!(!engine.config.automix_enabled);
+        assert!(!engine.published.config.automix_enabled);
 
         engine.handle_command(BackendCmd::ToggleAutomix).await;
-        assert!(engine.config.automix_enabled);
-        assert!(engine.status_line.contains("Automix enabled"));
+        assert!(engine.published.config.automix_enabled);
+        assert!(engine
+            .published
+            .status
+            .status_line
+            .contains("Automix enabled"));
 
         engine.handle_command(BackendCmd::DeleteAutomixModels).await;
-        assert!(engine.status_line.contains("removed"));
+        assert!(engine.published.status.status_line.contains("removed"));
 
         engine.session.shutdown().await;
         let _ = std::fs::remove_dir_all(&root);
@@ -1196,20 +1075,34 @@ fn publish_increments_snapshot_revision_and_selective_slice_revisions() {
         let snap1 = snap_rx.borrow().clone();
         assert_eq!(snap1.snapshot_revision, 1);
 
-        // Mutate status/loading/scrobble fields; queue & liked revisions must stay unchanged.
-        engine.checking_updates = true;
-        engine.library_extras_loading = true;
-        engine.server_loading = true;
-        engine.revisions.servers = engine.revisions.servers.wrapping_add(1);
+        // Mutate slices directly via PublishedState without any manual revision bumps;
+        // queue, liked, and lyrics revisions must remain unchanged.
+        engine
+            .published
+            .status
+            .mutate(|st| st.checking_updates = true);
+        engine
+            .published
+            .playlists
+            .mutate(|pl| pl.library_extras_loading = true);
+        engine
+            .published
+            .servers
+            .mutate(|sv| sv.server_loading = true);
         engine.scrobble_last_error = Some("rate limited".to_string());
+        let next_scrobble = engine.scrobble_ui_status();
+        engine
+            .published
+            .stats
+            .mutate(|st| st.scrobble_status = next_scrobble);
         engine.publish(false).await;
         let snap2 = snap_rx.borrow().clone();
         assert_eq!(snap2.snapshot_revision, 2);
-        assert!(snap2.checking_updates);
-        assert!(snap2.library_extras_loading);
-        assert!(snap2.server_loading);
+        assert!(snap2.status.checking_updates);
+        assert!(snap2.playlists.library_extras_loading);
+        assert!(snap2.servers.server_loading);
         assert_eq!(
-            snap2.scrobble_status.last_error.as_deref(),
+            snap2.stats.scrobble_status.last_error.as_deref(),
             Some("rate limited")
         );
         assert_ne!(snap2.revisions.status, snap1.revisions.status);
@@ -1219,6 +1112,25 @@ fn publish_increments_snapshot_revision_and_selective_slice_revisions() {
         assert_eq!(snap2.revisions.queue, snap1.revisions.queue);
         assert_eq!(snap2.revisions.liked, snap1.revisions.liked);
         assert_eq!(snap2.revisions.lyrics, snap1.revisions.lyrics);
+
+        // Mutating previously un-diffed slices (explore, search, local) also publishes automatically.
+        engine
+            .published
+            .explore
+            .mutate(|ex| ex.explore_loading = true);
+        engine
+            .published
+            .search
+            .mutate(|s| s.search_query = "test query".to_string());
+        engine.published.local.mutate(|l| l.local_scanning = true);
+        engine.publish(false).await;
+        let snap3 = snap_rx.borrow().clone();
+        assert_eq!(snap3.snapshot_revision, 3);
+        assert_ne!(snap3.revisions.explore, snap2.revisions.explore);
+        assert_ne!(snap3.revisions.search, snap2.revisions.search);
+        assert_ne!(snap3.revisions.local, snap2.revisions.local);
+        assert_eq!(snap3.revisions.status, snap2.revisions.status);
+        assert_eq!(snap3.revisions.servers, snap2.revisions.servers);
 
         engine.session.shutdown().await;
         let _ = std::fs::remove_dir_all(&root);
@@ -1234,11 +1146,16 @@ fn resume_deferred_media_skips_known_missing_motion_cover() {
         };
         let (mut engine, _calls, root) = build_test_engine(cfg);
         let track = sample_track("test-motion-missing-1");
-        engine.playback.queue = vec![track.clone()];
-        engine.playback.current_index = Some(0);
-        engine.playback.loading_track = false;
+        engine
+            .published
+            .queue
+            .mutate(|q| q.queue = vec![track.clone()]);
+        engine.published.playback.mutate(|p| {
+            p.current_index = Some(0);
+            p.loading_track = false;
+        });
         engine.play_seq = 5;
-        engine.cover_started_play_seq = Some(5);
+        engine.media_loader.set_cover_started_play_seq(Some(5));
         engine.window_visible = true;
 
         engine
@@ -1248,12 +1165,15 @@ fn resume_deferred_media_skips_known_missing_motion_cover() {
             })
             .await;
 
-        assert!(engine.missing_motion_covers.contains_key(&track.id));
-        assert_eq!(engine.motion_cover_attempted_play_seq, Some(5));
+        assert!(engine.media_loader.has_missing_motion_cover(&track.id));
+        assert_eq!(
+            engine.media_loader.motion_cover_attempted_play_seq(),
+            Some(5)
+        );
 
         // Toggling tray visibility must not clear cover_started_play_seq or retry missing motion cover.
         engine.resume_deferred_media();
-        assert_eq!(engine.cover_started_play_seq, Some(5));
+        assert_eq!(engine.media_loader.cover_started_play_seq(), Some(5));
 
         engine.session.shutdown().await;
         let _ = std::fs::remove_dir_all(&root);
@@ -1268,21 +1188,34 @@ fn like_state_propagates_across_collections_rolls_back_vllm_and_survives_queue_s
             liked: true,
             ..sample_track("test-track-like-1")
         };
-        engine.liked_track_ids.insert(track.id.clone());
-        engine.playlist_id = Some("VLLM".to_string());
-        engine.playlist_tracks = vec![track.clone()];
-        engine.search_rich.songs = vec![track.clone()];
-        engine.history_tracks = vec![track.clone()];
-        engine.last_played_tracks = vec![track.clone()];
-        engine.playback.queue = vec![track.clone()];
+        engine
+            .published
+            .liked
+            .mutate(|l| l.liked_track_ids.insert(track.id.clone()));
+        engine.published.detail.mutate(|d| {
+            d.playlist_id = Some("VLLM".to_string());
+            d.playlist_tracks = vec![track.clone()];
+        });
+        engine
+            .published
+            .search
+            .mutate(|s| s.search_rich.songs = vec![track.clone()]);
+        engine.published.history.mutate(|h| {
+            h.history_tracks = vec![track.clone()];
+            h.last_played_tracks = vec![track.clone()];
+        });
+        engine
+            .published
+            .queue
+            .mutate(|q| q.queue = vec![track.clone()]);
 
         engine.apply_track_like_state(&track.id, false);
-        assert!(!engine.liked_track_ids.contains(&track.id));
-        assert!(engine.playlist_tracks.is_empty());
-        assert!(!engine.search_rich.songs[0].liked);
-        assert!(!engine.history_tracks[0].liked);
-        assert!(!engine.last_played_tracks[0].liked);
-        assert!(!engine.playback.queue[0].liked);
+        assert!(!engine.published.liked.liked_track_ids.contains(&track.id));
+        assert!(engine.published.detail.playlist_tracks.is_empty());
+        assert!(!engine.published.search.search_rich.songs[0].liked);
+        assert!(!engine.published.history.history_tracks[0].liked);
+        assert!(!engine.published.history.last_played_tracks[0].liked);
+        assert!(!engine.published.queue.queue[0].liked);
 
         track.liked = true;
         engine
@@ -1292,7 +1225,7 @@ fn like_state_propagates_across_collections_rolls_back_vllm_and_survives_queue_s
                 status: None,
             })
             .await;
-        assert!(!engine.playback.queue[0].liked);
+        assert!(!engine.published.queue.queue[0].liked);
 
         engine
             .handle_internal_event(InternalEvent::LikeMutationFinished {
@@ -1304,11 +1237,11 @@ fn like_state_propagates_across_collections_rolls_back_vllm_and_survives_queue_s
                 error: Some("network error".to_string()),
             })
             .await;
-        assert!(engine.liked_track_ids.contains(&track.id));
-        assert_eq!(engine.playlist_tracks.len(), 1);
-        assert!(engine.playlist_tracks[0].liked);
-        assert!(engine.search_rich.songs[0].liked);
-        assert!(engine.playback.queue[0].liked);
+        assert!(engine.published.liked.liked_track_ids.contains(&track.id));
+        assert_eq!(engine.published.detail.playlist_tracks.len(), 1);
+        assert!(engine.published.detail.playlist_tracks[0].liked);
+        assert!(engine.published.search.search_rich.songs[0].liked);
+        assert!(engine.published.queue.queue[0].liked);
 
         engine.session.shutdown().await;
         let _ = std::fs::remove_dir_all(&root);
@@ -1325,18 +1258,23 @@ fn sign_out_clears_likes_deletes_cookie_jar_and_ignores_stale_sign_in() {
         assert!(cookie_jar.exists());
 
         let stale_req_id = engine.auth_req_id;
-        engine.signing_in = true;
-        engine.liked_track_ids.insert("test-track-1".to_string());
-        engine.playback.queue.push(Track {
-            liked: true,
-            duration_secs: Some(200),
-            ..sample_track("test-track-1")
+        engine.published.auth.mutate(|a| a.signing_in = true);
+        engine
+            .published
+            .liked
+            .mutate(|l| l.liked_track_ids.insert("test-track-1".to_string()));
+        engine.published.queue.mutate(|q| {
+            q.queue.push(Track {
+                liked: true,
+                duration_secs: Some(200),
+                ..sample_track("test-track-1")
+            });
         });
 
         engine.sign_out().await;
-        assert!(!engine.signing_in);
-        assert!(engine.liked_track_ids.is_empty());
-        assert!(!engine.playback.queue[0].liked);
+        assert!(!engine.published.auth.signing_in);
+        assert!(engine.published.liked.liked_track_ids.is_empty());
+        assert!(!engine.published.queue.queue[0].liked);
         assert!(!cookie_jar.exists(), "sign_out must remove yt_cookies.txt");
 
         engine
@@ -1350,7 +1288,7 @@ fn sign_out_clears_likes_deletes_cookie_jar_and_ignores_stale_sign_in() {
                 error: None,
             })
             .await;
-        assert!(engine.signed_in_browser.is_none());
+        assert!(engine.published.auth.signed_in_browser.is_none());
 
         engine.session.shutdown().await;
         let _ = std::fs::remove_dir_all(&root);
@@ -1361,32 +1299,46 @@ fn sign_out_clears_likes_deletes_cookie_jar_and_ignores_stale_sign_in() {
 fn sign_out_clears_playlist_loading_and_feeds() {
     run_async_test(|| async {
         let (mut engine, _calls, root) = build_test_engine(AppConfig::default());
-        engine.active_nav = NavTarget::Playlist("VLLM".to_string());
-        engine.playlist_id = Some("VLLM".to_string());
-        engine.playlist_heading = "Liked Music".to_string();
-        engine.playlist_editable = true;
-        engine.library_extras_loading = true;
-        engine.history_loading = true;
-        engine.home_shelves = vec![HomeShelf {
-            title: "Quick picks".to_string(),
-            cards: Vec::new(),
-            tracks: Vec::new(),
-        }];
-        engine.playlist_tracks.push(Track {
-            liked: true,
-            duration_secs: Some(200),
-            ..sample_track("test-track-1")
+        engine.published.status.mutate(|st| {
+            st.active_nav = NavTarget::Playlist {
+                id: "VLLM".to_string(),
+            };
+        });
+        engine.published.detail.mutate(|d| {
+            d.playlist_id = Some("VLLM".to_string());
+            d.playlist_heading = "Liked Music".to_string();
+            d.playlist_editable = true;
+            d.playlist_tracks.push(Track {
+                liked: true,
+                duration_secs: Some(200),
+                ..sample_track("test-track-1")
+            });
+        });
+        engine
+            .published
+            .playlists
+            .mutate(|pl| pl.library_extras_loading = true);
+        engine
+            .published
+            .history
+            .mutate(|h| h.history_loading = true);
+        engine.published.home.mutate(|h| {
+            h.home_shelves = vec![HomeShelf {
+                title: "Quick picks".to_string(),
+                cards: Vec::new(),
+                tracks: Vec::new(),
+            }];
         });
 
         engine.sign_out().await;
-        assert_eq!(engine.active_nav, NavTarget::Home);
-        assert!(engine.playlist_id.is_none());
-        assert!(engine.playlist_heading.is_empty());
-        assert!(engine.playlist_tracks.is_empty());
-        assert!(!engine.playlist_editable);
-        assert!(!engine.library_extras_loading);
-        assert!(!engine.history_loading);
-        assert!(engine.home_shelves.is_empty());
+        assert_eq!(engine.published.status.active_nav, NavTarget::Home);
+        assert!(engine.published.detail.playlist_id.is_none());
+        assert!(engine.published.detail.playlist_heading.is_empty());
+        assert!(engine.published.detail.playlist_tracks.is_empty());
+        assert!(!engine.published.detail.playlist_editable);
+        assert!(!engine.published.playlists.library_extras_loading);
+        assert!(!engine.published.history.history_loading);
+        assert!(engine.published.home.home_shelves.is_empty());
 
         engine.session.shutdown().await;
         let _ = std::fs::remove_dir_all(&root);
@@ -1397,14 +1349,16 @@ fn sign_out_clears_playlist_loading_and_feeds() {
 fn open_collection_derives_owned_editable_and_ytm_rollback_restores_state() {
     run_async_test(|| async {
         let (mut engine, _calls, root) = build_test_engine(AppConfig::default());
-        engine.ytm_playlists = vec![Playlist {
-            id: "VLPL-owned-1".to_string(),
-            name: "My Mix".to_string(),
-            source: sonata_core::providers::ProviderSource::YouTubeMusic,
-            track_count: Some(1),
-            thumbnail_url: Some("https://example.com/mix.jpg".to_string()),
-            is_owned: true,
-        }];
+        engine.published.playlists.mutate(|pl| {
+            pl.ytm_playlists = vec![Playlist {
+                id: "VLPL-owned-1".to_string(),
+                name: "My Mix".to_string(),
+                source: sonata_core::providers::ProviderSource::YouTubeMusic,
+                track_count: Some(1),
+                thumbnail_url: Some("https://example.com/mix.jpg".to_string()),
+                is_owned: true,
+            }];
+        });
 
         engine
             .open_collection(
@@ -1416,16 +1370,18 @@ fn open_collection_derives_owned_editable_and_ytm_rollback_restores_state() {
                 false,
             )
             .await;
-        assert!(engine.playlist_editable);
-        assert_eq!(engine.playlist_heading, "My Mix");
+        assert!(engine.published.detail.playlist_editable);
+        assert_eq!(engine.published.detail.playlist_heading, "My Mix");
 
         let track = Track {
             title: "Removed Song".to_string(),
             set_video_id: Some("set-1".to_string()),
             ..sample_track("test-track-rm-1")
         };
-        engine.playlist_id = Some("VLPL-owned-1".to_string());
-        engine.playlist_tracks.clear();
+        engine.published.detail.mutate(|d| {
+            d.playlist_id = Some("VLPL-owned-1".to_string());
+            d.playlist_tracks.clear();
+        });
         engine
             .handle_internal_event(InternalEvent::PlaylistTrackRemoveFailed {
                 playlist_id: "VLPL-owned-1".to_string(),
@@ -1434,22 +1390,27 @@ fn open_collection_derives_owned_editable_and_ytm_rollback_restores_state() {
                 error: "network error".to_string(),
             })
             .await;
-        assert_eq!(engine.playlist_tracks.len(), 1);
-        assert_eq!(engine.playlist_tracks[0].id, "test-track-rm-1");
+        assert_eq!(engine.published.detail.playlist_tracks.len(), 1);
+        assert_eq!(
+            engine.published.detail.playlist_tracks[0].id,
+            "test-track-rm-1"
+        );
 
-        engine.album_detail = Some(AlbumDetail {
-            id: "MPRE-test-1".to_string(),
-            title: "Test Album".to_string(),
-            subtitle: String::new(),
-            release_type: "Album".to_string(),
-            artists: Vec::new(),
-            year: None,
-            duration_text: None,
-            cover_url: None,
-            playlist_id: Some("OLAK-1".to_string()),
-            saved: true,
-            tracks: Vec::new(),
-            other_versions: Vec::new(),
+        engine.published.detail.mutate(|d| {
+            d.album_detail = Some(AlbumDetail {
+                id: "MPRE-test-1".to_string(),
+                title: "Test Album".to_string(),
+                subtitle: String::new(),
+                release_type: "Album".to_string(),
+                artists: Vec::new(),
+                year: None,
+                duration_text: None,
+                cover_url: None,
+                playlist_id: Some("OLAK-1".to_string()),
+                saved: true,
+                tracks: Vec::new(),
+                other_versions: Vec::new(),
+            });
         });
         engine
             .handle_internal_event(InternalEvent::AlbumSaveFailed {
@@ -1458,7 +1419,7 @@ fn open_collection_derives_owned_editable_and_ytm_rollback_restores_state() {
                 error: "network error".to_string(),
             })
             .await;
-        assert!(!engine.album_detail.as_ref().unwrap().saved);
+        assert!(!engine.published.detail.album_detail.as_ref().unwrap().saved);
 
         engine.session.shutdown().await;
         let _ = std::fs::remove_dir_all(&root);
@@ -1483,7 +1444,7 @@ fn set_auto_download_liked_and_unlike_prunes_only_unowned_orphan_tracks() {
 
     run_async_test(|| async {
         let (mut engine, _calls, root) = build_test_engine(AppConfig::default());
-        assert!(!engine.config.auto_download_liked);
+        assert!(!engine.published.config.auto_download_liked);
 
         let store = DownloadStore::open(root.join("downloads")).expect("open store");
         engine.download_store = Some(store.clone());
@@ -1521,12 +1482,12 @@ fn set_auto_download_liked_and_unlike_prunes_only_unowned_orphan_tracks() {
         save_test_opus_track(&store, &t_manual, &[3_u8; 16], Some(vllm_ref(2)));
         store.mark_manual_download(&t_manual.id).unwrap();
 
-        let prev_rev = engine.revisions.config;
+        let prev_rev = engine.published.config.revision();
         engine
-            .handle_command(BackendCmd::SetAutoDownloadLiked(true))
+            .handle_command(BackendCmd::SetAutoDownloadLiked { enabled: true })
             .await;
-        assert!(engine.config.auto_download_liked);
-        assert!(engine.revisions.config > prev_rev);
+        assert!(engine.published.config.auto_download_liked);
+        assert!(engine.published.config.revision() > prev_rev);
 
         for tr in [&t_orphan, &t_shared, &t_manual] {
             engine
@@ -1569,9 +1530,14 @@ fn reorder_personal_playlist_track_updates_open_playlist_and_persists() {
             .add_track(&pl.id, sample_track("test-track-c"))
             .unwrap();
 
-        engine.personal_playlists = vec![populated.clone()];
-        engine.playlist_id = Some(pl.id.clone());
-        engine.playlist_tracks = populated.tracks.clone();
+        engine
+            .published
+            .playlists
+            .mutate(|p| p.personal_playlists = vec![populated.clone()]);
+        engine.published.detail.mutate(|d| {
+            d.playlist_id = Some(pl.id.clone());
+            d.playlist_tracks = populated.tracks.clone();
+        });
         let (int_tx, mut int_rx) = mpsc::unbounded_channel();
         engine.int_tx = int_tx;
 
@@ -1599,6 +1565,8 @@ fn reorder_personal_playlist_track_updates_open_playlist_and_persists() {
         }
 
         let order: Vec<&str> = engine
+            .published
+            .detail
             .playlist_tracks
             .iter()
             .map(|t| t.id.as_str())
@@ -1622,6 +1590,7 @@ fn reorder_ytm_playlist_track_updates_optimistically_and_rolls_back_on_failure()
             engine.http.clone(),
             ExtractedCookies::from_ytm_cookie_header("SAPISID=test-token-1"),
         );
+        engine.catalog.set_ytm(engine.ytm.clone());
         let mk_track = |id: &str, set_id: &str| Track {
             set_video_id: Some(set_id.to_string()),
             ..sample_track(id)
@@ -1631,8 +1600,10 @@ fn reorder_ytm_playlist_track_updates_optimistically_and_rolls_back_on_failure()
             mk_track("test-ytm-2", "set-2"),
             mk_track("test-ytm-3", "set-3"),
         ];
-        engine.playlist_id = Some("VLPL-test-reorder".to_string());
-        engine.playlist_tracks = initial.clone();
+        engine.published.detail.mutate(|d| {
+            d.playlist_id = Some("VLPL-test-reorder".to_string());
+            d.playlist_tracks = initial.clone();
+        });
 
         engine
             .handle_command(BackendCmd::ReorderPlaylistTrack {
@@ -1643,6 +1614,8 @@ fn reorder_ytm_playlist_track_updates_optimistically_and_rolls_back_on_failure()
             .await;
 
         let reordered: Vec<&str> = engine
+            .published
+            .detail
             .playlist_tracks
             .iter()
             .map(|t| t.id.as_str())
@@ -1658,12 +1631,14 @@ fn reorder_ytm_playlist_track_updates_optimistically_and_rolls_back_on_failure()
             .await;
 
         let restored: Vec<&str> = engine
+            .published
+            .detail
             .playlist_tracks
             .iter()
             .map(|t| t.id.as_str())
             .collect();
         assert_eq!(restored, vec!["test-ytm-1", "test-ytm-2", "test-ytm-3"]);
-        assert_eq!(engine.status_line, "network error");
+        assert_eq!(engine.published.status.status_line, "network error");
 
         engine.session.shutdown().await;
         let _ = std::fs::remove_dir_all(&root);
@@ -1676,7 +1651,7 @@ fn desktop_collection_download_dedups_and_toggle_remove_preserves_shared_tracks(
 
     run_async_test(|| async {
         let (mut engine, _calls, root) = build_test_engine(AppConfig::default());
-        let dl_root = engine.config.effective_downloads_dir();
+        let dl_root = engine.published.config.effective_downloads_dir();
         let store = DownloadStore::open(&dl_root).unwrap();
 
         let t_shared = sample_track("test-shared-track");
@@ -1696,9 +1671,11 @@ fn desktop_collection_download_dedups_and_toggle_remove_preserves_shared_tracks(
         let (int_tx, mut int_rx) = mpsc::unbounded_channel();
         engine.int_tx = int_tx;
         engine.download_store = Some(store.clone());
-        engine.downloaded_track_ids.insert(t_shared.id.clone());
-        engine.downloaded_track_ids.insert(t_only_a.id.clone());
-        engine.synced_collection_ids.insert("PL_B".to_string());
+        engine.published.downloads.mutate(|d| {
+            d.downloaded_track_ids.insert(t_shared.id.clone());
+            d.downloaded_track_ids.insert(t_only_a.id.clone());
+            d.synced_collection_ids.insert("PL_B".to_string());
+        });
 
         // Download PL_A with already-downloaded tracks attaches ownership without re-downloading.
         engine
@@ -1711,8 +1688,12 @@ fn desktop_collection_download_dedups_and_toggle_remove_preserves_shared_tracks(
             )
             .await;
 
-        assert!(engine.synced_collection_ids.contains("PL_A"));
-        assert!(engine.downloading_track_ids.is_empty());
+        assert!(engine
+            .published
+            .downloads
+            .synced_collection_ids
+            .contains("PL_A"));
+        assert!(engine.published.downloads.downloading_track_ids.is_empty());
 
         for _ in 0..20 {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -1745,7 +1726,11 @@ fn desktop_collection_download_dedups_and_toggle_remove_preserves_shared_tracks(
                 break;
             }
         }
-        assert!(!engine.synced_collection_ids.contains("PL_A"));
+        assert!(!engine
+            .published
+            .downloads
+            .synced_collection_ids
+            .contains("PL_A"));
         assert!(store.get_track(&t_shared.id).unwrap().is_some());
 
         engine.session.shutdown().await;
@@ -1778,7 +1763,10 @@ fn save_server_profile_preserves_credentials_and_enabled_on_blank_secret_edit() 
             allow_insecure_lan_http: false,
         };
         std::fs::create_dir_all(existing.local_mount_path.as_ref().unwrap()).unwrap();
-        engine.server_profiles.push(existing.clone());
+        engine
+            .published
+            .servers
+            .mutate(|sv| sv.server_profiles.push(existing.clone()));
 
         let (int_tx, mut int_rx) = mpsc::unbounded_channel();
         engine.int_tx = int_tx;
@@ -1811,6 +1799,8 @@ fn save_server_profile_preserves_credentials_and_enabled_on_blank_secret_edit() 
 
         engine.handle_internal_event(saved_ev).await;
         let updated = engine
+            .published
+            .servers
             .server_profiles
             .iter()
             .find(|p| p.id == "srv-smb-1")
@@ -1901,14 +1891,13 @@ fn session_restored_hydrates_paused_state_and_shutdown_persists_session() {
             })
             .await;
 
-        assert!(engine.playback.paused);
-        assert!(!engine.playback.loading_track);
-        assert!(engine.playback.active_stream.is_none());
-        assert_eq!(engine.playback.queue.len(), 3);
-        assert_eq!(engine.playback.current_index, Some(1));
-        assert_eq!(engine.playback.history, vec![0]);
-        assert!((engine.playback.position_secs - 67.5).abs() < 1e-6);
-        assert_eq!(engine.playback.stream_badge, "FLAC");
+        assert!(engine.published.playback.paused);
+        assert!(!engine.published.playback.loading_track);
+        assert_eq!(engine.published.queue.queue.len(), 3);
+        assert_eq!(engine.published.playback.current_index, Some(1));
+        assert_eq!(engine.playback_history, vec![0]);
+        assert!((engine.playback_position_secs - 67.5).abs() < 1e-6);
+        assert_eq!(engine.published.playback.stream_badge, "FLAC");
 
         let session_path = engine.paths.playback_session_path();
         engine.shutdown().await;
@@ -1932,6 +1921,45 @@ fn session_restored_hydrates_paused_state_and_shutdown_persists_session() {
         );
         assert_eq!(persisted.stream_badge, "FLAC");
 
+        let _ = std::fs::remove_dir_all(&root);
+    });
+}
+
+#[test]
+fn endless_autoplay_seeds_isolate_active_provider() {
+    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+    rt.block_on(async {
+        let (mut engine, _calls, root) = build_test_engine(AppConfig::default());
+        let mut dz1 = sample_track("deezer:track:101");
+        dz1.source = sonata_core::providers::ProviderSource::Deezer;
+        let mut dz2 = sample_track("deezer:track:202");
+        dz2.source = sonata_core::providers::ProviderSource::Deezer;
+        let ytm = sample_track("dQw4w9WgXcQ");
+
+        engine
+            .published
+            .queue
+            .mutate(|q| q.queue = vec![ytm.clone(), dz1.clone(), dz2.clone()]);
+        engine
+            .published
+            .playback
+            .mutate(|p| p.current_index = Some(2));
+
+        // When YTM is active, only YTM seeds are selected.
+        assert_eq!(engine.endless_autoplay_seeds(), vec!["dQw4w9WgXcQ"]);
+
+        // Switching active provider to Deezer isolates seeds strictly to Deezer.
+        engine
+            .catalog
+            .set_active_provider(sonata_core::providers::CatalogProvider::Deezer, None)
+            .await
+            .expect("switch to deezer");
+        assert_eq!(
+            engine.endless_autoplay_seeds(),
+            vec!["deezer:track:101", "deezer:track:202"]
+        );
+
+        engine.shutdown().await;
         let _ = std::fs::remove_dir_all(&root);
     });
 }

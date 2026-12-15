@@ -342,7 +342,6 @@ pub const RU: UiStrings = UiStrings {
     mini_mode_hint: "Мини-режим (двойной клик по обложке или m для возврата)",
     full_mode: "Полный режим",
     hyprland_opacity_locked_msg: "Вне Hyprland непрозрачность окна закреплена на 100%",
-    tui_opacity_locked: "Сплошной (100% · Блок.)",
     tui_search_heading_prompt: "Поиск (нажмите /)",
     tui_search_hint_wide:
         "Нажмите / для поиска в YouTube Music & Spotify или i для импорта Spotify...",

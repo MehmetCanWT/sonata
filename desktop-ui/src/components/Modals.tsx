@@ -41,6 +41,7 @@ import {
   resolveDeviceDisplayName,
 } from "@/lib/audioPipeline";
 import { getStrings, type UiStrings } from "@/i18n";
+import { isLikedPlaylistId, stripVlPrefix } from "@/lib/providerSession";
 import { cn } from "@/lib/utils";
 import { type ActiveModal, useSonataStore } from "@/store/useSonataStore";
 import type { ServerKind } from "@/types/sonata";
@@ -496,7 +497,7 @@ function ModalsDialog({ activeModal }: { activeModal: NonNullable<ActiveModal> }
                   ? t.createYtmPlaylistTitle.replace(
                       "{platform}",
                       getCatalogProviderLabel(
-                        snapshot.provider_state?.active_provider ?? "YouTubeMusic",
+                        snapshot.provider_state?.active_provider ?? "you_tube_music",
                       ),
                     )
                   : t.createLocalPlaylistTitle}
@@ -537,13 +538,12 @@ function ModalsDialog({ activeModal }: { activeModal: NonNullable<ActiveModal> }
         {activeModal.type === "editPlaylist" && (() => {
           const isPersonalEdit =
             Boolean(activeModal.isPersonal) || activeModal.playlistId.startsWith("personal:");
-          const stripVl = (v: string | null | undefined) => (v ?? "").trim().replace(/^VL/, "");
           const isOpenPlaylistMatch = Boolean(
             snapshot.playlist_id &&
-              stripVl(snapshot.playlist_id) === stripVl(activeModal.playlistId),
+              stripVlPrefix(snapshot.playlist_id) === stripVlPrefix(activeModal.playlistId),
           );
           const matchedYtmCover = snapshot.ytm_playlists.find(
-            (p) => stripVl(p.id) === stripVl(activeModal.playlistId),
+            (p) => stripVlPrefix(p.id) === stripVlPrefix(activeModal.playlistId),
           )?.thumbnail_url;
           const existingCoverUrl =
             activeModal.currentCoverUrl ??
@@ -569,7 +569,7 @@ function ModalsDialog({ activeModal }: { activeModal: NonNullable<ActiveModal> }
                     {t.playlistSyncsToYtmHint.replace(
                       "{platform}",
                       getCatalogProviderLabel(
-                        snapshot.provider_state?.active_provider ?? "YouTubeMusic",
+                        snapshot.provider_state?.active_provider ?? "you_tube_music",
                       ),
                     )}
                   </DialogDescription>
@@ -945,11 +945,10 @@ function ModalsDialog({ activeModal }: { activeModal: NonNullable<ActiveModal> }
                       playlist_id: targetId,
                     });
                   }
-                  const stripVl = (v: string) => v.trim().replace(/^VL/, "");
-                  if (pinnedCollections.some((p) => stripVl(p.id) === stripVl(targetId))) {
+                  if (pinnedCollections.some((p) => stripVlPrefix(p.id) === stripVlPrefix(targetId))) {
                     void updateSettings({
                       pinned_collections: pinnedCollections.filter(
-                        (p) => stripVl(p.id) !== stripVl(targetId),
+                        (p) => stripVlPrefix(p.id) !== stripVlPrefix(targetId),
                       ),
                     });
                   }
@@ -1040,11 +1039,7 @@ function ModalsDialog({ activeModal }: { activeModal: NonNullable<ActiveModal> }
                     (p) =>
                       p.is_owned &&
                       p.source === activeModal.track.source &&
-                      p.id !== "VLLM" &&
-                      p.id !== "LM" &&
-                      p.id !== "TIDAL:LIKED" &&
-                      p.id !== "QOBUZ:LIKED" &&
-                      p.id !== "DEEZER:LIKED",
+                      !isLikedPlaylistId(p.id),
                   )
                   .map((pl) => (
                   <button

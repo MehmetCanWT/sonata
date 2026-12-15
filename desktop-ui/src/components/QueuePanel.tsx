@@ -123,7 +123,6 @@ export function QueuePanel() {
       aria-label={t.playbackQueue}
       className="@container relative flex h-full w-full flex-col overflow-hidden bg-[var(--md-surface)] select-none"
     >
-      {/* Top dismissal bar (Deezer 09-queue-overlay clean top-right chevron) */}
       <div className="flex h-14 shrink-0 items-center justify-between px-6">
         <div className="flex items-center gap-3">
           <h2 className="text-lg font-extrabold tracking-tight text-[var(--md-on-surface)]">
@@ -146,9 +145,7 @@ export function QueuePanel() {
         </button>
       </div>
 
-      {/* Asymmetric 2-Column Split (Deezer 09: ~36% Now Playing Spotlight | ~64% Queue Timeline) */}
       <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden px-6 pb-6 @3xl:grid-cols-[minmax(280px,36%)_minmax(0,64%)] @3xl:gap-10 @3xl:px-10">
-        {/* Left Spotlight Column */}
         <div className="hidden flex-col items-center justify-center px-4 @3xl:flex">
           <ArtworkImage
             src={artPath || currentTrack?.thumbnail_url}
@@ -210,9 +207,7 @@ export function QueuePanel() {
           )}
         </div>
 
-        {/* Right Queue List Column */}
         <div className="flex min-h-0 min-w-0 flex-col">
-          {/* Right Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-3">
             <div className="flex items-center gap-2">
               <div className="flex shrink-0 items-center gap-0.5 rounded-full bg-[var(--md-surface-container-high)] p-1">
@@ -298,7 +293,6 @@ export function QueuePanel() {
             )}
           </div>
 
-          {/* Scrollable Queue Rows */}
           <div className="sonata-scroll flex-1 space-y-4 overflow-y-auto pt-3 pb-4">
             {currentTrack && (
               <div>
@@ -310,7 +304,6 @@ export function QueuePanel() {
                   onPlay={() => void dispatch({ type: "TogglePause" })}
                 >
                   <div className="flex h-[54px] min-w-0 items-center gap-3 rounded-xl bg-[var(--md-surface-container-low)] px-2.5">
-                    {/* Active equalizer circle replacing thumbnail (Deezer 09 signature) */}
                     <div
                       className="flex size-10 shrink-0 items-center justify-center rounded-full bg-[var(--md-primary)] text-[var(--md-on-primary)]"
                       aria-hidden="true"

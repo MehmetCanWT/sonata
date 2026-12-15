@@ -5,6 +5,12 @@
 package dev.sonata.android.viewmodel
 
 import android.webkit.CookieManager
+import dev.sonata.android.data.AutomixGateway
+import dev.sonata.android.data.CatalogAuthGateway
+import dev.sonata.android.data.ExtensionsGateway
+import dev.sonata.android.data.MediaStreamGateway
+import dev.sonata.android.data.PersonalStatsGateway
+import dev.sonata.android.data.ServersGateway
 import dev.sonata.android.data.SonataEngineGateway
 import dev.sonata.android.data.runSuspendCatching
 import dev.sonata.android.ui.i18n.SonataStrings
@@ -32,22 +38,22 @@ internal class AuthAndEngineController(
     private val stringsProvider: () -> SonataStrings,
     private val statusEmitter: (String) -> Unit,
     private val onEnsureBootstrap: () -> Unit,
-    private val onSignedInClearedAndReady: suspend (engine: SonataEngineGateway, profile: AndroidAccountProfile?) -> Unit,
-    private val onSignedOutClearedAndReady: suspend () -> Unit,
-    private val onDismissLoginSheet: () -> Unit,
-    private val onActiveProviderChanged: suspend (engine: SonataEngineGateway, state: AndroidActiveProviderState) -> Unit = { _, _ -> },
-) {
+    private val navigationPort: NavigationUiPort,
+    private val sessionCoordinatorProvider: () -> SessionCoordinator,
+) : EngineAccess, SessionAuthTarget {
     private val engineLock = Any()
     @Volatile
     private var engineDeferred = CompletableDeferred<SonataEngineGateway>()
     @Volatile
-    var engineInitFailed: Boolean = false
+    override var engineInitFailed: Boolean = false
         private set
     @Volatile
     private var bootstrapRunning: Boolean = false
 
-    internal val _authState = MutableStateFlow(AuthUiState())
+    private val _authState = MutableStateFlow(AuthUiState())
     val authState: StateFlow<AuthUiState> = _authState.asStateFlow()
+
+    override fun ensureBootstrapIfNeeded() = onEnsureBootstrap()
 
     fun beginBootstrap(): CompletableDeferred<SonataEngineGateway>? {
         return synchronized(engineLock) {
@@ -94,12 +100,19 @@ internal class AuthAndEngineController(
         !bootstrapRunning && (engineInitFailed || engineDeferred.isCancelled)
     }
 
-    suspend fun requireEngineOrNull(): SonataEngineGateway? {
+    private suspend fun requireCompositeOrNull(): SonataEngineGateway? {
         val deferred = synchronized(engineLock) { engineDeferred }
         return runSuspendCatching { deferred.await() }.getOrNull()
     }
 
-    fun engineUnavailableMessage(): String {
+    override suspend fun requireCatalogAuthOrNull(): CatalogAuthGateway? = requireCompositeOrNull()
+    override suspend fun requireMediaStreamOrNull(): MediaStreamGateway? = requireCompositeOrNull()
+    override suspend fun requireServersOrNull(): ServersGateway? = requireCompositeOrNull()
+    override suspend fun requirePersonalStatsOrNull(): PersonalStatsGateway? = requireCompositeOrNull()
+    override suspend fun requireAutomixOrNull(): AutomixGateway? = requireCompositeOrNull()
+    override suspend fun requireExtensionsOrNull(): ExtensionsGateway? = requireCompositeOrNull()
+
+    override fun engineUnavailableMessage(): String {
         val s = stringsProvider()
         return s.engineInitErrorStatus(s.retry)
     }
@@ -149,7 +162,7 @@ internal class AuthAndEngineController(
         if (_authState.value.activeProvider == provider) return
         onEnsureBootstrap()
         scope.launch(ioDispatcher) {
-            val engine = requireEngineOrNull() ?: run {
+            val engine = requireCatalogAuthOrNull() ?: run {
                 statusEmitter(engineUnavailableMessage())
                 return@launch
             }
@@ -157,7 +170,7 @@ internal class AuthAndEngineController(
                 .onSuccess { nextState ->
                     applyProviderState(nextState)
                     statusEmitter(provider.displayName())
-                    onActiveProviderChanged(engine, nextState)
+                    sessionCoordinatorProvider().onActiveProviderChanged(nextState)
                 }
                 .onFailure { err ->
                     statusEmitter(err.message?.takeIf { it.isNotBlank() } ?: engineUnavailableMessage())
@@ -171,7 +184,7 @@ internal class AuthAndEngineController(
     ) {
         onEnsureBootstrap()
         scope.launch(ioDispatcher) {
-            val engine = requireEngineOrNull() ?: run {
+            val engine = requireCatalogAuthOrNull() ?: run {
                 withContext(mainDispatcher) { onError(engineUnavailableMessage()) }
                 return@launch
             }
@@ -195,7 +208,7 @@ internal class AuthAndEngineController(
         _authState.update { it.copy(loginSubmitting = true, loginError = null) }
         scope.launch(ioDispatcher) {
             val s = stringsProvider()
-            val engine = requireEngineOrNull() ?: run {
+            val engine = requireCatalogAuthOrNull() ?: run {
                 val msg = engineUnavailableMessage()
                 _authState.update { it.copy(loginSubmitting = false, loginError = msg) }
                 statusEmitter(msg)
@@ -206,7 +219,7 @@ internal class AuthAndEngineController(
                 val state = engine.getActiveProviderState()
                 Triple(engine, profile, state)
             }.onSuccess { (eng, profile, state) ->
-                onDismissLoginSheet()
+                navigationPort.dismissLoginSheet()
                 applyProviderState(state)
                 _authState.update {
                     it.copy(
@@ -216,7 +229,7 @@ internal class AuthAndEngineController(
                     )
                 }
                 statusEmitter(s.signedInAsStatus(profile.name))
-                onSignedInClearedAndReady(eng, profile)
+                sessionCoordinatorProvider().onSignedIn(eng, profile)
             }.onFailure { err ->
                 val msg = err.message?.takeIf { it.isNotBlank() } ?: s.providerAuthFailed("Tidal")
                 _authState.update { it.copy(loginSubmitting = false, loginError = msg) }
@@ -231,7 +244,7 @@ internal class AuthAndEngineController(
     ) {
         onEnsureBootstrap()
         scope.launch(ioDispatcher) {
-            val engine = requireEngineOrNull() ?: run {
+            val engine = requireCatalogAuthOrNull() ?: run {
                 withContext(mainDispatcher) { onError(engineUnavailableMessage()) }
                 return@launch
             }
@@ -246,11 +259,11 @@ internal class AuthAndEngineController(
     }
 
     suspend fun pollTidalDeviceAuthOnce(deviceCode: String): AndroidTidalDeviceAuthPollOutcome? {
-        val engine = requireEngineOrNull() ?: return null
+        val engine = requireCatalogAuthOrNull() ?: return null
         val outcome = runSuspendCatching { engine.pollTidalDeviceAuth(deviceCode) }.getOrNull() ?: return null
         if (outcome is AndroidTidalDeviceAuthPollOutcome.Authorized) {
             val state = runCatching { engine.getActiveProviderState() }.getOrNull()
-            onDismissLoginSheet()
+            navigationPort.dismissLoginSheet()
             if (state != null) {
                 applyProviderState(state)
             }
@@ -263,7 +276,7 @@ internal class AuthAndEngineController(
                 )
             }
             statusEmitter(stringsProvider().signedInAsStatus(outcome.profile.name))
-            onSignedInClearedAndReady(engine, outcome.profile)
+            sessionCoordinatorProvider().onSignedIn(engine, outcome.profile)
         }
         return outcome
     }
@@ -274,7 +287,7 @@ internal class AuthAndEngineController(
         _authState.update { it.copy(loginSubmitting = true, loginError = null) }
         scope.launch(ioDispatcher) {
             val s = stringsProvider()
-            val engine = requireEngineOrNull() ?: run {
+            val engine = requireCatalogAuthOrNull() ?: run {
                 val msg = engineUnavailableMessage()
                 _authState.update { it.copy(loginSubmitting = false, loginError = msg) }
                 statusEmitter(msg)
@@ -285,7 +298,7 @@ internal class AuthAndEngineController(
                 val state = engine.getActiveProviderState()
                 Triple(engine, profile, state)
             }.onSuccess { (eng, profile, state) ->
-                onDismissLoginSheet()
+                navigationPort.dismissLoginSheet()
                 applyProviderState(state)
                 _authState.update {
                     it.copy(
@@ -295,7 +308,7 @@ internal class AuthAndEngineController(
                     )
                 }
                 statusEmitter(s.signedInAsStatus(profile.name))
-                onSignedInClearedAndReady(eng, profile)
+                sessionCoordinatorProvider().onSignedIn(eng, profile)
             }.onFailure { err ->
                 val msg = err.message?.takeIf { it.isNotBlank() } ?: s.providerAuthFailed("Qobuz")
                 _authState.update { it.copy(loginSubmitting = false, loginError = msg) }
@@ -310,7 +323,7 @@ internal class AuthAndEngineController(
         _authState.update { it.copy(loginSubmitting = true, loginError = null) }
         scope.launch(ioDispatcher) {
             val s = stringsProvider()
-            val engine = requireEngineOrNull() ?: run {
+            val engine = requireCatalogAuthOrNull() ?: run {
                 val msg = engineUnavailableMessage()
                 _authState.update { it.copy(loginSubmitting = false, loginError = msg) }
                 statusEmitter(msg)
@@ -321,7 +334,7 @@ internal class AuthAndEngineController(
                 val state = engine.getActiveProviderState()
                 Triple(engine, profile, state)
             }.onSuccess { (eng, profile, state) ->
-                onDismissLoginSheet()
+                navigationPort.dismissLoginSheet()
                 applyProviderState(state)
                 _authState.update {
                     it.copy(
@@ -331,7 +344,7 @@ internal class AuthAndEngineController(
                     )
                 }
                 statusEmitter(s.signedInAsStatus(profile.name))
-                onSignedInClearedAndReady(eng, profile)
+                sessionCoordinatorProvider().onSignedIn(eng, profile)
             }.onFailure { err ->
                 val msg = err.message?.takeIf { it.isNotBlank() } ?: s.providerAuthTokenFailed("Qobuz")
                 _authState.update { it.copy(loginSubmitting = false, loginError = msg) }
@@ -346,7 +359,7 @@ internal class AuthAndEngineController(
         _authState.update { it.copy(loginSubmitting = true, loginError = null) }
         scope.launch(ioDispatcher) {
             val s = stringsProvider()
-            val engine = requireEngineOrNull() ?: run {
+            val engine = requireCatalogAuthOrNull() ?: run {
                 val msg = engineUnavailableMessage()
                 _authState.update { it.copy(loginSubmitting = false, loginError = msg) }
                 statusEmitter(msg)
@@ -357,7 +370,7 @@ internal class AuthAndEngineController(
                 val state = engine.getActiveProviderState()
                 Triple(engine, profile, state)
             }.onSuccess { (eng, profile, state) ->
-                onDismissLoginSheet()
+                navigationPort.dismissLoginSheet()
                 applyProviderState(state)
                 _authState.update {
                     it.copy(
@@ -367,7 +380,7 @@ internal class AuthAndEngineController(
                     )
                 }
                 statusEmitter(s.signedInAsStatus(profile.name))
-                onSignedInClearedAndReady(eng, profile)
+                sessionCoordinatorProvider().onSignedIn(eng, profile)
             }.onFailure { err ->
                 val msg = err.message?.takeIf { it.isNotBlank() } ?: s.providerAuthFailed("Deezer")
                 _authState.update { it.copy(loginSubmitting = false, loginError = msg) }
@@ -378,7 +391,7 @@ internal class AuthAndEngineController(
 
     fun signOutProvider(provider: AndroidCatalogProvider) {
         scope.launch(ioDispatcher) {
-            val engine = requireEngineOrNull() ?: run {
+            val engine = requireCatalogAuthOrNull() ?: run {
                 statusEmitter(engineUnavailableMessage())
                 return@launch
             }
@@ -414,18 +427,18 @@ internal class AuthAndEngineController(
             }
             statusEmitter(stringsProvider().signedOutStatus)
             if (wasActive) {
-                onSignedOutClearedAndReady()
+                sessionCoordinatorProvider().onSignedOut()
             }
         }
     }
 
-    fun updateProfileIfChanged(signedIn: Boolean, profile: AndroidAccountProfile?) {
+    override fun updateProfileIfChanged(signedIn: Boolean, profile: AndroidAccountProfile?) {
         if (profile != null && profile != _authState.value.accountProfile) {
             _authState.update { it.copy(signedIn = signedIn, accountProfile = profile) }
         }
     }
 
-    fun setSignedOutPersonalOnly() {
+    override fun setSignedOutPersonalOnly() {
         _authState.update { it.copy(authInitialized = true) }
     }
 
@@ -440,7 +453,7 @@ internal class AuthAndEngineController(
         scope.launch(ioDispatcher) {
             val s = stringsProvider()
             statusEmitter(s.signingInYtmStatus)
-            val engine = requireEngineOrNull() ?: run {
+            val engine = requireCatalogAuthOrNull() ?: run {
                 val msg = engineUnavailableMessage()
                 _authState.update { it.copy(loginSubmitting = false, loginError = msg) }
                 statusEmitter(msg)
@@ -451,7 +464,7 @@ internal class AuthAndEngineController(
                 val state = engine.getActiveProviderState()
                 Triple(engine, profile, state)
             }.onSuccess { (eng, profile, state) ->
-                onDismissLoginSheet()
+                navigationPort.dismissLoginSheet()
                 applyProviderState(state)
                 _authState.update {
                     it.copy(
@@ -462,7 +475,7 @@ internal class AuthAndEngineController(
                     )
                 }
                 statusEmitter(profile?.let { p -> s.signedInAsStatus(p.name) } ?: s.signedInYtmStatus)
-                onSignedInClearedAndReady(eng, profile)
+                sessionCoordinatorProvider().onSignedIn(eng, profile)
                 if (profile == null) {
                     scope.launch(ioDispatcher) {
                         val fetched = runSuspendCatching { eng.getAccountProfile() }.getOrNull()

@@ -51,10 +51,10 @@ class SonataEngineGatewayCancellationTest {
 
     @Test
     fun cancellingSearchDropsInFlightGatewayCallAndPreventsStaleWrite() = runTest {
-        val gateway = FakeSonataEngineGateway()
+        val gateway = FakeCatalogAuthGateway()
         val started = CompletableDeferred<Unit>()
         val gate = CompletableDeferred<List<AndroidTrack>>()
-        gateway.searchHandler = {
+        gateway.searchSongsHandler = {
             started.complete(Unit)
             gate.await()
         }
@@ -75,10 +75,10 @@ class SonataEngineGatewayCancellationTest {
 
     @Test
     fun cancellingLyricsDropsInFlightGatewayCallAndPreventsStaleWrite() = runTest {
-        val gateway = FakeSonataEngineGateway()
+        val gateway = FakeMediaStreamGateway()
         val started = CompletableDeferred<Unit>()
         val gate = CompletableDeferred<List<AndroidLyricLine>>()
-        gateway.lyricsHandler = {
+        gateway.fetchLyricsHandler = {
             started.complete(Unit)
             gate.await()
         }
@@ -130,7 +130,7 @@ class SonataEngineGatewayCancellationTest {
 
     @Test
     fun cancellingStreamResolutionAndRecoveryPreventsStaleDelivery() = runTest {
-        val gateway = FakeSonataEngineGateway()
+        val gateway = FakeMediaStreamGateway()
         val resolveStarted = CompletableDeferred<Unit>()
         val resolveGate = CompletableDeferred<AndroidResolvedStream>()
         val recoveryStarted = CompletableDeferred<Unit>()
@@ -168,7 +168,7 @@ class SonataEngineGatewayCancellationTest {
             AndroidResolvedStream(url = "https://stale.test/recovery", badge = "OPUS 256kbps", headers = emptyList())
         )
 
-        assertEquals(1, gateway.cancelledResolveStreamCount.get())
+        assertEquals(1, gateway.cancelledResolveCount.get())
         assertEquals(1, gateway.cancelledRecoveryCount.get())
         assertNull("Cancelled stream and recovery jobs must never deliver stale streams", deliveredStream.value)
     }

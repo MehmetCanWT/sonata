@@ -318,47 +318,35 @@ pub async fn download_track_into_store(
         return Ok(());
     }
 
-    let native_lossless_provider = matches!(
-        track.source,
-        sonata_core::providers::ProviderSource::Deezer
-            | sonata_core::providers::ProviderSource::Tidal
-            | sonata_core::providers::ProviderSource::Qobuz
-    );
-    let resolved = if !track.is_self_hosted()
+    let try_hifi = !track.is_self_hosted()
         && !track.is_local()
-        && !native_lossless_provider
-        && ctx.hifi
-    {
+        && !track.source.is_native_lossless()
+        && ctx.hifi;
+    let lossless = if try_hifi {
         match ctx.resolver.resolve_lossless_download(track, true).await {
-            Ok(Some(stream)) => stream,
-            Ok(None) => {
-                let mut base = ctx.resolver.resolve_fast(track).await?;
-                if let Some(upgraded) = ctx.resolver.resolve_hifi_upgrade(track, &base, true).await
-                {
-                    base = upgraded;
-                }
-                base
-            }
+            Ok(stream) => stream,
             Err(err) => {
                 if sonata_core::extensions::is_verification_required_error(&err.to_string()) {
                     return Err(err);
                 }
-                let mut base = ctx.resolver.resolve_fast(track).await?;
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let resolved = match lossless {
+        Some(stream) => stream,
+        None => {
+            let mut base = ctx.resolver.resolve_fast(track).await?;
+            if try_hifi {
                 if let Some(upgraded) = ctx.resolver.resolve_hifi_upgrade(track, &base, true).await
                 {
                     base = upgraded;
                 }
-                base
             }
+            base
         }
-    } else {
-        let mut base = ctx.resolver.resolve_fast(track).await?;
-        if !track.is_self_hosted() && !native_lossless_provider && ctx.hifi {
-            if let Some(upgraded) = ctx.resolver.resolve_hifi_upgrade(track, &base, true).await {
-                base = upgraded;
-            }
-        }
-        base
     };
 
     let artwork_url = match track
@@ -467,15 +455,7 @@ pub async fn upgrade_lossy_downloads_in_store(
             continue;
         }
         let track = item.to_track();
-        if track.is_local()
-            || track.is_self_hosted()
-            || matches!(
-                track.source,
-                sonata_core::providers::ProviderSource::Deezer
-                    | sonata_core::providers::ProviderSource::Tidal
-                    | sonata_core::providers::ProviderSource::Qobuz
-            )
-        {
+        if track.is_local() || track.is_self_hosted() || track.source.is_native_lossless() {
             continue;
         }
         report.checked += 1;

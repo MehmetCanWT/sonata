@@ -63,7 +63,7 @@ import dev.sonata.android.PlaybackClockState
 import dev.sonata.android.R
 import dev.sonata.android.viewmodel.PlaybackUiState
 import dev.sonata.android.SquirclePillShape
-import dev.sonata.android.data.AudioPipelineBus
+import dev.sonata.android.playback.AudioPipelineCoordinator
 import dev.sonata.android.formatDurationMs
 import dev.sonata.android.ui.LYRIC_SYNC_LEAD_MS
 import dev.sonata.android.ui.LosslessLabel
@@ -73,6 +73,7 @@ import dev.sonata.android.ui.ThinSlider
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.i18n.ecosystemStrings
 import dev.sonata.android.ui.lyrics.effectiveLyricsPositionMs
+import dev.sonata.android.ui.lyrics.resolveActiveLyricIndex
 import dev.sonata.android.ui.sonataThemeAccent
 import kotlinx.coroutines.delay
 import uniffi.sonata_android.AndroidLyricLine
@@ -385,7 +386,7 @@ internal fun NowPlayingProgressSection(
         )
     }
     if (showNerdStats) {
-        val pipelineInfo by AudioPipelineBus.info.collectAsStateWithLifecycle()
+        val pipelineInfo by AudioPipelineCoordinator.shared.pipelineInfo.collectAsStateWithLifecycle()
         val offlineText = LocalSonataStrings.current.offlineLabel
         val statsText = remember(pipelineInfo, streamBadge, offlineText) {
             val parts = buildList {
@@ -641,11 +642,20 @@ internal fun CurrentLyricStrip(
             (lyrics.size < 2 || lyrics.map { (it.timeSecs * 100.0).toLong() }.distinct().size >= 2)
     }
 
-    val activeIndex by remember(lyrics, clockMs, effectiveOffsetMs, isSyncedLyrics) {
+    val cleanedStripLines = remember(lyrics) {
+        lyrics.map { line ->
+            line.text.trim()
+                .removePrefix("v2:").removePrefix("V2:")
+                .removePrefix("v1:").removePrefix("V1:")
+                .removePrefix("bg:").removePrefix("BG:")
+                .trim()
+        }
+    }
+    val activeIndex by remember(lyrics, cleanedStripLines, clockMs, effectiveOffsetMs, isSyncedLyrics) {
         derivedStateOf {
             if (!isSyncedLyrics) return@derivedStateOf 0
             val pos = effectiveLyricsPositionMs(clockMs.value, effectiveOffsetMs) + LYRIC_SYNC_LEAD_MS
-            lyrics.indexOfLast { (it.timeSecs * 1000.0).toLong() <= pos }.coerceAtLeast(0)
+            resolveActiveLyricIndex(lyrics, cleanedStripLines, pos).coerceAtLeast(0)
         }
     }
     val stripAlpha by animateFloatAsState(

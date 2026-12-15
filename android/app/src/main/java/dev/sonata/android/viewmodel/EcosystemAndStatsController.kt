@@ -23,7 +23,8 @@ import dev.sonata.android.connect.ConnectUiState
 import dev.sonata.android.connect.SharedPrefsConnectSecretStore
 import dev.sonata.android.connect.SonataConnectClient
 import dev.sonata.android.ui.wear.isWatchDevice
-import dev.sonata.android.data.SonataEngineGateway
+import dev.sonata.android.data.AutomixGateway
+import dev.sonata.android.data.PersonalStatsGateway
 import dev.sonata.android.data.SonataPreferences
 import dev.sonata.android.data.runSuspendCatching
 import dev.sonata.android.discord.DiscordPresenceConfig
@@ -59,50 +60,81 @@ import java.util.UUID
 
 internal class EcosystemAndStatsController(
     private val application: Application,
-    private val scope: CoroutineScope,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
-    private val preferences: SonataPreferences,
+    private val env: CoreControllerEnv,
+    private val slices: SharedStateSlices,
     private val prefs: android.content.SharedPreferences,
-    private val playbackClock: PlaybackClockState,
-    private val playbackStateFlow: StateFlow<PlaybackUiState>,
-    private val engineProvider: suspend () -> SonataEngineGateway?,
-    private val engineUnavailableMessage: () -> String,
-    private val stringsProvider: () -> SonataStrings,
-    private val statusEmitter: (String) -> Unit,
-    private val likedTrackIdsProvider: () -> Set<String>,
+    private val playbackActionsPort: PlaybackActionsPort,
+    private val libraryActionsPort: LibraryActionsPort,
+    private val navigationPort: NavigationUiPort,
     private val autoDataProviderProvider: () -> LiveAutoDataProvider,
-    private val fetchTracksForCollectionAction: suspend (SonataEngineGateway, String) -> List<AndroidTrack>,
-    private val putAutoPlaylistTracks: (String, List<AndroidTrack>) -> Unit,
-    private val onPlayTrack: (AndroidTrack, List<AndroidTrack>) -> Unit,
-    private val onFetchLyrics: (AndroidTrack) -> Unit,
-    private val onPauseLocalPlaybackForConnect: () -> Unit,
-    private val onShowStatsScreen: (Boolean) -> Unit,
-    private val onShowConnectSheet: (Boolean) -> Unit,
-    private val onApplyRemoteMirroredState: (
+    private val onHostCommand: (ConnectCommand) -> Unit = {},
+) : ConnectTelemetryPort {
+    private val scope get() = env.scope
+    private val ioDispatcher get() = env.ioDispatcher
+    private val mainDispatcher get() = env.mainDispatcher
+    private val preferences get() = env.preferences
+    private val playbackClock get() = playbackActionsPort.playbackClock
+    private val playbackStateFlow get() = slices.playbackState
+    private suspend fun personalStatsProvider(): PersonalStatsGateway? = env.engineAccess.requirePersonalStatsOrNull()
+    private suspend fun automixProvider(): AutomixGateway? = env.engineAccess.requireAutomixOrNull()
+    private fun engineUnavailableMessage(): String = env.engineAccess.engineUnavailableMessage()
+    private fun stringsProvider(): SonataStrings = env.stringsProvider()
+    private fun statusEmitter(message: String) = env.emitStatus(message)
+    private fun likedTrackIdsProvider(): Set<String> = slices.libraryState.value.likedTrackIds
+    private suspend fun fetchTracksForCollectionAction(id: String) =
+        libraryActionsPort.fetchTracksForCollectionAction(id)
+    private fun putAutoPlaylistTracks(id: String, tracks: List<AndroidTrack>) =
+        libraryActionsPort.putAutoPlaylistTracks(id, tracks)
+    private fun onPlayTrack(track: AndroidTrack, queue: List<AndroidTrack>) =
+        playbackActionsPort.playTrack(track, queue)
+    private fun onFetchLyrics(track: AndroidTrack) = playbackActionsPort.fetchLyricsInBackground(track)
+    private fun onPauseLocalPlaybackForConnect() = playbackActionsPort.pauseLocalPlaybackForConnect()
+    private fun onShowStatsScreen(visible: Boolean) = navigationPort.setShowStatsScreen(visible)
+    private fun onShowConnectSheet(visible: Boolean) = navigationPort.setShowConnectSheet(visible)
+    private fun onApplyRemoteMirroredState(
         isRemoteConnectActive: Boolean,
         activeTrack: AndroidTrack?,
         queue: List<AndroidTrack>,
         queueIndex: Int,
         isPlaying: Boolean,
         streamBadge: String,
-    ) -> Unit,
-    private val onApplyLocalRestoredState: (
+    ) = playbackActionsPort.applyRemoteMirroredState(isRemoteConnectActive, activeTrack, queue, queueIndex, isPlaying, streamBadge)
+    private fun onApplyLocalRestoredState(
         activeTrack: AndroidTrack?,
         queue: List<AndroidTrack>,
         queueIndex: Int,
         streamBadge: String,
-    ) -> Unit,
-    private val localControllerPositionProvider: () -> Long?,
-    private val localControllerDurationProvider: () -> Long?,
-    private val onStageCrossfadeNextIfEligible: () -> Unit,
-    private val onHostCommand: (ConnectCommand) -> Unit = {},
-) {
-    internal val _ecosystemState = MutableStateFlow(EcosystemStatsUiState())
+    ) = playbackActionsPort.applyLocalRestoredState(activeTrack, queue, queueIndex, streamBadge)
+    private fun localControllerPositionProvider(): Long? =
+        runCatching { playbackActionsPort.mediaController()?.currentPosition?.coerceAtLeast(0L) }.getOrNull()
+    private fun localControllerDurationProvider(): Long? =
+        runCatching { playbackActionsPort.mediaController()?.duration?.coerceAtLeast(0L) }.getOrNull()
+    private fun onStageCrossfadeNextIfEligible() = playbackActionsPort.stageCrossfadeNextIfEligible()
+
+    private val _ecosystemState = MutableStateFlow(EcosystemStatsUiState())
     val ecosystemState: StateFlow<EcosystemStatsUiState> = _ecosystemState.asStateFlow()
 
-    internal val _updateState = MutableStateFlow(UpdateUiState())
+    private val _updateState = MutableStateFlow(UpdateUiState())
     val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
+
+    override fun autoDataProvider(): LiveAutoDataProvider = autoDataProviderProvider()
+    override fun isRemotePlaying(): Boolean = connectController.state.value.remoteState?.isPlaying == true
+    override fun remotePeerName(): String = connectController.state.value.activePeer?.deviceName.orEmpty()
+    override suspend fun transferQueue(tracks: List<AndroidTrack>, startIndex: Int) {
+        connectController.transferQueue(
+            tracks = tracks,
+            startIndex = startIndex,
+            positionMs = 0L,
+            playWhenReady = true,
+        )
+    }
+    override suspend fun remoteNext() { connectPlaybackRouter.nextTrack {} }
+    override suspend fun remotePrev() { connectPlaybackRouter.prevTrack {} }
+    override suspend fun remoteTogglePlayPause(currentPlaying: Boolean) {
+        connectPlaybackRouter.togglePlayPause(currentPlaying) {}
+    }
+    override suspend fun remoteSeekTo(positionMs: Long) { connectPlaybackRouter.seekTo(positionMs) {} }
+    override suspend fun remotePause() { connectPlaybackRouter.pause() }
 
     private val connectDeviceId: String by lazy {
         prefs.getString("connect_device_id", null)?.takeIf { it.isNotBlank() }
@@ -180,7 +212,7 @@ internal class EcosystemAndStatsController(
     internal var updateDownloadJob: Job? = null
     internal var dismissedUpdateVersion: String? = null
 
-    fun isRemoteConnectActive(): Boolean = connectPlaybackRouter.isRemoteActive
+    override fun isRemoteConnectActive(): Boolean = connectPlaybackRouter.isRemoteActive
 
     fun ensureConnectDeviceIdInitialized() {
         connectDeviceId
@@ -362,7 +394,7 @@ internal class EcosystemAndStatsController(
         }
     }
 
-    fun notifyDiscordSeek() {
+    override fun notifyDiscordSeek() {
         discordSeekSignal.value += 1L
     }
 
@@ -387,7 +419,7 @@ internal class EcosystemAndStatsController(
         discordRpcClient.reconnect()
     }
 
-    fun playAutoMediaId(mediaId: String) {
+    override fun playAutoMediaId(mediaId: String) {
         if (mediaId.isBlank()) return
         val resolved = autoDataProviderProvider().resolvePlaybackTarget(mediaId)
         if (resolved != null) {
@@ -397,8 +429,7 @@ internal class EcosystemAndStatsController(
         if (mediaId.startsWith(SonataAutoBrowser.PLAYLIST_PREFIX)) {
             val playlistId = mediaId.removePrefix(SonataAutoBrowser.PLAYLIST_PREFIX)
             scope.launch(ioDispatcher) {
-                val engine = engineProvider() ?: return@launch
-                val tracks = fetchTracksForCollectionAction(engine, playlistId)
+                val tracks = fetchTracksForCollectionAction(playlistId)
                 if (tracks.isNotEmpty()) {
                     putAutoPlaylistTracks(playlistId, tracks)
                     withContext(mainDispatcher) {
@@ -418,7 +449,7 @@ internal class EcosystemAndStatsController(
         if (_updateState.value.checkingUpdates) return
         if (isManual) dismissedUpdateVersion = null
         scope.launch(ioDispatcher) {
-            val engine = engineProvider() ?: run {
+            val engine = personalStatsProvider() ?: run {
                 if (isManual) {
                     _updateState.update { it.copy(checkingUpdates = false, updateError = engineUnavailableMessage()) }
                 }
@@ -591,7 +622,7 @@ internal class EcosystemAndStatsController(
         statsLoadJob?.cancel()
         statsLoadJob = scope.launch(ioDispatcher) {
             _ecosystemState.update { it.copy(statsLoading = true) }
-            val engine = engineProvider() ?: run {
+            val engine = personalStatsProvider() ?: run {
                 _ecosystemState.update { it.copy(statsLoading = false) }
                 statusEmitter(engineUnavailableMessage())
                 return@launch
@@ -611,7 +642,7 @@ internal class EcosystemAndStatsController(
 
     fun saveScrobbleConfig(config: AndroidScrobbleConfig) {
         scope.launch(ioDispatcher) {
-            val engine = engineProvider() ?: run {
+            val engine = personalStatsProvider() ?: run {
                 statusEmitter(engineUnavailableMessage())
                 return@launch
             }
@@ -627,34 +658,34 @@ internal class EcosystemAndStatsController(
         }
     }
 
-    fun dispatchScrobbleNowPlaying(track: AndroidTrack) {
+    override fun dispatchScrobbleNowPlaying(track: AndroidTrack) {
         val cfg = _ecosystemState.value.scrobbleConfig
         if (!cfg.lastfm.enabled && !cfg.listenbrainz.enabled) return
         scope.launch(ioDispatcher) {
-            val engine = engineProvider() ?: return@launch
+            val engine = personalStatsProvider() ?: return@launch
             runSuspendCatching { engine.scrobbleNowPlaying(track) }
                 .onFailure { err -> Log.w("SonataScrobble", "Now playing scrobble failed: ${err.message}") }
         }
     }
 
-    fun dispatchScrobbleSubmit(track: AndroidTrack, timestampUnix: ULong) {
+    override fun dispatchScrobbleSubmit(track: AndroidTrack, timestampUnix: ULong) {
         val cfg = _ecosystemState.value.scrobbleConfig
         if (!cfg.lastfm.enabled && !cfg.listenbrainz.enabled) return
         scope.launch(ioDispatcher) {
-            val engine = engineProvider() ?: return@launch
+            val engine = personalStatsProvider() ?: return@launch
             runSuspendCatching { engine.scrobbleSubmit(track, timestampUnix) }
                 .onFailure { err -> Log.w("SonataScrobble", "Scrobble submit failed: ${err.message}") }
         }
     }
 
-    fun dispatchRecordListeningStat(
+    override fun dispatchRecordListeningStat(
         track: AndroidTrack,
         sourceTag: String,
         playedSecs: ULong,
         playedAtUnix: ULong?,
     ) {
         scope.launch(ioDispatcher) {
-            val engine = engineProvider() ?: return@launch
+            val engine = personalStatsProvider() ?: return@launch
             runSuspendCatching {
                 engine.recordListeningStat(
                     track = track,
@@ -673,7 +704,7 @@ internal class EcosystemAndStatsController(
 
     fun refreshAutomixModelsStatus() {
         scope.launch(ioDispatcher) {
-            val engine = engineProvider() ?: return@launch
+            val engine = automixProvider() ?: return@launch
             val status = runSuspendCatching { engine.automixModelsStatus() }.getOrNull()
             if (status != null) {
                 _ecosystemState.update { it.copy(automixModelsStatus = status) }
@@ -695,7 +726,7 @@ internal class EcosystemAndStatsController(
             ui.copy(automixModelsStatus = current.copy(downloading = true, lastError = null))
         }
         automixModelsJob = scope.launch(ioDispatcher) {
-            val engine = engineProvider() ?: run {
+            val engine = automixProvider() ?: run {
                 val msg = engineUnavailableMessage()
                 _ecosystemState.update { ui ->
                     ui.copy(automixModelsStatus = ui.automixModelsStatus?.copy(downloading = false, lastError = msg))
@@ -728,7 +759,7 @@ internal class EcosystemAndStatsController(
     fun deleteAutomixModels() {
         automixModelsJob?.cancel()
         automixModelsJob = scope.launch(ioDispatcher) {
-            val engine = engineProvider() ?: return@launch
+            val engine = automixProvider() ?: return@launch
             val result = runSuspendCatching { engine.deleteAutomixModels() }
             result.onSuccess { status ->
                 _ecosystemState.update { it.copy(automixModelsStatus = status) }
@@ -962,7 +993,7 @@ internal class EcosystemAndStatsController(
         scope.launch(ioDispatcher) { connectPlaybackRouter.setVolume(volume) }
     }
 
-    fun syncRemoteQueueIfConnected(
+    override fun syncRemoteQueueIfConnected(
         updatedQueue: List<AndroidTrack>,
         queueIndex: Int,
         playWhenReady: Boolean,
@@ -999,7 +1030,7 @@ internal class EcosystemAndStatsController(
         }
     }
 
-    fun markPendingRemoteTransfer(trackId: String) {
+    override fun markPendingRemoteTransfer(trackId: String) {
         pendingRemoteTransferTrackId = trackId
         pendingRemoteTransferUntilMs = System.currentTimeMillis() + 3_500L
         lastMirroredConnectTrackId = trackId

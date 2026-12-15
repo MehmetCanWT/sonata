@@ -25,23 +25,25 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
-import dev.sonata.android.PlaybackAudioBridge
 import dev.sonata.android.PlaybackClockState
-import dev.sonata.android.PlaybackQueueBridge
 import dev.sonata.android.PlaybackService
 import dev.sonata.android.SonataViewModel
 import dev.sonata.android.clampCrossfadeSeconds
-import dev.sonata.android.data.AudioPipelineBus
+import dev.sonata.android.data.AnimatedArtworkReaction
 import dev.sonata.android.data.AudioQualityTier
 import dev.sonata.android.data.CanvasMedia
 import dev.sonata.android.data.CanvasResolver
 import dev.sonata.android.data.DownloadedTrackRecord
 import dev.sonata.android.data.NormalizationMode
+import dev.sonata.android.data.SettingsReactions
 import dev.sonata.android.data.SmbClient
 import dev.sonata.android.data.isAllowedInPersonalMode
 import dev.sonata.android.data.SmbProfileRegistry
 import dev.sonata.android.data.SonataDownloadManager
-import dev.sonata.android.data.SonataEngineGateway
+import dev.sonata.android.data.AutomixGateway
+import dev.sonata.android.data.CatalogAuthGateway
+import dev.sonata.android.data.ExtensionsGateway
+import dev.sonata.android.data.MediaStreamGateway
 import dev.sonata.android.data.SonataPreferences
 import dev.sonata.android.data.SonataSettingsState
 import dev.sonata.android.data.toEqualizerState
@@ -53,17 +55,22 @@ import dev.sonata.android.data.stripServerLabelsFromBadge
 import dev.sonata.android.data.toAndroidAudioQualityTier
 import dev.sonata.android.isSelfHostedId
 import dev.sonata.android.playback.AndroidAutomixEngine
+import dev.sonata.android.playback.AudioPipelineCoordinator
 import dev.sonata.android.playback.CrossfadePolicy
 import dev.sonata.android.playback.LiveAutoDataProvider
 import dev.sonata.android.playback.PlaybackEligibility
 import dev.sonata.android.playback.PlaybackGenerationCounter
+import dev.sonata.android.playback.PlaybackOrchestrationController
+import dev.sonata.android.playback.PlaybackOrchestratorCallbacks
 import dev.sonata.android.playback.PlaybackQueueShuffler
 import dev.sonata.android.playback.PlaybackSessionStore
+import dev.sonata.android.playback.PlaybackStreamDelegate
+import dev.sonata.android.playback.QueueCallbacks
 import dev.sonata.android.playback.RecoveryBudget
 import dev.sonata.android.playback.RestoredPlaybackSession
 import dev.sonata.android.playback.ScrobbleAndStatsTracker
 import dev.sonata.android.playback.StreamSwapPlayer
-import dev.sonata.android.playback.performAtomicStreamSwap
+import dev.sonata.android.playback.StreamSwapResult
 import dev.sonata.android.playback.sanitizeRepeatMode
 import dev.sonata.android.ui.i18n.SonataStrings
 import kotlinx.coroutines.CompletableDeferred
@@ -101,86 +108,412 @@ import java.util.concurrent.ConcurrentHashMap
 
 internal class PlaybackQueueController(
     private val application: Application,
-    private val scope: CoroutineScope,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
-    private val preferences: SonataPreferences,
+    private val env: CoreControllerEnv,
+    private val slices: SharedStateSlices,
     private val prefs: SharedPreferences,
-    private val downloadManager: SonataDownloadManager,
+    private val downloadsPort: DownloadsPort,
     private val scrobbleAndStatsTracker: ScrobbleAndStatsTracker,
-    private val engineProvider: suspend () -> SonataEngineGateway?,
-    private val engineUnavailableMessage: () -> String,
-    private val stringsProvider: () -> SonataStrings,
-    private val statusEmitter: (String) -> Unit,
-    private val signedInProvider: () -> Boolean,
-    private val serversProvider: () -> List<AndroidServerProfile>,
-    private val downloadsProvider: () -> List<DownloadedTrackRecord>,
-    private val collectionBrowseIdProvider: () -> String?,
-    private val collectionTracksProvider: () -> List<AndroidTrack>,
-    private val shelvesProvider: () -> List<AndroidHomeShelf>,
-    private val likedTrackIdsProvider: () -> Set<String>,
-    private val dislikedTrackIdsProvider: () -> Set<String>,
-    private val dislikedTracksProvider: () -> List<AndroidTrack>,
-    private val lastPlayedProvider: () -> List<AndroidTrack>,
-    private val trackCollectionContextMap: ConcurrentHashMap<String, String>,
-    private val resolveLocalContentUri: (String) -> String?,
-    private val resolveLocalInitialBadge: (String) -> String,
-    private val resolveYtmVideoIdForTrack: suspend (SonataEngineGateway, AndroidTrack) -> String?,
-    private val onRecordLastPlayed: (AndroidTrack) -> Unit,
-    private val onMergeYtmHistory: (List<AndroidTrack>) -> Unit,
-    private val onRateLimitError: (Throwable) -> Unit,
+    private val sourcesPort: SourcesPort,
+    private val libraryActionsPort: LibraryActionsPort,
+    private val searchExplorePort: SearchExplorePort,
+    private val connectTelemetryPort: ConnectTelemetryPort,
+    private val videoModePort: VideoModePort,
+    private val navigationPort: NavigationUiPort,
     private val autoDataProviderProvider: () -> LiveAutoDataProvider,
-    private val onPlayAutoMediaId: (String) -> Unit,
-    private val isRemoteConnectActive: () -> Boolean,
-    private val isRemotePlaying: () -> Boolean,
-    private val remotePeerNameProvider: () -> String,
-    private val onRemoteTransferQueue: suspend (List<AndroidTrack>, Int) -> Unit,
-    private val onRemoteNext: suspend () -> Unit,
-    private val onRemotePrev: suspend () -> Unit,
-    private val onRemoteTogglePlayPause: suspend (Boolean) -> Unit,
-    private val onRemoteSeekTo: suspend (Long) -> Unit,
-    private val onRemotePause: suspend () -> Unit,
-    private val onMarkPendingRemoteTransfer: (String) -> Unit,
-    private val onSyncRemoteQueueIfConnected: (List<AndroidTrack>, Int, Boolean) -> Unit,
-    private val onNotifyDiscordSeek: () -> Unit,
-    private val onDispatchScrobbleNowPlaying: (AndroidTrack) -> Unit,
-    private val onDispatchScrobbleSubmit: (AndroidTrack, ULong) -> Unit,
-    private val onDispatchRecordListeningStat: (AndroidTrack, String, ULong, ULong?) -> Unit,
-    private val videoModeEnabledProvider: () -> Boolean,
-    private val videoCandidateNullProvider: () -> Boolean,
-    private val onClearVideoState: () -> Unit,
-    private val onClearVideoCandidateOnPersonalOnly: () -> Unit,
-    private val onProbeMusicVideoForTrack: (AndroidTrack, Long) -> Unit,
-    private val onStartDirectVideoMode: (AndroidTrack, Long, () -> Unit) -> Unit = { _, _, onFallback -> onFallback() },
-    private val onToggleLikeTrack: (String) -> Unit = {},
-    private val onExtensionVerificationRequired: (String, String, AndroidTrack) -> Unit = { _, _, _ -> },
-    private val onAutoDownloadFlacTrack: (AndroidTrack) -> Unit = {},
-    private val activeProviderKeyProvider: () -> String = { "ytm" },
-) {
-    internal val _playbackState = MutableStateFlow(PlaybackUiState())
+    private val audioCoordinator: AudioPipelineCoordinator = AudioPipelineCoordinator.shared,
+) : PlaybackActionsPort, StreamCachePort, SessionPlaybackTarget {
+    private val scope get() = env.scope
+    private val ioDispatcher get() = env.ioDispatcher
+    private val mainDispatcher get() = env.mainDispatcher
+    private val preferences get() = env.preferences
+    private val downloadManager get() = downloadsPort
+    private suspend fun catalogAuthProvider(): CatalogAuthGateway? = env.engineAccess.requireCatalogAuthOrNull()
+    private suspend fun mediaProvider(): MediaStreamGateway? = env.engineAccess.requireMediaStreamOrNull()
+    private suspend fun automixProvider(): AutomixGateway? = env.engineAccess.requireAutomixOrNull()
+    private suspend fun extensionsProvider(): ExtensionsGateway? = env.engineAccess.requireExtensionsOrNull()
+    private fun engineUnavailableMessage(): String = env.engineAccess.engineUnavailableMessage()
+    private fun stringsProvider(): SonataStrings = env.stringsProvider()
+    private fun statusEmitter(message: String) = env.emitStatus(message)
+    private fun signedInProvider(): Boolean = slices.authState.value.signedIn
+    private fun serversProvider(): List<AndroidServerProfile> = slices.serversState.value.servers
+    private fun downloadsProvider(): List<DownloadedTrackRecord> = slices.downloads.value
+    private fun collectionBrowseIdProvider(): String? = slices.detailState.value.collectionBrowseId
+    private fun collectionTracksProvider(): List<AndroidTrack> = slices.detailState.value.collectionTracks
+    private fun shelvesProvider(): List<AndroidHomeShelf> = slices.homeExploreState.value.shelves
+    private fun likedTrackIdsProvider(): Set<String> = slices.libraryState.value.likedTrackIds
+    private fun dislikedTrackIdsProvider(): Set<String> = slices.libraryState.value.dislikedTrackIds
+    private fun dislikedTracksProvider(): List<AndroidTrack> = slices.libraryState.value.dislikedTracks
+    private fun lastPlayedProvider(): List<AndroidTrack> = slices.lastPlayedTracks.value
+    private fun resolveLocalContentUri(trackId: String): String? = sourcesPort.resolveLocalContentUri(trackId)
+    private fun resolveLocalInitialBadge(trackId: String): String = sourcesPort.resolveLocalInitialBadge(trackId)
+    private suspend fun resolveYtmVideoIdForTrack(catalogAuth: CatalogAuthGateway, track: AndroidTrack): String? =
+        libraryActionsPort.resolveYtmVideoIdForTrack(catalogAuth, track)
+    private fun onRecordLastPlayed(track: AndroidTrack) = libraryActionsPort.recordLastPlayed(track)
+    private fun onMergeYtmHistory(history: List<AndroidTrack>) = libraryActionsPort.mergeYtmListeningHistory(history)
+    private fun onRateLimitError(err: Throwable) = searchExplorePort.handleRateLimitIfNeeded(err)
+    private fun onPlayAutoMediaId(mediaId: String) = connectTelemetryPort.playAutoMediaId(mediaId)
+    private fun isRemoteConnectActive(): Boolean = connectTelemetryPort.isRemoteConnectActive()
+    private fun isRemotePlaying(): Boolean = connectTelemetryPort.isRemotePlaying()
+    private fun remotePeerNameProvider(): String = connectTelemetryPort.remotePeerName()
+    private suspend fun onRemoteTransferQueue(queue: List<AndroidTrack>, index: Int) =
+        connectTelemetryPort.transferQueue(queue, index)
+    private suspend fun onRemoteNext() = connectTelemetryPort.remoteNext()
+    private suspend fun onRemotePrev() = connectTelemetryPort.remotePrev()
+    private suspend fun onRemoteTogglePlayPause(current: Boolean) = connectTelemetryPort.remoteTogglePlayPause(current)
+    private suspend fun onRemoteSeekTo(pos: Long) = connectTelemetryPort.remoteSeekTo(pos)
+    private suspend fun onRemotePause() = connectTelemetryPort.remotePause()
+    private fun onMarkPendingRemoteTransfer(trackId: String) = connectTelemetryPort.markPendingRemoteTransfer(trackId)
+    private fun onSyncRemoteQueueIfConnected(queue: List<AndroidTrack>, index: Int, play: Boolean) =
+        connectTelemetryPort.syncRemoteQueueIfConnected(queue, index, play)
+    private fun onNotifyDiscordSeek() = connectTelemetryPort.notifyDiscordSeek()
+    private fun onDispatchScrobbleNowPlaying(track: AndroidTrack) = connectTelemetryPort.dispatchScrobbleNowPlaying(track)
+    private fun onDispatchScrobbleSubmit(track: AndroidTrack, ts: ULong) =
+        connectTelemetryPort.dispatchScrobbleSubmit(track, ts)
+    private fun onDispatchRecordListeningStat(track: AndroidTrack, src: String, secs: ULong, at: ULong?) =
+        connectTelemetryPort.dispatchRecordListeningStat(track, src, secs, at)
+    private fun videoModeEnabledProvider(): Boolean = slices.videoState.value.videoModeEnabled
+    private fun videoCandidateNullProvider(): Boolean = slices.videoState.value.musicVideoCandidate == null
+    private fun onClearVideoState() = videoModePort.clearVideoState()
+    private fun onClearVideoCandidateOnPersonalOnly() = videoModePort.clearVideoCandidateOnPersonalOnly()
+    private fun onProbeMusicVideoForTrack(track: AndroidTrack, gen: Long) =
+        videoModePort.probeMusicVideoForTrack(track, gen)
+    private fun onStartDirectVideoMode(track: AndroidTrack, gen: Long, onFallback: () -> Unit) =
+        videoModePort.startDirectVideoMode(track, gen, onFallback)
+    private fun onToggleLikeTrack(trackId: String) = libraryActionsPort.toggleStarTrack(trackId)
+    private fun onExtensionVerificationRequired(extId: String, authUrl: String, retryTrack: AndroidTrack) {
+        navigationPort.requestExtensionVerification(
+            extensionId = extId,
+            authUrl = authUrl,
+            retryTrack = retryTrack.takeIf { _playbackState.value.activeTrack?.id == it.id },
+            playbackGeneration = playbackGeneration.current,
+        )
+    }
+    private fun onAutoDownloadFlacTrack(track: AndroidTrack) = downloadsPort.downloadTrack(track)
+    private fun activeProviderKeyProvider(): String = slices.authState.value.activeProvider.toKey()
+
+    private val _playbackState = MutableStateFlow(PlaybackUiState())
     val playbackState: StateFlow<PlaybackUiState> = _playbackState.asStateFlow()
 
-    internal val _lyricsState = MutableStateFlow(LyricsUiState())
+    private val _lyricsState = MutableStateFlow(LyricsUiState())
     val lyricsState: StateFlow<LyricsUiState> = _lyricsState.asStateFlow()
 
-    val playbackClock = PlaybackClockState()
+    override val playbackClock = PlaybackClockState()
 
-    internal val _currentCanvas = MutableStateFlow<CanvasMedia?>(null)
+    private val _currentCanvas = MutableStateFlow<CanvasMedia?>(null)
     val currentCanvas: StateFlow<CanvasMedia?> = _currentCanvas.asStateFlow()
 
-    internal val _sleepTimerRemainingMinutes = MutableStateFlow<Int?>(null)
+    private val _sleepTimerRemainingMinutes = MutableStateFlow<Int?>(null)
     val sleepTimerRemainingMinutes: StateFlow<Int?> = _sleepTimerRemainingMinutes.asStateFlow()
 
     private val _activeLyricsSource = MutableStateFlow("")
     val activeLyricsSource: StateFlow<String> = _activeLyricsSource.asStateFlow()
 
-    internal val playbackGeneration = PlaybackGenerationCounter()
-    private val recoveryBudget = RecoveryBudget(MAX_RECOVERY_ATTEMPTS)
+    @Volatile private var pendingPlaybackPlaylistId: String? = null
+    @Volatile private var pendingRecoveryOldBadge: String = ""
+    @Volatile private var pendingRecoveryRawCacheKey: String? = null
+
+    internal val orchestrator: PlaybackOrchestrationController by lazy {
+        PlaybackOrchestrationController(
+            scope = scope,
+            catalogAuthProvider = ::catalogAuthProvider,
+            mediaProvider = ::mediaProvider,
+            playerProvider = { controllerSwapAdapter(controller) },
+            ioDispatcher = ioDispatcher,
+            mainDispatcher = mainDispatcher,
+            stringsProvider = ::stringsProvider,
+            streamDelegate = object : PlaybackStreamDelegate {
+                override suspend fun resolveBaseStream(
+                    media: MediaStreamGateway,
+                    track: AndroidTrack,
+                    cachedStream: AndroidResolvedStream?,
+                ): Result<AndroidResolvedStream> {
+                    if (cachedStream != null) return Result.success(cachedStream)
+                    if (track.id.startsWith("jiosaavn:")) {
+                        return runSuspendCatching {
+                            val js = media.resolveJiosaavnById(track.id) ?: error("JioSaavn stream unavailable")
+                            AndroidResolvedStream(url = js.url, badge = js.badge, headers = emptyList())
+                        }.onSuccess { putCachedStream(track.id, it) }
+                    }
+                    if (track.id.startsWith("smb:")) {
+                        val parsed = SmbClient.parseTrackId(track.id)
+                            ?: return Result.failure(IllegalArgumentException("Invalid SMB track ID"))
+                        val (srvId, relPath) = parsed
+                        serversProvider().firstOrNull { it.id == srvId }?.let { SmbProfileRegistry.put(it) }
+                        return Result.success(
+                            AndroidResolvedStream(
+                                url = SmbClient.buildStreamUri(srvId, relPath),
+                                badge = SmbClient.initialBadgeForTrack(srvId, relPath),
+                                headers = emptyList(),
+                            ),
+                        )
+                    }
+                    if (isSelfHostedId(track.id)) {
+                        return runSuspendCatching { media.resolveStream(track) }
+                            .onSuccess { putCachedStream(track.id, it) }
+                    }
+                    val res = runSuspendCatching { media.resolveStream(track) }
+                    res.onSuccess { putCachedStream(track.id, it) }
+                    res.onFailure { err ->
+                        Log.w("SonataExtPlay", "playTrack resolveStream failed id=${track.id}: ${err.message}", err)
+                        val msg = err.message.orEmpty().lowercase()
+                        if (msg.contains("verify_required") || msg.contains("verification_required") || msg.contains("verification required")) {
+                            val extIdHint = if (track.id.startsWith("ext:")) {
+                                track.id.removePrefix("ext:").substringBefore(':').takeIf { it.isNotBlank() }
+                            } else {
+                                null
+                            }
+                            val pending = extensionsProvider()?.let { ext ->
+                                runSuspendCatching { ext.extensionsPendingVerification(extIdHint) }.getOrNull()
+                            }
+                            val extId = pending?.extensionId.orEmpty().ifBlank { extIdHint.orEmpty() }
+                            val authUrl = pending?.authUrl.orEmpty()
+                            if (extId.isNotBlank() && authUrl.isNotBlank()) {
+                                onExtensionVerificationRequired(extId, authUrl, track)
+                            }
+                        }
+                    }
+                    return res
+                }
+
+                override suspend fun resolveUpgradeStream(
+                    media: MediaStreamGateway,
+                    track: AndroidTrack,
+                    currentStream: AndroidResolvedStream,
+                ): AndroidResolvedStream? {
+                    val settings = preferences.state.value
+                    val qualityTier = settings.audioQuality
+                    val cachedLossless = getCachedStream(track.id)?.takeIf {
+                        qualityTier == AudioQualityTier.LOSSLESS && it.url != currentStream.url &&
+                            isLosslessBadge(it.badge)
+                    }
+                    val targetUpgrade = cachedLossless
+                        ?: resolveQualityUpgradeForTrack(media, track, currentStream, settings)
+                    Log.i(
+                        "SonataStream",
+                        "Hi-Fi upgrade check track=${track.id} title=\"${track.title}\" tier=$qualityTier from=\"${currentStream.badge}\" to=\"${targetUpgrade?.badge}\"",
+                    )
+                    return targetUpgrade
+                }
+
+                override suspend fun resolveRecoveryStream(
+                    media: MediaStreamGateway,
+                    track: AndroidTrack,
+                ): Result<AndroidResolvedStream> {
+                    if (track.id.startsWith("smb:")) {
+                        val parsedSmb = SmbClient.parseTrackId(track.id)
+                            ?: return Result.failure(IllegalArgumentException("Invalid SMB track ID"))
+                        serversProvider().firstOrNull { it.id == parsedSmb.first }?.let { SmbProfileRegistry.put(it) }
+                        return Result.success(
+                            AndroidResolvedStream(
+                                url = SmbClient.buildStreamUri(parsedSmb.first, parsedSmb.second),
+                                badge = SmbClient.initialBadgeForTrack(parsedSmb.first, parsedSmb.second),
+                                headers = emptyList(),
+                            ),
+                        )
+                    }
+                    return runSuspendCatching { media.resolveRecovery(track) }
+                }
+            },
+            callbacks = object : PlaybackOrchestratorCallbacks {
+                override fun canAttemptQualityUpgrade(
+                    track: AndroidTrack,
+                    currentStream: AndroidResolvedStream,
+                ): Boolean {
+                    if (videoModeEnabledProvider()) return false
+                    val settings = preferences.state.value
+                    val qualitySig = qualityUpgradeSignature(settings)
+                    if (settings.personalOnlyMode || isPersonalTrackId(track.id)) return false
+                    val qualityTier = settings.audioQuality
+                    if (!_playbackState.value.preferHighQuality || qualityTier == AudioQualityTier.LOW) return false
+                    if (isLosslessBadge(currentStream.badge)) {
+                        upgradedStreamQualityByTrackId[track.id] = qualitySig
+                        return false
+                    }
+                    return true
+                }
+
+                override fun onEngineUnavailable(generation: Long, track: AndroidTrack) {
+                    if (isGenerationActive(generation, track.id)) {
+                        _playbackState.update { it.copy(isBuffering = false, isPlaying = false) }
+                        statusEmitter(engineUnavailableMessage())
+                    }
+                }
+
+                override fun onExplicitCounterpartMatched(
+                    generation: Long,
+                    originalTrack: AndroidTrack,
+                    explicitTrack: AndroidTrack,
+                    upgradedQueue: List<AndroidTrack>,
+                ) {
+                    Log.i(
+                        "SonataStream",
+                        "Preferring explicit track id=${explicitTrack.id} title='${explicitTrack.title}' over id=${originalTrack.id}",
+                    )
+                    onRecordLastPlayed(explicitTrack)
+                    resolveCanvasForTrack(explicitTrack, generation)
+                    onProbeMusicVideoForTrack(explicitTrack, generation)
+                    _playbackState.update { state ->
+                        if (isGenerationActive(generation, originalTrack.id)) {
+                            state.copy(activeTrack = explicitTrack, queue = upgradedQueue)
+                        } else {
+                            state
+                        }
+                    }
+                    schedulePersistPlaybackSession()
+                }
+
+                override fun onStreamSwapCommitted(
+                    generation: Long,
+                    track: AndroidTrack,
+                    stream: AndroidResolvedStream,
+                    queue: List<AndroidTrack>,
+                    queueIndex: Int,
+                    positionMs: Long,
+                    playIntent: Boolean,
+                ) {
+                    val cleanBadge = stripServerLabelsFromBadge(stream.badge)
+                    setBaseStreamBadge(track.id, cleanBadge)
+                    val displayBadge = resolveDisplayBadgeForTrack(track.id, cleanBadge)
+                    _playbackState.update { it.copy(streamBadge = displayBadge) }
+                    statusEmitter(stringsProvider().playingTrackStatus(track.title))
+                    saveActiveTrackToPrefs(track, displayBadge)
+                    schedulePersistPlaybackSession(overridePositionMs = positionMs)
+                    reportTrackPlaybackToYtm(track, pendingPlaybackPlaylistId)
+                    stageCrossfadeNextIfEligible()
+                    val adjacent = selectPrecacheTracks(
+                        queue = queue,
+                        currentIndex = queueIndex,
+                        repeatMode = _playbackState.value.repeatMode,
+                        shuffleEnabled = _playbackState.value.shuffleEnabled,
+                    )
+                    if (adjacent.isNotEmpty()) {
+                        prefetchStreams(
+                            tracks = adjacent,
+                            delayMs = 500L,
+                            cancelPrevious = true,
+                            expectedGeneration = generation,
+                        )
+                    }
+                    maybeAutoDownloadPlayedFlac(track, displayBadge)
+                }
+
+                override fun onStreamSwapSkipped(generation: Long, track: AndroidTrack) {
+                    audioCoordinator.clearEndedTransitionSuppression()
+                }
+
+                override fun onStreamPlaybackFailed(generation: Long, track: AndroidTrack, error: Throwable) {
+                    audioCoordinator.clearEndedTransitionSuppression()
+                    val s = stringsProvider()
+                    _playbackState.update {
+                        it.copy(isBuffering = false, isUpgradingQuality = false, streamBadge = s.streamBadgeError)
+                    }
+                    statusEmitter(s.playFailedStatus(error.message.orEmpty()))
+                }
+
+                override fun onUpgradeStateChanged(generation: Long, track: AndroidTrack, upgrading: Boolean) {
+                    _playbackState.update {
+                        if (isGenerationActive(generation, track.id)) it.copy(isUpgradingQuality = upgrading) else it
+                    }
+                }
+
+                override fun onUpgradeSwapCommitted(
+                    generation: Long,
+                    track: AndroidTrack,
+                    upgradedStream: AndroidResolvedStream,
+                    positionMs: Long,
+                    playIntent: Boolean,
+                ) {
+                    val qualitySig = qualityUpgradeSignature(preferences.state.value)
+                    currentOutgoingResolvedStream = track.id to upgradedStream
+                    putCachedStream(track.id, upgradedStream)
+                    putBounded(
+                        activeCacheKeysByTrackId,
+                        track.id,
+                        "${track.id}:${upgradedStream.badge}",
+                        MAX_ACTIVE_CACHE_KEY_ENTRIES,
+                    )
+                    upgradedStreamQualityByTrackId[track.id] = qualitySig
+                    setBaseStreamBadge(track.id, upgradedStream.badge)
+                    playbackClock.onSeek(positionMs)
+                    schedulePersistPlaybackSession(overridePositionMs = positionMs)
+                    val badge = resolveDisplayBadgeForTrack(track.id, upgradedStream.badge)
+                    _playbackState.update { it.copy(streamBadge = badge) }
+                    saveActiveTrackToPrefs(track, badge)
+                    maybeAutoDownloadPlayedFlac(track, badge)
+                }
+
+                override fun onRecoveryAttemptStarted(generation: Long, track: AndroidTrack, attempt: Int) {
+                    upgradedStreamQualityByTrackId.remove(track.id)
+                    streamCache.remove(track.id)
+                    pendingRecoveryRawCacheKey?.let { PlaybackService.evictCacheKey(it) }
+                    pendingRecoveryRawCacheKey = null
+                    val oldBadge = pendingRecoveryOldBadge
+                    pendingRecoveryOldBadge = ""
+                    if (oldBadge.isNotBlank()) PlaybackService.evictCacheKey("${track.id}:$oldBadge")
+                    if (isGenerationActive(generation, track.id)) {
+                        _playbackState.update { it.copy(isBuffering = true) }
+                        statusEmitter(stringsProvider().recoveringStreamStatus)
+                    }
+                }
+
+                override fun onRecoverySwapCommitted(
+                    generation: Long,
+                    track: AndroidTrack,
+                    recoveredStream: AndroidResolvedStream,
+                    positionMs: Long,
+                    playIntent: Boolean,
+                ) {
+                    putCachedStream(track.id, recoveredStream)
+                    setBaseStreamBadge(track.id, recoveredStream.badge)
+                    val displayBadge = resolveDisplayBadgeForTrack(track.id, recoveredStream.badge)
+                    _playbackState.update { it.copy(streamBadge = displayBadge) }
+                    statusEmitter(stringsProvider().playingTrackStatus(track.title))
+                    saveActiveTrackToPrefs(track, displayBadge)
+                }
+
+                override fun onRecoveryFailed(
+                    generation: Long,
+                    track: AndroidTrack,
+                    error: Throwable,
+                    exhausted: Boolean,
+                ) {
+                    audioCoordinator.clearEndedTransitionSuppression()
+                    _playbackState.update { it.copy(isPlaying = false, isBuffering = false) }
+                    val s = stringsProvider()
+                    if (exhausted) {
+                        statusEmitter(s.playbackStoppedStatus(error.message.orEmpty()))
+                    } else {
+                        Log.w("SonataStream", "Stream recovery failed: ${error.message}")
+                        statusEmitter(s.playbackErrorStatus(error.message.orEmpty()))
+                    }
+                }
+            },
+            upgradeSwapper = { track, upgraded, stillCurrent ->
+                val expectedQualitySig = qualityUpgradeSignature(preferences.state.value)
+                val position = runSuspendCatching {
+                    val item = buildMediaItem(track, upgraded, publishCacheKey = false)
+                    audioCoordinator.upgradePlayingItem(item) {
+                        stillCurrent() && qualityUpgradeSignature(preferences.state.value) == expectedQualitySig
+                    }
+                }.onFailure { Log.w("SonataStream", "Audio upgrade unavailable", it) }
+                    .getOrNull() ?: return@PlaybackOrchestrationController null
+                val playIntent = controller?.let { it.isPlaying || it.playWhenReady } ?: _playbackState.value.isPlaying
+                StreamSwapResult(applied = true, positionMs = position, playIntent = playIntent)
+            },
+            recoveryMaxAttempts = MAX_RECOVERY_ATTEMPTS,
+        )
+    }
+
+    override val playbackGeneration: PlaybackGenerationCounter
+        get() = orchestrator.generationCounter
+
     @Volatile private var lastHandledEndedGeneration: Long = 0L
 
-    internal var controller: MediaController? = null
+    private var controller: MediaController? = null
     private var controllerFuture: ListenableFuture<MediaController>? = null
     @Volatile private var isCleared: Boolean = false
+
+    override fun mediaController(): MediaController? = controller
 
     internal val streamCache = TimedBoundedCache<String, AndroidResolvedStream>(
         maxEntries = MAX_STREAM_CACHE_ENTRIES,
@@ -192,20 +525,18 @@ internal class PlaybackQueueController(
     internal val baseStreamBadges = ConcurrentHashMap<String, String>()
     internal val activeCacheKeysByTrackId = ConcurrentHashMap<String, String>()
 
-    internal var playJob: Job? = null
-    internal var upgradeJob: Job? = null
     internal var lyricsJob: Job? = null
     internal var canvasJob: Job? = null
     internal var replayGainJob: Job? = null
     internal var sleepTimerJob: Job? = null
     internal var speculativePrefetchJob: Job? = null
     internal var crossfadeStageJob: Job? = null
-    private var recoveryJob: Job? = null
     internal var autoplayJob: Job? = null
     internal var autoplayPrefetchJob: Job? = null
 
     private var lyricsFetchedForTrackId: String? = null
-    @Volatile internal var activeQueuePlaylistId: String? = null
+    @Volatile override var activeQueuePlaylistId: String? = null
+        internal set
     private val playedTrackIdsInCurrentQueue = linkedSetOf<String>()
     @Volatile private var crossfadeStagedTargetKey: String? = null
     @Volatile private var pendingRepeatReshuffleKey: String? = null
@@ -248,45 +579,52 @@ internal class PlaybackQueueController(
         startPositionPoller()
     }
 
-    fun getCachedStream(trackId: String): AndroidResolvedStream? = streamCache.get(trackId)
+    override fun getCachedStream(trackId: String): AndroidResolvedStream? = streamCache.get(trackId)
 
-    fun putCachedStream(trackId: String, stream: AndroidResolvedStream) {
+    override fun putCachedStream(trackId: String, stream: AndroidResolvedStream) {
         streamCache.put(trackId, stream)
     }
 
-    fun removeCachedStream(trackId: String): AndroidResolvedStream? {
+    override fun removeCachedStream(trackId: String): AndroidResolvedStream? {
         upgradedStreamQualityByTrackId.remove(trackId)
         return streamCache.remove(trackId)
     }
 
-    fun clearStreamCache() {
+    override fun clearStreamCache() {
         upgradedStreamQualityByTrackId.clear()
         streamCache.clear()
     }
 
-    fun clearSelfHostedStreamCaches() {
+    override fun clearSelfHostedStreamCaches() {
         streamCache.removeKeysIf { isSelfHostedId(it) }
     }
 
-    fun clearServerStreamCaches(serverId: String) {
+    override fun clearServerStreamCaches(serverId: String) {
         streamCache.removeKeysIf { it.contains(":$serverId:") || it.startsWith("smb:$serverId:") }
     }
 
-    fun removeActiveCacheKey(trackId: String): String? = activeCacheKeysByTrackId.remove(trackId)
+    override fun removeActiveCacheKey(trackId: String): String? = activeCacheKeysByTrackId.remove(trackId)
 
-    fun setBaseStreamBadge(trackId: String, badge: String) {
+    override fun activeTrackBadge(trackId: String): String? =
+        _playbackState.value.takeIf { it.activeTrack?.id == trackId }?.streamBadge
+
+    override fun setBaseStreamBadge(trackId: String, badge: String) {
         putBounded(baseStreamBadges, trackId, badge, MAX_BASE_STREAM_BADGE_ENTRIES)
     }
 
-    fun updateStreamBadge(badge: String) {
+    override fun updateStreamBadge(badge: String) {
         _playbackState.update { it.copy(streamBadge = badge) }
     }
 
-    fun clearUpgradingQualityFlag() {
+    override fun cancelQualityUpgrade() {
+        orchestrator.cancelQualityUpgrade()
+    }
+
+    override fun clearUpgradingQualityFlag() {
         _playbackState.update { it.copy(isUpgradingQuality = false) }
     }
 
-    fun clearLyricsFetchedMarker() {
+    override fun clearLyricsFetchedMarker() {
         lyricsFetchedForTrackId = null
     }
 
@@ -373,7 +711,7 @@ internal class PlaybackQueueController(
         }
     }
 
-    fun ensureFallbackActiveTrackFromHome(firstTracks: List<AndroidTrack>) {
+    override fun ensureFallbackActiveTrackFromHome(firstTracks: List<AndroidTrack>) {
         val currentActive = _playbackState.value.activeTrack
         val fallbackActive = currentActive ?: firstTracks.firstOrNull()
         if (currentActive == null && fallbackActive != null) {
@@ -391,7 +729,7 @@ internal class PlaybackQueueController(
         }
     }
 
-    fun scheduleWarmupAndPrefetchFromHome(displayShelves: List<AndroidHomeShelf>) {
+    override fun scheduleWarmupAndPrefetchFromHome(displayShelves: List<AndroidHomeShelf>) {
         val fromTracks = displayShelves.flatMap { it.tracks }
         val fromCards = displayShelves.flatMap { it.cards }.mapNotNull { it.track }
         val candidates = (fromTracks + fromCards).distinctBy { it.id }.take(2)
@@ -401,65 +739,69 @@ internal class PlaybackQueueController(
         scheduleDeferredCipherWarmupAndPrefetch(warmList)
     }
 
-    fun syncPreferences(prefsState: SonataSettingsState, previous: SonataSettingsState?) {
-        _playbackState.update { ui ->
-            if (ui.preferHighQuality == prefsState.preferHighQuality &&
-                ui.animatedArtwork == prefsState.animatedArtwork &&
-                ui.gaplessEnabled == prefsState.gaplessEnabled &&
-                ui.crossfadeEnabled == prefsState.crossfadeEnabled &&
-                ui.crossfadeSeconds == prefsState.crossfadeSeconds &&
-                ui.automixEnabled == prefsState.automixEnabled &&
-                ui.repeatMode == prefsState.repeatMode &&
-                ui.shuffleEnabled == prefsState.shuffleEnabled &&
-                ui.shuffledPlaylistIds == prefsState.shuffledPlaylistIds
-            ) {
-                ui
-            } else {
-                ui.copy(
-                    preferHighQuality = prefsState.preferHighQuality,
-                    animatedArtwork = prefsState.animatedArtwork,
-                    gaplessEnabled = prefsState.gaplessEnabled,
-                    crossfadeEnabled = prefsState.crossfadeEnabled,
-                    crossfadeSeconds = prefsState.crossfadeSeconds,
-                    automixEnabled = prefsState.automixEnabled,
-                    repeatMode = prefsState.repeatMode,
-                    shuffleEnabled = prefsState.shuffleEnabled,
-                    shuffledPlaylistIds = prefsState.shuffledPlaylistIds,
-                )
-            }
-        }
-        scope.launch(mainDispatcher) {
-            runCatching {
-                val ctrl = controller ?: return@runCatching
-                if (ctrl.repeatMode != prefsState.repeatMode) {
-                    ctrl.repeatMode = prefsState.repeatMode
+    fun syncPreferences(prefsState: SonataSettingsState, reactions: SettingsReactions) {
+        if (reactions.syncPlaybackUiFlags) {
+            _playbackState.update { ui ->
+                if (ui.preferHighQuality == prefsState.preferHighQuality &&
+                    ui.animatedArtwork == prefsState.animatedArtwork &&
+                    ui.gaplessEnabled == prefsState.gaplessEnabled &&
+                    ui.crossfadeEnabled == prefsState.crossfadeEnabled &&
+                    ui.crossfadeSeconds == prefsState.crossfadeSeconds &&
+                    ui.automixEnabled == prefsState.automixEnabled &&
+                    ui.repeatMode == prefsState.repeatMode &&
+                    ui.shuffleEnabled == prefsState.shuffleEnabled &&
+                    ui.shuffledPlaylistIds == prefsState.shuffledPlaylistIds
+                ) {
+                    ui
+                } else {
+                    ui.copy(
+                        preferHighQuality = prefsState.preferHighQuality,
+                        animatedArtwork = prefsState.animatedArtwork,
+                        gaplessEnabled = prefsState.gaplessEnabled,
+                        crossfadeEnabled = prefsState.crossfadeEnabled,
+                        crossfadeSeconds = prefsState.crossfadeSeconds,
+                        automixEnabled = prefsState.automixEnabled,
+                        repeatMode = prefsState.repeatMode,
+                        shuffleEnabled = prefsState.shuffleEnabled,
+                        shuffledPlaylistIds = prefsState.shuffledPlaylistIds,
+                    )
                 }
             }
         }
-        if (!prefsState.animatedArtwork) {
-            canvasJob?.cancel()
-            _currentCanvas.value = null
-        } else if (_currentCanvas.value == null) {
-            _playbackState.value.activeTrack?.let { resolveCanvasForTrack(it) }
+        if (reactions.syncMediaControllerRepeatMode) {
+            scope.launch(mainDispatcher) {
+                runCatching {
+                    val ctrl = controller ?: return@runCatching
+                    if (ctrl.repeatMode != prefsState.repeatMode) {
+                        ctrl.repeatMode = prefsState.repeatMode
+                    }
+                }
+            }
         }
-        val qualityTierChanged = previous == null || previous.audioQuality != prefsState.audioQuality
-        val qualityPrefChanged = previous != null && (
-            previous.audioQuality != prefsState.audioQuality ||
-                previous.preferHighQuality != prefsState.preferHighQuality ||
-                previous.jioSaavnEnabled != prefsState.jioSaavnEnabled
-            )
-        if (qualityPrefChanged) {
-            upgradeJob?.cancel()
+        when (reactions.animatedArtworkAction) {
+            AnimatedArtworkReaction.CLEAR -> {
+                canvasJob?.cancel()
+                _currentCanvas.value = null
+            }
+            AnimatedArtworkReaction.RESOLVE_IF_MISSING -> {
+                if (_currentCanvas.value == null) {
+                    _playbackState.value.activeTrack?.let { resolveCanvasForTrack(it) }
+                }
+            }
+            AnimatedArtworkReaction.NONE -> Unit
+        }
+        if (reactions.invalidateStreamCacheAndPrefetch) {
+            orchestrator.cancelQualityUpgrade()
             clearStreamCache()
             cancelPrefetch()
         }
-        if (qualityTierChanged || qualityPrefChanged) {
+        if (reactions.syncEngineAudioQuality || reactions.invalidateStreamCacheAndPrefetch) {
             val targetTier = prefsState.audioQuality.toAndroidAudioQualityTier()
             scope.launch(ioDispatcher) {
-                if (qualityTierChanged) {
-                    runSuspendCatching { engineProvider()?.setAudioQuality(targetTier) }
+                if (reactions.syncEngineAudioQuality) {
+                    runSuspendCatching { catalogAuthProvider()?.setAudioQuality(targetTier) }
                 }
-                if (qualityPrefChanged) {
+                if (reactions.invalidateStreamCacheAndPrefetch) {
                     val curState = _playbackState.value
                     val adj = selectPrecacheTracks(
                         queue = curState.queue,
@@ -478,37 +820,17 @@ internal class PlaybackQueueController(
                 }
             }
         }
-        if (previous == null ||
-            previous.playbackSpeed != prefsState.playbackSpeed ||
-            previous.skipSilenceEnabled != prefsState.skipSilenceEnabled ||
-            previous.eqEnabled != prefsState.eqEnabled ||
-            previous.eqBandsDb != prefsState.eqBandsDb ||
-            previous.eqStateJson != prefsState.eqStateJson ||
-            previous.normalizationMode != prefsState.normalizationMode ||
-            previous.gaplessEnabled != prefsState.gaplessEnabled ||
-            previous.crossfadeEnabled != prefsState.crossfadeEnabled ||
-            previous.crossfadeSeconds != prefsState.crossfadeSeconds ||
-            previous.automixEnabled != prefsState.automixEnabled ||
-            previous.stopMusicOnClose != prefsState.stopMusicOnClose
-        ) {
+        if (reactions.applyAudioSettings) {
             applyAudioSettings(prefsState)
-            if (previous == null ||
-                previous.crossfadeEnabled != prefsState.crossfadeEnabled ||
-                previous.crossfadeSeconds != prefsState.crossfadeSeconds ||
-                previous.automixEnabled != prefsState.automixEnabled
-            ) {
-                stageCrossfadeNextIfEligible()
-            }
-            if (previous != null &&
-                previous.normalizationMode != prefsState.normalizationMode &&
-                (prefsState.normalizationMode == NormalizationMode.REPLAYGAIN_TRACK ||
-                    prefsState.normalizationMode == NormalizationMode.REPLAYGAIN_ALBUM)
-            ) {
-                _playbackState.value.activeTrack?.let { active ->
-                    val offlineUri = downloadManager.localUriFor(active.id) ?: resolveLocalContentUri(active.id)
-                    if (offlineUri != null) {
-                        resolveReplayGainForOfflineUri(active, offlineUri, playbackGeneration.current)
-                    }
+        }
+        if (reactions.stageCrossfadeNext) {
+            stageCrossfadeNextIfEligible()
+        }
+        if (reactions.resolveReplayGainForActiveTrack) {
+            _playbackState.value.activeTrack?.let { active ->
+                val offlineUri = downloadManager.localUriFor(active.id) ?: resolveLocalContentUri(active.id)
+                if (offlineUri != null) {
+                    resolveReplayGainForOfflineUri(active, offlineUri, playbackGeneration.current)
                 }
             }
         }
@@ -527,40 +849,39 @@ internal class PlaybackQueueController(
         return enabled to effectiveSeconds
     }
 
-    fun applyAudioSettings(state: SonataSettingsState) {
-        PlaybackAudioBridge.applyPlaybackSpeed(state.playbackSpeed)
-        PlaybackAudioBridge.applySkipSilence(state.skipSilenceEnabled)
-        PlaybackAudioBridge.applyUsbBitPerfect(state.usbBitPerfectEnabled)
-        PlaybackAudioBridge.applyEqualizer(state.toEqualizerState())
-        PlaybackAudioBridge.applyNormalizationMode(state.normalizationMode)
-        PlaybackAudioBridge.applyGapless(state.gaplessEnabled)
+    override fun applyAudioSettings(state: SonataSettingsState) {
+        audioCoordinator.applyPlaybackSpeed(state.playbackSpeed)
+        audioCoordinator.applySkipSilence(state.skipSilenceEnabled)
+        audioCoordinator.applyUsbBitPerfect(state.usbBitPerfectEnabled)
+        audioCoordinator.applyEqualizer(state.toEqualizerState())
+        audioCoordinator.applyNormalizationMode(state.normalizationMode)
+        audioCoordinator.applyGapless(state.gaplessEnabled)
         val (effectiveCrossfade, effectiveSeconds) = effectiveTransitionConfig(state)
-        PlaybackAudioBridge.applyCrossfade(effectiveCrossfade, effectiveSeconds)
-        PlaybackAudioBridge.stopMusicOnClose = state.stopMusicOnClose
+        audioCoordinator.applyCrossfade(effectiveCrossfade, effectiveSeconds)
+        audioCoordinator.stopMusicOnClose = state.stopMusicOnClose
     }
 
-    fun pauseLocalPlaybackForConnect() {
-        playJob?.cancel()
-        upgradeJob?.cancel()
-        recoveryJob?.cancel()
+    override fun pauseLocalPlaybackForConnect() {
+        orchestrator.cancelPlaybackExecutionJobs()
         autoplayJob?.cancel()
         autoplayPrefetchJob?.cancel()
         speculativePrefetchJob?.cancel()
         replayGainJob?.cancel()
         cancelCrossfadeJobsAndAudio()
+        videoModePort.cancelPendingVideoSwitch()
         runCatching { controller?.pause() }
     }
 
-    fun cancelCrossfadeJobsAndAudio() {
+    override fun cancelCrossfadeJobsAndAudio() {
         crossfadeStageJob?.cancel()
         crossfadeStageJob = null
         crossfadeStagedTargetKey = null
         clearPendingRepeatReshuffle()
-        PlaybackAudioBridge.cancelActiveCrossfade()
-        PlaybackAudioBridge.stageCrossfadeNext(null, null, false)
+        audioCoordinator.cancelActiveCrossfade()
+        audioCoordinator.stageCrossfadeNext(null, null, false)
     }
 
-    fun applyRemoteMirroredState(
+    override fun applyRemoteMirroredState(
         isRemoteConnectActive: Boolean,
         activeTrack: AndroidTrack?,
         queue: List<AndroidTrack>,
@@ -582,7 +903,7 @@ internal class PlaybackQueueController(
         }
     }
 
-    fun applyLocalRestoredState(
+    override fun applyLocalRestoredState(
         activeTrack: AndroidTrack?,
         queue: List<AndroidTrack>,
         queueIndex: Int,
@@ -603,7 +924,7 @@ internal class PlaybackQueueController(
         schedulePersistPlaybackSession()
     }
 
-    fun updateShuffleAndQueueFromLibrary(
+    override fun updateShuffleAndQueueFromLibrary(
         shuffleEnabled: Boolean,
         queue: List<AndroidTrack>?,
         originalQueue: List<AndroidTrack>?,
@@ -622,7 +943,7 @@ internal class PlaybackQueueController(
         schedulePersistPlaybackSession()
     }
 
-    fun onPersonalOnlyModeActivated() {
+    override fun onPersonalOnlyModeActivated() {
         autoplayJob?.cancel()
         autoplayPrefetchJob?.cancel()
         prefetchedAutoplaySeedKey = null
@@ -636,14 +957,12 @@ internal class PlaybackQueueController(
         requestedCanvasTrackId = null
         _currentCanvas.value = null
         if (activeTrack != null && !keepActiveTrack) {
-            playbackGeneration.next()
-            playJob?.cancel()
+            orchestrator.advanceAndInvalidateGeneration()
             lyricsJob?.cancel()
-            upgradeJob?.cancel()
             cancelCrossfadeJobsAndAudio()
-            PlaybackAudioBridge.clearEndedTransitionSuppression()
-            PlaybackAudioBridge.setVideoModePlayback(false)
-            AudioPipelineBus.reset()
+            audioCoordinator.clearEndedTransitionSuppression()
+            audioCoordinator.setVideoModePlayback(false)
+            audioCoordinator.resetPipeline()
             scope.launch(mainDispatcher) {
                 runCatching {
                     controller?.stop()
@@ -651,7 +970,7 @@ internal class PlaybackQueueController(
                 }
             }
         } else if (!keepActiveTrack) {
-            playbackGeneration.next()
+            orchestrator.advanceAndInvalidateGeneration()
         }
 
         val resolvedIndex = if (keepActiveTrack) {
@@ -693,7 +1012,7 @@ internal class PlaybackQueueController(
         schedulePersistPlaybackSession()
     }
 
-    fun handleAuthChangeDropGuestPlayback(isSignOut: Boolean) {
+    override fun handleAuthChangeDropGuestPlayback(isSignOut: Boolean) {
         upgradedStreamQualityByTrackId.clear()
         streamCache.clear()
         baseStreamBadges.clear()
@@ -703,14 +1022,12 @@ internal class PlaybackQueueController(
             val guestActive = _playbackState.value.activeTrack
             val dropGuestTrack = guestActive != null && !isPersonalTrackId(guestActive.id)
             if (dropGuestTrack) {
-                playbackGeneration.next()
-                playJob?.cancel()
+                orchestrator.advanceAndInvalidateGeneration()
                 lyricsJob?.cancel()
                 canvasJob?.cancel()
-                upgradeJob?.cancel()
                 cancelCrossfadeJobsAndAudio()
-                PlaybackAudioBridge.clearEndedTransitionSuppression()
-                AudioPipelineBus.reset()
+                audioCoordinator.clearEndedTransitionSuppression()
+                audioCoordinator.resetPipeline()
                 onClearVideoState()
                 scope.launch(mainDispatcher) {
                     runCatching {
@@ -735,7 +1052,7 @@ internal class PlaybackQueueController(
         }
     }
 
-    fun isGenerationActive(generation: Long, trackId: String? = null): Boolean {
+    override fun isGenerationActive(generation: Long, trackId: String?): Boolean {
         val activeTrackId = _playbackState.value.activeTrack?.id
         if (generation == 0L) {
             return trackId == null || activeTrackId == trackId
@@ -748,9 +1065,9 @@ internal class PlaybackQueueController(
         )
     }
 
-    fun resolveDisplayBadgeForTrack(trackId: String, initialBadge: String): String {
+    override fun resolveDisplayBadgeForTrack(trackId: String, initialBadge: String): String {
         val cleanInitial = stripServerLabelsFromBadge(initialBadge)
-        val pipeline = AudioPipelineBus.info.value
+        val pipeline = audioCoordinator.pipelineInfo.value
         if (pipeline.mediaId != trackId) return dev.sonata.android.data.formatCompactQualityBadge(cleanInitial)
         val measured = pipeline.measuredBadge.ifBlank {
             formatMeasuredAudioBadge(
@@ -772,7 +1089,7 @@ internal class PlaybackQueueController(
 
     private fun observeAudioPipelineTelemetry() {
         scope.launch {
-            AudioPipelineBus.info.collect { pipeline ->
+            audioCoordinator.pipelineInfo.collect { pipeline ->
                 val currentState = _playbackState.value
                 val activeTrack = currentState.activeTrack ?: return@collect
                 if (videoModeEnabledProvider()) return@collect
@@ -950,6 +1267,10 @@ internal class PlaybackQueueController(
         schedulePersistPlaybackSession()
     }
 
+    override fun fetchLyricsInBackground(track: AndroidTrack) {
+        fetchLyricsInBackground(track, playbackGeneration.current)
+    }
+
     fun fetchLyricsInBackground(
         track: AndroidTrack,
         generation: Long = playbackGeneration.current,
@@ -957,7 +1278,7 @@ internal class PlaybackQueueController(
         lyricsJob?.cancel()
         lyricsFetchedForTrackId = track.id
         lyricsJob = scope.launch(ioDispatcher) {
-            val engine = engineProvider() ?: run {
+            val media = mediaProvider() ?: run {
                 _lyricsState.update {
                     if (isGenerationActive(generation, track.id)) {
                         it.copy(lyricsLoading = false, isLoadingLyricsProviders = false)
@@ -983,7 +1304,7 @@ internal class PlaybackQueueController(
                 }
             }
             val s = stringsProvider()
-            val rawCandidates = fetchAllLyricsCandidates(engine, track, s)
+            val rawCandidates = fetchAllLyricsCandidates(media, track, s)
             val providers = normalizeLyricsProviderResults(rawCandidates)
             val providerOrder = preferences.state.value.lyricsProviderOrder
             val selected = selectLyricsProviderByOrder(providers, providerOrder)
@@ -1009,7 +1330,7 @@ internal class PlaybackQueueController(
     }
 
     private suspend fun fetchAllLyricsCandidates(
-        engine: SonataEngineGateway,
+        engine: MediaStreamGateway,
         track: AndroidTrack,
         strings: SonataStrings,
     ): List<LyricsProviderResult> = coroutineScope {
@@ -1075,7 +1396,7 @@ internal class PlaybackQueueController(
     }
 
     private suspend fun fetchEngineMultiOrSingleLyrics(
-        engine: SonataEngineGateway,
+        engine: MediaStreamGateway,
         track: AndroidTrack,
         strings: SonataStrings,
     ): List<LyricsProviderResult> {
@@ -1140,14 +1461,14 @@ internal class PlaybackQueueController(
             if (cm?.isActiveNetworkMetered == true) return
         }
         canvasJob = scope.launch(ioDispatcher) {
-            val engine = engineProvider() ?: return@launch
+            val media = mediaProvider() ?: return@launch
             val resolved = runSuspendCatching {
                 CanvasResolver.resolve(
                     videoId = trackId,
                     title = track.title,
                     artist = track.artist,
                     album = track.album.ifBlank { null },
-                    gateway = engine,
+                    gateway = media,
                 )
             }.getOrNull()
             if (isActive &&
@@ -1161,115 +1482,120 @@ internal class PlaybackQueueController(
         }
     }
 
-    fun ensureCanvasIfMissing(track: AndroidTrack, generation: Long) {
+    override fun ensureCanvasIfMissing(track: AndroidTrack, generation: Long) {
         if (preferences.state.value.animatedArtwork && _currentCanvas.value == null) {
             resolveCanvasForTrack(track, generation)
         }
     }
 
     private fun registerQueueBridge() {
-        PlaybackAudioBridge.registerAutoDataProvider(autoDataProviderProvider())
-        PlaybackAudioBridge.registerAutoStringsProvider {
+        audioCoordinator.registerAutoDataProvider(autoDataProviderProvider())
+        audioCoordinator.registerAutoStringsProvider {
             dev.sonata.android.ui.i18n.ecosystemStrings(preferences.state.value.appLanguage)
         }
-        PlaybackQueueBridge.canSkipNext = { _playbackState.value.hasNext }
-        PlaybackQueueBridge.canSkipPrevious = { _playbackState.value.hasPrevious(playbackClock.positionMs) }
-        PlaybackQueueBridge.currentRepeatMode = { _playbackState.value.repeatMode }
-        PlaybackQueueBridge.isSleepAtEndOfTrack = { sleepAtEndOfTrack }
-        PlaybackQueueBridge.onRepeatModeChangedExternally = { mode ->
-            val sanitized = sanitizeRepeatMode(mode)
-            scope.launch(mainDispatcher) {
-                if (_playbackState.value.repeatMode != sanitized) {
-                    _playbackState.update { it.copy(repeatMode = sanitized) }
-                }
-                if (preferences.state.value.repeatMode != sanitized) {
-                    preferences.update { it.copy(repeatMode = sanitized) }
-                }
-                stageCrossfadeNextIfEligible()
-            }
-        }
-        PlaybackQueueBridge.shouldAutoAdvanceOnEnd = {
-            val state = _playbackState.value
-            val hasPlayableNext = PlaybackEligibility.resolveNextIndex(
-                queueSize = state.queue.size,
-                queueIndex = state.queueIndex,
-                repeatMode = state.repeatMode,
-                shuffleEnabled = state.shuffleEnabled,
-                isAutoAdvance = true,
-            ) != null
-            PlaybackEligibility.shouldAutoAdvanceOnEnd(
-                hasNext = hasPlayableNext,
-                repeatMode = state.repeatMode,
-                autoplayEnabled = preferences.state.value.autoplayEnabled,
-                hasActiveTrack = state.activeTrack != null,
-                sleepAtEndOfTrack = sleepAtEndOfTrack,
-            )
-        }
-        PlaybackQueueBridge.onSkipNext = { scope.launch { nextTrack() } }
-        PlaybackQueueBridge.onSkipPrevious = { scope.launch { prevTrack() } }
-        PlaybackQueueBridge.onTogglePlayPause = { scope.launch { togglePlayPause() } }
-        PlaybackQueueBridge.onPlayFromEmpty = { scope.launch { togglePlayPause() } }
-        PlaybackQueueBridge.onPlayMediaId = { mediaId -> onPlayAutoMediaId(mediaId) }
-        PlaybackQueueBridge.onTrackEnded = {
-            val gen = playbackGeneration.current
-            scope.launch { onTrackEnded(gen) }
-        }
-        PlaybackQueueBridge.onCrossfadeCommitted = { trackId -> handleCrossfadeCommitted(trackId) }
-        PlaybackQueueBridge.onExternalSeek = { positionMs ->
-            if (!isRemoteConnectActive()) {
-                playbackClock.onSeek(positionMs.coerceAtLeast(0L))
-                onNotifyDiscordSeek()
-            }
-        }
-        PlaybackQueueBridge.onFlushPlaybackSession = { trackId, positionMs ->
-            val activeId = _playbackState.value.activeTrack?.id
-            if (activeId == trackId) {
-                playbackClock.sync(positionMs = positionMs, durationMs = playbackClock.durationMs)
-                schedulePersistPlaybackSession(overridePositionMs = positionMs)
-            } else {
-                val file = PlaybackSessionStore.sessionFile(application.filesDir)
-                sessionPersistScope.launch {
-                    PlaybackSessionStore.updateSavedPosition(file, trackId, positionMs)
-                }
-            }
-        }
-        PlaybackQueueBridge.onWidgetTrackAction = { action, trackId ->
-            scope.launch(mainDispatcher) {
-                if (_playbackState.value.activeTrack?.id != trackId) return@launch
-                when (action) {
-                    WidgetControl.LIKE -> onToggleLikeTrack(trackId)
-                    WidgetControl.SHUFFLE -> toggleShuffle()
-                    WidgetControl.REPEAT -> toggleRepeatMode()
-                    else -> Unit
-                }
-            }
-        }
-        PlaybackQueueBridge.onSetCurrentTrackLiked = { desiredLiked ->
-            scope.launch(mainDispatcher) {
-                val active = _playbackState.value.activeTrack ?: return@launch
-                val currentlyLiked = active.id in likedTrackIdsProvider() || active.liked
-                if (currentlyLiked != desiredLiked) {
-                    onToggleLikeTrack(active.id)
-                }
-            }
-        }
+        audioCoordinator.setQueueCallbacks(
+            QueueCallbacks(
+                canSkipNext = { _playbackState.value.hasNext },
+                canSkipPrevious = { _playbackState.value.hasPrevious(playbackClock.positionMs) },
+                currentRepeatMode = { _playbackState.value.repeatMode },
+                isSleepAtEndOfTrack = { sleepAtEndOfTrack },
+                onRepeatModeChangedExternally = { mode ->
+                    val sanitized = sanitizeRepeatMode(mode)
+                    scope.launch(mainDispatcher) {
+                        if (_playbackState.value.repeatMode != sanitized) {
+                            _playbackState.update { it.copy(repeatMode = sanitized) }
+                        }
+                        if (preferences.state.value.repeatMode != sanitized) {
+                            preferences.update { it.copy(repeatMode = sanitized) }
+                        }
+                        stageCrossfadeNextIfEligible()
+                    }
+                },
+                shouldAutoAdvanceOnEnd = {
+                    val state = _playbackState.value
+                    val hasPlayableNext = PlaybackEligibility.resolveNextIndex(
+                        queueSize = state.queue.size,
+                        queueIndex = state.queueIndex,
+                        repeatMode = state.repeatMode,
+                        shuffleEnabled = state.shuffleEnabled,
+                        isAutoAdvance = true,
+                    ) != null
+                    PlaybackEligibility.shouldAutoAdvanceOnEnd(
+                        hasNext = hasPlayableNext,
+                        repeatMode = state.repeatMode,
+                        autoplayEnabled = preferences.state.value.autoplayEnabled,
+                        hasActiveTrack = state.activeTrack != null,
+                        sleepAtEndOfTrack = sleepAtEndOfTrack,
+                    )
+                },
+                onSkipNext = { scope.launch { nextTrack() } },
+                onSkipPrevious = { scope.launch { prevTrack() } },
+                onTogglePlayPause = { scope.launch { togglePlayPause() } },
+                onPlayFromEmpty = { scope.launch { togglePlayPause() } },
+                onPlayMediaId = { mediaId -> onPlayAutoMediaId(mediaId) },
+                onTrackEnded = {
+                    val gen = playbackGeneration.current
+                    scope.launch { onTrackEnded(gen) }
+                },
+                onCrossfadeCommitted = { trackId -> handleCrossfadeCommitted(trackId) },
+                onExternalSeek = { positionMs ->
+                    if (!isRemoteConnectActive()) {
+                        playbackClock.onSeek(positionMs.coerceAtLeast(0L))
+                        onNotifyDiscordSeek()
+                    }
+                },
+                onFlushPlaybackSession = { trackId, positionMs ->
+                    val activeId = _playbackState.value.activeTrack?.id
+                    if (activeId == trackId) {
+                        playbackClock.sync(positionMs = positionMs, durationMs = playbackClock.durationMs)
+                        schedulePersistPlaybackSession(overridePositionMs = positionMs)
+                    } else {
+                        val file = PlaybackSessionStore.sessionFile(application.filesDir)
+                        sessionPersistScope.launch {
+                            PlaybackSessionStore.updateSavedPosition(file, trackId, positionMs)
+                        }
+                    }
+                },
+                onWidgetTrackAction = { action, trackId ->
+                    scope.launch(mainDispatcher) {
+                        if (_playbackState.value.activeTrack?.id != trackId) return@launch
+                        when (action) {
+                            WidgetControl.LIKE -> onToggleLikeTrack(trackId)
+                            WidgetControl.SHUFFLE -> toggleShuffle()
+                            WidgetControl.REPEAT -> toggleRepeatMode()
+                            else -> Unit
+                        }
+                    }
+                },
+                onSetCurrentTrackLiked = { desiredLiked ->
+                    scope.launch(mainDispatcher) {
+                        val active = _playbackState.value.activeTrack ?: return@launch
+                        val currentlyLiked = active.id in likedTrackIdsProvider() || active.liked
+                        if (currentlyLiked != desiredLiked) {
+                            onToggleLikeTrack(active.id)
+                        }
+                    }
+                },
+            ),
+        )
     }
 
     private fun scheduleDeferredCipherWarmupAndPrefetch(candidates: List<AndroidTrack>) {
         speculativePrefetchJob?.cancel()
         speculativePrefetchJob = scope.launch(prefetchDispatcher) {
-            val engine = engineProvider() ?: return@launch
-            val ytmActiveAndSignedIn = signedInProvider() &&
+            val catalogAuth = catalogAuthProvider()
+            val ytmActiveAndSignedIn = signedInProvider() && catalogAuth != null &&
                 runCatching {
-                    engine.getActiveProviderState().activeProvider == uniffi.sonata_android.AndroidCatalogProvider.YOU_TUBE_MUSIC
+                    catalogAuth.getActiveProviderState().activeProvider == uniffi.sonata_android.AndroidCatalogProvider.YOU_TUBE_MUSIC
                 }.getOrDefault(false)
             if (!cipherWarmupScheduled && ytmActiveAndSignedIn) {
                 cipherWarmupScheduled = true
                 delay(300L)
-                runSuspendCatching { engine.warmCipherSolver() }
+                runSuspendCatching { catalogAuth!!.warmCipherSolver() }
             }
             delay(1_800L)
-            resolvePrefetchList(engine, candidates.distinctBy { it.id }.take(2))
+            val media = mediaProvider() ?: return@launch
+            resolvePrefetchList(media, candidates.distinctBy { it.id }.take(2))
         }
     }
 
@@ -1459,99 +1785,27 @@ internal class PlaybackQueueController(
             val active = _playbackState.value.activeTrack ?: return
             val generation = playbackGeneration.current
             if (downloadManager.localUriFor(active.id) != null) {
-                PlaybackAudioBridge.clearEndedTransitionSuppression()
+                audioCoordinator.clearEndedTransitionSuppression()
                 _playbackState.update { it.copy(isPlaying = false, isBuffering = false) }
                 statusEmitter(stringsProvider().offlinePlaybackError(error.message.orEmpty()))
                 return
             }
-            val attempt = recoveryBudget.consumeAttempt(generation)
-            if (attempt == null) {
-                PlaybackAudioBridge.clearEndedTransitionSuppression()
-                _playbackState.update { it.copy(isPlaying = false, isBuffering = false) }
-                statusEmitter(stringsProvider().playbackStoppedStatus(error.message.orEmpty()))
-                return
-            }
             val resumePositionMs = ctrl.currentPosition.coerceAtLeast(0L)
             val resumePlayIntent = ctrl.isPlaying || ctrl.playWhenReady || _playbackState.value.isPlaying
-            val oldBadge = _playbackState.value.streamBadge
-            val rawCacheKey = activeCacheKeysByTrackId.remove(active.id)
+            pendingRecoveryOldBadge = _playbackState.value.streamBadge
+            pendingRecoveryRawCacheKey = activeCacheKeysByTrackId.remove(active.id)
             Log.w(
                 "SonataStream",
-                "Recovering track=${active.id} gen=$generation attempt=$attempt posMs=$resumePositionMs cause=${error.errorCodeName}",
+                "Recovering track=${active.id} gen=$generation posMs=$resumePositionMs cause=${error.errorCodeName}",
             )
-            recoveryJob?.cancel()
-            upgradeJob?.cancel()
-            recoveryJob = scope.launch(ioDispatcher) {
-                val engine = engineProvider() ?: run {
-                    if (isGenerationActive(generation, active.id)) {
-                        _playbackState.update { it.copy(isBuffering = false) }
-                        statusEmitter(engineUnavailableMessage())
-                    }
-                    return@launch
-                }
-                upgradedStreamQualityByTrackId.remove(active.id)
-                streamCache.remove(active.id)
-                if (rawCacheKey != null) PlaybackService.evictCacheKey(rawCacheKey)
-                if (oldBadge.isNotBlank()) PlaybackService.evictCacheKey("${active.id}:$oldBadge")
-                if (isGenerationActive(generation, active.id)) {
-                    _playbackState.update { it.copy(isBuffering = true) }
-                    statusEmitter(stringsProvider().recoveringStreamStatus)
-                }
-                val recoveryResult = if (active.id.startsWith("smb:")) {
-                    val parsedSmb = SmbClient.parseTrackId(active.id)
-                    if (parsedSmb == null) {
-                        Result.failure(IllegalArgumentException("Invalid SMB track ID"))
-                    } else {
-                        serversProvider().firstOrNull { it.id == parsedSmb.first }?.let { SmbProfileRegistry.put(it) }
-                        Result.success(
-                            AndroidResolvedStream(
-                                url = SmbClient.buildStreamUri(parsedSmb.first, parsedSmb.second),
-                                badge = SmbClient.initialBadgeForTrack(parsedSmb.first, parsedSmb.second),
-                                headers = emptyList(),
-                            ),
-                        )
-                    }
-                } else {
-                    runSuspendCatching { engine.resolveRecovery(active) }
-                }
-                recoveryResult
-                    .onSuccess { recovered ->
-                        if (!isActive || !isGenerationActive(generation, active.id)) return@onSuccess
-                        val swap = withContext(mainDispatcher) {
-                            runCatching {
-                                performAtomicStreamSwap(
-                                    player = controllerSwapAdapter(ctrl),
-                                    track = active,
-                                    stream = recovered,
-                                    overridePositionMs = resumePositionMs,
-                                    overridePlayIntent = resumePlayIntent,
-                                    isStillCurrent = { isActive && isGenerationActive(generation, active.id) },
-                                    onCommitted = { _, _ ->
-                                        putCachedStream(active.id, recovered)
-                                        setBaseStreamBadge(active.id, recovered.badge)
-                                        val displayBadge = resolveDisplayBadgeForTrack(active.id, recovered.badge)
-                                        _playbackState.update { it.copy(streamBadge = displayBadge) }
-                                        statusEmitter(stringsProvider().playingTrackStatus(active.title))
-                                    },
-                                )
-                            }.onFailure { swapErr ->
-                                Log.w("SonataStream", "Recovery swap failed: ${swapErr.message}")
-                            }.getOrNull()
-                        }
-                        if (swap?.applied == true) {
-                            val finalBadge = _playbackState.value.takeIf { it.activeTrack?.id == active.id }?.streamBadge
-                                ?: recovered.badge
-                            saveActiveTrackToPrefs(active, finalBadge)
-                        }
-                    }
-                    .onFailure { recErr ->
-                        if (!isActive || !isGenerationActive(generation, active.id)) return@onFailure
-                        PlaybackAudioBridge.clearEndedTransitionSuppression()
-                        Log.w("SonataStream", "Stream recovery failed: ${recErr.message}")
-                        _playbackState.update { it.copy(isPlaying = false, isBuffering = false) }
-                        statusEmitter(stringsProvider().playbackErrorStatus(recErr.message.orEmpty()))
-                    }
-            }
+            orchestrator.recoverActiveTrack(
+                track = active,
+                generation = generation,
+                reason = error.message.orEmpty(),
+                fallbackIsPlaying = _playbackState.value.isPlaying,
+                overridePositionMs = resumePositionMs,
+                overridePlayIntent = resumePlayIntent,
+            )
         }
     }
 
@@ -1592,7 +1846,7 @@ internal class PlaybackQueueController(
                                 positionMs = ctrl.currentPosition.coerceAtLeast(0L),
                                 durationMs = ctrl.duration.coerceAtLeast(0L),
                             )
-                            PlaybackAudioBridge.refreshDynamicNormalizationGainDb()
+                            audioCoordinator.refreshDynamicNormalizationGainDb()
                             val gen = playbackGeneration.current
                             scrobbleAndStatsTracker.consumeNowPlaying(gen)?.let { startedTrack ->
                                 onDispatchScrobbleNowPlaying(startedTrack)
@@ -1620,6 +1874,10 @@ internal class PlaybackQueueController(
         }
     }
 
+    override fun prefetchStreams(tracks: List<AndroidTrack>, delayMs: Long) {
+        prefetchStreams(tracks = tracks, delayMs = delayMs, cancelPrevious = true, expectedGeneration = null)
+    }
+
     fun prefetchStreams(
         tracks: List<AndroidTrack>,
         delayMs: Long = 1_500L,
@@ -1632,18 +1890,18 @@ internal class PlaybackQueueController(
         val job = scope.launch(prefetchDispatcher) {
             if (delayMs > 0L) delay(delayMs)
             if (expectedGeneration != null && !playbackGeneration.isCurrent(expectedGeneration)) return@launch
-            val engine = engineProvider() ?: return@launch
-            resolvePrefetchList(engine, candidates, expectedGeneration)
+            val media = mediaProvider() ?: return@launch
+            resolvePrefetchList(media, candidates, expectedGeneration)
         }
         if (cancelPrevious) speculativePrefetchJob = job
     }
 
-    fun cancelPrefetch() {
+    override fun cancelPrefetch() {
         speculativePrefetchJob?.cancel()
     }
 
     private suspend fun resolveOrAwaitTrackStream(
-        engine: SonataEngineGateway,
+        media: MediaStreamGateway,
         track: AndroidTrack,
     ): AndroidResolvedStream? {
         getCachedStream(track.id)?.let { return it }
@@ -1656,19 +1914,20 @@ internal class PlaybackQueueController(
         return try {
             val resolved = if (track.id.startsWith("jiosaavn:")) {
                 runSuspendCatching {
-                    val js = engine.resolveJiosaavnById(track.id) ?: error("JioSaavn stream unavailable")
+                    val js = media.resolveJiosaavnById(track.id) ?: error("JioSaavn stream unavailable")
                     AndroidResolvedStream(url = js.url, badge = js.badge, headers = emptyList())
                 }.getOrNull()
             } else {
-                val res = runSuspendCatching { engine.resolveStream(track) }
+                val res = runSuspendCatching { media.resolveStream(track) }
                 res.onFailure { err ->
                     Log.w("SonataExtPlay", "resolveStream failed id=${track.id}: ${err.message}", err)
                     val msg = err.message.orEmpty().lowercase()
                     if (msg.contains("verify_required") || msg.contains("verification_required") || msg.contains("verification required")) {
-                        val pendingRaw = runSuspendCatching { engine.extensionsPendingVerificationJson(null) }.getOrNull()
-                        val pendingObj = pendingRaw?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
-                        val extId = pendingObj?.optString("extensionId").orEmpty()
-                        val authUrl = pendingObj?.optString("authUrl").orEmpty()
+                        val pending = extensionsProvider()?.let { ext ->
+                            runSuspendCatching { ext.extensionsPendingVerification(null) }.getOrNull()
+                        }
+                        val extId = pending?.extensionId.orEmpty()
+                        val authUrl = pending?.authUrl.orEmpty()
                         if (extId.isNotBlank() && authUrl.isNotBlank()) {
                             onExtensionVerificationRequired(extId, authUrl, track)
                         }
@@ -1719,7 +1978,7 @@ internal class PlaybackQueueController(
     }
 
     private suspend fun resolveQualityUpgradeForTrack(
-        engine: SonataEngineGateway,
+        engine: MediaStreamGateway,
         track: AndroidTrack,
         currentStream: AndroidResolvedStream,
         settings: SonataSettingsState,
@@ -1811,7 +2070,7 @@ internal class PlaybackQueueController(
     }
 
     private suspend fun resolvePrefetchList(
-        engine: SonataEngineGateway,
+        engine: MediaStreamGateway,
         candidates: List<AndroidTrack>,
         expectedGeneration: Long? = null,
     ) {
@@ -1910,10 +2169,10 @@ internal class PlaybackQueueController(
             return activeCollection
         }
         if (queueList != null) {
-            trackCollectionContextMap.remove(track.id)
+            libraryActionsPort.clearTrackCollectionContext(track.id)
             return null
         }
-        return trackCollectionContextMap[track.id]
+        return libraryActionsPort.resolveTrackCollectionContext(track.id)
     }
 
     private fun reportTrackPlaybackToYtm(track: AndroidTrack, playlistId: String?) {
@@ -1922,7 +2181,7 @@ internal class PlaybackQueueController(
         val activeProvider = activeProviderKeyProvider()
         if (activeProvider == "deezer" && isDeezerTrackId(track.id)) {
             scope.launch(ioDispatcher) {
-                val engine = engineProvider() ?: return@launch
+                val engine = catalogAuthProvider() ?: return@launch
                 if (!runCatching { engine.isSignedIn() }.getOrDefault(false)) return@launch
                 runSuspendCatching {
                     engine.reportPlayback(
@@ -1949,7 +2208,7 @@ internal class PlaybackQueueController(
             return
         }
         scope.launch(ioDispatcher) {
-            val engine = engineProvider() ?: return@launch
+            val engine = catalogAuthProvider() ?: return@launch
             if (!runCatching { engine.isSignedIn() }.getOrDefault(false)) return@launch
             val ytmVideoId = resolveYtmVideoIdForTrack(engine, track) ?: return@launch
             runSuspendCatching {
@@ -1966,6 +2225,25 @@ internal class PlaybackQueueController(
                 .onSuccess { history -> onMergeYtmHistory(history) }
                 .onFailure { onRateLimitError(it) }
         }
+    }
+
+    override fun playTrack(
+        track: AndroidTrack,
+        queueList: List<AndroidTrack>?,
+        preserveOrder: Boolean,
+        explicitQueueIndex: Int?,
+        originalQueueOverride: List<AndroidTrack>?,
+        startInVideoMode: Boolean,
+    ) {
+        playTrack(
+            track = track,
+            queueList = queueList,
+            preserveOrder = preserveOrder,
+            explicitQueueIndex = explicitQueueIndex,
+            originalQueueOverride = originalQueueOverride,
+            startInVideoMode = startInVideoMode,
+            initialPositionMs = 0L,
+        )
     }
 
     @OptIn(UnstableApi::class)
@@ -1986,9 +2264,7 @@ internal class PlaybackQueueController(
         } else {
             queueList
         }
-        playJob?.cancel()
-        upgradeJob?.cancel()
-        recoveryJob?.cancel()
+        orchestrator.cancelPlaybackExecutionJobs()
         autoplayJob?.cancel()
         autoplayPrefetchJob?.cancel()
         speculativePrefetchJob?.cancel()
@@ -1996,17 +2272,10 @@ internal class PlaybackQueueController(
         canvasJob?.cancel()
         replayGainJob?.cancel()
         cancelCrossfadeJobsAndAudio()
-        val generation = playbackGeneration.next()
-        scrobbleAndStatsTracker.onTrackStarted(
-            generation = generation,
-            track = track,
-            sourceTag = ScrobbleAndStatsTracker.inferSourceTag(track.id),
-            startedAtUnixSecs = System.currentTimeMillis() / 1000L,
-        )
         if (videoModeEnabledProvider()) {
-            PlaybackAudioBridge.setVideoModePlayback(false)
+            audioCoordinator.setVideoModePlayback(false)
             val (enabled, secs) = effectiveTransitionConfig(preferences.state.value)
-            PlaybackAudioBridge.applyCrossfade(enabled, secs)
+            audioCoordinator.applyCrossfade(enabled, secs)
         }
         onClearVideoState()
 
@@ -2052,6 +2321,19 @@ internal class PlaybackQueueController(
         val updatedQueueIds = updatedQueue.mapTo(HashSet(updatedQueue.size)) { it.id }
         playedTrackIdsInCurrentQueue.retainAll(updatedQueueIds)
         playedTrackIdsInCurrentQueue.add(track.id)
+
+        val generation = orchestrator.prepareNewGeneration(
+            activeTrack = track,
+            queue = updatedQueue,
+            queueIndex = updatedIndex,
+            streamBadge = currentState.streamBadge,
+        )
+        scrobbleAndStatsTracker.onTrackStarted(
+            generation = generation,
+            track = track,
+            sourceTag = ScrobbleAndStatsTracker.inferSourceTag(track.id),
+            startedAtUnixSecs = System.currentTimeMillis() / 1000L,
+        )
 
         if (isRemoteConnectActive()) {
             pauseLocalPlaybackForConnect()
@@ -2175,16 +2457,17 @@ internal class PlaybackQueueController(
         initialPositionMs: Long = 0L,
     ) {
         val personalOnly = preferences.state.value.personalOnlyMode
-        playJob = scope.launch(ioDispatcher) {
+        orchestrator.launchPlayWork {
             onRecordLastPlayed(track)
             val playbackPlaylistId = resolvePlaybackPlaylistId(track, scopedQueueList)
+            pendingPlaybackPlaylistId = playbackPlaylistId
             if (isNewExplicitQueue) activeQueuePlaylistId = playbackPlaylistId
             if (!personalOnly) maybePrefetchEndlessAutoplay(updatedQueue, updatedIndex, generation)
 
             val localMediaUri = resolveLocalContentUri(track.id)
             val offlineUri = downloadManager.localUriFor(track.id) ?: localMediaUri
             if (offlineUri != null) {
-                if (!isActive || !playbackGeneration.isCurrent(generation)) return@launch
+                if (!isActive || !playbackGeneration.isCurrent(generation)) return@launchPlayWork
                 val offlineRecord = if (localMediaUri == null) {
                     downloadsProvider().firstOrNull { it.videoId == track.id }
                 } else {
@@ -2204,7 +2487,7 @@ internal class PlaybackQueueController(
                 withContext(mainDispatcher) {
                     if (playbackGeneration.isCurrent(generation)) runCatching { controller?.pause() }
                 }
-                if (!isActive || !playbackGeneration.isCurrent(generation)) return@launch
+                if (!isActive || !playbackGeneration.isCurrent(generation)) return@launchPlayWork
                 _playbackState.update {
                     it.copy(
                         queue = updatedQueue,
@@ -2245,27 +2528,16 @@ internal class PlaybackQueueController(
                 reportTrackPlaybackToYtm(track, playbackPlaylistId)
                 stageCrossfadeNextIfEligible()
                 if (localMediaUri == null) {
-                    val engine = engineProvider()
-                    if (engine != null) {
-                        launchBackgroundQualityUpgrade(
-                            generation = generation,
-                            engine = engine,
-                            effectiveTrack = track,
-                            currentStream = AndroidResolvedStream(url = offlineUri, badge = offlineBadge, headers = emptyList()),
-                        )
-                    }
+                    orchestrator.launchQualityUpgrade(
+                        generation = generation,
+                        track = track,
+                        baseStream = AndroidResolvedStream(url = offlineUri, badge = offlineBadge, headers = emptyList()),
+                    )
                 }
-                return@launch
+                return@launchPlayWork
             }
 
-            val engine = engineProvider() ?: run {
-                if (isGenerationActive(generation, track.id)) {
-                    _playbackState.update { it.copy(isBuffering = false, isPlaying = false) }
-                    statusEmitter(engineUnavailableMessage())
-                }
-                return@launch
-            }
-            if (!isActive || !playbackGeneration.isCurrent(generation)) return@launch
+            if (!isActive || !playbackGeneration.isCurrent(generation)) return@launchPlayWork
             val cachedStream = getCachedStream(track.id)
             val compactCachedBadge = cachedStream?.badge?.let {
                 dev.sonata.android.data.formatCompactQualityBadge(it)
@@ -2276,7 +2548,7 @@ internal class PlaybackQueueController(
             withContext(mainDispatcher) {
                 if (playbackGeneration.isCurrent(generation)) controller?.pause()
             }
-            if (!isActive || !playbackGeneration.isCurrent(generation)) return@launch
+            if (!isActive || !playbackGeneration.isCurrent(generation)) return@launchPlayWork
             _playbackState.update {
                 it.copy(
                     queue = updatedQueue,
@@ -2308,204 +2580,23 @@ internal class PlaybackQueueController(
                 fetchLyricsInBackground(track, generation)
             }
 
-            val (effectiveTrack, effectiveQueue, streamResult) = resolvePlayableStream(
-                engine = engine,
-                track = track,
-                updatedQueue = updatedQueue,
-                updatedIndex = updatedIndex,
-                cachedStream = cachedStream,
+            orchestrator.executeOnlineStreamPlaybackSuspending(
                 generation = generation,
-            )
-            if (!isActive || !isGenerationActive(generation, effectiveTrack.id)) return@launch
-
-            streamResult
-                .onSuccess { stream ->
-                    if (!isActive || !isGenerationActive(generation, effectiveTrack.id)) return@onSuccess
+                track = track,
+                queue = updatedQueue,
+                queueIndex = updatedIndex,
+                cachedStream = cachedStream,
+                initialPositionMs = initialPositionMs.coerceAtLeast(0L),
+                attemptHifiUpgrade = true,
+                onBeforeSwapSuccess = { effectiveTrack, stream ->
                     currentOutgoingResolvedStream = effectiveTrack.id to stream
                     val itag = ITAG_REGEX.find(stream.url)?.groupValues?.getOrNull(1) ?: "unknown"
                     Log.i(
                         "SonataStream",
                         "Playing track='${effectiveTrack.title}' artist='${effectiveTrack.artist}' gen=$generation explicit=${effectiveTrack.isExplicit} itag=$itag badge='${stream.badge}'",
                     )
-                    val swap = withContext(mainDispatcher) {
-                        runCatching {
-                            performAtomicStreamSwap(
-                                player = controllerSwapAdapter(controller),
-                                track = effectiveTrack,
-                                stream = stream,
-                                overridePositionMs = initialPositionMs.coerceAtLeast(0L),
-                                overridePlayIntent = true,
-                                isStillCurrent = { isActive && isGenerationActive(generation, effectiveTrack.id) },
-                                onCommitted = { _, _ ->
-                                    val cleanBadge = stripServerLabelsFromBadge(stream.badge)
-                                    setBaseStreamBadge(effectiveTrack.id, cleanBadge)
-                                    val displayBadge = resolveDisplayBadgeForTrack(effectiveTrack.id, cleanBadge)
-                                    _playbackState.update { it.copy(streamBadge = displayBadge) }
-                                    statusEmitter(stringsProvider().playingTrackStatus(effectiveTrack.title))
-                                },
-                            )
-                        }.onFailure { err ->
-                            Log.w("SonataStream", "Controller setMediaItem failed: ${err.message}")
-                        }.getOrNull()
-                    }
-                    if (swap?.applied != true) {
-                        PlaybackAudioBridge.clearEndedTransitionSuppression()
-                        return@onSuccess
-                    }
-                    val committedBadge = _playbackState.value.takeIf { it.activeTrack?.id == effectiveTrack.id }?.streamBadge
-                        ?: stream.badge
-                    saveActiveTrackToPrefs(effectiveTrack, committedBadge)
-                    schedulePersistPlaybackSession(overridePositionMs = initialPositionMs.coerceAtLeast(0L))
-                    reportTrackPlaybackToYtm(effectiveTrack, playbackPlaylistId)
-                    stageCrossfadeNextIfEligible()
-
-                    val adjacent = selectPrecacheTracks(
-                        queue = effectiveQueue,
-                        currentIndex = updatedIndex,
-                        repeatMode = _playbackState.value.repeatMode,
-                        shuffleEnabled = _playbackState.value.shuffleEnabled,
-                    )
-                    if (adjacent.isNotEmpty()) {
-                        prefetchStreams(
-                            tracks = adjacent,
-                            delayMs = 500L,
-                            cancelPrevious = true,
-                            expectedGeneration = generation,
-                        )
-                    }
-                    if (!isPersonalTrackId(effectiveTrack.id)) {
-                        launchBackgroundQualityUpgrade(generation, engine, effectiveTrack, stream)
-                    }
-                    maybeAutoDownloadPlayedFlac(effectiveTrack, committedBadge)
-                }
-                .onFailure { err ->
-                    if (!isActive || !isGenerationActive(generation, effectiveTrack.id)) return@onFailure
-                    PlaybackAudioBridge.clearEndedTransitionSuppression()
-                    val s = stringsProvider()
-                    _playbackState.update {
-                        it.copy(isBuffering = false, isUpgradingQuality = false, streamBadge = s.streamBadgeError)
-                    }
-                    statusEmitter(s.playFailedStatus(err.message.orEmpty()))
-                }
-        }
-    }
-
-    private suspend fun resolvePlayableStream(
-        engine: SonataEngineGateway,
-        track: AndroidTrack,
-        updatedQueue: List<AndroidTrack>,
-        updatedIndex: Int,
-        cachedStream: AndroidResolvedStream?,
-        generation: Long,
-    ): Triple<AndroidTrack, List<AndroidTrack>, Result<AndroidResolvedStream>> {
-        if (track.id.startsWith("jiosaavn:")) {
-            val resolved = if (cachedStream != null) {
-                Result.success(cachedStream)
-            } else {
-                runSuspendCatching {
-                    val js = engine.resolveJiosaavnById(track.id) ?: error("JioSaavn stream unavailable")
-                    AndroidResolvedStream(url = js.url, badge = js.badge, headers = emptyList())
-                }.onSuccess { putCachedStream(track.id, it) }
-            }
-            return Triple(track, updatedQueue, resolved)
-        }
-        if (track.id.startsWith("smb:")) {
-            val parsed = SmbClient.parseTrackId(track.id)
-            val resolved = if (parsed == null) {
-                Result.failure(IllegalArgumentException("Invalid SMB track ID"))
-            } else {
-                val (srvId, relPath) = parsed
-                serversProvider().firstOrNull { it.id == srvId }?.let { SmbProfileRegistry.put(it) }
-                Result.success(
-                    AndroidResolvedStream(
-                        url = SmbClient.buildStreamUri(srvId, relPath),
-                        badge = SmbClient.initialBadgeForTrack(srvId, relPath),
-                        headers = emptyList(),
-                    ),
-                )
-            }
-            return Triple(track, updatedQueue, resolved)
-        }
-        if (isSelfHostedId(track.id)) {
-            val resolved = if (cachedStream != null) {
-                Result.success(cachedStream)
-            } else {
-                runSuspendCatching { engine.resolveStream(track) }.onSuccess { putCachedStream(track.id, it) }
-            }
-            return Triple(track, updatedQueue, resolved)
-        }
-        return coroutineScope {
-            val baseStreamDeferred = async {
-                if (cachedStream != null) {
-                    Result.success(cachedStream)
-                } else {
-                    val res = runSuspendCatching { engine.resolveStream(track) }
-                    res.onSuccess { putCachedStream(track.id, it) }
-                    res.onFailure { err ->
-                        Log.w("SonataExtPlay", "playTrack resolveStream failed id=${track.id}: ${err.message}", err)
-                        val msg = err.message.orEmpty().lowercase()
-                        if (msg.contains("verify_required") || msg.contains("verification_required") || msg.contains("verification required")) {
-                            val extIdHint = if (track.id.startsWith("ext:")) {
-                                track.id.removePrefix("ext:").substringBefore(':').takeIf { it.isNotBlank() }
-                            } else {
-                                null
-                            }
-                            val pendingRaw = runSuspendCatching { engine.extensionsPendingVerificationJson(extIdHint) }.getOrNull()
-                            val pendingObj = pendingRaw?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
-                            val extId = pendingObj?.optString("extensionId").orEmpty().ifBlank { extIdHint.orEmpty() }
-                            val authUrl = pendingObj?.optString("authUrl").orEmpty()
-                            if (extId.isNotBlank() && authUrl.isNotBlank()) {
-                                onExtensionVerificationRequired(extId, authUrl, track)
-                            }
-                        }
-                    }
-                    res
-                }
-            }
-            val explicitCounterpartDeferred = if (!track.isExplicit && !track.id.startsWith("ext:") && track.title.isNotBlank()) {
-                async {
-                    withTimeoutOrNull(1_200L) {
-                        runSuspendCatching { engine.resolveExplicitCounterpart(track) }.getOrNull()
-                    }
-                }
-            } else {
-                null
-            }
-            val explicitMatch = explicitCounterpartDeferred?.await()?.takeIf { it.id != track.id }
-            if (explicitMatch != null) {
-                baseStreamDeferred.cancel()
-                if (!isActive || !playbackGeneration.isCurrent(generation)) {
-                    return@coroutineScope Triple(track, updatedQueue, Result.failure<AndroidResolvedStream>(IllegalStateException("Stale generation")))
-                }
-                Log.i(
-                    "SonataStream",
-                    "Preferring explicit track id=${explicitMatch.id} title='${explicitMatch.title}' over id=${track.id}",
-                )
-                val upgradedQueue = updatedQueue.toMutableList().apply {
-                    if (updatedIndex in indices) set(updatedIndex, explicitMatch)
-                }
-                onRecordLastPlayed(explicitMatch)
-                resolveCanvasForTrack(explicitMatch, generation)
-                onProbeMusicVideoForTrack(explicitMatch, generation)
-                _playbackState.update { state ->
-                    if (isGenerationActive(generation, track.id)) {
-                        state.copy(activeTrack = explicitMatch, queue = upgradedQueue)
-                    } else state
-                }
-                schedulePersistPlaybackSession()
-                val explicitCached = getCachedStream(explicitMatch.id)
-                val explicitStream = if (explicitCached != null) {
-                    Result.success(explicitCached)
-                } else {
-                    runSuspendCatching { engine.resolveStream(explicitMatch) }.onSuccess { putCachedStream(explicitMatch.id, it) }
-                }
-                Triple(explicitMatch, upgradedQueue, explicitStream)
-            } else if (!isActive || !playbackGeneration.isCurrent(generation)) {
-                baseStreamDeferred.cancel()
-                Triple(track, updatedQueue, Result.failure<AndroidResolvedStream>(IllegalStateException("Stale generation")))
-            } else {
-                Triple(track, updatedQueue, baseStreamDeferred.await())
-            }
+                },
+            )
         }
     }
 
@@ -2517,7 +2608,7 @@ internal class PlaybackQueueController(
         if (offlineUri != null) resolveReplayGainForOfflineUri(track, offlineUri, generation)
     }
 
-    fun resolveReplayGainForOfflineUri(
+    override fun resolveReplayGainForOfflineUri(
         track: AndroidTrack,
         uriString: String,
         generation: Long,
@@ -2527,10 +2618,10 @@ internal class PlaybackQueueController(
         replayGainJob?.cancel()
         replayGainJob = scope.launch(ioDispatcher) {
             val filePath = resolveLocalFilePathForUri(uriString) ?: return@launch
-            val engine = engineProvider() ?: return@launch
-            val tags = engine.readReplayGainTags(filePath) ?: return@launch
+            val media = mediaProvider() ?: return@launch
+            val tags = media.readReplayGainTags(filePath) ?: return@launch
             if (!isActive || !isGenerationActive(generation, track.id)) return@launch
-            PlaybackAudioBridge.applyTrackReplayGain(
+            audioCoordinator.applyTrackReplayGain(
                 trackGainDb = tags.trackGainDb,
                 albumGainDb = tags.albumGainDb,
                 trackPeak = tags.trackPeak,
@@ -2566,7 +2657,7 @@ internal class PlaybackQueueController(
     }
 
     @OptIn(UnstableApi::class)
-    fun buildOfflineMediaItem(track: AndroidTrack, localUri: String): MediaItem {
+    override fun buildOfflineMediaItem(track: AndroidTrack, localUri: String): MediaItem {
         val uri = if (localUri.startsWith("content://") || localUri.startsWith("file://")) {
             Uri.parse(localUri)
         } else {
@@ -2591,10 +2682,13 @@ internal class PlaybackQueueController(
             .build()
     }
 
+    override fun buildMediaItem(track: AndroidTrack, stream: AndroidResolvedStream): MediaItem =
+        buildMediaItem(track, stream, publishCacheKey = true)
+
     @OptIn(UnstableApi::class)
     fun buildMediaItem(track: AndroidTrack, stream: AndroidResolvedStream, publishCacheKey: Boolean = true): MediaItem {
         if (stream.headers.isNotEmpty()) {
-            PlaybackAudioBridge.registerStreamHeaders(
+            audioCoordinator.registerStreamHeaders(
                 url = stream.url,
                 headers = stream.headers.associate { it.name to it.value },
             )
@@ -2625,7 +2719,7 @@ internal class PlaybackQueueController(
             .build()
     }
 
-    fun retryLosslessPlayback(engine: SonataEngineGateway) {
+    fun retryLosslessPlayback() {
         if (preferences.state.value.audioQuality != AudioQualityTier.LOSSLESS) return
         val state = _playbackState.value
         val track = state.activeTrack ?: return
@@ -2634,80 +2728,19 @@ internal class PlaybackQueueController(
             ?: downloadsProvider().firstOrNull { it.videoId == track.id }?.let {
                 AndroidResolvedStream(it.localUri, it.codec.orEmpty(), emptyList())
             } ?: return
-        launchBackgroundQualityUpgrade(playbackGeneration.current, engine, track, stream)
+        launchBackgroundQualityUpgrade(playbackGeneration.current, track, stream)
     }
 
-    fun launchBackgroundQualityUpgrade(
+    override fun launchBackgroundQualityUpgrade(
         generation: Long,
-        engine: SonataEngineGateway,
         effectiveTrack: AndroidTrack,
         currentStream: AndroidResolvedStream,
     ) {
-        if (videoModeEnabledProvider()) return
-        val settings = preferences.state.value
-        val qualitySig = qualityUpgradeSignature(settings)
-        if (settings.personalOnlyMode || isPersonalTrackId(effectiveTrack.id)) return
-        val qualityTier = settings.audioQuality
-        if (!_playbackState.value.preferHighQuality || qualityTier == AudioQualityTier.LOW) return
-
-        val lowerBadge = currentStream.badge.lowercase()
-        if (isLosslessBadge(lowerBadge)) {
-            upgradedStreamQualityByTrackId[effectiveTrack.id] = qualitySig
-            return
-        }
-
-        upgradeJob?.cancel()
-        _playbackState.update {
-            if (isGenerationActive(generation, effectiveTrack.id)) it.copy(isUpgradingQuality = true) else it
-        }
-        upgradeJob = scope.launch(ioDispatcher) {
-            try {
-                val cachedLossless = getCachedStream(effectiveTrack.id)?.takeIf {
-                    qualityTier == AudioQualityTier.LOSSLESS && it.url != currentStream.url &&
-                        isLosslessBadge(it.badge)
-                }
-                val targetUpgrade = cachedLossless
-                    ?: resolveQualityUpgradeForTrack(engine, effectiveTrack, currentStream, settings)
-                Log.i(
-                    "SonataStream",
-                    "Hi-Fi upgrade check track=${effectiveTrack.id} title=\"${effectiveTrack.title}\" tier=$qualityTier from=\"${currentStream.badge}\" to=\"${targetUpgrade?.badge}\"",
-                )
-                if (targetUpgrade != null && isActive && isGenerationActive(generation, effectiveTrack.id)) {
-                    val applied = withContext(mainDispatcher) {
-                        if (!isActive || !isGenerationActive(generation, effectiveTrack.id)) return@withContext false
-                        val service = PlaybackAudioBridge.activeService ?: return@withContext false
-                        val position = runSuspendCatching {
-                            val item = buildMediaItem(effectiveTrack, targetUpgrade, publishCacheKey = false)
-                            service.upgradePlayingItem(item) {
-                                isActive && isGenerationActive(generation, effectiveTrack.id) &&
-                                    qualityUpgradeSignature(preferences.state.value) == qualitySig
-                            }
-                        }.onFailure { Log.w("SonataStream", "Audio upgrade unavailable", it) }
-                            .getOrNull() ?: return@withContext false
-                        currentOutgoingResolvedStream = effectiveTrack.id to targetUpgrade
-                        putCachedStream(effectiveTrack.id, targetUpgrade)
-                        putBounded(activeCacheKeysByTrackId, effectiveTrack.id, "${effectiveTrack.id}:${targetUpgrade.badge}", MAX_ACTIVE_CACHE_KEY_ENTRIES)
-                        upgradedStreamQualityByTrackId[effectiveTrack.id] = qualitySig
-                        setBaseStreamBadge(effectiveTrack.id, targetUpgrade.badge)
-                        playbackClock.onSeek(position)
-                        schedulePersistPlaybackSession(overridePositionMs = position)
-                        val badge = resolveDisplayBadgeForTrack(effectiveTrack.id, targetUpgrade.badge)
-                        _playbackState.update { it.copy(streamBadge = badge) }
-                        true
-                    }
-                    if (applied && isActive && isGenerationActive(generation, effectiveTrack.id)) {
-                        val finalBadge = _playbackState.value.takeIf { it.activeTrack?.id == effectiveTrack.id }?.streamBadge
-                            ?: targetUpgrade.badge
-                        saveActiveTrackToPrefs(effectiveTrack, finalBadge)
-                        maybeAutoDownloadPlayedFlac(effectiveTrack, finalBadge)
-                    }
-                }
-            } finally {
-                if (isGenerationActive(generation, effectiveTrack.id)) {
-                    _playbackState.update { it.copy(isUpgradingQuality = false) }
-                }
-            }
-        }
+        orchestrator.launchQualityUpgrade(
+            generation = generation,
+            track = effectiveTrack,
+            baseStream = currentStream,
+        )
     }
 
     private fun queuesSharePrefix(candidate: List<AndroidTrack>, existing: List<AndroidTrack>): Boolean {
@@ -2718,7 +2751,7 @@ internal class PlaybackQueueController(
         return true
     }
 
-    fun selectDistinctArtistIds(tracks: List<AndroidTrack>, maxCount: Int): List<String> {
+    override fun selectDistinctArtistIds(tracks: List<AndroidTrack>, maxCount: Int): List<String> {
         val out = ArrayList<String>(maxCount)
         val seenArtists = HashSet<String>()
         for (t in tracks) {
@@ -2732,7 +2765,7 @@ internal class PlaybackQueueController(
         return out
     }
 
-    fun buildPreferredArtists(): List<String> {
+    override fun buildPreferredArtists(): List<String> {
         val dislikedIds = dislikedTrackIdsProvider()
         val likedIds = likedTrackIdsProvider()
         val shelves = shelvesProvider()
@@ -2871,7 +2904,7 @@ internal class PlaybackQueueController(
             val cached = prefetchedAutoplayTracks.filter { it.id !in existingIds }
             if (cached.isNotEmpty()) return cached
         }
-        val engine = engineProvider() ?: return emptyList()
+        val engine = catalogAuthProvider() ?: return emptyList()
         val excludes = buildExcludeIds(queue)
         val preferredArtists = buildPreferredArtists()
         val dislikedIds = dislikedTrackIdsProvider()
@@ -2939,7 +2972,7 @@ internal class PlaybackQueueController(
                 prefetchedAutoplayTracks = emptyList()
                 playTrack(orderedRadio.first(), extended, preserveOrder = true, explicitQueueIndex = state.queue.size)
             } else if (stopWhenEmpty) {
-                PlaybackAudioBridge.clearEndedTransitionSuppression()
+                audioCoordinator.clearEndedTransitionSuppression()
                 playbackClock.onSeek(0L)
                 _playbackState.update { it.copy(isPlaying = false) }
             }
@@ -3040,7 +3073,7 @@ internal class PlaybackQueueController(
             sleepAtEndOfTrack = false
             _sleepTimerRemainingMinutes.value = null
             cancelCrossfadeJobsAndAudio()
-            PlaybackAudioBridge.clearEndedTransitionSuppression()
+            audioCoordinator.clearEndedTransitionSuppression()
             controller?.pause()
             playbackClock.onSeek(0L)
             _playbackState.update { it.copy(isPlaying = false) }
@@ -3051,12 +3084,12 @@ internal class PlaybackQueueController(
         val state = _playbackState.value
         if (state.repeatMode == Player.REPEAT_MODE_ONE) {
             if (personalOnly && state.activeTrack != null && !isPersonalTrackId(state.activeTrack.id)) {
-                PlaybackAudioBridge.clearEndedTransitionSuppression()
+                audioCoordinator.clearEndedTransitionSuppression()
                 playbackClock.onSeek(0L)
                 _playbackState.update { it.copy(isPlaying = false) }
                 return
             }
-            PlaybackAudioBridge.clearEndedTransitionSuppression()
+            audioCoordinator.clearEndedTransitionSuppression()
             seekTo(0L)
             controller?.play()
             return
@@ -3084,14 +3117,14 @@ internal class PlaybackQueueController(
             triggerEndlessContinuation(state, endedGeneration, stopWhenEmpty = true)
         } else {
             cancelCrossfadeJobsAndAudio()
-            PlaybackAudioBridge.clearEndedTransitionSuppression()
+            audioCoordinator.clearEndedTransitionSuppression()
             playbackClock.onSeek(0L)
             _playbackState.update { it.copy(isPlaying = false) }
         }
     }
 
     @OptIn(UnstableApi::class)
-    fun stageCrossfadeNextIfEligible() {
+    override fun stageCrossfadeNextIfEligible() {
         val currentSettings = preferences.state.value
         val state = _playbackState.value
         val activeTrack = state.activeTrack
@@ -3164,7 +3197,7 @@ internal class PlaybackQueueController(
             crossfadeStageJob?.cancel()
             crossfadeStageJob = null
             crossfadeStagedTargetKey = null
-            PlaybackAudioBridge.stageCrossfadeNext(null, null, false)
+            audioCoordinator.stageCrossfadeNext(null, null, false)
             return
         }
 
@@ -3184,13 +3217,13 @@ internal class PlaybackQueueController(
             crossfadeStageJob = null
             crossfadeStagedTargetKey = "$generation:${nextTrack.id}:bypassed"
             val placeholder = MediaItem.Builder().setMediaId(nextTrack.id).build()
-            PlaybackAudioBridge.stageCrossfadeNext(nextTrack.id, placeholder, bypassed = true)
+            audioCoordinator.stageCrossfadeNext(nextTrack.id, placeholder, bypassed = true)
             return
         }
 
         val cachedTargetUrlHash = getCachedStream(nextTrack.id)?.url?.hashCode() ?: 0
         val readyKey = "$generation:${nextTrack.id}:${currentSettings.automixEnabled}:$cachedTargetUrlHash:ready"
-        val alreadyStaged = PlaybackAudioBridge.currentStagedCrossfadeNext()
+        val alreadyStaged = audioCoordinator.currentStagedCrossfadeNext()
         if (crossfadeStagedTargetKey == readyKey &&
             alreadyStaged?.trackId == nextTrack.id &&
             !alreadyStaged.bypassed
@@ -3198,7 +3231,7 @@ internal class PlaybackQueueController(
             return
         }
         if (alreadyStaged != null && alreadyStaged.trackId != nextTrack.id) {
-            PlaybackAudioBridge.stageCrossfadeNext(null, null, false)
+            audioCoordinator.stageCrossfadeNext(null, null, false)
         }
         val resolvingKey = "$generation:${nextTrack.id}:${currentSettings.automixEnabled}:$cachedTargetUrlHash:resolving"
         if (crossfadeStagedTargetKey == resolvingKey && crossfadeStageJob?.isActive == true) {
@@ -3253,8 +3286,8 @@ internal class PlaybackQueueController(
                 )
                 return@launch
             }
-            val engine = engineProvider() ?: return@launch
-            val resolved = resolveOrAwaitTrackStream(engine, targetTrack)
+            val media = mediaProvider() ?: return@launch
+            val resolved = resolveOrAwaitTrackStream(media, targetTrack)
             if (resolved != null && isActive && playbackGeneration.isCurrent(generation)) {
                 val resolvedReadyKey = "$generation:${targetTrack.id}:${settingsSnapshot.automixEnabled}:${resolved.url.hashCode()}:ready"
                 val item = buildMediaItem(targetTrack, resolved)
@@ -3283,7 +3316,7 @@ internal class PlaybackQueueController(
         if (!playbackGeneration.isCurrent(generation)) return
         if (!settingsSnapshot.automixEnabled) {
             crossfadeStagedTargetKey = readyKey
-            PlaybackAudioBridge.stageCrossfadeNext(
+            audioCoordinator.stageCrossfadeNext(
                 trackId = incomingTrack.id,
                 mediaItem = incomingItem,
                 bypassed = false,
@@ -3293,7 +3326,7 @@ internal class PlaybackQueueController(
             )
             return
         }
-        val engine = engineProvider() ?: return
+        val automix = automixProvider() ?: return
         val outgoingLocalUri = downloadManager.localUriFor(outgoingTrack.id) ?: resolveLocalContentUri(outgoingTrack.id)
         val outgoingStream = if (outgoingLocalUri == null) {
             currentOutgoingResolvedStream?.takeIf { it.first == outgoingTrack.id }?.second
@@ -3313,7 +3346,7 @@ internal class PlaybackQueueController(
             0
         }
 
-        val plan = AndroidAutomixEngine(engine).planTransition(
+        val plan = AndroidAutomixEngine(automix).planTransition(
             context = application,
             automixEnabled = true,
             configuredCrossfadeSecs = configuredCrossfade,
@@ -3346,7 +3379,7 @@ internal class PlaybackQueueController(
             AndroidAutomixEngine.KIND_BEAT_ALIGNED_CROSSFADE,
             AndroidAutomixEngine.KIND_LOOP_MIX,
             -> {
-                PlaybackAudioBridge.stageCrossfadeNext(
+                audioCoordinator.stageCrossfadeNext(
                     trackId = incomingTrack.id,
                     mediaItem = incomingItem,
                     bypassed = false,
@@ -3367,10 +3400,10 @@ internal class PlaybackQueueController(
                 )
             }
             AndroidAutomixEngine.KIND_BYPASS -> {
-                PlaybackAudioBridge.stageCrossfadeNext(incomingTrack.id, incomingItem, bypassed = true)
+                audioCoordinator.stageCrossfadeNext(incomingTrack.id, incomingItem, bypassed = true)
             }
             else -> {
-                PlaybackAudioBridge.stageCrossfadeNext(
+                audioCoordinator.stageCrossfadeNext(
                     trackId = incomingTrack.id,
                     mediaItem = incomingItem,
                     bypassed = false,
@@ -3447,9 +3480,7 @@ internal class PlaybackQueueController(
                 return@launch
             }
 
-            playJob?.cancel()
-            upgradeJob?.cancel()
-            recoveryJob?.cancel()
+            orchestrator.cancelPlaybackExecutionJobs()
             autoplayJob?.cancel()
             autoplayPrefetchJob?.cancel()
             speculativePrefetchJob?.cancel()
@@ -3462,7 +3493,11 @@ internal class PlaybackQueueController(
             clearPendingRepeatReshuffle()
             onClearVideoState()
 
-            val generation = playbackGeneration.next()
+            val generation = orchestrator.prepareNewGeneration(
+                activeTrack = committedTrack,
+                queue = committedQueue,
+                queueIndex = committedIndex,
+            )
             playedTrackIdsInCurrentQueue.add(committedTrack.id)
             scrobbleAndStatsTracker.onTrackStarted(
                 generation = generation,
@@ -3565,9 +3600,8 @@ internal class PlaybackQueueController(
                         expectedGeneration = generation,
                     )
                 }
-                val engine = engineProvider()
-                if (engine != null && cachedStream != null && !isPersonalTrackId(committedTrack.id)) {
-                    launchBackgroundQualityUpgrade(generation, engine, committedTrack, cachedStream)
+                if (cachedStream != null && !isPersonalTrackId(committedTrack.id)) {
+                    launchBackgroundQualityUpgrade(generation, committedTrack, cachedStream)
                 }
             }
             stageCrossfadeNextIfEligible()
@@ -3594,7 +3628,7 @@ internal class PlaybackQueueController(
         )
     }
 
-    fun toggleShuffle() {
+    override fun toggleShuffle() {
         val current = _playbackState.value
         val next = !current.shuffleEnabled
         val mutated = if (next) {
@@ -3698,31 +3732,31 @@ internal class PlaybackQueueController(
         _lyricsState.update { it.copy(showLyrics = !it.showLyrics) }
     }
 
-    fun hideLyricsOnTabSwitch() {
+    override fun hideLyricsOnTabSwitch() {
         _lyricsState.update { if (it.showLyrics) it.copy(showLyrics = false) else it }
     }
 
     fun setSleepTimer(minutes: Int?) {
         sleepTimerJob?.cancel()
         sleepTimerJob = null
-        PlaybackAudioBridge.applySleepFadeMultiplier(1f)
+        audioCoordinator.applySleepFadeMultiplier(1f)
         if (minutes == null) {
             sleepAtEndOfTrack = false
             _sleepTimerRemainingMinutes.value = null
-            PlaybackAudioBridge.syncSingleItemRepeatMode()
+            audioCoordinator.syncSingleItemRepeatMode()
             stageCrossfadeNextIfEligible()
             return
         }
         if (minutes <= 0) {
             sleepAtEndOfTrack = true
             _sleepTimerRemainingMinutes.value = 0
-            PlaybackAudioBridge.syncSingleItemRepeatMode()
+            audioCoordinator.syncSingleItemRepeatMode()
             stageCrossfadeNextIfEligible()
             return
         }
         sleepAtEndOfTrack = false
         _sleepTimerRemainingMinutes.value = minutes
-        PlaybackAudioBridge.syncSingleItemRepeatMode()
+        audioCoordinator.syncSingleItemRepeatMode()
         stageCrossfadeNextIfEligible()
         sleepTimerJob = scope.launch {
             var pausedByTimer = false
@@ -3740,7 +3774,7 @@ internal class PlaybackQueueController(
                         for (step in 1..steps) {
                             if (!isActive) break
                             val vol = (1f - step.toFloat() / steps.toFloat()).coerceAtLeast(0.04f)
-                            PlaybackAudioBridge.applySleepFadeMultiplier(vol)
+                            audioCoordinator.applySleepFadeMultiplier(vol)
                             delay(500L)
                         }
                     } else {
@@ -3772,7 +3806,7 @@ internal class PlaybackQueueController(
                         }
                         delay(120L)
                     }
-                    PlaybackAudioBridge.applySleepFadeMultiplier(1f)
+                    audioCoordinator.applySleepFadeMultiplier(1f)
                 }
             }
         }
@@ -3792,18 +3826,13 @@ internal class PlaybackQueueController(
         crossfadeStageJob = null
         crossfadeStagedTargetKey = null
         clearPendingRepeatReshuffle()
-        PlaybackAudioBridge.cancelActiveCrossfade()
-        PlaybackAudioBridge.stageCrossfadeNext(null, null, false)
-        PlaybackQueueBridge.reset()
-        PlaybackAudioBridge.clearEndedTransitionSuppression()
+        audioCoordinator.cancelActiveCrossfade()
+        audioCoordinator.stageCrossfadeNext(null, null, false)
+        audioCoordinator.clearQueueCallbacks()
+        audioCoordinator.clearEndedTransitionSuppression()
         speculativePrefetchJob?.cancel()
         speculativePrefetchJob = null
-        playJob?.cancel()
-        playJob = null
-        upgradeJob?.cancel()
-        upgradeJob = null
-        recoveryJob?.cancel()
-        recoveryJob = null
+        orchestrator.onCleared()
         autoplayJob?.cancel()
         autoplayJob = null
         autoplayPrefetchJob?.cancel()
@@ -3816,7 +3845,7 @@ internal class PlaybackQueueController(
         replayGainJob = null
         sleepTimerJob?.cancel()
         sleepTimerJob = null
-        PlaybackAudioBridge.applySleepFadeMultiplier(1f)
+        audioCoordinator.applySleepFadeMultiplier(1f)
         controllerFuture?.let { future ->
             runCatching { MediaController.releaseFuture(future) }
         } ?: runCatching { controller?.release() }

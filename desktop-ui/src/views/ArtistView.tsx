@@ -95,7 +95,6 @@ export function ArtistView() {
 
   return (
     <div className="sonata-scroll h-full overflow-y-auto pb-12">
-      {/* Zero-noise flat-canvas circular artist hero (Deezer 05-artist-page pattern) */}
       <div className="px-6 @md:px-10 pt-8 pb-6">
         <div className="flex flex-col @md:flex-row items-start @md:items-center gap-6 @lg:gap-9">
           <ArtworkImage
@@ -234,7 +233,6 @@ export function ArtistView() {
         </div>
       </div>
 
-      {/* Asymmetric 2-column body (Deezer 05: ~68% elevated Top Tracks card + ~30% right rail) */}
       <div
         className={cn(
           "grid grid-cols-1 gap-7 border-t border-[var(--border-hairline)] px-6 @md:px-10 pt-6",

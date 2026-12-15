@@ -278,12 +278,16 @@ class DownloadResumeJobService : JobService() {
                 configDir = appContext.filesDir.absolutePath,
                 cacheDir = appContext.cacheDir.absolutePath,
             ).also { rawEngine = it }
-            val engine = NativeSonataEngineGateway(raw)
-            val servers = runSuspendCatching { engine.listServers() }.getOrDefault(emptyList())
+            val gateway = NativeSonataEngineGateway(raw)
+            val catalogAuth: CatalogAuthGateway = gateway
+            val media: MediaStreamGateway = gateway
+            val serversGate: ServersGateway = gateway
+            val extensions: ExtensionsGateway = gateway
+            val servers = runSuspendCatching { serversGate.listServers() }.getOrDefault(emptyList())
             if (servers.isNotEmpty()) {
                 SmbProfileRegistry.replaceAll(servers)
             }
-            val signedIn = runCatching { engine.isSignedIn() }.getOrDefault(false)
+            val signedIn = runCatching { catalogAuth.isSignedIn() }.getOrDefault(false)
             val exportExternal = settings.usesExternalDownloadStorage()
 
             while (pendingItems.isNotEmpty()) {
@@ -309,7 +313,7 @@ class DownloadResumeJobService : JobService() {
 
                 val existing = downloadManager.isDownloaded(track.id)
                 val stream = if (downloadManager.needsAudioDownload(track.id, liveSettings.downloadQuality)) {
-                    resolveDownloadStream(engine, track, liveSettings, signedIn, allowOpus = !existing)
+                    resolveDownloadStream(media, extensions, track, liveSettings, signedIn, allowOpus = !existing)
                 } else null
                 if (stream == null && existing) {
                     applyHeadlessOwnership(downloadManager, track.id, activeOwners)
@@ -319,9 +323,9 @@ class DownloadResumeJobService : JobService() {
                     continue
                 }
                 if (stream == null) {
-                    val pending = runSuspendCatching { engine.extensionsPendingVerificationJson(null) }.getOrNull()
+                    val pending = runSuspendCatching { extensions.extensionsPendingVerification(null) }.getOrNull()
                     // Keep the persisted item until the app can complete an interactive challenge.
-                    if (!pending.isNullOrBlank() && pending != "null") return true
+                    if (pending != null) return true
                     val afterNet = downloadManager.evaluateNetworkState(liveSettings.wifiOnlyDownloads)
                     if (afterNet != DownloadNetworkState.AVAILABLE) {
                         notifications.onPausedForNetwork(afterNet)
@@ -368,7 +372,7 @@ class DownloadResumeJobService : JobService() {
                     !track.id.startsWith("smb:") &&
                     !isSelfHostedId(track.id)
                 ) {
-                    val recovered = recoverDownloadStream(engine, track, liveSettings, signedIn, stream)
+                    val recovered = recoverDownloadStream(media, extensions, track, liveSettings, signedIn, stream)
                     if (recovered != null) {
                         result = downloadManager.downloadTrack(
                             track = input.copy(codec = recovered.badge.ifBlank { input.codec }),

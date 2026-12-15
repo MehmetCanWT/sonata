@@ -4,22 +4,35 @@
 //!    instances with gapless playback, equal-power overlap routing, and redacted IPC logging.
 //! 2. **Session (`session`)**: Shared Linux playback session owning generation tracking, transport
 //!    transitions, recovery budgets, Hi-Fi upgrade swaps, lookahead precache, and bounded shutdown.
-//! 3. **Client Helpers (`helpers`)**: Shared audio badge merging, source tags, listen/scrobble
-//!    session tracking, Discord RPC projection, and lyrics transform spawning.
+//! 3. **Client Controllers & Utilities (`listen_telemetry`, `audio_dsp`, `media_loader`, `helpers`)**:
+//!    Stateful listen/scrobble/export telemetry, EQ/DSP/device management, per-generation track
+//!    media loading, and pure shared audio-badge, source-tag, lyrics-ranking, and timer helpers.
 
+pub mod audio_dsp;
 pub mod dual_deck;
 pub mod helpers;
+pub mod listen_telemetry;
+pub mod media_loader;
 pub mod mpv;
 pub mod persistence;
 pub mod session;
 
+pub use audio_dsp::{
+    AudioDspController, CustomEqPresetOutcome, DeviceEqBindOutcome, DspUpdateOutcome,
+    SelectedEqPreset,
+};
 pub use dual_deck::DualDeckMpvDriver;
 pub use helpers::{
-    discord_config_from, discord_track_info, lyrics_provider_result_to_state,
-    merge_measured_audio_badge, now_unix_secs, order_lyrics_provider_results, remaining_sleep_secs,
-    spawn_lyrics_transforms, spawn_record_finalized_listen,
-    spawn_record_finalized_listen_for_catalog, spawn_scrobble_now_playing, spawn_scrobble_submit,
-    track_source_tag, ActiveListenSession, FinalizedListen,
+    lyrics_provider_result_to_state, merge_measured_audio_badge, now_unix_secs,
+    order_lyrics_provider_results, remaining_sleep_secs, track_source_tag,
+};
+pub use listen_telemetry::{
+    ExportNowPlayingOutcome, ListenTelemetryController, NowPlayingExportRequest,
+};
+pub use media_loader::{
+    collect_endless_autoplay_excludes, rank_listener_preferred_artists,
+    select_endless_autoplay_seeds, EnhancedCoverPayload, LyricsOffsetAction, LyricsOffsetUpdate,
+    ResolvedLyrics, TrackMediaLoader, MAX_NEGATIVE_MOTION_CACHE, NEGATIVE_MOTION_CACHE_TTL,
 };
 pub use mpv::{
     classify_audio_device, evaluate_bit_perfect_state, is_dac_busy_or_exclusive_error,

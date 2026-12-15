@@ -18,7 +18,13 @@ use std::path::PathBuf;
 
 impl BackendEngine {
     pub(in crate::backend) fn probe_all_server_health(&mut self) {
-        let ids: Vec<String> = self.server_profiles.iter().map(|p| p.id.clone()).collect();
+        let ids: Vec<String> = self
+            .published
+            .servers
+            .server_profiles
+            .iter()
+            .map(|p| p.id.clone())
+            .collect();
         for sid in ids {
             self.probe_server_health(sid);
         }
@@ -26,6 +32,8 @@ impl BackendEngine {
 
     pub(in crate::backend) fn probe_server_health(&mut self, server_id: String) {
         let Some(profile) = self
+            .published
+            .servers
             .server_profiles
             .iter()
             .find(|p| p.id == server_id)
@@ -43,6 +51,8 @@ impl BackendEngine {
 
     pub(in crate::backend) fn run_server_speed_test(&mut self, server_id: String) {
         let Some(profile) = self
+            .published
+            .servers
             .server_profiles
             .iter()
             .find(|p| p.id == server_id)
@@ -50,10 +60,13 @@ impl BackendEngine {
         else {
             return;
         };
-        self.server_speed_testing.insert(server_id.clone());
-        self.revisions.servers = self.revisions.servers.wrapping_add(1);
-        self.status_line =
-            sonata_runtime::i18n::fmt_speed_test_for(self.config.language, &profile.name);
+        let lang = self.published.config.language;
+        self.published
+            .servers
+            .mutate(|sv| sv.server_speed_testing.insert(server_id.clone()));
+        self.published.status.mutate(|st| {
+            st.status_line = sonata_runtime::i18n::fmt_speed_test_for(lang, &profile.name);
+        });
         let client = self.server_client.clone();
         let int_tx = self.int_tx.clone();
         tokio::spawn(async move {
@@ -77,10 +90,11 @@ impl BackendEngine {
         local_mount_path: Option<PathBuf>,
         allow_insecure_lan_http: bool,
     ) {
-        self.server_test_result = None;
-        self.revisions.servers = self.revisions.servers.wrapping_add(1);
+        self.published
+            .servers
+            .mutate(|sv| sv.server_test_result = None);
         let int_tx = self.int_tx.clone();
-        let lang = self.config.language;
+        let lang = self.published.config.language;
         tokio::spawn(async move {
             let mut profile = build_server_profile(
                 None,
@@ -121,12 +135,18 @@ impl BackendEngine {
         allow_insecure_lan_http: bool,
     ) {
         let int_tx = self.int_tx.clone();
-        let lang = self.config.language;
+        let lang = self.published.config.language;
         let existing = id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .and_then(|eid| self.server_profiles.iter().find(|p| p.id == eid));
+            .and_then(|eid| {
+                self.published
+                    .servers
+                    .server_profiles
+                    .iter()
+                    .find(|p| p.id == eid)
+            });
         let mut profile = build_saved_server_profile(
             existing,
             id.as_deref(),
@@ -162,13 +182,18 @@ impl BackendEngine {
     }
 
     pub(in crate::backend) fn toggle_server_enabled(&mut self, server_id: String) {
-        if let Some(profile) = self.server_profiles.iter_mut().find(|p| p.id == server_id) {
-            profile.enabled = !profile.enabled;
-            self.revisions.servers = self.revisions.servers.wrapping_add(1);
-        } else {
+        let toggled = self.published.servers.mutate(|sv| {
+            if let Some(profile) = sv.server_profiles.iter_mut().find(|p| p.id == server_id) {
+                profile.enabled = !profile.enabled;
+                true
+            } else {
+                false
+            }
+        });
+        if !toggled {
             return;
         }
-        let profiles = self.server_profiles.clone();
+        let profiles = self.published.servers.server_profiles.clone();
         let paths = self.paths.clone();
         tokio::spawn(async move {
             let _ =
@@ -177,29 +202,35 @@ impl BackendEngine {
     }
 
     pub(in crate::backend) fn remove_server_profile(&mut self, server_id: String) {
-        self.server_profiles.retain(|p| p.id != server_id);
-        self.server_statuses.remove(&server_id);
-        if self.active_server_id.as_deref() == Some(server_id.as_str()) {
-            self.active_server_id = self.server_profiles.first().map(|p| p.id.clone());
-            self.server_libraries.clear();
-            self.server_artists.clear();
-            self.server_albums.clear();
-            self.server_playlists.clear();
-            self.server_tracks.clear();
-            self.server_current_folder = None;
-            if let Some(next_id) = self.active_server_id.clone() {
-                self.load_server_browse(next_id, None, None);
+        let next_active = self.published.servers.mutate(|sv| {
+            sv.server_profiles.retain(|p| p.id != server_id);
+            sv.server_statuses.remove(&server_id);
+            if sv.active_server_id.as_deref() == Some(server_id.as_str()) {
+                sv.active_server_id = sv.server_profiles.first().map(|p| p.id.clone());
+                sv.server_libraries.clear();
+                sv.server_artists.clear();
+                sv.server_albums.clear();
+                sv.server_playlists.clear();
+                sv.server_tracks.clear();
+                sv.server_current_folder = None;
+                sv.active_server_id.clone()
+            } else {
+                None
             }
+        });
+        if let Some(next_id) = next_active {
+            self.load_server_browse(next_id, None, None);
         }
-        self.revisions.servers = self.revisions.servers.wrapping_add(1);
-        let profiles = self.server_profiles.clone();
+        let profiles = self.published.servers.server_profiles.clone();
         let paths = self.paths.clone();
         tokio::spawn(async move {
             let _ =
                 tokio::task::spawn_blocking(move || save_server_profiles(&paths, &profiles)).await;
         });
-        let s = sonata_runtime::i18n::strings(self.config.language);
-        self.status_line = s.removed_server_profile.to_string();
+        let s = sonata_runtime::i18n::strings(self.published.config.language);
+        self.published
+            .status
+            .mutate(|st| st.status_line = s.removed_server_profile.to_string());
     }
 
     pub(in crate::backend) fn load_server_browse(
@@ -209,6 +240,8 @@ impl BackendEngine {
         folder_path: Option<String>,
     ) {
         let Some(profile) = self
+            .published
+            .servers
             .server_profiles
             .iter()
             .find(|p| p.id == server_id)
@@ -218,13 +251,14 @@ impl BackendEngine {
         };
         self.server_req_id = self.server_req_id.wrapping_add(1);
         let req_id = self.server_req_id;
-        self.active_server_id = Some(server_id.clone());
-        self.server_loading = true;
-        self.revisions.servers = self.revisions.servers.wrapping_add(1);
+        self.published.servers.mutate(|sv| {
+            sv.active_server_id = Some(server_id.clone());
+            sv.server_loading = true;
+        });
         let client = self.server_client.clone();
         let int_tx = self.int_tx.clone();
         let paths = self.paths.clone();
-        let cache_limit = self.config.cache_limit_bytes();
+        let cache_limit = self.published.config.cache_limit_bytes();
         tokio::spawn(async move {
             if profile.kind == ServerKind::WebDav {
                 let raw_folder = folder_path.as_deref().map(|raw| {

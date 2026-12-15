@@ -137,20 +137,19 @@ private suspend fun AwaitPointerEventScope.awaitVerticalDragStartInitial(
                 return false to 0f
             }
         }
-    } else {
-        val timeout = viewConfiguration.longPressTimeoutMillis
-        val endedBeforeLongPress = withTimeoutOrNull(timeout) {
-            while (true) {
-                val event = awaitPointerEvent(PointerEventPass.Initial)
-                val change = event.changes.firstOrNull { it.id == pointerId } ?: return@withTimeoutOrNull true
-                if (!change.pressed) return@withTimeoutOrNull true
-                if ((change.position - startPosition).getDistance() > touchSlop) {
-                    return@withTimeoutOrNull true
-                }
+    }
+    val timeout = viewConfiguration.longPressTimeoutMillis
+    val endedBeforeLongPress = withTimeoutOrNull(timeout) {
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            val change = event.changes.firstOrNull { it.id == pointerId } ?: return@withTimeoutOrNull true
+            if (!change.pressed) return@withTimeoutOrNull true
+            if ((change.position - startPosition).getDistance() > touchSlop) {
+                return@withTimeoutOrNull true
             }
         }
-        return (endedBeforeLongPress == null) to 0f
     }
+    return (endedBeforeLongPress == null) to 0f
 }
 
 private suspend fun AwaitPointerEventScope.trackVerticalDragInitial(
@@ -196,11 +195,10 @@ internal class LazyListDragReorderState(
     val isDragging: Boolean
         get() = draggingTrackIndex != null
 
-    fun isItemDragging(stableKey: Any): Boolean =
-        draggingItemKey != null && draggingItemKey == stableKey
+    fun isItemDragging(stableKey: Any): Boolean = draggingItemKey == stableKey
 
     fun offsetForItem(stableKey: Any): Float =
-        if (draggingItemKey != null && draggingItemKey == stableKey) draggingOffsetY else 0f
+        if (isItemDragging(stableKey)) draggingOffsetY else 0f
 
     internal fun findTrackIndexAtY(y: Float): Pair<Int, Any>? {
         val visible = listState.layoutInfo.visibleItemsInfo
@@ -252,54 +250,36 @@ internal class LazyListDragReorderState(
         var guard = 0
         while (guard < 8) {
             guard++
+            val step = when {
+                draggingOffsetY > 0f -> 1
+                draggingOffsetY < 0f -> -1
+                else -> break
+            }
+            val targetIdx = currentIdx + step
+            if (targetIdx !in 0 until itemCount) break
+
             val layout = listState.layoutInfo
             val currentListIdx = headerItemCount + currentIdx
             val currentInfo = layout.visibleItemsInfo.firstOrNull { it.index == currentListIdx }
                 ?: break
-            val draggedCenter = currentInfo.offset + currentInfo.size * 0.5f + draggingOffsetY
+            val targetListIdx = headerItemCount + targetIdx
+            val targetInfo = layout.visibleItemsInfo.firstOrNull { it.index == targetListIdx }
+                ?: break
 
-            var swapped = false
-            if (currentIdx < itemCount - 1) {
-                val nextInfo = layout.visibleItemsInfo.firstOrNull { it.index == currentListIdx + 1 }
-                if (nextInfo != null) {
-                    val nextMid = nextInfo.offset + nextInfo.size * 0.5f
-                    if (draggedCenter > nextMid) {
-                        val firstIdx = listState.firstVisibleItemIndex
-                        val firstOff = listState.firstVisibleItemScrollOffset
-                        val deltaOffset = (nextInfo.offset - currentInfo.offset).toFloat()
-                        onMoveCallback(currentIdx, currentIdx + 1)
-                        draggingTrackIndex = currentIdx + 1
-                        draggingOffsetY -= deltaOffset
-                        if (currentListIdx == firstIdx || currentListIdx + 1 == firstIdx) {
-                            listState.requestScrollToItem(firstIdx, firstOff)
-                        }
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        currentIdx += 1
-                        swapped = true
-                    }
-                }
+            val draggedCenter = currentInfo.offset + currentInfo.size * 0.5f + draggingOffsetY
+            val targetMid = targetInfo.offset + targetInfo.size * 0.5f
+            if ((draggedCenter - targetMid) * step <= 0f) break
+
+            val firstIdx = listState.firstVisibleItemIndex
+            val firstOff = listState.firstVisibleItemScrollOffset
+            onMoveCallback(currentIdx, targetIdx)
+            draggingTrackIndex = targetIdx
+            draggingOffsetY -= (targetInfo.offset - currentInfo.offset).toFloat()
+            if (currentListIdx == firstIdx || targetListIdx == firstIdx) {
+                listState.requestScrollToItem(firstIdx, firstOff)
             }
-            if (!swapped && currentIdx > 0) {
-                val prevInfo = layout.visibleItemsInfo.firstOrNull { it.index == currentListIdx - 1 }
-                if (prevInfo != null) {
-                    val prevMid = prevInfo.offset + prevInfo.size * 0.5f
-                    if (draggedCenter < prevMid) {
-                        val firstIdx = listState.firstVisibleItemIndex
-                        val firstOff = listState.firstVisibleItemScrollOffset
-                        val deltaOffset = (currentInfo.offset - prevInfo.offset).toFloat()
-                        onMoveCallback(currentIdx, currentIdx - 1)
-                        draggingTrackIndex = currentIdx - 1
-                        draggingOffsetY += deltaOffset
-                        if (currentListIdx == firstIdx || currentListIdx - 1 == firstIdx) {
-                            listState.requestScrollToItem(firstIdx, firstOff)
-                        }
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        currentIdx -= 1
-                        swapped = true
-                    }
-                }
-            }
-            if (!swapped) break
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            currentIdx = targetIdx
         }
     }
 
@@ -526,51 +506,38 @@ internal fun <T> ReorderableColumn(
                         var guard = 0
                         while (guard < 8) {
                             guard++
+                            val step = when {
+                                dragOffsetY > 0f -> 1
+                                dragOffsetY < 0f -> -1
+                                else -> break
+                            }
+                            val targetIdx = activeIdx + step
+                            if (targetIdx !in draftItems.indices) break
+
                             val curTop = itemTops[activeIdx] ?: break
                             val curH = itemHeights[activeIdx] ?: break
+                            val targetTop = itemTops[targetIdx] ?: break
+                            val targetH = itemHeights[targetIdx] ?: break
                             val centerY = curTop + curH * 0.5f + dragOffsetY
-                            var swapped = false
-                            if (activeIdx < draftItems.lastIndex) {
-                                val nextTop = itemTops[activeIdx + 1]
-                                val nextH = itemHeights[activeIdx + 1]
-                                if (nextTop != null && nextH != null && centerY > nextTop + nextH * 0.5f) {
-                                    val pitch = nextH + spacingPx
-                                    val mutable = draftItems.toMutableList()
-                                    val moved = mutable.removeAt(activeIdx)
-                                    mutable.add(activeIdx + 1, moved)
-                                    draftItems = mutable
-                                    itemTops[activeIdx + 1] = curTop + nextH + spacingPx
-                                    itemHeights[activeIdx] = nextH
-                                    itemHeights[activeIdx + 1] = curH
-                                    activeIdx += 1
-                                    draggingIndex = activeIdx
-                                    dragOffsetY -= pitch
-                                    didMutate = true
-                                    swapped = true
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                }
+                            val targetMid = targetTop + targetH * 0.5f
+                            if ((centerY - targetMid) * step <= 0f) break
+
+                            val pitch = targetH + spacingPx
+                            val mutable = draftItems.toMutableList()
+                            mutable.add(targetIdx, mutable.removeAt(activeIdx))
+                            draftItems = mutable
+                            if (step > 0) {
+                                itemTops[targetIdx] = curTop + pitch
+                            } else {
+                                itemTops[activeIdx] = targetTop + curH + spacingPx
                             }
-                            if (!swapped && activeIdx > 0) {
-                                val prevTop = itemTops[activeIdx - 1]
-                                val prevH = itemHeights[activeIdx - 1]
-                                if (prevTop != null && prevH != null && centerY < prevTop + prevH * 0.5f) {
-                                    val pitch = prevH + spacingPx
-                                    val mutable = draftItems.toMutableList()
-                                    val moved = mutable.removeAt(activeIdx)
-                                    mutable.add(activeIdx - 1, moved)
-                                    draftItems = mutable
-                                    itemTops[activeIdx] = prevTop + curH + spacingPx
-                                    itemHeights[activeIdx - 1] = curH
-                                    itemHeights[activeIdx] = prevH
-                                    activeIdx -= 1
-                                    draggingIndex = activeIdx
-                                    dragOffsetY += pitch
-                                    didMutate = true
-                                    swapped = true
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                }
-                            }
-                            if (!swapped) break
+                            dragOffsetY -= step * pitch
+                            itemHeights[activeIdx] = targetH
+                            itemHeights[targetIdx] = curH
+                            activeIdx = targetIdx
+                            draggingIndex = activeIdx
+                            didMutate = true
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         }
                     }
 

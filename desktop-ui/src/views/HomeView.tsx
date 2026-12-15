@@ -65,7 +65,6 @@ export function HomeView() {
         </Button>
       </div>
 
-      {/* Mood / Flow filter pills (Deezer 02 rhythm in M3 tonal pills) */}
       {homeChips.length > 0 && (
         <HorizontalScroller scrollStep={280} contentClassName="gap-2 py-0.5">
           {homeChips.map((chip) => {
@@ -117,7 +116,6 @@ export function HomeView() {
             </div>
 
             {shelf.tracks.length > 0 ? (
-              /* Dense 3x3 horizontal track cards (Deezer 01-home-top pattern) */
               <div className="grid grid-cols-1 @lg:grid-cols-2 @2xl:grid-cols-3 gap-x-4 gap-y-2.5">
                 {shelf.tracks.slice(0, 9).map((track, idx) => {
                   const playTrack = () =>

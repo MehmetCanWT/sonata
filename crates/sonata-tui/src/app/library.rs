@@ -26,12 +26,7 @@ use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-pub(super) fn is_liked_songs_playlist_id(id: &str) -> bool {
-    matches!(
-        id.trim().strip_prefix("VL").unwrap_or(id.trim()),
-        "LM" | "TIDAL:LIKED" | "QOBUZ:LIKED" | "DEEZER:LIKED"
-    )
-}
+pub(super) use sonata_core::providers::is_liked_songs_playlist_id;
 
 impl App {
     pub(super) fn apply_liked_set_to_tracks(&self, tracks: &mut [Track]) {
@@ -181,19 +176,21 @@ impl App {
         });
     }
 
-    pub(crate) fn sign_in_deezer_arl(&mut self, arl: &str) {
-        let arl = arl.trim().to_string();
-        if arl.is_empty() {
-            return;
-        }
+    fn spawn_token_sign_in<F, Fut>(&mut self, provider_name: &'static str, sign_in: F)
+    where
+        F: FnOnce(Arc<sonata_runtime::catalog::CatalogSession>) -> Fut + Send + 'static,
+        Fut: std::future::Future<
+                Output = anyhow::Result<sonata_core::providers::catalog::AccountProfile>,
+            > + Send,
+    {
         let lang = self.config.language;
         let s = sonata_runtime::i18n::strings(lang);
         let catalog = Arc::clone(&self.catalog);
         let tx = self.tx.clone();
-        self.status_line = s.provider_signing_in.replace("{provider}", "Deezer");
+        self.status_line = s.provider_signing_in.replace("{provider}", provider_name);
         tokio::spawn(async move {
             let s = sonata_runtime::i18n::strings(lang);
-            match catalog.sign_in_deezer_arl(&arl).await {
+            match sign_in(Arc::clone(&catalog)).await {
                 Ok(profile) => {
                     let playlists = catalog.fetch_library_playlists().await.unwrap_or_default();
                     let name = profile.name.clone();
@@ -202,7 +199,7 @@ impl App {
                         profile: Some(profile),
                         message: Some(
                             s.provider_signed_in_as
-                                .replace("{provider}", "Deezer")
+                                .replace("{provider}", provider_name)
                                 .replace("{name}", &name),
                         ),
                     });
@@ -211,11 +208,21 @@ impl App {
                     let safe = sonata_core::redaction::sensitive_text(&err.to_string());
                     let _ = tx.send(AppEvent::StatusMessage(
                         s.provider_signin_failed
-                            .replace("{provider}", "Deezer")
+                            .replace("{provider}", provider_name)
                             .replace("{err}", &safe),
                     ));
                 }
             }
+        });
+    }
+
+    pub(crate) fn sign_in_deezer_arl(&mut self, arl: &str) {
+        let arl = arl.trim().to_string();
+        if arl.is_empty() {
+            return;
+        }
+        self.spawn_token_sign_in("Deezer", move |catalog| async move {
+            catalog.sign_in_deezer_arl(&arl).await
         });
     }
 
@@ -224,36 +231,8 @@ impl App {
         if token.is_empty() {
             return;
         }
-        let lang = self.config.language;
-        let s = sonata_runtime::i18n::strings(lang);
-        let catalog = Arc::clone(&self.catalog);
-        let tx = self.tx.clone();
-        self.status_line = s.provider_signing_in.replace("{provider}", "Qobuz");
-        tokio::spawn(async move {
-            let s = sonata_runtime::i18n::strings(lang);
-            match catalog.sign_in_qobuz_token(&token).await {
-                Ok(profile) => {
-                    let playlists = catalog.fetch_library_playlists().await.unwrap_or_default();
-                    let name = profile.name.clone();
-                    let _ = tx.send(AppEvent::ProviderLibraryLoaded {
-                        playlists,
-                        profile: Some(profile),
-                        message: Some(
-                            s.provider_signed_in_as
-                                .replace("{provider}", "Qobuz")
-                                .replace("{name}", &name),
-                        ),
-                    });
-                }
-                Err(err) => {
-                    let safe = sonata_core::redaction::sensitive_text(&err.to_string());
-                    let _ = tx.send(AppEvent::StatusMessage(
-                        s.provider_signin_failed
-                            .replace("{provider}", "Qobuz")
-                            .replace("{err}", &safe),
-                    ));
-                }
-            }
+        self.spawn_token_sign_in("Qobuz", move |catalog| async move {
+            catalog.sign_in_qobuz_token(&token).await
         });
     }
 
@@ -530,10 +509,8 @@ impl App {
         let req_id = self.tracks_req_id;
         let lang = self.config.language;
         self.status_line = sonata_runtime::i18n::fmt_searching_for(lang, &q);
-        let ytm = self.ytm.clone();
         let catalog = Arc::clone(&self.catalog);
         let active_provider = catalog.active_provider();
-        let spotify = self.spotify.clone();
         let http = self.http.clone();
         let personal_only = self.config.personal_only_mode;
         let jiosaavn_enabled = self.config.effective_jiosaavn_enabled();
@@ -631,12 +608,11 @@ impl App {
                 push_unique(local_matches);
             } else {
                 let (ytm_tracks, jio_tracks, srv_tracks) =
-                    tokio::join!(ytm.search_songs(&q), jio_fut, servers_fut);
+                    tokio::join!(catalog.search_songs(&q), jio_fut, servers_fut);
                 push_unique(ytm_tracks.unwrap_or_default());
                 push_unique(jio_tracks);
                 push_unique(srv_tracks);
                 push_unique(local_matches);
-                let _ = spotify;
             }
             let s = sonata_runtime::i18n::strings(lang);
             let _ = tx.send(AppEvent::TracksLoaded {
@@ -971,8 +947,7 @@ impl App {
             &self.personal_playlists,
             &self.ytm_playlists,
             self.config.personal_only_mode,
-            self.catalog
-                .is_provider_signed_in(self.catalog.active_provider()),
+            self.catalog.is_active_signed_in(),
         )
     }
 
@@ -985,8 +960,7 @@ impl App {
             &self.personal_playlists,
             &self.ytm_playlists,
             self.config.personal_only_mode,
-            self.catalog
-                .is_provider_signed_in(self.catalog.active_provider()),
+            self.catalog.is_active_signed_in(),
         )
     }
 
@@ -1003,7 +977,7 @@ impl App {
         let s = sonata_runtime::i18n::strings(lang);
         let active_provider = self.catalog.active_provider();
         let provider_name = active_provider.display_name();
-        if !self.catalog.is_provider_signed_in(active_provider) {
+        if !self.catalog.is_active_signed_in() {
             self.status_line =
                 sonata_runtime::i18n::fmt_sign_in_provider_sync_likes(lang, provider_name);
             return;
@@ -1041,12 +1015,7 @@ impl App {
             let error = match catalog.set_like_status(&track.id, target_liked).await {
                 Ok(()) => {
                     if let Some(db) = cache_db.clone() {
-                        let liked_key = match active_provider {
-                            CatalogProvider::YouTubeMusic => "YTM:VLLM",
-                            CatalogProvider::Deezer => "DZR:DEEZER:LIKED",
-                            CatalogProvider::Tidal => "TDL:TIDAL:LIKED",
-                            CatalogProvider::Qobuz => "QBZ:QOBUZ:LIKED",
-                        };
+                        let liked_key = active_provider.liked_cache_key();
                         let _ = tokio::task::spawn_blocking(move || {
                             db.invalidate_playlist(Some(liked_key));
                         })
@@ -1177,10 +1146,14 @@ impl App {
         let Some(track) = self.visible_tracks.get(idx).cloned() else {
             return;
         };
-        let Some(set_vid) = track.set_video_id.clone() else {
+        let is_non_ytm = sonata_core::providers::is_tidal_id(&pl_id)
+            || sonata_core::providers::is_qobuz_id(&pl_id)
+            || sonata_core::providers::is_deezer_id(&pl_id);
+        let set_vid = track.set_video_id.clone();
+        if !is_non_ytm && set_vid.is_none() {
             self.status_line = s.track_missing_set_video_id_tui.to_string();
             return;
-        };
+        }
 
         self.visible_tracks.remove(idx);
         if self.visible_tracks.is_empty() {
@@ -1190,14 +1163,17 @@ impl App {
                 .select(Some(idx.min(self.visible_tracks.len() - 1)));
         }
 
-        let ytm = self.ytm.clone();
+        let catalog = Arc::clone(&self.catalog);
         let provider_name = self.catalog.active_provider().display_name();
         let cache_db = self.cache_db.clone();
         let tx = self.tx.clone();
         self.status_line = sonata_runtime::i18n::fmt_removing_from_playlist(lang, &track.title);
         tokio::spawn(async move {
             let s = sonata_runtime::i18n::strings(lang);
-            match ytm.remove_from_playlist(&pl_id, &track.id, &set_vid).await {
+            match catalog
+                .remove_track_from_playlist(&pl_id, &track.id, set_vid.as_deref())
+                .await
+            {
                 Ok(()) => {
                     if let Some(db) = cache_db.clone() {
                         let key = format!("YTM:{pl_id}");
@@ -1236,7 +1212,7 @@ impl App {
         }
         let lang = self.config.language;
         let active_provider = self.catalog.active_provider();
-        if !self.catalog.is_provider_signed_in(active_provider) {
+        if !self.catalog.is_active_signed_in() {
             self.status_line = sonata_runtime::i18n::fmt_sign_in_provider_first(
                 lang,
                 active_provider.display_name(),
@@ -1770,13 +1746,15 @@ impl App {
             self.status_line = s.personal_only_signin_skipped.to_string();
             return;
         }
-        let ytm = self.ytm.clone();
+        let catalog = Arc::clone(&self.catalog);
         let db_opt = self.cache_db.clone();
         tokio::spawn(async move {
             if let Some(db) = db_opt {
                 let _ = tokio::task::spawn_blocking(move || db.invalidate_playlist(None)).await;
             }
-            ytm.invalidate_cache(None).await;
+            if catalog.is_provider_active(CatalogProvider::YouTubeMusic) {
+                catalog.ytm().invalidate_cache(None).await;
+            }
         });
         self.status_line = s.refreshing_browser_session.to_string();
         self.start_background_init();
@@ -2408,8 +2386,9 @@ impl App {
     pub(crate) fn toggle_discord_rpc(&mut self) {
         self.config.discord_rpc_enabled = !self.config.discord_rpc_enabled;
         self.save_config_async();
-        self.discord_rpc
-            .try_update_config(Self::discord_config_from(&self.config));
+        self.discord_rpc.try_update_config(
+            sonata_runtime::player::ListenTelemetryController::discord_config_from(&self.config),
+        );
         self.sync_discord_rpc();
         let s = sonata_runtime::i18n::strings(self.config.language);
         self.status_line = format!(

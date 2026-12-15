@@ -15,7 +15,7 @@ use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
 use sonata_core::providers::servers::ServerKind;
 use sonata_core::stats::StatsWindow;
-use sonata_runtime::config::{sanitize_eq_bands, EQ_MAX_DB, EQ_MIN_DB, EQ_STEP_DB};
+use sonata_runtime::config::{EQ_MAX_DB, EQ_MIN_DB, EQ_STEP_DB};
 use std::time::{Duration, Instant};
 
 const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(450);
@@ -708,54 +708,11 @@ fn handle_modal_row_click(app: &mut App, row_idx: usize, right_click: bool) {
             };
             if is_double && tab == 0 {
                 app.last_modal_row_click = None;
-                play_listening_stat_row(app, row_idx);
+                app.play_listening_stat_track(row_idx);
             } else {
                 app.last_modal_row_click = Some((now, row_idx));
             }
         }
-    }
-}
-
-fn play_listening_stat_row(app: &mut App, row_idx: usize) {
-    let Some(stat) = app.stats_summary.top_tracks.get(row_idx) else {
-        return;
-    };
-    let source = match stat.source_tag.trim().to_ascii_uppercase().as_str() {
-        "SPF" => sonata_core::providers::ProviderSource::Spotify,
-        "DZR" => sonata_core::providers::ProviderSource::Deezer,
-        "TDL" => sonata_core::providers::ProviderSource::Tidal,
-        "QBZ" => sonata_core::providers::ProviderSource::Qobuz,
-        "EXT" => sonata_core::providers::ProviderSource::Extension,
-        _ => sonata_core::providers::ProviderSource::YouTubeMusic,
-    };
-    let tr = sonata_core::providers::Track {
-        id: stat.track_id.clone(),
-        title: stat.title.clone(),
-        artist: stat.artist.clone(),
-        album: stat.album.clone(),
-        duration_secs: None,
-        thumbnail_url: None,
-        source,
-        audio_badge: (!stat.source_tag.is_empty()).then(|| stat.source_tag.clone()),
-        set_video_id: None,
-        liked: false,
-        album_id: None,
-        is_explicit: false,
-    };
-    if crate::app::can_play_tui_track(
-        &tr,
-        app.config.personal_only_mode,
-        app.downloaded_track_ids.contains(&tr.id),
-    ) {
-        app.modal = ActiveModal::None;
-        app.enqueue_session_cmd(sonata_runtime::player::SessionCommand::PlayQueue {
-            tracks: vec![tr],
-            start_index: 0,
-            push_history: false,
-        });
-    } else {
-        let s = sonata_runtime::i18n::strings(app.config.language);
-        app.status_line = s.personal_only_streaming_disabled.to_string();
     }
 }
 
@@ -786,10 +743,7 @@ fn apply_eq_slider_value(app: &mut App, band: usize, db: f32, save_now: bool) {
     {
         *selected_band = band;
     }
-    let mut bands = sanitize_eq_bands(app.config.eq_bands_db);
-    bands[band] = db.clamp(EQ_MIN_DB, EQ_MAX_DB);
-    app.active_eq_preset = None;
-    app.set_equalizer(app.config.eq_enabled, bands, save_now);
+    app.set_eq_band(band, db, save_now);
 }
 
 fn next_server_kind(kind: ServerKind) -> ServerKind {

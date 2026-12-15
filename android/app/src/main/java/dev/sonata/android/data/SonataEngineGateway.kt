@@ -13,8 +13,17 @@ import uniffi.sonata_android.AndroidCatalogProvider
 import uniffi.sonata_android.AndroidDecodedBeats
 import uniffi.sonata_android.AndroidDeduplicateResult
 import uniffi.sonata_android.AndroidExploreFeed
+import uniffi.sonata_android.AndroidExtensionActionResult
+import uniffi.sonata_android.AndroidExtensionCatalog
+import uniffi.sonata_android.AndroidExtensionLogEntry
+import uniffi.sonata_android.AndroidExtensionMaintenanceReport
+import uniffi.sonata_android.AndroidExtensionRoleKind
+import uniffi.sonata_android.AndroidExtensionRoles
+import uniffi.sonata_android.AndroidExtensionSettingEntry
+import uniffi.sonata_android.AndroidExtensionsSnapshot
 import uniffi.sonata_android.AndroidHomeCard
 import uniffi.sonata_android.AndroidHomeShelf
+import uniffi.sonata_android.AndroidInstalledExtension
 import uniffi.sonata_android.AndroidIntroOutroAndRms
 import uniffi.sonata_android.AndroidJioSaavnStream
 import uniffi.sonata_android.AndroidJsCipherSolver
@@ -26,6 +35,7 @@ import uniffi.sonata_android.AndroidMoodCategory
 import uniffi.sonata_android.AndroidMoodChip
 import uniffi.sonata_android.AndroidMotionMedia
 import uniffi.sonata_android.AndroidMusicVideoCandidate
+import uniffi.sonata_android.AndroidPendingExtensionVerification
 import uniffi.sonata_android.AndroidPersonalPlaylist
 import uniffi.sonata_android.AndroidPlaylist
 import uniffi.sonata_android.AndroidProviderAccountStatus
@@ -80,12 +90,14 @@ internal inline fun <T> runSuspendCatching(block: () -> T): Result<T> {
 }
 
 /**
- * Testable Android boundary over the native UniFFI [SonataAndroidEngine].
+ * Catalog, provider authentication, cipher solver, and library/playlist mutation seam over
+ * [SonataAndroidEngine].
  *
- * Only tiny memory-only operations ([isSignedIn], [setJsCipherSolver]) remain synchronous;
- * every network, resolver, session, and disk/SQLite operation is a cancellable `suspend` call.
+ * Only tiny memory-only operations ([isSignedIn], [getActiveProviderState],
+ * [startTidalPkceAuth], [setJsCipherSolver]) remain synchronous; every network, resolver,
+ * session, and disk/SQLite operation is a cancellable `suspend` call.
  */
-interface SonataEngineGateway {
+interface CatalogAuthGateway {
     fun setJsCipherSolver(solver: AndroidJsCipherSolver)
     fun isSignedIn(): Boolean
     fun getActiveProviderState(): AndroidActiveProviderState
@@ -162,7 +174,12 @@ interface SonataEngineGateway {
         imageBytes: ByteArray,
         mimeType: String,
     )
+}
 
+/**
+ * Stream resolution, ReplayGain tag reading, lyrics, JioSaavn, motion artwork, and music video seam.
+ */
+interface MediaStreamGateway {
     suspend fun resolveStream(track: AndroidTrack): AndroidResolvedStream
     suspend fun resolveRecovery(track: AndroidTrack): AndroidResolvedStream
     suspend fun resolveLosslessDownload(track: AndroidTrack, allowOpus: Boolean): AndroidResolvedStream?
@@ -176,8 +193,6 @@ interface SonataEngineGateway {
     suspend fun fetchAllLyrics(track: AndroidTrack): List<AndroidLyricsProviderResult> = emptyList()
     suspend fun fetchServerLyrics(track: AndroidTrack): List<AndroidLyricLine>
     suspend fun clearLyricsCache()
-    suspend fun checkForUpdates(): AndroidUpdateInfo
-    suspend fun checkForUpdatesForVersion(currentVersion: String): AndroidUpdateInfo
 
     suspend fun searchJiosaavn(query: String, limit: UInt): List<AndroidTrack>
     suspend fun resolveJiosaavnById(rawId: String): AndroidJioSaavnStream?
@@ -192,19 +207,25 @@ interface SonataEngineGateway {
     ): AndroidMotionMedia?
     suspend fun resolveMusicVideoCandidate(track: AndroidTrack): AndroidMusicVideoCandidate?
     suspend fun resolveMusicVideoStreams(videoId: String): AndroidResolvedMusicVideo
+}
 
+/**
+ * Self-hosted music server (Jellyfin, Subsonic, WebDAV, SMB) management, browsing, search,
+ * health probing, and speed testing seam.
+ */
+interface ServersGateway {
     suspend fun listServers(): List<AndroidServerProfile>
     suspend fun upsertServer(profile: AndroidServerProfile): List<AndroidServerProfile>
     suspend fun deleteServer(serverId: String): List<AndroidServerProfile>
     suspend fun setServerEnabled(serverId: String, enabled: Boolean): List<AndroidServerProfile>
     suspend fun testServerConnection(profile: AndroidServerProfile): String
     suspend fun listServerLibraries(serverId: String): List<AndroidServerLibrary>
-    suspend fun listServerArtists(serverId: String, libraryId: String?): List<uniffi.sonata_android.AndroidHomeCard>
+    suspend fun listServerArtists(serverId: String, libraryId: String?): List<AndroidHomeCard>
     suspend fun listServerAlbums(
         serverId: String,
         libraryId: String?,
         artistId: String?,
-    ): List<uniffi.sonata_android.AndroidHomeCard>
+    ): List<AndroidHomeCard>
     suspend fun getServerAlbum(albumId: String): AndroidServerAlbum
     suspend fun listServerPlaylists(serverId: String): List<AndroidPlaylist>
     suspend fun getServerPlaylistTracks(playlistId: String): List<AndroidTrack>
@@ -213,7 +234,13 @@ interface SonataEngineGateway {
     suspend fun searchAllServers(query: String, limitPerServer: UInt): AndroidServerSearchResult
     suspend fun probeServerHealth(serverId: String): AndroidServerHealthReport
     suspend fun runServerSpeedTest(serverId: String): AndroidServerSpeedTestReport
+}
 
+/**
+ * Personal playlists (CRUD, import/export, deduplication, attribution), scrobbling,
+ * on-device listening statistics, and app update check seam.
+ */
+interface PersonalStatsGateway {
     suspend fun listPersonalPlaylists(): List<AndroidPersonalPlaylist>
     suspend fun createPersonalPlaylist(name: String): AndroidPersonalPlaylist
     suspend fun renamePersonalPlaylist(playlistId: String, newName: String): AndroidPersonalPlaylist
@@ -245,6 +272,14 @@ interface SonataEngineGateway {
     )
     suspend fun queryListeningStats(window: AndroidStatsWindow): AndroidStatsSummary
 
+    suspend fun checkForUpdates(): AndroidUpdateInfo
+    suspend fun checkForUpdatesForVersion(currentVersion: String): AndroidUpdateInfo
+}
+
+/**
+ * Automix ONNX model lifecycle, track analysis cache, DSP kernels, and transition planner seam.
+ */
+interface AutomixGateway {
     suspend fun automixModelsStatus(): AndroidAutomixModelsStatus
     suspend fun downloadAutomixModels(): AndroidAutomixModelsStatus
     suspend fun deleteAutomixModels(): AndroidAutomixModelsStatus
@@ -285,32 +320,135 @@ interface SonataEngineGateway {
         outgoingAnalysis: AndroidTrackAnalysis?,
         incomingAnalysis: AndroidTrackAnalysis?,
     ): AndroidTransitionPlan
+}
 
-    suspend fun extensionsSnapshotJson(): String = """{"registries":[],"installed":[],"streamPriority":[],"lyricsPriority":[],"metadataPriority":[],"allowLocalNetwork":false}"""
-    suspend fun extensionsAddRegistryJson(url: String, name: String?): String = """{"version":1,"updated_at":"","extensions":[]}"""
-    suspend fun extensionsRemoveRegistryJson(url: String): String = extensionsSnapshotJson()
-    suspend fun extensionsFetchRegistryJson(url: String): String = """{"version":1,"updated_at":"","extensions":[]}"""
-    suspend fun extensionsInstallFromRegistryJson(registryUrl: String, extId: String): String = "{}"
-    suspend fun extensionsInstallFromBytesJson(bytes: ByteArray): String = "{}"
-    suspend fun extensionsUninstallJson(extId: String): String = extensionsSnapshotJson()
-    suspend fun extensionsUpdateConfigJson(
+internal fun emptyExtensionsSnapshot(): AndroidExtensionsSnapshot = AndroidExtensionsSnapshot(
+    registries = emptyList(),
+    installed = emptyList(),
+    streamPriority = emptyList(),
+    lyricsPriority = emptyList(),
+    metadataPriority = emptyList(),
+    allowLocalNetwork = false,
+)
+
+internal fun emptyExtensionCatalog(): AndroidExtensionCatalog = AndroidExtensionCatalog(
+    version = 1u,
+    updatedAt = "",
+    extensions = emptyList(),
+)
+
+internal fun emptyInstalledExtension(id: String = ""): AndroidInstalledExtension = AndroidInstalledExtension(
+    id = id,
+    displayName = id,
+    version = "",
+    description = "",
+    author = "",
+    homepage = "",
+    registryUrl = null,
+    registryEntryId = null,
+    sha256 = "",
+    installedAt = "",
+    enabled = false,
+    types = emptyList(),
+    supportsMetadata = false,
+    supportsDownload = false,
+    supportsLyrics = false,
+    supportsEnrichment = false,
+    supportsUrlHandler = false,
+    searchEnabled = false,
+    urlHandlerEnabled = false,
+    roles = AndroidExtensionRoles(
+        metadata = false,
+        download = false,
+        lyrics = false,
+        enrichment = false,
+        urlHandler = false,
+    ),
+    selectedQuality = null,
+    qualityOptions = emptyList(),
+    settingsFields = emptyList(),
+    settings = emptyList(),
+    populatedSecretKeys = emptyList(),
+    requiresSignedSession = false,
+    sessionPresent = false,
+    sessionAuthenticated = false,
+    sessionExpiresAt = null,
+    pendingAuthUrl = null,
+    actions = emptyList(),
+)
+
+/**
+ * Typed extensions registry, installation, configuration, search, session maintenance,
+ * verification, and diagnostics seam.
+ */
+interface ExtensionsGateway {
+    suspend fun extensionsSnapshot(): AndroidExtensionsSnapshot = emptyExtensionsSnapshot()
+    suspend fun extensionsAddRegistry(url: String, name: String?): AndroidExtensionCatalog =
+        emptyExtensionCatalog()
+    suspend fun extensionsRemoveRegistry(url: String): AndroidExtensionsSnapshot =
+        emptyExtensionsSnapshot()
+    suspend fun extensionsFetchRegistry(url: String): AndroidExtensionCatalog =
+        emptyExtensionCatalog()
+    suspend fun extensionsInstallFromRegistry(
+        registryUrl: String,
+        extId: String,
+    ): AndroidInstalledExtension = emptyInstalledExtension(extId)
+    suspend fun extensionsInstallFromBytes(bytes: ByteArray): AndroidInstalledExtension =
+        emptyInstalledExtension()
+    suspend fun extensionsUninstall(extId: String): AndroidExtensionsSnapshot =
+        emptyExtensionsSnapshot()
+    suspend fun extensionsUpdateConfig(
         extId: String,
         enabled: Boolean,
-        rolesJson: String,
+        roles: AndroidExtensionRoles,
         selectedQuality: String?,
-        settingsJson: String,
-    ): String = "{}"
-    suspend fun extensionsSetPriorityJson(kind: String, orderedIds: List<String>): String = extensionsSnapshotJson()
-    suspend fun extensionsSetAllowLocalNetworkJson(allow: Boolean): String = extensionsSnapshotJson()
-    suspend fun extensionsRunActionJson(extId: String, action: String): String = "null"
-    suspend fun extensionsSearch(extId: String, query: String, filter: String?, limit: UInt): List<AndroidTrack> = emptyList()
-    suspend fun extensionsStartVerificationJson(extId: String): String = "null"
-    suspend fun extensionsPendingVerificationJson(extId: String?): String = "null"
-    suspend fun extensionsCompleteGrantJson(extId: String, grantOrUrl: String): String = extensionsSnapshotJson()
-    suspend fun extensionsClearSessionJson(extId: String): String = extensionsSnapshotJson()
-    suspend fun extensionsLogsJson(): String = "[]"
+        settings: List<AndroidExtensionSettingEntry>,
+    ): AndroidInstalledExtension = emptyInstalledExtension(extId)
+    suspend fun extensionsSetPriority(
+        kind: AndroidExtensionRoleKind,
+        orderedIds: List<String>,
+    ): AndroidExtensionsSnapshot = emptyExtensionsSnapshot()
+    suspend fun extensionsSetAllowLocalNetwork(allow: Boolean): AndroidExtensionsSnapshot =
+        emptyExtensionsSnapshot()
+    suspend fun extensionsRunAction(extId: String, action: String): AndroidExtensionActionResult =
+        AndroidExtensionActionResult(ok = false, message = null, summary = "null", detailJson = null)
+    suspend fun extensionsSearch(
+        extId: String,
+        query: String,
+        filter: String?,
+        limit: UInt,
+    ): List<AndroidTrack> = emptyList()
+    suspend fun extensionsStartVerification(extId: String): AndroidPendingExtensionVerification? = null
+    suspend fun extensionsPendingVerification(extId: String?): AndroidPendingExtensionVerification? = null
+    suspend fun extensionsCompleteGrant(extId: String, grantOrUrl: String): AndroidExtensionsSnapshot =
+        emptyExtensionsSnapshot()
+    suspend fun extensionsClearSession(extId: String): AndroidExtensionsSnapshot =
+        emptyExtensionsSnapshot()
+    suspend fun extensionsMaintainSessions(
+        allowInteractive: Boolean,
+        canOfferInteractive: Boolean,
+    ): AndroidExtensionMaintenanceReport = AndroidExtensionMaintenanceReport(
+        hasSignedSessionExtension = false,
+        pendingVerification = null,
+        refreshedIds = emptyList(),
+        failedIds = emptyList(),
+    )
+    suspend fun extensionsLogs(): List<AndroidExtensionLogEntry> = emptyList()
     suspend fun extensionsClearLogs() {}
 }
+
+/**
+ * Composite composition-root interface backed by [NativeSonataEngineGateway].
+ * Controllers, helpers, services, and UI screens depend only on the narrow capability
+ * interface(s) they actually invoke.
+ */
+interface SonataEngineGateway :
+    CatalogAuthGateway,
+    MediaStreamGateway,
+    ServersGateway,
+    PersonalStatsGateway,
+    AutomixGateway,
+    ExtensionsGateway
 
 /** Production [SonataEngineGateway] backed directly by UniFFI async [SonataAndroidEngine]. */
 class NativeSonataEngineGateway(
@@ -793,42 +931,51 @@ class NativeSonataEngineGateway(
         incomingAnalysis = incomingAnalysis,
     )
 
-    override suspend fun extensionsSnapshotJson(): String = engine.extensionsSnapshotJson()
+    override suspend fun extensionsSnapshot(): AndroidExtensionsSnapshot = engine.extensionsSnapshot()
 
-    override suspend fun extensionsAddRegistryJson(url: String, name: String?): String =
-        engine.extensionsAddRegistryJson(url, name)
+    override suspend fun extensionsAddRegistry(
+        url: String,
+        name: String?,
+    ): AndroidExtensionCatalog = engine.extensionsAddRegistry(url, name)
 
-    override suspend fun extensionsRemoveRegistryJson(url: String): String =
-        engine.extensionsRemoveRegistryJson(url)
+    override suspend fun extensionsRemoveRegistry(url: String): AndroidExtensionsSnapshot =
+        engine.extensionsRemoveRegistry(url)
 
-    override suspend fun extensionsFetchRegistryJson(url: String): String =
-        engine.extensionsFetchRegistryJson(url)
+    override suspend fun extensionsFetchRegistry(url: String): AndroidExtensionCatalog =
+        engine.extensionsFetchRegistry(url)
 
-    override suspend fun extensionsInstallFromRegistryJson(registryUrl: String, extId: String): String =
-        engine.extensionsInstallFromRegistryJson(registryUrl, extId)
+    override suspend fun extensionsInstallFromRegistry(
+        registryUrl: String,
+        extId: String,
+    ): AndroidInstalledExtension = engine.extensionsInstallFromRegistry(registryUrl, extId)
 
-    override suspend fun extensionsInstallFromBytesJson(bytes: ByteArray): String =
-        engine.extensionsInstallFromBytesJson(bytes)
+    override suspend fun extensionsInstallFromBytes(bytes: ByteArray): AndroidInstalledExtension =
+        engine.extensionsInstallFromBytes(bytes)
 
-    override suspend fun extensionsUninstallJson(extId: String): String =
-        engine.extensionsUninstallJson(extId)
+    override suspend fun extensionsUninstall(extId: String): AndroidExtensionsSnapshot =
+        engine.extensionsUninstall(extId)
 
-    override suspend fun extensionsUpdateConfigJson(
+    override suspend fun extensionsUpdateConfig(
         extId: String,
         enabled: Boolean,
-        rolesJson: String,
+        roles: AndroidExtensionRoles,
         selectedQuality: String?,
-        settingsJson: String,
-    ): String = engine.extensionsUpdateConfigJson(extId, enabled, rolesJson, selectedQuality, settingsJson)
+        settings: List<AndroidExtensionSettingEntry>,
+    ): AndroidInstalledExtension =
+        engine.extensionsUpdateConfig(extId, enabled, roles, selectedQuality, settings)
 
-    override suspend fun extensionsSetPriorityJson(kind: String, orderedIds: List<String>): String =
-        engine.extensionsSetPriorityJson(kind, orderedIds)
+    override suspend fun extensionsSetPriority(
+        kind: AndroidExtensionRoleKind,
+        orderedIds: List<String>,
+    ): AndroidExtensionsSnapshot = engine.extensionsSetPriority(kind, orderedIds)
 
-    override suspend fun extensionsSetAllowLocalNetworkJson(allow: Boolean): String =
-        engine.extensionsSetAllowLocalNetworkJson(allow)
+    override suspend fun extensionsSetAllowLocalNetwork(allow: Boolean): AndroidExtensionsSnapshot =
+        engine.extensionsSetAllowLocalNetwork(allow)
 
-    override suspend fun extensionsRunActionJson(extId: String, action: String): String =
-        engine.extensionsRunActionJson(extId, action)
+    override suspend fun extensionsRunAction(
+        extId: String,
+        action: String,
+    ): AndroidExtensionActionResult = engine.extensionsRunAction(extId, action)
 
     override suspend fun extensionsSearch(
         extId: String,
@@ -837,20 +984,30 @@ class NativeSonataEngineGateway(
         limit: UInt,
     ): List<AndroidTrack> = engine.extensionsSearch(extId, query, filter, limit)
 
-    override suspend fun extensionsStartVerificationJson(extId: String): String =
-        engine.extensionsStartVerificationJson(extId)
+    override suspend fun extensionsStartVerification(
+        extId: String,
+    ): AndroidPendingExtensionVerification? = engine.extensionsStartVerification(extId)
 
-    override suspend fun extensionsPendingVerificationJson(extId: String?): String =
-        engine.extensionsPendingVerificationJson(extId)
+    override suspend fun extensionsPendingVerification(
+        extId: String?,
+    ): AndroidPendingExtensionVerification? = engine.extensionsPendingVerification(extId)
 
-    override suspend fun extensionsCompleteGrantJson(extId: String, grantOrUrl: String): String =
-        engine.extensionsCompleteGrantJson(extId, grantOrUrl)
+    override suspend fun extensionsCompleteGrant(
+        extId: String,
+        grantOrUrl: String,
+    ): AndroidExtensionsSnapshot = engine.extensionsCompleteGrant(extId, grantOrUrl)
 
-    override suspend fun extensionsClearSessionJson(extId: String): String =
-        engine.extensionsClearSessionJson(extId)
+    override suspend fun extensionsClearSession(extId: String): AndroidExtensionsSnapshot =
+        engine.extensionsClearSession(extId)
 
-    override suspend fun extensionsLogsJson(): String =
-        engine.extensionsLogsJson()
+    override suspend fun extensionsMaintainSessions(
+        allowInteractive: Boolean,
+        canOfferInteractive: Boolean,
+    ): AndroidExtensionMaintenanceReport =
+        engine.extensionsMaintainSessions(allowInteractive, canOfferInteractive)
+
+    override suspend fun extensionsLogs(): List<AndroidExtensionLogEntry> =
+        engine.extensionsLogs()
 
     override suspend fun extensionsClearLogs() =
         engine.extensionsClearLogs()

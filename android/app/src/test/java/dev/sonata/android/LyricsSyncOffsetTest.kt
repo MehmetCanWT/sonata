@@ -4,10 +4,17 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import dev.sonata.android.data.SonataPreferences
+import dev.sonata.android.ui.buildKaraokeSpans
 import dev.sonata.android.ui.lyrics.effectiveLyricsPositionMs
 import dev.sonata.android.ui.lyrics.instrumentalDotAlphas
+import dev.sonata.android.ui.lyrics.isLyricLineActive
+import dev.sonata.android.ui.lyrics.isParentheticalBackgroundLine
 import dev.sonata.android.ui.lyrics.lyricSeekTargetMs
 import dev.sonata.android.ui.lyrics.nextLyricsControlsVisibility
+import dev.sonata.android.ui.lyrics.resolveActiveLyricIndex
+import dev.sonata.android.ui.lyrics.resolveLyricLineEndMs
+import uniffi.sonata_android.AndroidLyricLine
+import uniffi.sonata_android.AndroidLyricWord
 import dev.sonata.android.ui.player.MAX_TRACK_LYRIC_OFFSET_MS
 import dev.sonata.android.ui.player.MIN_TRACK_LYRIC_OFFSET_MS
 import dev.sonata.android.ui.player.TRACK_LYRIC_OFFSET_STEP_MS
@@ -263,5 +270,105 @@ class LyricsSyncOffsetTest {
         val reversed = nextLyricsControlsVisibility(-18f, 10f, threshold)
         assertEquals(10f, reversed.first, 0.001f)
         assertEquals(null, reversed.second)
+    }
+
+    @Test
+    fun parentheticalBackgroundDetectionChecksBalancedDelimiters() {
+        assertTrue(isParentheticalBackgroundLine("(Ooh, yeah)"))
+        assertTrue(isParentheticalBackgroundLine("(Oh (yeah))"))
+        assertFalse(isParentheticalBackgroundLine("(Hey) let's go (now)"))
+        assertFalse(isParentheticalBackgroundLine("()"))
+        assertFalse(isParentheticalBackgroundLine("Hello (world)"))
+    }
+
+    @Test
+    fun parentheticalLyricsTrustWordEndAndTransitionCrisplyWithoutBleed() {
+        val lyrics = listOf(
+            AndroidLyricLine(
+                timeSecs = 10.0,
+                text = "Hello world",
+                words = listOf(
+                    AndroidLyricWord(10.0, 10.6, "Hello"),
+                    AndroidLyricWord(10.6, 11.4, "world"),
+                ),
+                isCounterVoice = false,
+            ),
+            AndroidLyricLine(
+                timeSecs = 11.5,
+                text = "(Yeah)",
+                words = listOf(
+                    AndroidLyricWord(11.5, 12.1, "Yeah"),
+                ),
+                isCounterVoice = false,
+            ),
+            AndroidLyricLine(
+                timeSecs = 12.2,
+                text = "Next verse",
+                words = listOf(
+                    AndroidLyricWord(12.2, 12.8, "Next"),
+                    AndroidLyricWord(12.8, 13.5, "verse"),
+                ),
+                isCounterVoice = false,
+            ),
+        )
+        val cleaned = lyrics.map { it.text }
+
+        // Word-timed (...) line ends at its exact word end (12.1s), not inflated to 1.4s..3.6s.
+        assertEquals(11_400L, resolveLyricLineEndMs(0, lyrics, cleaned, 60_000L))
+        assertEquals(12_100L, resolveLyricLineEndMs(1, lyrics, cleaned, 60_000L))
+        assertEquals(13_500L, resolveLyricLineEndMs(2, lyrics, cleaned, 60_000L))
+
+        // Scroll/focus anchor stays on normal lead line 0 while (...) line 1 is sung,
+        // then advances directly to normal lead line 2 at 12.2s with zero intermediate scroll jumps.
+        assertEquals(0, resolveActiveLyricIndex(lyrics, cleaned, 11_000L))
+        assertEquals(0, resolveActiveLyricIndex(lyrics, cleaned, 11_500L))
+        assertEquals(0, resolveActiveLyricIndex(lyrics, cleaned, 11_900L))
+        assertEquals(2, resolveActiveLyricIndex(lyrics, cleaned, 12_200L))
+
+        // While (...) line 1 is singing (11.5s..12.1s), it illuminates without stealing scroll anchor 0.
+        assertTrue(isLyricLineActive(0, 0, 11_700L, 10_000L, 11_400L, false, false, lyrics, cleaned))
+        assertTrue(isLyricLineActive(1, 0, 11_700L, 11_500L, 12_100L, true, false, lyrics, cleaned))
+
+        // At 12.2s, neither line 0 nor finished (...) line 1 bleeds over line 2.
+        assertFalse(isLyricLineActive(0, 2, 12_200L, 10_000L, 11_400L, false, false, lyrics, cleaned))
+        assertFalse(isLyricLineActive(1, 2, 12_200L, 11_500L, 12_100L, true, false, lyrics, cleaned))
+        assertTrue(isLyricLineActive(2, 2, 12_200L, 12_200L, 13_500L, false, false, lyrics, cleaned))
+    }
+
+    @Test
+    fun lineSyncedSplitParentheticalTransitionsImmediatelyAtNextLineStart() {
+        val lyrics = listOf(
+            AndroidLyricLine(timeSecs = 10.0, text = "Main line", words = emptyList(), isCounterVoice = false),
+            AndroidLyricLine(timeSecs = 10.9, text = "(ad-lib)", words = emptyList(), isCounterVoice = false),
+            AndroidLyricLine(timeSecs = 12.0, text = "Following verse", words = emptyList(), isCounterVoice = false),
+        )
+        val cleaned = lyrics.map { it.text }
+
+        // Main line ends at 10.9s (not skipping over the sequential ad-lib to 12.0s).
+        assertEquals(10_900L, resolveLyricLineEndMs(0, lyrics, cleaned, 60_000L))
+        // Scroll anchor stays on normal lead line 0 during (ad-lib), then steps directly to line 2.
+        assertEquals(0, resolveActiveLyricIndex(lyrics, cleaned, 10_950L))
+        assertTrue(isLyricLineActive(1, 0, 10_950L, 10_900L, 12_000L, true, false, lyrics, cleaned))
+        assertEquals(2, resolveActiveLyricIndex(lyrics, cleaned, 12_000L))
+    }
+
+    @Test
+    fun karaokeSpansAbsorbParenthesesAndCapTrailingWordWithoutEndSecs() {
+        val spans = buildKaraokeSpans(
+            text = "(Ooh, yeah)",
+            lineStartMs = 10_000L,
+            lineEndMs = 18_000L,
+            words = listOf(
+                AndroidLyricWord(10.0, 10.5, "Ooh,"),
+                AndroidLyricWord(10.5, null, "yeah"),
+            ),
+        )
+        assertEquals(2, spans.size)
+        // First span starts at 0 so '(' illuminates seamlessly with 'Ooh,'
+        assertEquals(0, spans[0].startChar)
+        // Last span ends at text.length so ')' illuminates seamlessly with 'yeah'
+        assertEquals("(Ooh, yeah)".length, spans[1].endChar)
+        // Last word without endSecs does not crawl across the 8-second gap
+        assertTrue("expected last word end < 12_500ms, got ${spans[1].endMs}", spans[1].endMs < 12_500L)
     }
 }

@@ -43,25 +43,26 @@ pub(crate) struct UiServersSliceDto {
 
 impl From<&DesktopSnapshot> for UiServersSliceDto {
     fn from(s: &DesktopSnapshot) -> Self {
+        let sv = &s.servers;
         Self {
-            server_profiles: s
+            server_profiles: sv
                 .server_profiles
                 .iter()
                 .map(sanitize_server_profile)
                 .collect(),
-            server_statuses: s.server_statuses.clone(),
-            server_health: s.server_health.clone(),
-            server_speed_tests: s.server_speed_tests.clone(),
-            server_speed_testing: s.server_speed_testing.iter().cloned().collect(),
-            active_server_id: s.active_server_id.clone(),
-            server_libraries: s.server_libraries.clone(),
-            server_artists: s.server_artists.iter().map(UiHomeCardDto::from).collect(),
-            server_albums: s.server_albums.iter().map(UiHomeCardDto::from).collect(),
-            server_playlists: s.server_playlists.clone(),
-            server_tracks: sanitize_ui_tracks(&s.server_tracks),
-            server_current_folder: s.server_current_folder.clone(),
-            server_loading: s.server_loading,
-            server_test_result: s.server_test_result.clone(),
+            server_statuses: sv.server_statuses.clone(),
+            server_health: sv.server_health.clone(),
+            server_speed_tests: sv.server_speed_tests.clone(),
+            server_speed_testing: sv.server_speed_testing.iter().cloned().collect(),
+            active_server_id: sv.active_server_id.clone(),
+            server_libraries: sv.server_libraries.clone(),
+            server_artists: sv.server_artists.iter().map(UiHomeCardDto::from).collect(),
+            server_albums: sv.server_albums.iter().map(UiHomeCardDto::from).collect(),
+            server_playlists: sv.server_playlists.clone(),
+            server_tracks: sanitize_ui_tracks(&sv.server_tracks),
+            server_current_folder: sv.server_current_folder.clone(),
+            server_loading: sv.server_loading,
+            server_test_result: sv.server_test_result.clone(),
         }
     }
 }

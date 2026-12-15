@@ -3,8 +3,7 @@ package dev.sonata.android.widget
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import dev.sonata.android.PlaybackAudioBridge
-import dev.sonata.android.PlaybackQueueBridge
+import dev.sonata.android.playback.AudioPipelineCoordinator
 
 /**
  * Internal (`exported = false`) broadcast receiver handling playback control taps
@@ -14,6 +13,8 @@ class SonataWidgetActionReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
+        val coordinator = AudioPipelineCoordinator.shared
+        val callbacks = coordinator.queueCallbacks
         val trackControl = when (action) {
             ACTION_LIKE -> WidgetControl.LIKE
             ACTION_SHUFFLE -> WidgetControl.SHUFFLE
@@ -22,18 +23,18 @@ class SonataWidgetActionReceiver : BroadcastReceiver() {
         }
         if (trackControl != null) {
             val trackId = intent.getStringExtra(EXTRA_TRACK_ID)?.takeIf { it.isNotBlank() } ?: return
-            PlaybackQueueBridge.onWidgetTrackAction?.invoke(trackControl, trackId)
+            callbacks.onWidgetTrackAction?.invoke(trackControl, trackId)
             return
         }
 
-        if (PlaybackQueueBridge.hasActiveCallbacks()) {
+        if (callbacks.isActive) {
             when (action) {
-                ACTION_PLAY_PAUSE -> PlaybackQueueBridge.onTogglePlayPause()
-                ACTION_NEXT -> PlaybackQueueBridge.onSkipNext()
-                ACTION_PREVIOUS -> PlaybackQueueBridge.onSkipPrevious()
+                ACTION_PLAY_PAUSE -> callbacks.onTogglePlayPause()
+                ACTION_NEXT -> callbacks.onSkipNext()
+                ACTION_PREVIOUS -> callbacks.onSkipPrevious()
             }
         } else if (action == ACTION_PLAY_PAUSE || action == ACTION_NEXT || action == ACTION_PREVIOUS) {
-            PlaybackAudioBridge.dispatchWidgetAction(action)
+            coordinator.dispatchWidgetAction(action)
         }
     }
 

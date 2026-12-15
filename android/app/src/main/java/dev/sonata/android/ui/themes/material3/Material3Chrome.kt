@@ -381,15 +381,10 @@ internal fun Material3BottomChrome(
         ) {
             tabs.forEach { (tab, label, icon) ->
                 val selected = tab == effectiveTab
-                val iconTint by animateColorAsState(
+                val itemTint by animateColorAsState(
                     targetValue = if (selected) scheme.primary else scheme.onSurfaceVariant.copy(alpha = 0.36f),
                     animationSpec = tween(180),
-                    label = "m3NavIconTint",
-                )
-                val labelColor by animateColorAsState(
-                    targetValue = if (selected) scheme.primary else scheme.onSurfaceVariant.copy(alpha = 0.36f),
-                    animationSpec = tween(180),
-                    label = "m3NavLabelColor",
+                    label = "m3NavItemTint",
                 )
                 Column(
                     modifier = Modifier
@@ -403,7 +398,7 @@ internal fun Material3BottomChrome(
                     Icon(
                         imageVector = icon,
                         contentDescription = label,
-                        tint = iconTint,
+                        tint = itemTint,
                         modifier = Modifier
                             .size(22.dp)
                             .graphicsLayer {
@@ -418,7 +413,7 @@ internal fun Material3BottomChrome(
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                             fontSize = 11.sp,
                         ),
-                        color = labelColor,
+                        color = itemTint,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )

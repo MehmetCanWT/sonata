@@ -1,7 +1,7 @@
-//! UniFFI YouTube Music mutation methods, stream/video resolution, and lyrics lookup.
+//! UniFFI multi-provider mutation methods, stream/video resolution, and lyrics lookup.
 //!
 //! 1. **Account & Playlist Mutations**: like/dislike, artist subscription, playback telemetry,
-//!    playlist create/edit/save/cover upload, and track add/remove.
+//!    playlist create/edit/save/cover upload, and track add/remove routed via `CatalogSession`.
 //! 2. **Stream & Lyrics Resolution**: fast/recovery/lossless/Hi-Fi stream resolution, music video
 //!    candidates & streams, server lyrics, and multi-source lyrics lookup.
 
@@ -15,12 +15,10 @@ use crate::SonataAndroidEngine;
 use sonata_core::cache::DEFAULT_CACHE_LIMIT_BYTES;
 use sonata_core::error::CoreError;
 use sonata_core::lyrics::lrclib;
+use sonata_core::providers::catalog::provider_from_catalog_id;
 use sonata_core::providers::hifi::ResolvedStream;
 use sonata_core::providers::servers::parse_server_item_id;
-use sonata_core::providers::{
-    is_deezer_id, is_qobuz_id, is_tidal_id, is_valid_ytm_video_id, CatalogProvider,
-    StreamQualityTier, Track,
-};
+use sonata_core::providers::{is_valid_ytm_video_id, CatalogProvider, StreamQualityTier, Track};
 
 #[uniffi::export(async_runtime = "tokio")]
 impl SonataAndroidEngine {
@@ -31,36 +29,13 @@ impl SonataAndroidEngine {
         liked: bool,
     ) -> Result<(), SonataAndroidError> {
         let trimmed = video_id.trim();
-        if is_tidal_id(trimmed) {
-            if !self.is_provider_enabled(CatalogProvider::Tidal) {
-                return Ok(());
-            }
-            self.current_tidal().set_like_status(trimmed, liked).await?;
-            return Ok(());
-        }
-        if is_qobuz_id(trimmed) {
-            if !self.is_provider_enabled(CatalogProvider::Qobuz) {
-                return Ok(());
-            }
-            self.current_qobuz().set_like_status(trimmed, liked).await?;
-            return Ok(());
-        }
-        if is_deezer_id(trimmed) {
-            if !self.is_provider_enabled(CatalogProvider::Deezer) {
-                return Ok(());
-            }
-            self.current_deezer()
-                .set_like_status(trimmed, liked)
-                .await?;
-            return Ok(());
-        }
-        if !self.is_provider_enabled(CatalogProvider::YouTubeMusic)
-            || !is_valid_ytm_video_id(trimmed)
+        let target = provider_from_catalog_id(trimmed).unwrap_or(CatalogProvider::YouTubeMusic);
+        if !self.catalog.is_provider_enabled(target)
+            || (target == CatalogProvider::YouTubeMusic && !is_valid_ytm_video_id(trimmed))
         {
             return Ok(());
         }
-        let ytm = self.current_ytm();
-        ytm.set_like_status(trimmed, liked).await?;
+        self.catalog.set_like_status(trimmed, liked).await?;
         Ok(())
     }
 
@@ -70,13 +45,7 @@ impl SonataAndroidEngine {
         video_id: String,
         disliked: bool,
     ) -> Result<(), SonataAndroidError> {
-        if self.current_active_provider() != CatalogProvider::YouTubeMusic {
-            return Ok(());
-        }
-        self.require_provider_enabled(CatalogProvider::YouTubeMusic)?;
-        let trimmed = video_id.trim();
-        let ytm = self.current_ytm();
-        ytm.set_dislike_flag(trimmed, disliked).await?;
+        self.catalog.set_dislike_status(&video_id, disliked).await?;
         Ok(())
     }
 
@@ -86,49 +55,9 @@ impl SonataAndroidEngine {
         channel_id: String,
         subscribed: bool,
     ) -> Result<(), SonataAndroidError> {
-        let trimmed = channel_id.trim();
-        if is_tidal_id(trimmed) {
-            self.require_provider_enabled(CatalogProvider::Tidal)?;
-            self.current_tidal()
-                .set_artist_subscription(trimmed, subscribed)
-                .await?;
-            return Ok(());
-        }
-        if is_qobuz_id(trimmed) {
-            self.require_provider_enabled(CatalogProvider::Qobuz)?;
-            self.current_qobuz()
-                .set_artist_subscription(trimmed, subscribed)
-                .await?;
-            return Ok(());
-        }
-        if is_deezer_id(trimmed) {
-            self.require_provider_enabled(CatalogProvider::Deezer)?;
-            self.current_deezer()
-                .set_artist_subscription(trimmed, subscribed)
-                .await?;
-            return Ok(());
-        }
-        match self.require_active_signed_in_provider()? {
-            CatalogProvider::YouTubeMusic => {
-                let ytm = self.current_ytm();
-                ytm.set_artist_subscription(trimmed, subscribed).await?;
-            }
-            CatalogProvider::Tidal => {
-                self.current_tidal()
-                    .set_artist_subscription(trimmed, subscribed)
-                    .await?;
-            }
-            CatalogProvider::Qobuz => {
-                self.current_qobuz()
-                    .set_artist_subscription(trimmed, subscribed)
-                    .await?;
-            }
-            CatalogProvider::Deezer => {
-                self.current_deezer()
-                    .set_artist_subscription(trimmed, subscribed)
-                    .await?;
-            }
-        }
+        self.catalog
+            .set_artist_subscription(&channel_id, subscribed)
+            .await?;
         Ok(())
     }
 
@@ -139,31 +68,10 @@ impl SonataAndroidEngine {
         playlist_id: Option<String>,
         duration_secs: Option<u64>,
     ) -> Result<(), SonataAndroidError> {
-        let trimmed = video_id.trim();
-        let active = self.current_active_provider();
-        if !self.is_provider_signed_in(active) {
-            return Ok(());
-        }
-        match active {
-            CatalogProvider::YouTubeMusic => {
-                if !is_valid_ytm_video_id(trimmed) {
-                    return Ok(());
-                }
-                let ytm = self.current_ytm();
-                ytm.report_playback(trimmed, None, duration_secs).await?;
-                Ok(())
-            }
-            CatalogProvider::Deezer => {
-                if !is_deezer_id(trimmed) {
-                    return Ok(());
-                }
-                self.current_deezer()
-                    .report_playback(trimmed, playlist_id.as_deref(), duration_secs)
-                    .await?;
-                Ok(())
-            }
-            CatalogProvider::Tidal | CatalogProvider::Qobuz => Ok(()),
-        }
+        self.catalog
+            .report_playback(&video_id, playlist_id.as_deref(), duration_secs)
+            .await?;
+        Ok(())
     }
 
     /// Appends one or more tracks to a playlist routed strictly to the active signed-in provider.
@@ -172,33 +80,9 @@ impl SonataAndroidEngine {
         playlist_id: String,
         video_ids: Vec<String>,
     ) -> Result<(), SonataAndroidError> {
-        if is_tidal_id(&playlist_id) {
-            self.require_provider_enabled(CatalogProvider::Tidal)?;
-            self.current_tidal()
-                .add_tracks_to_playlist(&playlist_id, &video_ids)
-                .await?;
-            self.invalidate_cached_playlists().await;
-            return Ok(());
-        }
-        if is_qobuz_id(&playlist_id) {
-            self.require_provider_enabled(CatalogProvider::Qobuz)?;
-            self.current_qobuz()
-                .add_tracks_to_playlist(&playlist_id, &video_ids)
-                .await?;
-            self.invalidate_cached_playlists().await;
-            return Ok(());
-        }
-        if is_deezer_id(&playlist_id) {
-            self.require_provider_enabled(CatalogProvider::Deezer)?;
-            self.current_deezer()
-                .add_tracks_to_playlist(&playlist_id, &video_ids)
-                .await?;
-            self.invalidate_cached_playlists().await;
-            return Ok(());
-        }
-        self.require_provider_enabled(CatalogProvider::YouTubeMusic)?;
-        let ytm = self.current_ytm();
-        ytm.add_tracks_to_playlist(&playlist_id, &video_ids).await?;
+        self.catalog
+            .add_tracks_to_playlist(&playlist_id, &video_ids)
+            .await?;
         self.invalidate_cached_playlists().await;
         Ok(())
     }
@@ -210,62 +94,8 @@ impl SonataAndroidEngine {
         video_id: String,
         set_video_id: Option<String>,
     ) -> Result<(), SonataAndroidError> {
-        if is_tidal_id(&playlist_id) {
-            self.require_provider_enabled(CatalogProvider::Tidal)?;
-            self.current_tidal()
-                .remove_track_from_playlist(&playlist_id, &video_id)
-                .await?;
-            self.invalidate_cached_playlists().await;
-            return Ok(());
-        }
-        if is_qobuz_id(&playlist_id) {
-            self.require_provider_enabled(CatalogProvider::Qobuz)?;
-            self.current_qobuz()
-                .remove_track_from_playlist(&playlist_id, &video_id)
-                .await?;
-            self.invalidate_cached_playlists().await;
-            return Ok(());
-        }
-        if is_deezer_id(&playlist_id) {
-            self.require_provider_enabled(CatalogProvider::Deezer)?;
-            self.current_deezer()
-                .remove_track_from_playlist(&playlist_id, &video_id)
-                .await?;
-            self.invalidate_cached_playlists().await;
-            return Ok(());
-        }
-        self.require_provider_enabled(CatalogProvider::YouTubeMusic)?;
-        let ytm = self.current_ytm();
-        let raw_playlist_id = playlist_id
-            .trim()
-            .strip_prefix("VL")
-            .unwrap_or(playlist_id.trim());
-        if raw_playlist_id == "LM" {
-            ytm.remove_from_playlist(&playlist_id, &video_id, "")
-                .await?;
-            self.invalidate_cached_playlists().await;
-            return Ok(());
-        }
-        let resolved_set_id = match set_video_id.filter(|s| !s.trim().is_empty()) {
-            Some(id) => id,
-            None => {
-                let mut found: Option<String> = None;
-                let target_id = video_id.trim();
-                ytm.fetch_playlist_tracks_progressive(&playlist_id, |batch, _| {
-                    if found.is_none() {
-                        if let Some(track) = batch.into_iter().find(|t| t.id == target_id) {
-                            found = track.set_video_id;
-                        }
-                    }
-                })
-                .await?;
-                found.ok_or_else(|| SonataAndroidError::NotFound {
-                    reason: "Track entry could not be resolved in this YouTube Music playlist"
-                        .to_string(),
-                })?
-            }
-        };
-        ytm.remove_from_playlist(&playlist_id, &video_id, &resolved_set_id)
+        self.catalog
+            .remove_track_from_playlist(&playlist_id, &video_id, set_video_id.as_deref())
             .await?;
         self.invalidate_cached_playlists().await;
         Ok(())
@@ -278,28 +108,10 @@ impl SonataAndroidEngine {
         description: String,
         video_ids: Vec<String>,
     ) -> Result<String, SonataAndroidError> {
-        let pid = match self.require_active_signed_in_provider()? {
-            CatalogProvider::YouTubeMusic => {
-                self.current_ytm()
-                    .create_playlist_with_tracks(&title, &description, &video_ids)
-                    .await?
-            }
-            CatalogProvider::Tidal => {
-                self.current_tidal()
-                    .create_playlist(&title, &description, &video_ids)
-                    .await?
-            }
-            CatalogProvider::Qobuz => {
-                self.current_qobuz()
-                    .create_playlist(&title, &description, &video_ids)
-                    .await?
-            }
-            CatalogProvider::Deezer => {
-                self.current_deezer()
-                    .create_playlist(&title, &description, &video_ids)
-                    .await?
-            }
-        };
+        let pid = self
+            .catalog
+            .create_playlist(&title, &description, &video_ids)
+            .await?;
         self.invalidate_cached_playlists().await;
         Ok(pid)
     }
@@ -310,33 +122,7 @@ impl SonataAndroidEngine {
         playlist_id: String,
         saved: bool,
     ) -> Result<(), SonataAndroidError> {
-        if is_tidal_id(&playlist_id) {
-            self.require_provider_enabled(CatalogProvider::Tidal)?;
-            self.current_tidal()
-                .set_playlist_saved(&playlist_id, saved)
-                .await?;
-            self.invalidate_cached_playlists().await;
-            return Ok(());
-        }
-        if is_qobuz_id(&playlist_id) {
-            self.require_provider_enabled(CatalogProvider::Qobuz)?;
-            self.current_qobuz()
-                .set_playlist_saved(&playlist_id, saved)
-                .await?;
-            self.invalidate_cached_playlists().await;
-            return Ok(());
-        }
-        if is_deezer_id(&playlist_id) {
-            self.require_provider_enabled(CatalogProvider::Deezer)?;
-            self.current_deezer()
-                .set_playlist_saved(&playlist_id, saved)
-                .await?;
-            self.invalidate_cached_playlists().await;
-            return Ok(());
-        }
-        self.require_provider_enabled(CatalogProvider::YouTubeMusic)?;
-        let ytm = self.current_ytm();
-        ytm.set_playlist_saved(&playlist_id, saved).await?;
+        self.catalog.set_playlist_saved(&playlist_id, saved).await?;
         self.invalidate_cached_playlists().await;
         Ok(())
     }
@@ -349,66 +135,21 @@ impl SonataAndroidEngine {
         description: Option<String>,
         privacy: Option<String>,
     ) -> Result<(), SonataAndroidError> {
-        if is_tidal_id(&playlist_id) {
-            self.require_provider_enabled(CatalogProvider::Tidal)?;
-            self.current_tidal()
-                .edit_playlist_metadata(&playlist_id, title.as_deref(), description.as_deref())
-                .await?;
-            self.invalidate_cached_playlists().await;
-            return Ok(());
-        }
-        if is_qobuz_id(&playlist_id) {
-            self.require_provider_enabled(CatalogProvider::Qobuz)?;
-            self.current_qobuz()
-                .edit_playlist_metadata(&playlist_id, title.as_deref(), description.as_deref())
-                .await?;
-            self.invalidate_cached_playlists().await;
-            return Ok(());
-        }
-        if is_deezer_id(&playlist_id) {
-            self.require_provider_enabled(CatalogProvider::Deezer)?;
-            self.current_deezer()
-                .edit_playlist_metadata(&playlist_id, title.as_deref(), description.as_deref())
-                .await?;
-            self.invalidate_cached_playlists().await;
-            return Ok(());
-        }
-        self.require_provider_enabled(CatalogProvider::YouTubeMusic)?;
-        let ytm = self.current_ytm();
-        ytm.edit_playlist_metadata(
-            &playlist_id,
-            title.as_deref(),
-            description.as_deref(),
-            privacy.as_deref(),
-        )
-        .await?;
+        self.catalog
+            .edit_playlist_metadata(
+                &playlist_id,
+                title.as_deref(),
+                description.as_deref(),
+                privacy.as_deref(),
+            )
+            .await?;
         self.invalidate_cached_playlists().await;
         Ok(())
     }
 
     /// Permanently deletes a user-owned playlist routed strictly to the active signed-in provider.
     pub async fn delete_playlist(&self, playlist_id: String) -> Result<(), SonataAndroidError> {
-        if is_tidal_id(&playlist_id) {
-            self.require_provider_enabled(CatalogProvider::Tidal)?;
-            self.current_tidal().delete_playlist(&playlist_id).await?;
-            self.invalidate_cached_playlists().await;
-            return Ok(());
-        }
-        if is_qobuz_id(&playlist_id) {
-            self.require_provider_enabled(CatalogProvider::Qobuz)?;
-            self.current_qobuz().delete_playlist(&playlist_id).await?;
-            self.invalidate_cached_playlists().await;
-            return Ok(());
-        }
-        if is_deezer_id(&playlist_id) {
-            self.require_provider_enabled(CatalogProvider::Deezer)?;
-            self.current_deezer().delete_playlist(&playlist_id).await?;
-            self.invalidate_cached_playlists().await;
-            return Ok(());
-        }
-        self.require_provider_enabled(CatalogProvider::YouTubeMusic)?;
-        let ytm = self.current_ytm();
-        ytm.delete_playlist(&playlist_id).await?;
+        self.catalog.delete_playlist(&playlist_id).await?;
         self.invalidate_cached_playlists().await;
         Ok(())
     }
@@ -420,9 +161,8 @@ impl SonataAndroidEngine {
         image_bytes: Vec<u8>,
         mime_type: String,
     ) -> Result<(), SonataAndroidError> {
-        self.require_provider_enabled(CatalogProvider::YouTubeMusic)?;
-        let ytm = self.current_ytm();
-        ytm.upload_playlist_cover(&playlist_id, &image_bytes, &mime_type)
+        self.catalog
+            .upload_playlist_cover(&playlist_id, &image_bytes, &mime_type)
             .await?;
         self.invalidate_cached_playlists().await;
         Ok(())
@@ -438,6 +178,7 @@ impl SonataAndroidEngine {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             *guard = core_tier;
         }
+        self.catalog.set_audio_quality(core_tier);
         let resolver = self.current_resolver();
         resolver.set_quality_tier(core_tier);
         resolver.clear_all_stream_caches().await;
@@ -450,28 +191,11 @@ impl SonataAndroidEngine {
         track: AndroidTrack,
     ) -> Result<AndroidResolvedStream, SonataAndroidError> {
         let quality = self.current_audio_quality();
-        if is_tidal_id(&track.id) {
-            self.require_provider_enabled(CatalogProvider::Tidal)?;
-            let stream = self
-                .current_tidal()
-                .resolve_stream_with_quality(&track.id, quality)
-                .await?;
-            return Ok(stream.into());
-        }
-        if is_qobuz_id(&track.id) {
-            self.require_provider_enabled(CatalogProvider::Qobuz)?;
-            let stream = self
-                .current_qobuz()
-                .resolve_stream_with_quality(&track.id, quality)
-                .await?;
-            return Ok(stream.into());
-        }
-        if is_deezer_id(&track.id) {
-            self.require_provider_enabled(CatalogProvider::Deezer)?;
-            let stream = self
-                .current_deezer()
-                .resolve_stream_with_quality(&track.id, quality)
-                .await?;
+        if let Some(stream) = self
+            .catalog
+            .resolve_native_provider_stream(&track.id, Some(quality))
+            .await?
+        {
             return Ok(stream.into());
         }
         if parse_server_item_id(&track.id).is_some() {
@@ -497,7 +221,8 @@ impl SonataAndroidEngine {
         }
         let core_track: Track = track.into();
         if !core_track.is_extension() && !core_track.is_jiosaavn() {
-            self.require_provider_enabled(CatalogProvider::YouTubeMusic)?;
+            self.catalog
+                .require_provider_enabled(CatalogProvider::YouTubeMusic)?;
         }
         let resolver = self.current_resolver();
         let stream = resolver.resolve_fast_typed(&core_track).await?;
@@ -509,16 +234,15 @@ impl SonataAndroidEngine {
         &self,
         track: AndroidTrack,
     ) -> Result<AndroidResolvedStream, SonataAndroidError> {
-        if is_tidal_id(&track.id)
-            || is_qobuz_id(&track.id)
-            || is_deezer_id(&track.id)
+        if provider_from_catalog_id(&track.id).is_some()
             || parse_server_item_id(&track.id).is_some()
         {
             return self.resolve_stream(track).await;
         }
         let core_track: Track = track.into();
         if !core_track.is_extension() && !core_track.is_jiosaavn() {
-            self.require_provider_enabled(CatalogProvider::YouTubeMusic)?;
+            self.catalog
+                .require_provider_enabled(CatalogProvider::YouTubeMusic)?;
         }
         let resolver = self.current_resolver();
         let stream = resolver.resolve_recovery_typed(&core_track).await?;
@@ -533,28 +257,11 @@ impl SonataAndroidEngine {
         track: AndroidTrack,
         allow_opus: bool,
     ) -> Result<Option<AndroidResolvedStream>, SonataAndroidError> {
-        if is_tidal_id(&track.id) {
-            self.require_provider_enabled(CatalogProvider::Tidal)?;
-            let stream = self
-                .current_tidal()
-                .resolve_stream_with_quality(&track.id, StreamQualityTier::Lossless)
-                .await?;
-            return Ok(Some(stream.into()));
-        }
-        if is_qobuz_id(&track.id) {
-            self.require_provider_enabled(CatalogProvider::Qobuz)?;
-            let stream = self
-                .current_qobuz()
-                .resolve_stream_with_quality(&track.id, StreamQualityTier::Lossless)
-                .await?;
-            return Ok(Some(stream.into()));
-        }
-        if is_deezer_id(&track.id) {
-            self.require_provider_enabled(CatalogProvider::Deezer)?;
-            let stream = self
-                .current_deezer()
-                .resolve_stream_with_quality(&track.id, StreamQualityTier::Lossless)
-                .await?;
+        if let Some(stream) = self
+            .catalog
+            .resolve_native_provider_stream(&track.id, Some(StreamQualityTier::Lossless))
+            .await?
+        {
             return Ok(Some(stream.into()));
         }
         let track: Track = track.into();
@@ -576,7 +283,11 @@ impl SonataAndroidEngine {
                 }
             }
         }
-        if !allow_opus || !self.is_provider_enabled(CatalogProvider::YouTubeMusic) {
+        if !allow_opus
+            || !self
+                .catalog
+                .is_provider_enabled(CatalogProvider::YouTubeMusic)
+        {
             return Ok(None);
         }
         Ok(self
@@ -592,9 +303,7 @@ impl SonataAndroidEngine {
         track: AndroidTrack,
         current: AndroidResolvedStream,
     ) -> Option<AndroidResolvedStream> {
-        if is_tidal_id(&track.id)
-            || is_qobuz_id(&track.id)
-            || is_deezer_id(&track.id)
+        if provider_from_catalog_id(&track.id).is_some()
             || parse_server_item_id(&track.id).is_some()
         {
             return None;
@@ -611,7 +320,11 @@ impl SonataAndroidEngine {
                 .filter(|stream| stream.url != current.url)
                 .map(AndroidResolvedStream::from);
         }
-        if !core_track.is_jiosaavn() && !self.is_provider_enabled(CatalogProvider::YouTubeMusic) {
+        if !core_track.is_jiosaavn()
+            && !self
+                .catalog
+                .is_provider_enabled(CatalogProvider::YouTubeMusic)
+        {
             return None;
         }
         let core_stream = ResolvedStream {
@@ -644,7 +357,10 @@ impl SonataAndroidEngine {
         &self,
         track: AndroidTrack,
     ) -> Option<AndroidMusicVideoCandidate> {
-        if !self.is_provider_enabled(CatalogProvider::YouTubeMusic) {
+        if !self
+            .catalog
+            .is_provider_enabled(CatalogProvider::YouTubeMusic)
+        {
             return None;
         }
         let core_track: Track = track.into();
@@ -662,7 +378,8 @@ impl SonataAndroidEngine {
         &self,
         video_id: String,
     ) -> Result<AndroidResolvedMusicVideo, SonataAndroidError> {
-        self.require_provider_enabled(CatalogProvider::YouTubeMusic)?;
+        self.catalog
+            .require_provider_enabled(CatalogProvider::YouTubeMusic)?;
         let resolver = self.current_resolver();
         let resolved = resolver
             .resolve_music_video_streams(&video_id)
@@ -687,7 +404,9 @@ impl SonataAndroidEngine {
         let cache = self.cache_db.clone();
         let paths = self.paths.clone();
         let core_track: Track = track.into();
-        let allow_ytm_native = self.is_provider_enabled(CatalogProvider::YouTubeMusic);
+        let allow_ytm_native = self
+            .catalog
+            .is_provider_enabled(CatalogProvider::YouTubeMusic);
         let state = lrclib::fetch_lyrics_with_options(
             &http,
             &ytm,
@@ -711,7 +430,9 @@ impl SonataAndroidEngine {
         let cache = self.cache_db.clone();
         let paths = self.paths.clone();
         let core_track: Track = track.into();
-        let allow_ytm_native = self.is_provider_enabled(CatalogProvider::YouTubeMusic);
+        let allow_ytm_native = self
+            .catalog
+            .is_provider_enabled(CatalogProvider::YouTubeMusic);
 
         let (server_lines, provider_results) = tokio::join!(
             self.fetch_server_lyrics_internal(&track_id),

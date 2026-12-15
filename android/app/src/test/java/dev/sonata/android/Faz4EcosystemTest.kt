@@ -20,9 +20,10 @@ import dev.sonata.android.connect.PairStatusAck
 import dev.sonata.android.connect.SonataConnectClient
 import dev.sonata.android.connect.SonataConnectCrypto
 import dev.sonata.android.data.AppLanguage
-import dev.sonata.android.data.AudioPipelineBus
 import dev.sonata.android.data.SonataPreferences
 import dev.sonata.android.data.SonataSettingsState
+import dev.sonata.android.playback.AudioPipelineCoordinator
+import dev.sonata.android.playback.QueueCallbacks
 import dev.sonata.android.playback.SonataAutoBrowser
 import dev.sonata.android.ui.i18n.EnglishEcosystemStrings
 import dev.sonata.android.ui.i18n.RussianEcosystemStrings
@@ -191,15 +192,16 @@ class Faz4EcosystemTest {
         assertEquals(1.0f, computeCrossfadeGain(CrossfadePhase.FADE_IN, 0L, 4_000L, videoModeActive = true), 0.0001f)
         assertEquals(1.0f, computeCrossfadeGain(CrossfadePhase.FADE_OUT, 3_500L, 4_000L, videoModeActive = true), 0.0001f)
 
-        // Bridge clamping & AudioPipelineBus updates
-        PlaybackAudioBridge.applyCrossfade(8)
-        assertEquals(8, AudioPipelineBus.info.value.crossfadeSeconds)
-        PlaybackAudioBridge.applyCrossfade(0)
-        assertEquals(0, AudioPipelineBus.info.value.crossfadeSeconds)
-        PlaybackAudioBridge.applyGapless(false)
-        assertFalse(PlaybackAudioBridge.isGaplessEnabled())
-        PlaybackAudioBridge.applyGapless(true)
-        assertTrue(PlaybackAudioBridge.isGaplessEnabled())
+        // Coordinator clamping & pipeline updates
+        val coordinator = AudioPipelineCoordinator()
+        coordinator.applyCrossfade(8)
+        assertEquals(8, coordinator.pipelineInfo.value.crossfadeSeconds)
+        coordinator.applyCrossfade(0)
+        assertEquals(0, coordinator.pipelineInfo.value.crossfadeSeconds)
+        coordinator.applyGapless(false)
+        assertFalse(coordinator.isGaplessEnabled())
+        coordinator.applyGapless(true)
+        assertTrue(coordinator.isGaplessEnabled())
     }
 
     @Test
@@ -328,15 +330,16 @@ class Faz4EcosystemTest {
         assertEquals(listOf("yt_99"), browser.search("Highway").map { it.mediaId })
         assertTrue(browser.search("   ").isEmpty())
 
-        // PlaybackQueueBridge onPlayMediaId resets cleanly
-        PlaybackQueueBridge.reset()
+        // QueueCallbacks onPlayMediaId resets cleanly
+        val coordinator = AudioPipelineCoordinator()
+        assertFalse(coordinator.hasActiveQueueCallbacks())
         var triggeredId: String? = null
-        PlaybackQueueBridge.onPlayMediaId = { id -> triggeredId = id }
-        assertTrue(PlaybackQueueBridge.hasActiveCallbacks())
-        PlaybackQueueBridge.onPlayMediaId("liked_1")
+        coordinator.setQueueCallbacks(QueueCallbacks(onPlayMediaId = { id -> triggeredId = id }))
+        assertTrue(coordinator.hasActiveQueueCallbacks())
+        coordinator.queueCallbacks.onPlayMediaId("liked_1")
         assertEquals("liked_1", triggeredId)
-        PlaybackQueueBridge.reset()
-        assertFalse(PlaybackQueueBridge.hasActiveCallbacks())
+        coordinator.clearQueueCallbacks()
+        assertFalse(coordinator.hasActiveQueueCallbacks())
     }
 
     @Test

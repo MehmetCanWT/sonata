@@ -2312,16 +2312,14 @@ async fn exclusive_mode_auto_bypasses_and_restores_dsp_and_pauses_on_dac_unplug(
     // Engage Exclusive Mode -> automatically bypasses all software DSP non-destructively
     h.driver.clear_calls();
     h.send(SessionCommand::SetAudioExclusive(true)).await;
-    let active_pipe = h
-        .recv_matching(|e| {
-            matches!(
-                e,
-                SessionEvent::AudioPipelineUpdated(p)
-                    if p.audio_exclusive && p.bit_perfect_state == BitPerfectState::Active
-            )
-        })
-        .await;
-    assert!(matches!(active_pipe, SessionEvent::AudioPipelineUpdated(_)));
+    h.recv_matching(|e| {
+        matches!(
+            e,
+            SessionEvent::AudioPipelineUpdated(p)
+                if p.audio_exclusive && p.bit_perfect_state == BitPerfectState::Active
+        )
+    })
+    .await;
 
     let bypass_calls = h.driver.calls();
     assert!(bypass_calls.contains(&TestDriverCall::Equalizer {

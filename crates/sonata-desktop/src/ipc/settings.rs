@@ -21,8 +21,8 @@ use sonata_core::stats::{StatsSummary, StatsWindow};
 use sonata_core::updater::UpdateCheckResult;
 use sonata_runtime::auth::BrowserOption;
 use sonata_runtime::config::{
-    migrate_eq_bands_5_to_10, sanitize_audio_device, sanitize_eq_bands, sanitize_eq_preamp_db,
-    AppConfig, CustomEqPreset, NormalizationMode, ProviderMode, EQ_BAND_COUNT,
+    sanitize_audio_device, sanitize_eq_bands, sanitize_eq_preamp_db, AppConfig, CustomEqPreset,
+    NormalizationMode, ProviderMode, EQ_BAND_COUNT,
 };
 use sonata_runtime::connect::{PairedDeviceInfo, PendingPairRequest};
 use sonata_runtime::discord::DiscordRpcStatus;
@@ -216,14 +216,6 @@ pub(crate) struct UiConfigDto {
     pub active_user_counter_enabled: bool,
 }
 
-pub(crate) fn default_true() -> bool {
-    true
-}
-
-pub(crate) fn sanitize_eq_bands_slice(bands: &[f32]) -> [f32; EQ_BAND_COUNT] {
-    migrate_eq_bands_5_to_10(bands)
-}
-
 impl From<&AppConfig> for UiConfigDto {
     fn from(c: &AppConfig) -> Self {
         Self {
@@ -310,13 +302,14 @@ pub(crate) struct UiStatusSliceDto {
 
 impl From<&DesktopSnapshot> for UiStatusSliceDto {
     fn from(s: &DesktopSnapshot) -> Self {
+        let st = &s.status;
         Self {
-            active_nav: NavTargetDto::from(&s.active_nav),
-            status_line: s.status_line.clone(),
-            spotify_notice: s.spotify_notice.clone(),
-            update_info: s.update_info.as_ref().map(UiUpdateCheckDto::from),
-            checking_updates: s.checking_updates,
-            discord_status: format_discord_status(&s.discord_status, s.config.language),
+            active_nav: st.active_nav.clone(),
+            status_line: st.status_line.clone(),
+            spotify_notice: st.spotify_notice.clone(),
+            update_info: st.update_info.as_ref().map(UiUpdateCheckDto::from),
+            checking_updates: st.checking_updates,
+            discord_status: format_discord_status(&st.discord_status, s.config.language),
         }
     }
 }
@@ -335,22 +328,23 @@ pub(crate) struct UiAuthSliceDto {
 
 impl From<&DesktopSnapshot> for UiAuthSliceDto {
     fn from(s: &DesktopSnapshot) -> Self {
+        let a = &s.auth;
         Self {
-            available_browsers: s
+            available_browsers: a
                 .available_browsers
                 .iter()
                 .map(UiBrowserOptionDto::from)
                 .collect(),
-            signed_in_browser: s.signed_in_browser.clone(),
-            user_profile: s.user_profile.as_ref().map(UiYtAccountProfileDto::from),
-            user_avatar_path: s
+            signed_in_browser: a.signed_in_browser.clone(),
+            user_profile: a.user_profile.as_ref().map(UiYtAccountProfileDto::from),
+            user_avatar_path: a
                 .user_avatar_path
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned()),
-            signing_in: s.signing_in,
-            sign_in_error: s.sign_in_error.clone(),
-            provider_state: s.provider_state.clone(),
-            tidal_device_auth: s.tidal_device_auth.clone(),
+            signing_in: a.signing_in,
+            sign_in_error: a.sign_in_error.clone(),
+            provider_state: a.provider_state.clone(),
+            tidal_device_auth: a.tidal_device_auth.clone(),
         }
     }
 }
@@ -365,20 +359,21 @@ pub(crate) struct UiStatsSliceDto {
 
 impl From<&DesktopSnapshot> for UiStatsSliceDto {
     fn from(s: &DesktopSnapshot) -> Self {
+        let st = &s.stats;
         Self {
             scrobble_status: UiScrobbleStatusDto {
-                lastfm_enabled: s.scrobble_status.lastfm_enabled,
-                lastfm_configured: s.scrobble_status.lastfm_configured,
-                lastfm_username: s.scrobble_status.lastfm_username.clone(),
-                lastfm_api_key: s.scrobble_status.lastfm_api_key.clone(),
-                listenbrainz_enabled: s.scrobble_status.listenbrainz_enabled,
-                listenbrainz_configured: s.scrobble_status.listenbrainz_configured,
-                listenbrainz_username: s.scrobble_status.listenbrainz_username.clone(),
-                last_error: s.scrobble_status.last_error.clone(),
+                lastfm_enabled: st.scrobble_status.lastfm_enabled,
+                lastfm_configured: st.scrobble_status.lastfm_configured,
+                lastfm_username: st.scrobble_status.lastfm_username.clone(),
+                lastfm_api_key: st.scrobble_status.lastfm_api_key.clone(),
+                listenbrainz_enabled: st.scrobble_status.listenbrainz_enabled,
+                listenbrainz_configured: st.scrobble_status.listenbrainz_configured,
+                listenbrainz_username: st.scrobble_status.listenbrainz_username.clone(),
+                last_error: st.scrobble_status.last_error.clone(),
             },
-            stats_window: s.stats_window,
-            stats_summary: UiStatsSummaryDto::from(&s.stats_summary),
-            stats_loading: s.stats_loading,
+            stats_window: st.stats_window,
+            stats_summary: UiStatsSummaryDto::from(&st.stats_summary),
+            stats_loading: st.stats_loading,
         }
     }
 }
@@ -399,17 +394,18 @@ pub(crate) struct UiConnectSliceDto {
 
 impl From<&DesktopSnapshot> for UiConnectSliceDto {
     fn from(s: &DesktopSnapshot) -> Self {
+        let c = &s.connect;
         Self {
-            connect_running: s.connect_running,
-            connect_http_port: s.connect_http_port,
-            connect_pin: s.connect_pin.clone(),
-            connect_paired_devices: s.connect_paired_devices.clone(),
-            connect_pending_pair: s.connect_pending_pair.clone(),
-            connect_error: s.connect_error.clone(),
-            automix_models_ready: s.automix_models_ready,
-            automix_models_downloading: s.automix_models_downloading,
-            automix_models_total_bytes: s.automix_models_total_bytes,
-            automix_models_error: s.automix_models_error.clone(),
+            connect_running: c.connect_running,
+            connect_http_port: c.connect_http_port,
+            connect_pin: c.connect_pin.clone(),
+            connect_paired_devices: c.connect_paired_devices.clone(),
+            connect_pending_pair: c.connect_pending_pair.clone(),
+            connect_error: c.connect_error.clone(),
+            automix_models_ready: c.automix_models_ready,
+            automix_models_downloading: c.automix_models_downloading,
+            automix_models_total_bytes: c.automix_models_total_bytes,
+            automix_models_error: c.automix_models_error.clone(),
         }
     }
 }

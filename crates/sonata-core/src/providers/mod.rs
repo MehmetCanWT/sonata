@@ -41,6 +41,35 @@ impl ProviderSource {
             Self::Extension => "EXT",
         }
     }
+
+    pub fn from_short_tag(tag: &str) -> Option<Self> {
+        match tag.trim().to_ascii_uppercase().as_str() {
+            "YTM" => Some(Self::YouTubeMusic),
+            "TDL" => Some(Self::Tidal),
+            "QBZ" => Some(Self::Qobuz),
+            "DZR" => Some(Self::Deezer),
+            "SPF" => Some(Self::Spotify),
+            "EXT" => Some(Self::Extension),
+            _ => None,
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::YouTubeMusic => "YouTube Music",
+            Self::Tidal => "Tidal",
+            Self::Qobuz => "Qobuz",
+            Self::Deezer => "Deezer",
+            Self::Spotify => "Spotify",
+            Self::Extension => "Extension",
+        }
+    }
+
+    /// Returns `true` for native streaming providers that deliver lossless streams directly
+    /// without YouTube-to-HiFi substitution.
+    pub fn is_native_lossless(self) -> bool {
+        matches!(self, Self::Tidal | Self::Qobuz | Self::Deezer)
+    }
 }
 
 /// Primary streaming catalog provider selected by the user.
@@ -89,6 +118,26 @@ impl CatalogProvider {
             Self::Tidal => ProviderSource::Tidal,
             Self::Qobuz => ProviderSource::Qobuz,
             Self::Deezer => ProviderSource::Deezer,
+        }
+    }
+
+    /// Returns the canonical Liked Songs collection ID for this catalog provider.
+    pub fn liked_playlist_id(self) -> &'static str {
+        match self {
+            Self::YouTubeMusic => "VLLM",
+            Self::Tidal => TIDAL_LIKED_ID,
+            Self::Qobuz => QOBUZ_LIKED_ID,
+            Self::Deezer => DEEZER_LIKED_ID,
+        }
+    }
+
+    /// Returns the `CacheDb` playlist key (`<TAG>:<liked_id>`) for this provider's Liked Songs.
+    pub fn liked_cache_key(self) -> &'static str {
+        match self {
+            Self::YouTubeMusic => "YTM:VLLM",
+            Self::Tidal => "TDL:tidal:liked",
+            Self::Qobuz => "QBZ:qobuz:liked",
+            Self::Deezer => "DZR:deezer:liked",
         }
     }
 }
@@ -180,6 +229,17 @@ pub const DEEZER_GENRE_PREFIX: &str = "deezer:genre:";
 pub const DEEZER_ARTIST_RADIO_PREFIX: &str = "deezer:artist_radio:";
 pub const DEEZER_LIKED_ID: &str = "deezer:liked";
 pub const DEEZER_FLOW_ID: &str = "deezer:flow";
+
+/// Returns true when `id` identifies a provider's system Liked Songs collection
+/// (YouTube Music `VLLM`/`LM` or native Tidal/Qobuz/Deezer liked IDs, case-insensitively).
+pub fn is_liked_songs_playlist_id(id: &str) -> bool {
+    let trimmed = id.trim();
+    let stripped = trimmed.strip_prefix("VL").unwrap_or(trimmed);
+    stripped.eq_ignore_ascii_case("LM")
+        || trimmed.eq_ignore_ascii_case(TIDAL_LIKED_ID)
+        || trimmed.eq_ignore_ascii_case(QOBUZ_LIKED_ID)
+        || trimmed.eq_ignore_ascii_case(DEEZER_LIKED_ID)
+}
 
 /// Returns true when `id` belongs to the native Tidal provider namespace.
 pub fn is_tidal_id(id: &str) -> bool {
@@ -413,6 +473,20 @@ pub fn build_http_client() -> reqwest::Client {
         .unwrap_or_else(|_| reqwest::Client::new())
 }
 
+/// Long-lived HTTP client for media streaming proxies: enforces connect and per-chunk read
+/// timeouts without a total-request deadline that would kill paused or buffered audio streams.
+pub fn build_streaming_http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(Duration::from_secs(25))
+        .pool_max_idle_per_host(8)
+        .pool_idle_timeout(Duration::from_secs(90))
+        .tcp_keepalive(Duration::from_secs(30))
+        .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36")
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
+
 /// Streams a `reqwest::Response` body up to `max_bytes`, failing if the server declares or sends more.
 pub async fn read_response_bytes_limited(
     mut resp: reqwest::Response,
@@ -568,6 +642,46 @@ mod tests {
             CatalogProvider::Deezer,
         ] {
             assert_eq!(CatalogProvider::from_key(p.as_key()), Some(p));
+            assert_eq!(
+                p.liked_cache_key(),
+                format!(
+                    "{}:{}",
+                    p.provider_source().short_tag(),
+                    p.liked_playlist_id()
+                )
+            );
+            assert!(is_liked_songs_playlist_id(p.liked_playlist_id()));
         }
+    }
+
+    #[test]
+    fn provider_source_tag_roundtrip_and_liked_id_matching() {
+        for src in [
+            ProviderSource::YouTubeMusic,
+            ProviderSource::Tidal,
+            ProviderSource::Qobuz,
+            ProviderSource::Deezer,
+            ProviderSource::Spotify,
+            ProviderSource::Extension,
+        ] {
+            assert_eq!(ProviderSource::from_short_tag(src.short_tag()), Some(src));
+            assert_eq!(
+                ProviderSource::from_short_tag(&src.short_tag().to_ascii_lowercase()),
+                Some(src)
+            );
+        }
+        assert_eq!(ProviderSource::from_short_tag("LOC"), None);
+        assert!(ProviderSource::Tidal.is_native_lossless());
+        assert!(ProviderSource::Qobuz.is_native_lossless());
+        assert!(ProviderSource::Deezer.is_native_lossless());
+        assert!(!ProviderSource::YouTubeMusic.is_native_lossless());
+
+        assert!(is_liked_songs_playlist_id("VLLM"));
+        assert!(is_liked_songs_playlist_id("LM"));
+        assert!(is_liked_songs_playlist_id("tidal:liked"));
+        assert!(is_liked_songs_playlist_id("TIDAL:LIKED"));
+        assert!(is_liked_songs_playlist_id("qobuz:liked"));
+        assert!(is_liked_songs_playlist_id("deezer:liked"));
+        assert!(!is_liked_songs_playlist_id("deezer:playlist:42"));
     }
 }

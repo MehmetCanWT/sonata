@@ -240,7 +240,6 @@ const MemoLyricVerseRow = memo(function MemoLyricVerseRow({
               ? "text-xl xl:text-[24px] font-bold leading-[1.2] tracking-tight"
               : "text-[28px] xl:text-[36px] font-extrabold leading-[1.15] tracking-[-0.02em]",
             (isCounter || isBg) && "italic",
-            /* Pure opacity stepping matching Deezer 10-lyrics-fullscreen (ZERO blur filter lag) */
             isAdjacent ? "text-white/45" : "text-white/24",
           )}
         >
@@ -253,9 +252,6 @@ const MemoLyricVerseRow = memo(function MemoLyricVerseRow({
   );
 });
 
-/**
- * Animated lyrics loading stage: pure CSS opacity/transform breathing verse bars + pulsing pill.
- */
 function AnimatedLyricsLoading({ label }: { label: string }) {
   const skeletonWidths = ["64%", "82%", "56%", "76%", "48%"];
   return (
@@ -632,7 +628,6 @@ export function ImmersiveLyricsView() {
   const syncedLyricsActive = tab === "lyrics" && lyrics.kind === "Synced";
   const currentTrack = currentIndex != null ? queue[currentIndex] : undefined;
 
-  // Clean single-tone cover-extracted backdrop (Deezer 10-lyrics-fullscreen calm aesthetic, zero GPU blur)
   const [ar, ag, ab] = sanitizeAmbientBgRgb(ambientRgb);
   const toneR = Math.round(ar * 0.42 + 16);
   const toneG = Math.round(ag * 0.42 + 14);
@@ -685,7 +680,6 @@ export function ImmersiveLyricsView() {
       }}
       className="absolute inset-0 z-35 flex flex-col overflow-hidden select-none"
     >
-      {/* Minimal Top Chrome: Close X top-left (Deezer 10) + Sonata Lyrics Controls top-right */}
       <div
         className="relative z-20 flex h-16 shrink-0 items-center justify-between px-6"
         onDoubleClick={(e) => e.stopPropagation()}
@@ -937,12 +931,10 @@ export function ImmersiveLyricsView() {
         </div>
       </div>
 
-      {/* Main Deezer-10 40%/60% Stage — pure artwork left, silky lyrics right */}
       <div
         className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center gap-6 overflow-hidden px-6 pb-6 md:flex-row md:gap-10 md:px-12"
         onDoubleClick={(e) => e.stopPropagation()}
       >
-        {/* Left 40%: Floating square cover art (clean, zero redundant transport since PlayerDock is persistent below) */}
         <div
           className={cn(
             "flex min-w-0 flex-col items-center justify-center",
@@ -981,7 +973,6 @@ export function ImmersiveLyricsView() {
           )}
         </div>
 
-        {/* Right 60%: Silky-Smooth Lyrics / Animated Loading / Queue */}
         {showSidePanel && (
           <div className="flex h-full min-h-0 w-full flex-1 flex-col md:w-[60%]">
             {tab === "lyrics" ? (

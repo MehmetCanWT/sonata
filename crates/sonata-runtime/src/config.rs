@@ -26,8 +26,8 @@ pub const DEFAULT_DOWNLOADS_LIMIT_GB: u8 = 10;
 pub const DEFAULT_SMART_SYNC_INTERVAL_HOURS: u8 = 6;
 pub const SMART_SYNC_INTERVAL_OPTIONS: [u8; 5] = [1, 3, 6, 12, 24];
 pub const DEFAULT_LYRICS_PROVIDER_ORDER: [&str; 13] = [
-    "netease",
     "lrcred",
+    "netease",
     "unison",
     "lrccx",
     "betterlyrics",
@@ -433,7 +433,7 @@ fn default_smart_sync_interval_hours() -> u8 {
     DEFAULT_SMART_SYNC_INTERVAL_HOURS
 }
 
-/// Returns the default lyrics provider priority list (NetEase `#1`, matching Android v1.1.8).
+/// Returns the default lyrics provider priority list (`lrc.red` `#1`, matching Android).
 pub fn default_lyrics_provider_order() -> Vec<String> {
     DEFAULT_LYRICS_PROVIDER_ORDER
         .iter()
@@ -452,7 +452,7 @@ pub fn sanitize_lyrics_provider_order(raw: Vec<String>) -> Vec<String> {
         }
     }
     for known in DEFAULT_LYRICS_PROVIDER_ORDER {
-        if seen.insert(known.to_string()) {
+        if !seen.contains(known) {
             out.push(known.to_string());
         }
     }
@@ -1854,7 +1854,7 @@ mod tests {
         );
         assert_eq!(
             reloaded.lyrics_provider_order.first().map(String::as_str),
-            Some("netease")
+            Some("lrcred")
         );
         assert!(!reloaded.auto_upgrade_downloads_to_flac);
         assert_eq!(reloaded.smart_sync_interval_hours, 6);

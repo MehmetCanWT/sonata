@@ -218,11 +218,10 @@ impl SessionActor {
     }
 
     pub(super) async fn reconcile_audio_devices(&mut self, force_emit: bool) {
-        let prev_device = self.active_audio_device.clone();
-        let prev_was_external_dac = prev_device != DEFAULT_AUDIO_DEVICE
+        let prev_was_external_dac = self.active_audio_device != DEFAULT_AUDIO_DEVICE
             && !self.device_fallback_active
             && matches!(
-                classify_audio_device(&prev_device, "").0,
+                classify_audio_device(&self.active_audio_device, "").0,
                 AudioDeviceKind::UsbDac | AudioDeviceKind::DigitalOut
             );
         let (effective, fallback) = resolve_effective_audio_device(
@@ -338,10 +337,7 @@ impl SessionActor {
         ) else {
             return;
         };
-        if matches!(
-            track.source,
-            ProviderSource::Deezer | ProviderSource::Tidal | ProviderSource::Qobuz
-        ) {
+        if track.source.is_native_lossless() {
             return;
         }
         if track.source == ProviderSource::Spotify

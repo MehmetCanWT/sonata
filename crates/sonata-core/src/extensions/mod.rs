@@ -77,7 +77,19 @@ pub struct InstalledExtensionView {
     pub requires_signed_session: bool,
     pub session_authenticated: bool,
     pub session_present: bool,
+    #[serde(default)]
+    pub session_expires_at: Option<String>,
     pub pending_auth_url: Option<String>,
+}
+
+/// Summary of a foreground or background signed-session maintenance pass.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionMaintenanceReport {
+    pub has_signed_session_extension: bool,
+    pub pending_verification: Option<PendingSessionVerification>,
+    pub refreshed_ids: Vec<String>,
+    pub failed_ids: Vec<String>,
 }
 
 /// Complete UI-safe snapshot of registries, installed extensions, priorities, and global flags.
@@ -252,6 +264,52 @@ impl ExtensionManager {
             .clone()
     }
 
+    fn build_installed_view(
+        &self,
+        record: InstalledExtensionRecord,
+        secrets: &ExtensionsSecrets,
+    ) -> InstalledExtensionView {
+        let session_authenticated = record
+            .manifest
+            .signed_session
+            .as_ref()
+            .is_some_and(|cfg| self.signed_sessions.is_authenticated(cfg));
+        let session_present = record
+            .manifest
+            .signed_session
+            .as_ref()
+            .is_some_and(|cfg| self.signed_sessions.has_session_credentials(cfg));
+        let session_expires_at = record
+            .manifest
+            .signed_session
+            .as_ref()
+            .and_then(|cfg| self.signed_sessions.session_expires_at(cfg));
+        let pending_auth_url = self
+            .signed_sessions
+            .pending_verification(Some(&record.id))
+            .map(|p| p.auth_url);
+        let populated_secret_keys = secrets.populated_secret_keys(&record.id);
+        let requires_signed_session = record.manifest.requires_signed_session();
+        InstalledExtensionView {
+            id: record.id,
+            manifest: record.manifest,
+            registry_url: record.registry_url,
+            registry_entry_id: record.registry_entry_id,
+            sha256: record.sha256,
+            installed_at: record.installed_at,
+            enabled: record.enabled,
+            roles: record.roles,
+            selected_quality: record.selected_quality,
+            settings: record.settings,
+            populated_secret_keys,
+            requires_signed_session,
+            session_present,
+            session_authenticated,
+            session_expires_at,
+            pending_auth_url,
+        }
+    }
+
     /// Returns a UI-safe snapshot of all registries, installed extensions, and priority lists.
     pub fn snapshot(&self) -> ExtensionsSnapshot {
         let state = self.state.read().unwrap_or_else(|p| p.into_inner());
@@ -260,38 +318,8 @@ impl ExtensionManager {
         let mut installed: Vec<InstalledExtensionView> = state
             .installed
             .values()
-            .map(|rec| {
-                let session_authenticated = rec
-                    .manifest
-                    .signed_session
-                    .as_ref()
-                    .is_some_and(|cfg| self.signed_sessions.is_authenticated(cfg));
-                let pending_auth_url = self
-                    .signed_sessions
-                    .pending_verification(Some(&rec.id))
-                    .map(|p| p.auth_url);
-                InstalledExtensionView {
-                    id: rec.id.clone(),
-                    manifest: rec.manifest.clone(),
-                    registry_url: rec.registry_url.clone(),
-                    registry_entry_id: rec.registry_entry_id.clone(),
-                    sha256: rec.sha256.clone(),
-                    installed_at: rec.installed_at.clone(),
-                    enabled: rec.enabled,
-                    roles: rec.roles.clone(),
-                    selected_quality: rec.selected_quality.clone(),
-                    settings: rec.settings.clone(),
-                    populated_secret_keys: secrets.populated_secret_keys(&rec.id),
-                    requires_signed_session: rec.manifest.requires_signed_session(),
-                    session_present: rec
-                        .manifest
-                        .signed_session
-                        .as_ref()
-                        .is_some_and(|cfg| self.signed_sessions.has_session_credentials(cfg)),
-                    session_authenticated,
-                    pending_auth_url,
-                }
-            })
+            .cloned()
+            .map(|rec| self.build_installed_view(rec, &secrets))
             .collect();
         installed.sort_by(|a, b| a.manifest.label().cmp(b.manifest.label()));
 
@@ -414,36 +442,7 @@ impl ExtensionManager {
         state.save(&self.paths)?;
 
         let secrets = self.secrets.read().unwrap_or_else(|p| p.into_inner());
-        let session_authenticated = record
-            .manifest
-            .signed_session
-            .as_ref()
-            .is_some_and(|cfg| self.signed_sessions.is_authenticated(cfg));
-        let pending_auth_url = self
-            .signed_sessions
-            .pending_verification(Some(&ext_id))
-            .map(|p| p.auth_url);
-        Ok(InstalledExtensionView {
-            id: record.id.clone(),
-            requires_signed_session: record.manifest.requires_signed_session(),
-            session_present: record
-                .manifest
-                .signed_session
-                .as_ref()
-                .is_some_and(|cfg| self.signed_sessions.has_session_credentials(cfg)),
-            session_authenticated,
-            pending_auth_url,
-            manifest: record.manifest,
-            registry_url: record.registry_url,
-            registry_entry_id: record.registry_entry_id,
-            sha256: record.sha256,
-            installed_at: record.installed_at,
-            enabled: record.enabled,
-            roles: record.roles,
-            selected_quality: record.selected_quality,
-            settings: record.settings,
-            populated_secret_keys: secrets.populated_secret_keys(&ext_id),
-        })
+        Ok(self.build_installed_view(record, &secrets))
     }
 
     pub fn uninstall(&self, ext_id: &str) -> Result<()> {
@@ -526,36 +525,7 @@ impl ExtensionManager {
             secrets.save(&self.paths)?;
         }
 
-        let session_authenticated = updated
-            .manifest
-            .signed_session
-            .as_ref()
-            .is_some_and(|cfg| self.signed_sessions.is_authenticated(cfg));
-        let pending_auth_url = self
-            .signed_sessions
-            .pending_verification(Some(ext_id))
-            .map(|p| p.auth_url);
-        Ok(InstalledExtensionView {
-            id: updated.id.clone(),
-            requires_signed_session: updated.manifest.requires_signed_session(),
-            session_present: updated
-                .manifest
-                .signed_session
-                .as_ref()
-                .is_some_and(|cfg| self.signed_sessions.has_session_credentials(cfg)),
-            session_authenticated,
-            pending_auth_url,
-            manifest: updated.manifest,
-            registry_url: updated.registry_url,
-            registry_entry_id: updated.registry_entry_id,
-            sha256: updated.sha256,
-            installed_at: updated.installed_at,
-            enabled: updated.enabled,
-            roles: updated.roles,
-            selected_quality: updated.selected_quality,
-            settings: updated.settings,
-            populated_secret_keys: secrets.populated_secret_keys(ext_id),
-        })
+        Ok(self.build_installed_view(updated, &secrets))
     }
 
     pub fn set_priority(&self, kind: ExtensionRoleKind, ordered_ids: Vec<String>) -> Result<()> {
@@ -617,6 +587,73 @@ impl ExtensionManager {
     pub fn clear_session(&self, ext_id: &str) -> Result<()> {
         let cfg = self.signed_session_config(ext_id)?;
         self.signed_sessions.clear(ext_id, &cfg)
+    }
+
+    /// Runs one foreground (`allow_interactive = true`) or background (`allow_interactive = false`)
+    /// signed-session maintenance pass across all enabled signed-session extensions.
+    pub async fn maintain_sessions(
+        &self,
+        allow_interactive: bool,
+        can_offer_interactive: bool,
+    ) -> ExtensionMaintenanceReport {
+        let snap = self.snapshot();
+        let mut report = ExtensionMaintenanceReport::default();
+
+        for ext in snap.installed {
+            if !ext.enabled || !ext.requires_signed_session {
+                continue;
+            }
+            report.has_signed_session_extension = true;
+
+            // Installation and explicit Reset Session require a user-initiated first verification.
+            if !ext.session_present && !ext.session_authenticated && ext.pending_auth_url.is_none()
+            {
+                continue;
+            }
+
+            if ext.session_authenticated {
+                let Ok(cfg) = self.signed_session_config(&ext.id) else {
+                    report.failed_ids.push(ext.id);
+                    continue;
+                };
+                match self.signed_sessions.refresh_if_due(&cfg).await {
+                    Ok(true) => {
+                        report.refreshed_ids.push(ext.id);
+                        continue;
+                    }
+                    Ok(false) => continue,
+                    Err(_) => {
+                        if self.signed_sessions.is_authenticated(&cfg)
+                            || !allow_interactive
+                            || !can_offer_interactive
+                            || report.pending_verification.is_some()
+                        {
+                            report.failed_ids.push(ext.id);
+                            continue;
+                        }
+                    }
+                }
+            } else if !allow_interactive
+                || !can_offer_interactive
+                || report.pending_verification.is_some()
+            {
+                continue;
+            }
+
+            match self.start_session_verification(&ext.id).await {
+                Ok(Some(pending)) => {
+                    report.pending_verification = Some(pending);
+                }
+                Ok(None) => {
+                    report.refreshed_ids.push(ext.id);
+                }
+                Err(_) => {
+                    report.failed_ids.push(ext.id);
+                }
+            }
+        }
+
+        report
     }
 
     /// Executes a raw JS method on an installed extension in a sandboxed blocking task.

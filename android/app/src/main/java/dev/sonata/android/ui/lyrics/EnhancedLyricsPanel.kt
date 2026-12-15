@@ -133,9 +133,157 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 private const val INSTRUMENTAL_BREAK_MIN_GAP_MS = 5_000L
 internal const val LYRICS_AUTO_REALIGN_DELAY_MS = 5_000L
+
+internal fun isParentheticalBackgroundLine(cleanText: String): Boolean {
+    if (cleanText.length <= 2 || !cleanText.startsWith("(") || !cleanText.endsWith(")")) {
+        return false
+    }
+    var depth = 0
+    for (i in cleanText.indices) {
+        when (cleanText[i]) {
+            '(' -> depth += 1
+            ')' -> {
+                depth -= 1
+                if (depth == 0 && i < cleanText.lastIndex) return false
+                if (depth < 0) return false
+            }
+        }
+    }
+    return depth == 0
+}
+
+internal fun resolveWordEndMs(line: AndroidLyricLine, immediateNextStartMs: Long?): Long? {
+    if (line.words.isEmpty()) return null
+    val lineStartMs = (line.timeSecs * 1000.0).roundToLong().coerceAtLeast(0L)
+    var maxEnd = 0L
+    line.words.forEachIndexed { idx, w ->
+        val startMs = (w.startSecs * 1000.0).roundToLong().coerceAtLeast(0L)
+        val explicitEnd = w.endSecs?.let { (it * 1000.0).roundToLong() }
+        val nextWordStart = line.words.getOrNull(idx + 1)?.let { (it.startSecs * 1000.0).roundToLong() }
+        val endMs = when {
+            explicitEnd != null && explicitEnd > startMs -> explicitEnd
+            nextWordStart != null && nextWordStart > startMs -> nextWordStart
+            else -> {
+                val naturalTail = startMs + (w.text.trim().length * 95L).coerceIn(280L, 1_200L)
+                if (immediateNextStartMs != null && immediateNextStartMs > startMs + 120L) {
+                    minOf(naturalTail, immediateNextStartMs)
+                } else {
+                    naturalTail
+                }
+            }
+        }
+        if (endMs > maxEnd) maxEnd = endMs
+    }
+    return maxEnd.takeIf { it > lineStartMs }
+}
+
+internal fun resolveLyricLineEndMs(
+    index: Int,
+    lyrics: List<AndroidLyricLine>,
+    cleanedLines: List<String>,
+    durationMs: Long,
+): Long {
+    val line = lyrics[index]
+    val cleanText = cleanedLines[index]
+    val isBackground = isParentheticalBackgroundLine(cleanText)
+    val lineStartMs = (line.timeSecs * 1000.0).roundToLong().coerceAtLeast(0L)
+    val immediateNextStartMs = lyrics.getOrNull(index + 1)
+        ?.let { (it.timeSecs * 1000.0).roundToLong() }
+
+    val wordMaxEndMs = resolveWordEndMs(line, immediateNextStartMs)
+    if (wordMaxEndMs != null) {
+        return maxOf(wordMaxEndMs, lineStartMs + 250L)
+    }
+
+    val naturalDurMs = (cleanText.length * 85L).coerceIn(
+        if (isBackground) 850L else 1_100L,
+        if (isBackground) 2_800L else 5_200L,
+    )
+    if (isBackground) {
+        val nextNonBgStartMs = ((index + 1) until lyrics.size)
+            .firstOrNull { !isParentheticalBackgroundLine(cleanedLines[it]) }
+            ?.let { (lyrics[it].timeSecs * 1000.0).roundToLong() }
+        val naturalEnd = lineStartMs + naturalDurMs
+        val capMs = immediateNextStartMs ?: nextNonBgStartMs
+        return if (capMs != null && capMs > lineStartMs + 200L) {
+            minOf(naturalEnd, capMs)
+        } else {
+            naturalEnd
+        }
+    }
+
+    // For a lead line, transition directly at the next line's start unless the next line is a
+    // genuinely simultaneous parenthetical ad-lib starting within 350ms of this line.
+    val nextIsSimultaneousBg = immediateNextStartMs != null &&
+        (index + 1) < cleanedLines.size &&
+        isParentheticalBackgroundLine(cleanedLines[index + 1]) &&
+        (immediateNextStartMs - lineStartMs) <= 350L
+
+    val targetNextStartMs = if (nextIsSimultaneousBg) {
+        ((index + 2) until lyrics.size)
+            .firstOrNull { !isParentheticalBackgroundLine(cleanedLines[it]) }
+            ?.let { (lyrics[it].timeSecs * 1000.0).roundToLong() }
+            ?: immediateNextStartMs
+    } else {
+        immediateNextStartMs
+    } ?: durationMs.takeIf { it > lineStartMs + 500L } ?: (lineStartMs + naturalDurMs)
+
+    return if (targetNextStartMs - lineStartMs > 6_000L) {
+        minOf(targetNextStartMs, lineStartMs + naturalDurMs.coerceAtLeast(2_200L))
+    } else {
+        maxOf(targetNextStartMs, lineStartMs + 350L)
+    }
+}
+
+/**
+ * Resolves the primary scroll/focus lyric index strictly across normal (non-parenthetical) lines.
+ *
+ * Parenthetical `(...)` background vocals never hijack the scroll anchor, preventing jarring
+ * up/down list jumps while ad-libs or echoes are sung; playback stays anchored on the active
+ * normal line and advances smoothly to the next normal line.
+ */
+internal fun resolveActiveLyricIndex(
+    lyrics: List<AndroidLyricLine>,
+    cleanedLines: List<String>,
+    posMs: Long,
+): Int {
+    if (lyrics.isEmpty()) return -1
+    var lastLead = -1
+    for (i in lyrics.indices) {
+        if (isParentheticalBackgroundLine(cleanedLines[i])) continue
+        val startMs = (lyrics[i].timeSecs * 1000.0).roundToLong()
+        if (startMs <= posMs) {
+            lastLead = i
+        } else {
+            break
+        }
+    }
+    if (lastLead >= 0) return lastLead
+    val firstLead = lyrics.indices.firstOrNull { !isParentheticalBackgroundLine(cleanedLines[it]) }
+    return firstLead ?: lyrics.indexOfLast { (it.timeSecs * 1000.0).roundToLong() <= posMs }.coerceAtLeast(0)
+}
+
+internal fun isLyricLineActive(
+    index: Int,
+    activeIndex: Int,
+    posMs: Long,
+    lineStartMs: Long,
+    lineEndMs: Long,
+    isBackground: Boolean,
+    isCounter: Boolean,
+    @Suppress("UNUSED_PARAMETER") lyrics: List<AndroidLyricLine>,
+    @Suppress("UNUSED_PARAMETER") cleanedLines: List<String>,
+): Boolean {
+    if (isBackground) {
+        return posMs in lineStartMs..lineEndMs
+    }
+    if (index == activeIndex) return true
+    return isCounter && posMs in lineStartMs..lineEndMs
+}
 
 internal fun nextLyricsControlsVisibility(
     accumulatedDeltaPx: Float,
@@ -296,26 +444,17 @@ fun EnhancedLyricsPanel(
         derivedStateOf {
             if (!isSyncedLyrics) return@derivedStateOf -1
             val pos = adjustedClockMs.value + LYRIC_SYNC_LEAD_MS
-            var cand = lyrics.indexOfLast { (it.timeSecs * 1000.0).toLong() <= pos }.coerceAtLeast(0)
-            // Keep an overlapping lead verse anchored while a nested (...) ad-lib starts mid-verse.
-            while (cand > 0) {
-                val candClean = cleanedLines[cand]
-                val candIsBg = candClean.startsWith("(") && candClean.endsWith(")") && candClean.length > 2
-                if (!candIsBg) break
-                val prev = lyrics[cand - 1]
-                val prevClean = cleanedLines[cand - 1]
-                val prevIsBg = prevClean.startsWith("(") && prevClean.endsWith(")") && prevClean.length > 2
-                if (prevIsBg) break
-                val prevEndMs = prev.words
-                    .maxOfOrNull { ((it.endSecs ?: (it.startSecs + 0.45)) * 1000.0).toLong() }
-                    ?: ((prev.timeSecs * 1000.0).toLong() + 1_200L)
-                if (pos < prevEndMs) {
-                    cand -= 1
-                } else {
-                    break
-                }
+            resolveActiveLyricIndex(lyrics, cleanedLines, pos)
+        }
+    }
+
+    val lineEndTimesMs = remember(lyrics, cleanedLines, clock.durationMs, isSyncedLyrics) {
+        if (!isSyncedLyrics) {
+            emptyList()
+        } else {
+            List(lyrics.size) { idx ->
+                resolveLyricLineEndMs(idx, lyrics, cleanedLines, clock.durationMs)
             }
-            cand
         }
     }
 
@@ -323,41 +462,22 @@ fun EnhancedLyricsPanel(
         if (!isSyncedLyrics || lyrics.isEmpty()) {
             null
         } else {
-            val firstStartMs = (lyrics[0].timeSecs * 1000.0).toLong()
+            val firstStartMs = (lyrics[0].timeSecs * 1000.0).roundToLong()
             if (firstStartMs >= INSTRUMENTAL_BREAK_MIN_GAP_MS) firstStartMs else null
         }
     }
     val introItemOffset = if (introGapEndMs != null) 1 else 0
 
-    val gapAfterIndices = remember(lyrics, cleanedLines, isSyncedLyrics) {
+    val gapAfterIndices = remember(lyrics, lineEndTimesMs, isSyncedLyrics) {
         if (!isSyncedLyrics || lyrics.size < 2) {
             emptyMap()
         } else {
             val gaps = HashMap<Int, Pair<Long, Long>>()
             var runningMaxEndMs = 0L
             for (i in 0 until lyrics.size - 1) {
-                val cur = lyrics[i]
-                val curStartMs = (cur.timeSecs * 1000.0).toLong()
-                val curClean = cleanedLines[i]
-                val curBg = curClean.startsWith("(") && curClean.endsWith(")") && curClean.length > 2
-                val wordMax = cur.words.maxOfOrNull {
-                    ((it.endSecs ?: (it.startSecs + 0.45)) * 1000.0).toLong()
-                }
-                val curEndMs = when {
-                    wordMax != null && wordMax > curStartMs -> wordMax
-                    curBg -> curStartMs + (curClean.length * 85L).coerceIn(1_400L, 3_600L)
-                    else -> {
-                        val nextNonBgStart = ((i + 1) until lyrics.size)
-                            .firstOrNull { idx ->
-                                val nc = cleanedLines[idx]
-                                !(nc.startsWith("(") && nc.endsWith(")") && nc.length > 2)
-                            }
-                            ?.let { (lyrics[it].timeSecs * 1000.0).toLong() }
-                        nextNonBgStart ?: (curStartMs + 3_000L)
-                    }
-                }
+                val curEndMs = lineEndTimesMs[i]
                 runningMaxEndMs = maxOf(runningMaxEndMs, curEndMs)
-                val nextStartMs = (lyrics[i + 1].timeSecs * 1000.0).toLong()
+                val nextStartMs = (lyrics[i + 1].timeSecs * 1000.0).roundToLong()
                 if (nextStartMs - runningMaxEndMs >= INSTRUMENTAL_BREAK_MIN_GAP_MS) {
                     gaps[i] = runningMaxEndMs to nextStartMs
                 }
@@ -385,6 +505,7 @@ fun EnhancedLyricsPanel(
     val isScrollInProgress by remember(listState) {
         derivedStateOf { listState.isScrollInProgress }
     }
+    val hasPanelLayout = panelHeightPx > 0
 
     LaunchedEffect(
         isSyncedLyrics,
@@ -405,7 +526,7 @@ fun EnhancedLyricsPanel(
     LaunchedEffect(
         activeIndex,
         lyrics.size,
-        panelHeightPx,
+        hasPanelLayout,
         isSyncedLyrics,
         autoFollow,
         isUserDragging,
@@ -414,6 +535,8 @@ fun EnhancedLyricsPanel(
         if (!isSyncedLyrics ||
             !autoFollow ||
             isUserDragging ||
+            listState.isScrollInProgress ||
+            !hasPanelLayout ||
             activeIndex !in lyrics.indices
         ) {
             return@LaunchedEffect
@@ -431,6 +554,7 @@ fun EnhancedLyricsPanel(
         } else {
             listState.scrollToItem(targetListIndex, -(span * 0.32f).roundToInt())
             withFrameNanos { }
+            if (!autoFollow || isUserDragging) return@LaunchedEffect
             val updated = listState.layoutInfo
             val target = updated.visibleItemsInfo.firstOrNull { it.index == targetListIndex }
             if (target != null) {
@@ -442,7 +566,6 @@ fun EnhancedLyricsPanel(
         }
     }
 
-    val durationMs = clock.durationMs
     val topPadDp = with(density) {
         ((panelHeightPx * 0.12f).roundToInt().coerceAtLeast(16)).toDp()
     }.coerceIn(16.dp, 72.dp)
@@ -461,6 +584,12 @@ fun EnhancedLyricsPanel(
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput) {
+                    if (abs(available.y) > 0.5f) {
+                        // Disable auto-follow synchronously before AnimatedVisibility resizes
+                        // the viewport or DragInteraction.Start is collected asynchronously.
+                        autoFollow = false
+                        manualScrollTick += 1
+                    }
                     val (nextAccum, visibility) = nextLyricsControlsVisibility(
                         accumulatedDeltaPx = accumulatedDeltaPx,
                         scrollDeltaY = available.y,
@@ -470,6 +599,20 @@ fun EnhancedLyricsPanel(
                     if (visibility != null) {
                         currentOnControlsVisibilityChange(visibility)
                     }
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                if (source == NestedScrollSource.UserInput &&
+                    (abs(consumed.y) > 0.5f || abs(available.y) > 0.5f)
+                ) {
+                    autoFollow = false
+                    manualScrollTick += 1
                 }
                 return Offset.Zero
             }
@@ -544,39 +687,10 @@ fun EnhancedLyricsPanel(
                             rawTrimmed.startsWith("v2:", ignoreCase = true) ||
                             rawTrimmed.startsWith("bg:", ignoreCase = true)
                         val cleanText = cleanedLines[index]
-                        val isBackground = cleanText.startsWith("(") && cleanText.endsWith(")") && cleanText.length > 2
+                        val isBackground = isParentheticalBackgroundLine(cleanText)
 
-                        val lineStartMs = (line.timeSecs * 1000.0).toLong()
-                        val baseNextStartMs = ((index + 1) until lyrics.size)
-                            .firstOrNull { nextIdx ->
-                                if (isBackground) {
-                                    true
-                                } else {
-                                    val nc = cleanedLines[nextIdx]
-                                    !(nc.startsWith("(") && nc.endsWith(")") && nc.length > 2)
-                                }
-                            }
-                            ?.let { (lyrics[it].timeSecs * 1000.0).toLong() }
-                            ?: durationMs.takeIf { it > lineStartMs + 600L }
-                            ?: (lineStartMs + 4_000L)
-                        val wordMaxEndMs = remember(line.words) {
-                            line.words
-                                .maxOfOrNull { ((it.endSecs ?: (it.startSecs + 0.45)) * 1000.0).toLong() }
-                        }
-                        val nextStartMs = when {
-                            isBackground -> {
-                                val naturalEnd = lineStartMs + (cleanText.length * 85L).coerceIn(1_400L, 3_600L)
-                                val computedEnd = maxOf(wordMaxEndMs ?: 0L, naturalEnd)
-                                if (wordMaxEndMs == null && baseNextStartMs > lineStartMs + 250L) {
-                                    minOf(computedEnd, baseNextStartMs)
-                                } else {
-                                    computedEnd
-                                }
-                            }
-                            wordMaxEndMs != null && wordMaxEndMs > lineStartMs ->
-                                maxOf(wordMaxEndMs, lineStartMs + 500L)
-                            else -> baseNextStartMs
-                        }
+                        val lineStartMs = (line.timeSecs * 1000.0).roundToLong().coerceAtLeast(0L)
+                        val nextStartMs = lineEndTimesMs.getOrElse(index) { lineStartMs + 3_000L }
 
                         val isActive by remember(
                             index,
@@ -586,28 +700,25 @@ fun EnhancedLyricsPanel(
                             isCounter,
                             adjustedClockMs,
                             isSyncedLyrics,
+                            lyrics,
+                            cleanedLines,
                         ) {
                             derivedStateOf {
                                 if (!isSyncedLyrics) {
                                     true
-                                } else if (index == activeIndex) {
-                                    true
                                 } else {
                                     val pos = adjustedClockMs.value + LYRIC_SYNC_LEAD_MS
-                                    val tailPadMs = if (isBackground) 480L else 280L
-                                    val withinWindow = pos in lineStartMs..(nextStartMs + tailPadMs)
-                                    if (!withinWindow) {
-                                        false
-                                    } else if (isBackground || isCounter || line.words.isNotEmpty()) {
-                                        true
-                                    } else {
-                                        val currentActive = lyrics.getOrNull(activeIndex)
-                                        val activeTrim = currentActive?.text?.trim().orEmpty()
-                                        currentActive != null && (
-                                            currentActive.isCounterVoice ||
-                                                (activeTrim.startsWith("(") && activeTrim.endsWith(")"))
-                                            )
-                                    }
+                                    isLyricLineActive(
+                                        index = index,
+                                        activeIndex = activeIndex,
+                                        posMs = pos,
+                                        lineStartMs = lineStartMs,
+                                        lineEndMs = nextStartMs,
+                                        isBackground = isBackground,
+                                        isCounter = isCounter,
+                                        lyrics = lyrics,
+                                        cleanedLines = cleanedLines,
+                                    )
                                 }
                             }
                         }
@@ -615,7 +726,7 @@ fun EnhancedLyricsPanel(
                         val interactionSource = remember { MutableInteractionSource() }
                         val isPressed by interactionSource.collectIsPressedAsState()
 
-                        val liftTargetPx = with(density) { (if (isActive) (-2).dp else 0.dp).toPx() }
+                        val liftTargetPx = with(density) { (if (isActive && !isBackground) (-2).dp else 0.dp).toPx() }
                         val liftPx by animateFloatAsState(
                             targetValue = liftTargetPx,
                             animationSpec = spring(
@@ -625,9 +736,11 @@ fun EnhancedLyricsPanel(
                             label = "lyricLift",
                         )
                         // Never scale above 1.0f so full-width lines never clip horizontally.
+                        // Keep parenthetical background vocals scale-stable so they never shift layout.
                         val rowScale by animateFloatAsState(
                             targetValue = when {
                                 isPressed -> 0.96f
+                                isBackground -> 1.0f
                                 isActive -> 1.0f
                                 else -> 0.94f
                             },
@@ -636,6 +749,8 @@ fun EnhancedLyricsPanel(
                         )
                         val rowAlpha by animateFloatAsState(
                             targetValue = when {
+                                isBackground && isActive -> 0.92f
+                                isBackground && dist <= 1 -> 0.54f
                                 isActive -> 1.0f
                                 dist == 1 -> 0.62f
                                 dist == 2 -> 0.42f
@@ -644,7 +759,7 @@ fun EnhancedLyricsPanel(
                             animationSpec = tween(280),
                             label = "lyricAlpha",
                         )
-                        val blurDp = if (effectiveBlur && !isActive && !isScrolling) {
+                        val blurDp = if (effectiveBlur && !isActive && !isScrolling && !(isBackground && dist <= 1)) {
                             when (dist) {
                                 1 -> 1.2.dp
                                 2 -> 2.2.dp

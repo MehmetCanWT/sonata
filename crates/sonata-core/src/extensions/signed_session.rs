@@ -250,6 +250,55 @@ impl SignedSessionManager {
             .is_ok_and(|record| !record.session_id.is_empty() && !record.session_secret.is_empty())
     }
 
+    /// Returns the stored RFC3339 expiry timestamp for `config`, if any.
+    pub fn session_expires_at(&self, config: &SignedSessionConfig) -> Option<String> {
+        let cfg = apply_defaults(config.clone());
+        let record = self.load_record(&cfg).ok()?;
+        let exp = record.expires_at.trim();
+        (!exp.is_empty()).then(|| exp.to_string())
+    }
+
+    fn is_generation_blocked(&self, gen: &str) -> bool {
+        !gen.is_empty()
+            && self
+                .state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .blocked_generations
+                .contains(gen)
+    }
+
+    fn should_refresh_record(
+        &self,
+        cfg: &SignedSessionConfig,
+        record: &SessionRecord,
+        now_secs: i64,
+    ) -> bool {
+        let blocked_before = self.is_generation_blocked(&record.generation());
+        record.refresh_due(cfg, now_secs)
+            || (blocked_before
+                && !cfg.endpoints.refresh.trim().is_empty()
+                && !record.session_id.is_empty()
+                && !record.session_secret.is_empty()
+                && now_secs >= record.refresh_retry_at as i64)
+    }
+
+    /// Silently refreshes an authenticated session when due without ever initiating bootstrap.
+    /// Returns `Ok(true)` if a refresh succeeded, or `Ok(false)` if no refresh was due.
+    pub async fn refresh_if_due(&self, config: &SignedSessionConfig) -> Result<bool> {
+        let cfg = apply_defaults(config.clone());
+        let lock = self.scope_lock(&cfg)?;
+        let _guard = lock.lock().await;
+        let record = self.read_record(&cfg).await?;
+        let now_secs = now_unix_secs() as i64;
+        if !self.should_refresh_record(&cfg, &record, now_secs) {
+            return Ok(false);
+        }
+        self.try_refresh(&cfg, &record, Duration::from_secs(10))
+            .await?;
+        Ok(true)
+    }
+
     /// Returns JSON status matching the extension `session.status()` contract.
     pub fn status(&self, config: &SignedSessionConfig) -> Result<Value> {
         let cfg = apply_defaults(config.clone());
@@ -297,23 +346,7 @@ impl SignedSessionManager {
         let _guard = lock.lock().await;
         let record = self.read_record(&cfg).await?;
         let now_secs = now_unix_secs() as i64;
-        let blocked_before = {
-            let gen = record.generation();
-            !gen.is_empty()
-                && self
-                    .state
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .blocked_generations
-                    .contains(&gen)
-        };
-        let should_refresh = record.refresh_due(&cfg, now_secs)
-            || (blocked_before
-                && !cfg.endpoints.refresh.trim().is_empty()
-                && !record.session_id.is_empty()
-                && !record.session_secret.is_empty()
-                && now_secs >= record.refresh_retry_at as i64);
-        if should_refresh {
+        if self.should_refresh_record(&cfg, &record, now_secs) {
             // A failed refresh must retain the live credentials and must not delay every track.
             let _ = self
                 .try_refresh(&cfg, &record, Duration::from_secs(10))

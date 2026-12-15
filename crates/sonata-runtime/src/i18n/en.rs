@@ -346,7 +346,6 @@ pub const EN: UiStrings = UiStrings {
     mini_mode_hint: "Mini Mode (double-click Album Art or press m to restore)",
     full_mode: "Full Mode",
     hyprland_opacity_locked_msg: "Hyprland Opacity is locked to Solid (100%) outside Hyprland",
-    tui_opacity_locked: "Solid (100% · Locked)",
     tui_search_heading_prompt: "Search (press /)",
     tui_search_hint_wide:
         "Press / to search YouTube Music & Spotify, or i to import Spotify playlist URL...",

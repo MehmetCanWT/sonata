@@ -641,12 +641,10 @@ impl LinuxStreamResolver {
                 Ok(Some(stream)) => return Ok(Some(stream)),
                 Ok(None) => {}
                 Err(err) => {
-                    if sonata_core::extensions::is_verification_required_error(&err.to_string())
+                    if !allow_opus
+                        || sonata_core::extensions::is_verification_required_error(&err.to_string())
                         || ext_mgr.pending_verification(None).is_some()
                     {
-                        return Err(err);
-                    }
-                    if !allow_opus {
                         return Err(err);
                     }
                 }

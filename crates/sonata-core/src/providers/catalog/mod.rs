@@ -1,7 +1,13 @@
-//! Provider-agnostic catalog DTOs, capability flags, and active-provider persistence.
+//! Provider-agnostic catalog DTOs, capability flags, active-provider persistence, and `CatalogSession`.
 //!
-//! Shared by YouTube Music, Tidal, Qobuz, and the Android/Desktop/TUI bridges so every
+//! Shared by YouTube Music, Tidal, Qobuz, Deezer, and the Android/Desktop/TUI bridges so every
 //! client screen consumes one unified catalog model without cross-provider leakage.
+
+mod adapter;
+mod session;
+
+pub use adapter::{BoxFuture, CatalogProviderAdapter};
+pub use session::{provider_from_catalog_id, CatalogAdapters, CatalogSession};
 
 use crate::auth::write_private_file_atomic;
 use crate::paths::CorePaths;

@@ -59,161 +59,233 @@ fn extract_primary_artist_name(raw: &str) -> String {
     best.to_string()
 }
 
-pub(super) fn is_liked_songs_playlist_id(id: &str) -> bool {
-    let trimmed = id.trim();
-    matches!(trimmed.strip_prefix("VL").unwrap_or(trimmed), "LM")
-        || trimmed == sonata_core::providers::TIDAL_LIKED_ID
-        || trimmed == sonata_core::providers::QOBUZ_LIKED_ID
-        || trimmed == sonata_core::providers::DEEZER_LIKED_ID
-}
+pub(super) use sonata_core::providers::is_liked_songs_playlist_id;
 
 impl BackendEngine {
     pub(super) fn sync_loaded_tracks_liked(&mut self, tracks: &mut [Track]) {
-        let mut liked_changed = false;
-        for track in tracks {
-            if track.liked {
-                if self.liked_track_ids.insert(track.id.clone()) {
-                    liked_changed = true;
+        let has_new_liked = tracks
+            .iter()
+            .any(|t| t.liked && !self.published.liked.liked_track_ids.contains(&t.id));
+        if has_new_liked {
+            self.published.liked.mutate(|liked| {
+                for track in tracks.iter() {
+                    if track.liked {
+                        liked.liked_track_ids.insert(track.id.clone());
+                    }
                 }
-            } else if self.liked_track_ids.contains(&track.id) {
+            });
+        }
+        for track in tracks.iter_mut() {
+            if !track.liked && self.published.liked.liked_track_ids.contains(&track.id) {
                 track.liked = true;
             }
-        }
-        if liked_changed {
-            self.revisions.liked = self.revisions.liked.wrapping_add(1);
         }
     }
 
     pub(super) fn sync_loaded_shelves_liked(&mut self, shelves: &mut [HomeShelf]) {
-        let mut liked_changed = false;
-        for shelf in shelves {
+        for shelf in shelves.iter_mut() {
             self.sync_loaded_tracks_liked(&mut shelf.tracks);
+        }
+        let has_new_card_liked = shelves.iter().any(|shelf| {
+            shelf.cards.iter().any(|card| {
+                card.track.as_ref().is_some_and(|t| {
+                    t.liked && !self.published.liked.liked_track_ids.contains(&t.id)
+                })
+            })
+        });
+        if has_new_card_liked {
+            self.published.liked.mutate(|liked| {
+                for shelf in shelves.iter() {
+                    for card in &shelf.cards {
+                        if let Some(track) = card.track.as_ref() {
+                            if track.liked {
+                                liked.liked_track_ids.insert(track.id.clone());
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        for shelf in shelves.iter_mut() {
             for card in &mut shelf.cards {
                 if let Some(track) = card.track.as_mut() {
-                    if track.liked {
-                        if self.liked_track_ids.insert(track.id.clone()) {
-                            liked_changed = true;
-                        }
-                    } else if self.liked_track_ids.contains(&track.id) {
+                    if !track.liked && self.published.liked.liked_track_ids.contains(&track.id) {
                         track.liked = true;
                     }
                 }
             }
         }
-        if liked_changed {
-            self.revisions.liked = self.revisions.liked.wrapping_add(1);
-        }
     }
 
     fn set_track_liked_across_collections(&mut self, track_id: Option<&str>, liked: bool) {
-        let update_tracks = |tracks: &mut Vec<Track>| -> bool {
-            let mut changed = false;
+        let needs_update = |tracks: &[Track]| -> bool {
+            tracks
+                .iter()
+                .any(|t| track_id.is_none_or(|id| t.id == id) && t.liked != liked)
+        };
+        let shelves_need_update = |shelves: &[HomeShelf]| -> bool {
+            shelves.iter().any(|s| {
+                needs_update(&s.tracks)
+                    || s.cards.iter().any(|c| {
+                        c.track.as_ref().is_some_and(|t| {
+                            track_id.is_none_or(|id| t.id == id) && t.liked != liked
+                        })
+                    })
+            })
+        };
+        let update_tracks = |tracks: &mut Vec<Track>| {
             for track in tracks.iter_mut() {
                 if track_id.is_none_or(|id| track.id == id) && track.liked != liked {
                     track.liked = liked;
-                    changed = true;
                 }
             }
-            changed
         };
-        if update_tracks(&mut self.playlist_tracks) {
-            self.revisions.detail = self.revisions.detail.wrapping_add(1);
-        }
-        let search_changed = update_tracks(&mut self.search_results)
-            | update_tracks(&mut self.search_rich.songs)
-            | update_tracks(&mut self.search_rich.videos);
-        if search_changed {
-            self.revisions.search = self.revisions.search.wrapping_add(1);
-        }
-        if update_tracks(&mut self.history_tracks) | update_tracks(&mut self.last_played_tracks) {
-            self.revisions.history = self.revisions.history.wrapping_add(1);
-        }
-        if update_tracks(&mut self.playback.queue) {
-            self.revisions.queue = self.revisions.queue.wrapping_add(1);
-        }
-        update_tracks(&mut self.prefetched_autoplay_tracks);
-        if update_tracks(&mut self.server_tracks) {
-            self.revisions.servers = self.revisions.servers.wrapping_add(1);
-        }
-        if update_tracks(&mut self.local_scan.tracks) {
-            self.revisions.local = self.revisions.local.wrapping_add(1);
-        }
-        let mut personal_changed = false;
-        for pl in &mut self.personal_playlists {
-            personal_changed |= update_tracks(&mut pl.tracks);
-        }
-        if personal_changed {
-            self.revisions.playlists = self.revisions.playlists.wrapping_add(1);
-        }
-
-        let update_shelves = |shelves: &mut Vec<HomeShelf>| -> bool {
-            let mut changed = false;
-            for shelf in shelves {
-                changed |= update_tracks(&mut shelf.tracks);
+        let update_shelves = |shelves: &mut Vec<HomeShelf>| {
+            for shelf in shelves.iter_mut() {
+                update_tracks(&mut shelf.tracks);
                 for card in &mut shelf.cards {
                     if let Some(track) = card.track.as_mut() {
                         if track_id.is_none_or(|id| track.id == id) && track.liked != liked {
                             track.liked = liked;
-                            changed = true;
                         }
                     }
                 }
             }
-            changed
         };
 
-        if update_shelves(&mut self.home_shelves) {
-            self.revisions.home = self.revisions.home.wrapping_add(1);
+        let search_needs = needs_update(&self.published.search.search_results)
+            || needs_update(&self.published.search.search_rich.songs)
+            || needs_update(&self.published.search.search_rich.videos);
+        if search_needs {
+            self.published.search.mutate(|s| {
+                update_tracks(&mut s.search_results);
+                update_tracks(&mut s.search_rich.songs);
+                update_tracks(&mut s.search_rich.videos);
+            });
         }
-        let mut explore_changed =
-            update_shelves(&mut self.explore_shelves) | update_shelves(&mut self.mood_page_shelves);
-        if let Some(shelf) = &mut self.shelf_detail {
-            explore_changed |= update_tracks(&mut shelf.tracks);
-            for card in &mut shelf.cards {
-                if let Some(track) = card.track.as_mut() {
-                    if track_id.is_none_or(|id| track.id == id) && track.liked != liked {
-                        track.liked = liked;
-                        explore_changed = true;
+        let history_needs = needs_update(&self.published.history.history_tracks)
+            || needs_update(&self.published.history.last_played_tracks);
+        if history_needs {
+            self.published.history.mutate(|h| {
+                update_tracks(&mut h.history_tracks);
+                update_tracks(&mut h.last_played_tracks);
+            });
+        }
+        if needs_update(&self.published.queue.queue) {
+            self.published.queue.mutate(|q| update_tracks(&mut q.queue));
+        }
+        update_tracks(&mut self.prefetched_autoplay_tracks);
+        if needs_update(&self.published.servers.server_tracks) {
+            self.published
+                .servers
+                .mutate(|sv| update_tracks(&mut sv.server_tracks));
+        }
+        if needs_update(&self.published.local.local_scan.tracks) {
+            self.published
+                .local
+                .mutate(|l| update_tracks(&mut l.local_scan.tracks));
+        }
+        if self
+            .published
+            .playlists
+            .personal_playlists
+            .iter()
+            .any(|pl| needs_update(&pl.tracks))
+        {
+            self.published.playlists.mutate(|pl| {
+                for item in &mut pl.personal_playlists {
+                    update_tracks(&mut item.tracks);
+                }
+            });
+        }
+        if shelves_need_update(&self.published.home.home_shelves) {
+            self.published
+                .home
+                .mutate(|h| update_shelves(&mut h.home_shelves));
+        }
+        let explore_needs = shelves_need_update(&self.published.explore.explore_shelves)
+            || shelves_need_update(&self.published.explore.mood_page_shelves)
+            || self
+                .published
+                .explore
+                .shelf_detail
+                .as_ref()
+                .is_some_and(|sh| {
+                    needs_update(&sh.tracks)
+                        || sh.cards.iter().any(|c| {
+                            c.track.as_ref().is_some_and(|t| {
+                                track_id.is_none_or(|id| t.id == id) && t.liked != liked
+                            })
+                        })
+                });
+        if explore_needs {
+            self.published.explore.mutate(|ex| {
+                update_shelves(&mut ex.explore_shelves);
+                update_shelves(&mut ex.mood_page_shelves);
+                if let Some(shelf) = &mut ex.shelf_detail {
+                    update_tracks(&mut shelf.tracks);
+                    for card in &mut shelf.cards {
+                        if let Some(track) = card.track.as_mut() {
+                            if track_id.is_none_or(|id| track.id == id) && track.liked != liked {
+                                track.liked = liked;
+                            }
+                        }
                     }
                 }
-            }
+            });
         }
-        if explore_changed {
-            self.revisions.explore = self.revisions.explore.wrapping_add(1);
+        if shelves_need_update(&self.published.radio.radio_shelves) {
+            self.published
+                .radio
+                .mutate(|r| update_shelves(&mut r.radio_shelves));
         }
-        if update_shelves(&mut self.radio_shelves) {
-            self.revisions.radio = self.revisions.radio.wrapping_add(1);
-        }
-
-        let mut detail_changed = false;
-        if let Some(artist) = &mut self.artist_page {
-            detail_changed |= update_tracks(&mut artist.popular_tracks);
-        }
-        if let Some(album) = &mut self.album_detail {
-            detail_changed |= update_tracks(&mut album.tracks);
-        }
-        if detail_changed {
-            self.revisions.detail = self.revisions.detail.wrapping_add(1);
+        let detail_needs = needs_update(&self.published.detail.playlist_tracks)
+            || self
+                .published
+                .detail
+                .artist_page
+                .as_ref()
+                .is_some_and(|a| needs_update(&a.popular_tracks))
+            || self
+                .published
+                .detail
+                .album_detail
+                .as_ref()
+                .is_some_and(|a| needs_update(&a.tracks));
+        if detail_needs {
+            self.published.detail.mutate(|d| {
+                update_tracks(&mut d.playlist_tracks);
+                if let Some(artist) = &mut d.artist_page {
+                    update_tracks(&mut artist.popular_tracks);
+                }
+                if let Some(album) = &mut d.album_detail {
+                    update_tracks(&mut album.tracks);
+                }
+            });
         }
     }
 
     pub(super) fn apply_track_like_state(&mut self, track_id: &str, liked: bool) {
-        if liked {
-            self.liked_track_ids.insert(track_id.to_string());
-        } else {
-            self.liked_track_ids.remove(track_id);
-        }
-        self.revisions.liked = self.revisions.liked.wrapping_add(1);
+        self.published.liked.mutate(|l| {
+            if liked {
+                l.liked_track_ids.insert(track_id.to_string());
+            } else {
+                l.liked_track_ids.remove(track_id);
+            }
+        });
         self.set_track_liked_across_collections(Some(track_id), liked);
 
         if !liked
             && self
+                .published
+                .detail
                 .playlist_id
                 .as_deref()
                 .is_some_and(is_liked_songs_playlist_id)
         {
-            self.playlist_tracks.retain(|track| track.id != track_id);
-            self.revisions.detail = self.revisions.detail.wrapping_add(1);
+            self.published
+                .detail
+                .mutate(|d| d.playlist_tracks.retain(|track| track.id != track_id));
         }
 
         let session = self.session.clone();
@@ -226,8 +298,7 @@ impl BackendEngine {
     }
 
     pub(super) fn clear_all_track_likes(&mut self) {
-        self.liked_track_ids.clear();
-        self.revisions.liked = self.revisions.liked.wrapping_add(1);
+        self.published.liked.mutate(|l| l.liked_track_ids.clear());
         self.set_track_liked_across_collections(None, false);
         let session = self.session.clone();
         tokio::spawn(async move {
@@ -240,15 +311,18 @@ impl BackendEngine {
     pub(super) fn start_sign_in(&mut self, browser_id: String) {
         self.auth_req_id = self.auth_req_id.wrapping_add(1);
         let req_id = self.auth_req_id;
-        self.signing_in = true;
-        self.sign_in_error = None;
-        self.revisions.auth = self.revisions.auth.wrapping_add(1);
-        let lang = self.config.language;
-        self.status_line = sonata_runtime::i18n::fmt_signing_in_via(lang, &browser_id);
+        self.published.auth.mutate(|a| {
+            a.signing_in = true;
+            a.sign_in_error = None;
+        });
+        let lang = self.published.config.language;
+        self.published.status.mutate(|st| {
+            st.status_line = sonata_runtime::i18n::fmt_signing_in_via(lang, &browser_id);
+        });
 
         let http = self.http.clone();
         let paths = self.paths.clone();
-        let cache_limit = self.config.cache_limit_bytes();
+        let cache_limit = self.published.config.cache_limit_bytes();
         let lang_code = lang.code();
         let int_tx = self.int_tx.clone();
         tokio::spawn(async move {
@@ -304,28 +378,27 @@ impl BackendEngine {
     }
 
     pub(super) fn clear_provider_catalog_state(&mut self) {
-        self.ytm_playlists.clear();
-        self.library_albums.clear();
-        self.library_artists.clear();
-        self.library_extras_loading = false;
-        self.revisions.playlists = self.revisions.playlists.wrapping_add(1);
-
-        self.history_tracks.clear();
-        self.history_loading = false;
-        self.revisions.history = self.revisions.history.wrapping_add(1);
-
-        self.home_shelves.clear();
-        self.home_chips.clear();
-        self.active_home_chip = None;
-        self.home_error = None;
-        self.revisions.home = self.revisions.home.wrapping_add(1);
-
-        self.explore_shelves.clear();
-        self.mood_tiles.clear();
-        self.revisions.explore = self.revisions.explore.wrapping_add(1);
-
-        self.radio_shelves.clear();
-        self.revisions.radio = self.revisions.radio.wrapping_add(1);
+        self.published.playlists.mutate(|pl| {
+            pl.ytm_playlists.clear();
+            pl.library_albums.clear();
+            pl.library_artists.clear();
+            pl.library_extras_loading = false;
+        });
+        self.published.history.mutate(|h| {
+            h.history_tracks.clear();
+            h.history_loading = false;
+        });
+        self.published.home.mutate(|h| {
+            h.home_shelves.clear();
+            h.home_chips.clear();
+            h.active_home_chip = None;
+            h.home_error = None;
+        });
+        self.published.explore.mutate(|ex| {
+            ex.explore_shelves.clear();
+            ex.mood_tiles.clear();
+        });
+        self.published.radio.mutate(|r| r.radio_shelves.clear());
 
         self.clear_all_track_likes();
     }
@@ -345,16 +418,21 @@ impl BackendEngine {
                     .iter()
                     .find(|a| a.provider == provider && a.signed_in)
                     .and_then(|a| a.profile.clone());
-                self.provider_state = state;
-                self.user_profile = next_profile;
-                self.user_avatar_path = None;
-                self.revisions.auth = self.revisions.auth.wrapping_add(1);
+                self.published.auth.mutate(|a| {
+                    a.provider_state = state;
+                    a.user_profile = next_profile;
+                    a.user_avatar_path = None;
+                });
                 self.clear_provider_catalog_state();
-                self.status_line = format!("Active catalog: {}", provider.display_name());
+                self.published.status.mutate(|st| {
+                    st.status_line = format!("Active catalog: {}", provider.display_name());
+                });
                 self.refresh_account();
             }
             Err(err) => {
-                self.status_line = format!("Could not switch provider: {err}");
+                self.published
+                    .status
+                    .mutate(|st| st.status_line = format!("Could not switch provider: {err}"));
             }
         }
     }
@@ -377,30 +455,45 @@ impl BackendEngine {
             .iter()
             .find(|a| a.provider == active && a.signed_in)
             .and_then(|a| a.profile.clone());
-        self.provider_state = state;
-        self.user_profile = next_profile;
-        self.user_avatar_path = None;
-        self.tidal_device_auth = None;
-        self.revisions.auth = self.revisions.auth.wrapping_add(1);
+        self.published.auth.mutate(|a| {
+            a.provider_state = state;
+            a.user_profile = next_profile;
+            a.user_avatar_path = None;
+            a.tidal_device_auth = None;
+        });
         self.clear_provider_catalog_state();
-        self.status_line = format!("Signed out of {}", provider.display_name());
+        self.published
+            .status
+            .mutate(|st| st.status_line = format!("Signed out of {}", provider.display_name()));
         self.refresh_account();
     }
 
-    pub(super) fn sign_in_deezer_arl(&mut self, raw_arl: String) {
+    fn spawn_provider_sign_in<F, Fut>(
+        &mut self,
+        provider: sonata_core::providers::CatalogProvider,
+        sign_in: F,
+    ) where
+        F: FnOnce(std::sync::Arc<sonata_runtime::catalog::CatalogSession>) -> Fut + Send + 'static,
+        Fut: std::future::Future<
+                Output = anyhow::Result<sonata_core::providers::catalog::AccountProfile>,
+            > + Send,
+    {
         self.auth_req_id = self.auth_req_id.wrapping_add(1);
         let req_id = self.auth_req_id;
-        self.signing_in = true;
-        self.sign_in_error = None;
-        self.revisions.auth = self.revisions.auth.wrapping_add(1);
-        self.status_line = "Signing in to Deezer...".to_string();
+        self.published.auth.mutate(|a| {
+            a.signing_in = true;
+            a.sign_in_error = None;
+        });
+        self.published
+            .status
+            .mutate(|st| st.status_line = format!("Signing in to {}...", provider.display_name()));
         let catalog = std::sync::Arc::clone(&self.catalog);
         let http = self.http.clone();
         let paths = self.paths.clone();
-        let cache_limit = self.config.cache_limit_bytes();
+        let cache_limit = self.published.config.cache_limit_bytes();
         let int_tx = self.int_tx.clone();
         tokio::spawn(async move {
-            match catalog.sign_in_deezer_arl(&raw_arl).await {
+            match sign_in(std::sync::Arc::clone(&catalog)).await {
                 Ok(profile) => {
                     let mut avatar_path = None;
                     if let Some(url) = profile.avatar_url.as_ref() {
@@ -413,7 +506,7 @@ impl BackendEngine {
                     let playlists = catalog.fetch_library_playlists().await.unwrap_or_default();
                     let _ = int_tx.send(InternalEvent::ProviderAuthFinished {
                         req_id,
-                        provider: sonata_core::providers::CatalogProvider::Deezer,
+                        provider,
                         profile: Some(profile),
                         avatar_path,
                         playlists,
@@ -423,7 +516,7 @@ impl BackendEngine {
                 Err(err) => {
                     let _ = int_tx.send(InternalEvent::ProviderAuthFinished {
                         req_id,
-                        provider: sonata_core::providers::CatalogProvider::Deezer,
+                        provider,
                         profile: None,
                         avatar_path: None,
                         playlists: Vec::new(),
@@ -432,6 +525,13 @@ impl BackendEngine {
                 }
             }
         });
+    }
+
+    pub(super) fn sign_in_deezer_arl(&mut self, raw_arl: String) {
+        self.spawn_provider_sign_in(
+            sonata_core::providers::CatalogProvider::Deezer,
+            move |catalog| async move { catalog.sign_in_deezer_arl(&raw_arl).await },
+        );
     }
 
     pub(super) fn sign_in_qobuz_credentials(
@@ -439,107 +539,31 @@ impl BackendEngine {
         email_or_username: String,
         password: String,
     ) {
-        self.auth_req_id = self.auth_req_id.wrapping_add(1);
-        let req_id = self.auth_req_id;
-        self.signing_in = true;
-        self.sign_in_error = None;
-        self.revisions.auth = self.revisions.auth.wrapping_add(1);
-        self.status_line = "Signing in to Qobuz...".to_string();
-        let catalog = std::sync::Arc::clone(&self.catalog);
-        let http = self.http.clone();
-        let paths = self.paths.clone();
-        let cache_limit = self.config.cache_limit_bytes();
-        let int_tx = self.int_tx.clone();
-        tokio::spawn(async move {
-            match catalog
-                .sign_in_qobuz_credentials(&email_or_username, &password)
-                .await
-            {
-                Ok(profile) => {
-                    let mut avatar_path = None;
-                    if let Some(url) = profile.avatar_url.as_ref() {
-                        let _ = media::fetch_and_decode_art(&http, url, &paths, cache_limit).await;
-                        let path = media::art_cache_path_in(&paths, url);
-                        if tokio::fs::try_exists(&path).await.unwrap_or(false) {
-                            avatar_path = Some(path);
-                        }
-                    }
-                    let playlists = catalog.fetch_library_playlists().await.unwrap_or_default();
-                    let _ = int_tx.send(InternalEvent::ProviderAuthFinished {
-                        req_id,
-                        provider: sonata_core::providers::CatalogProvider::Qobuz,
-                        profile: Some(profile),
-                        avatar_path,
-                        playlists,
-                        error: None,
-                    });
-                }
-                Err(err) => {
-                    let _ = int_tx.send(InternalEvent::ProviderAuthFinished {
-                        req_id,
-                        provider: sonata_core::providers::CatalogProvider::Qobuz,
-                        profile: None,
-                        avatar_path: None,
-                        playlists: Vec::new(),
-                        error: Some(err.to_string()),
-                    });
-                }
-            }
-        });
+        self.spawn_provider_sign_in(
+            sonata_core::providers::CatalogProvider::Qobuz,
+            move |catalog| async move {
+                catalog
+                    .sign_in_qobuz_credentials(&email_or_username, &password)
+                    .await
+            },
+        );
     }
 
     pub(super) fn sign_in_qobuz_token(&mut self, token: String) {
-        self.auth_req_id = self.auth_req_id.wrapping_add(1);
-        let req_id = self.auth_req_id;
-        self.signing_in = true;
-        self.sign_in_error = None;
-        self.revisions.auth = self.revisions.auth.wrapping_add(1);
-        self.status_line = "Signing in to Qobuz...".to_string();
-        let catalog = std::sync::Arc::clone(&self.catalog);
-        let http = self.http.clone();
-        let paths = self.paths.clone();
-        let cache_limit = self.config.cache_limit_bytes();
-        let int_tx = self.int_tx.clone();
-        tokio::spawn(async move {
-            match catalog.sign_in_qobuz_token(&token).await {
-                Ok(profile) => {
-                    let mut avatar_path = None;
-                    if let Some(url) = profile.avatar_url.as_ref() {
-                        let _ = media::fetch_and_decode_art(&http, url, &paths, cache_limit).await;
-                        let path = media::art_cache_path_in(&paths, url);
-                        if tokio::fs::try_exists(&path).await.unwrap_or(false) {
-                            avatar_path = Some(path);
-                        }
-                    }
-                    let playlists = catalog.fetch_library_playlists().await.unwrap_or_default();
-                    let _ = int_tx.send(InternalEvent::ProviderAuthFinished {
-                        req_id,
-                        provider: sonata_core::providers::CatalogProvider::Qobuz,
-                        profile: Some(profile),
-                        avatar_path,
-                        playlists,
-                        error: None,
-                    });
-                }
-                Err(err) => {
-                    let _ = int_tx.send(InternalEvent::ProviderAuthFinished {
-                        req_id,
-                        provider: sonata_core::providers::CatalogProvider::Qobuz,
-                        profile: None,
-                        avatar_path: None,
-                        playlists: Vec::new(),
-                        error: Some(err.to_string()),
-                    });
-                }
-            }
-        });
+        self.spawn_provider_sign_in(
+            sonata_core::providers::CatalogProvider::Qobuz,
+            move |catalog| async move { catalog.sign_in_qobuz_token(&token).await },
+        );
     }
 
     pub(super) fn start_tidal_device_auth(&mut self) {
-        self.signing_in = true;
-        self.sign_in_error = None;
-        self.revisions.auth = self.revisions.auth.wrapping_add(1);
-        self.status_line = "Requesting Tidal login code...".to_string();
+        self.published.auth.mutate(|a| {
+            a.signing_in = true;
+            a.sign_in_error = None;
+        });
+        self.published
+            .status
+            .mutate(|st| st.status_line = "Requesting Tidal login code...".to_string());
         let catalog = std::sync::Arc::clone(&self.catalog);
         let int_tx = self.int_tx.clone();
         tokio::spawn(async move {
@@ -568,6 +592,8 @@ impl BackendEngine {
 
     pub(super) fn select_lyrics_provider(&mut self, provider_id: &str) {
         let Some(found) = self
+            .published
+            .lyrics
             .lyrics_providers
             .iter()
             .find(|p| p.provider_id.eq_ignore_ascii_case(provider_id))
@@ -575,56 +601,64 @@ impl BackendEngine {
         else {
             return;
         };
-        self.active_lyrics_provider_id = Some(found.provider_id.clone());
-        self.lyrics = sonata_runtime::player::lyrics_provider_result_to_state(&found);
-        self.translated_lyrics = None;
-        self.romanized_lyrics = None;
-        self.revisions.lyrics = self.revisions.lyrics.wrapping_add(1);
+        self.published.lyrics.mutate(|l| {
+            l.active_lyrics_provider_id = Some(found.provider_id.clone());
+            l.lyrics = sonata_runtime::player::lyrics_provider_result_to_state(&found);
+            l.translated_lyrics = None;
+            l.romanized_lyrics = None;
+        });
         self.refresh_lyrics_transforms();
     }
 
     pub(super) fn set_lyrics_provider_order(&mut self, order: Vec<String>) {
-        self.config.lyrics_provider_order =
-            sonata_runtime::config::sanitize_lyrics_provider_order(order);
-        self.revisions.config = self.revisions.config.wrapping_add(1);
+        self.published.config.mutate(|c| {
+            c.lyrics_provider_order = sonata_runtime::config::sanitize_lyrics_provider_order(order);
+        });
         self.save_config_async();
-        if !self.lyrics_providers.is_empty() {
-            let reordered = sonata_runtime::player::order_lyrics_provider_results(
-                std::mem::take(&mut self.lyrics_providers),
-                &self.config.lyrics_provider_order,
-            );
-            if let Some(top) = reordered.first() {
-                self.active_lyrics_provider_id = Some(top.provider_id.clone());
-                self.lyrics = sonata_runtime::player::lyrics_provider_result_to_state(top);
-                self.translated_lyrics = None;
-                self.romanized_lyrics = None;
-            }
-            self.lyrics_providers = reordered;
-            self.revisions.lyrics = self.revisions.lyrics.wrapping_add(1);
+        if !self.published.lyrics.lyrics_providers.is_empty() {
+            let order_cfg = self.published.config.lyrics_provider_order.clone();
+            self.published.lyrics.mutate(|l| {
+                let reordered = sonata_runtime::player::order_lyrics_provider_results(
+                    std::mem::take(&mut l.lyrics_providers),
+                    &order_cfg,
+                );
+                if let Some(top) = reordered.first() {
+                    l.active_lyrics_provider_id = Some(top.provider_id.clone());
+                    l.lyrics = sonata_runtime::player::lyrics_provider_result_to_state(top);
+                    l.translated_lyrics = None;
+                    l.romanized_lyrics = None;
+                }
+                l.lyrics_providers = reordered;
+            });
             self.refresh_lyrics_transforms();
         }
     }
 
     pub(super) fn toggle_follow_artist(&mut self, channel_id: String, subscribe: bool) {
-        let lang = self.config.language;
+        let lang = self.published.config.language;
         let s = sonata_runtime::i18n::strings(lang);
-        if self.config.personal_only_mode {
-            self.status_line = s.personal_only_short.to_string();
+        if self.published.config.personal_only_mode {
+            self.published
+                .status
+                .mutate(|st| st.status_line = s.personal_only_short.to_string());
             return;
         }
         if !self.catalog.is_active_signed_in() {
-            self.status_line = format!(
-                "Sign in to {} first",
-                self.catalog.active_provider().display_name()
-            );
+            let provider_name = self.catalog.active_provider().display_name();
+            self.published
+                .status
+                .mutate(|st| st.status_line = format!("Sign in to {provider_name} first"));
             return;
         }
-        if let Some(artist) = self.artist_page.as_mut() {
-            if artist.channel_id.as_deref() == Some(channel_id.as_str()) || artist.id == channel_id
-            {
-                artist.is_subscribed = subscribe;
-                self.revisions.detail = self.revisions.detail.wrapping_add(1);
-            }
+        let matches_artist = self.published.detail.artist_page.as_ref().is_some_and(|a| {
+            a.channel_id.as_deref() == Some(channel_id.as_str()) || a.id == channel_id
+        });
+        if matches_artist {
+            self.published.detail.mutate(|d| {
+                if let Some(artist) = d.artist_page.as_mut() {
+                    artist.is_subscribed = subscribe;
+                }
+            });
         }
         let catalog = std::sync::Arc::clone(&self.catalog);
         let int_tx = self.int_tx.clone();
@@ -647,7 +681,7 @@ impl BackendEngine {
         if active == sonata_core::providers::CatalogProvider::YouTubeMusic
             && !self.ytm.is_authenticated()
         {
-            if let Some(browser_id) = self.signed_in_browser.clone() {
+            if let Some(browser_id) = self.published.auth.signed_in_browser.clone() {
                 self.start_sign_in(browser_id);
                 return;
             }
@@ -656,14 +690,16 @@ impl BackendEngine {
         let catalog = std::sync::Arc::clone(&self.catalog);
         let http = self.http.clone();
         let paths = self.paths.clone();
-        let cache_limit = self.config.cache_limit_bytes();
+        let cache_limit = self.published.config.cache_limit_bytes();
         let int_tx = self.int_tx.clone();
         if let Some(db) = self.cache_db.clone() {
             tokio::task::spawn_blocking(move || {
                 db.invalidate_playlist(None);
             });
         }
-        self.status_line = format!("Refreshing {} library...", active.display_name());
+        self.published.status.mutate(|st| {
+            st.status_line = format!("Refreshing {} library...", active.display_name());
+        });
 
         tokio::spawn(async move {
             if active == sonata_core::providers::CatalogProvider::YouTubeMusic {
@@ -697,14 +733,13 @@ impl BackendEngine {
     }
 
     pub(super) async fn sign_out(&mut self) {
-        self.auth_req_id = self.auth_req_id.wrapping_add(1);
-        self.signing_in = false;
-        self.config.desktop_ytm_browser = None;
-        self.revisions.config = self.revisions.config.wrapping_add(1);
+        self.published
+            .config
+            .mutate(|c| c.desktop_ytm_browser = None);
         self.save_config_async();
         self.cookies = ExtractedCookies::default();
         self.ytm = YtMusicClient::new(self.http.clone(), self.cookies.clone())
-            .with_language(self.config.language.code());
+            .with_language(self.published.config.language.code());
         self.catalog.set_ytm(self.ytm.clone());
         let prev_ext = self.resolver.extension_manager();
         self.resolver = LinuxStreamResolver::with_profile(
@@ -713,11 +748,11 @@ impl BackendEngine {
             self.cookies.clone(),
             self.cache_db.clone(),
             super::linux_core_paths(),
-            super::linux_resolver_profile(&self.config),
+            super::linux_resolver_profile(&self.published.config),
         )
         .with_catalog_session(std::sync::Arc::clone(&self.catalog));
         self.resolver
-            .set_quality_tier(self.config.audio_quality)
+            .set_quality_tier(self.published.config.audio_quality)
             .await;
         if let Some(ext) = prev_ext {
             self.resolver.set_extension_manager(ext);
@@ -731,46 +766,48 @@ impl BackendEngine {
                 std::sync::Arc::new(self.resolver.clone()),
             ))
             .await;
-        self.signed_in_browser = None;
-        self.ytm_profile = None;
-        self.sign_in_error = None;
-        self.provider_state = self
+        let next_provider_state = self
             .catalog
             .sign_out_provider(sonata_core::providers::CatalogProvider::YouTubeMusic, None)
             .await;
-        let fallback_active = self.provider_state.active_provider;
-        self.user_profile = self
-            .provider_state
+        let fallback_active = next_provider_state.active_provider;
+        let next_user_profile = next_provider_state
             .accounts
             .iter()
             .find(|a| a.provider == fallback_active && a.signed_in)
             .and_then(|a| a.profile.clone());
-        self.user_avatar_path = None;
-        self.revisions.auth = self.revisions.auth.wrapping_add(1);
-
-        self.ytm_playlists.clear();
-        self.library_albums.clear();
-        self.library_artists.clear();
-        self.library_extras_loading = false;
-        self.revisions.playlists = self.revisions.playlists.wrapping_add(1);
-
-        self.history_tracks.clear();
-        self.history_loading = false;
-        self.last_played_tracks.clear();
-        self.revisions.history = self.revisions.history.wrapping_add(1);
-
-        self.home_shelves.clear();
-        self.home_chips.clear();
-        self.active_home_chip = None;
-        self.home_error = None;
-        self.revisions.home = self.revisions.home.wrapping_add(1);
-
-        self.explore_shelves.clear();
-        self.mood_tiles.clear();
-        self.revisions.explore = self.revisions.explore.wrapping_add(1);
-
-        self.radio_shelves.clear();
-        self.revisions.radio = self.revisions.radio.wrapping_add(1);
+        self.auth_req_id = self.auth_req_id.wrapping_add(1);
+        self.ytm_profile = None;
+        self.published.auth.mutate(|a| {
+            a.signing_in = false;
+            a.signed_in_browser = None;
+            a.sign_in_error = None;
+            a.provider_state = next_provider_state;
+            a.user_profile = next_user_profile;
+            a.user_avatar_path = None;
+        });
+        self.published.playlists.mutate(|pl| {
+            pl.ytm_playlists.clear();
+            pl.library_albums.clear();
+            pl.library_artists.clear();
+            pl.library_extras_loading = false;
+        });
+        self.published.history.mutate(|h| {
+            h.history_tracks.clear();
+            h.history_loading = false;
+            h.last_played_tracks.clear();
+        });
+        self.published.home.mutate(|h| {
+            h.home_shelves.clear();
+            h.home_chips.clear();
+            h.active_home_chip = None;
+            h.home_error = None;
+        });
+        self.published.explore.mutate(|ex| {
+            ex.explore_shelves.clear();
+            ex.mood_tiles.clear();
+        });
+        self.published.radio.mutate(|r| r.radio_shelves.clear());
 
         self.clear_all_track_likes();
         let cookie_jar = self.paths.yt_cookies_path();
@@ -787,40 +824,42 @@ impl BackendEngine {
             })
             .await;
         }
-        if matches!(self.active_nav, NavTarget::Playlist(_)) {
-            self.active_nav = if self.config.personal_only_mode {
+        if matches!(self.published.status.active_nav, NavTarget::Playlist { .. }) {
+            let next_nav = if self.published.config.personal_only_mode {
                 NavTarget::Library
             } else {
                 NavTarget::Home
             };
-            self.playlist_id = None;
-            self.playlist_heading.clear();
-            self.playlist_subtitle.clear();
-            self.playlist_cover_url = None;
-            self.playlist_editable = false;
-            self.playlist_tracks.clear();
-            self.playlist_loading = false;
-            self.revisions.detail = self.revisions.detail.wrapping_add(1);
+            self.published.status.mutate(|st| st.active_nav = next_nav);
+            self.published.detail.mutate(|d| {
+                d.playlist_id = None;
+                d.playlist_heading.clear();
+                d.playlist_subtitle.clear();
+                d.playlist_cover_url = None;
+                d.playlist_editable = false;
+                d.playlist_tracks.clear();
+                d.playlist_loading = false;
+            });
         }
-        self.status_line = sonata_runtime::i18n::fmt_signed_out_provider(
-            self.config.language,
-            self.catalog.active_provider().display_name(),
-        );
+        self.published.status.mutate(|st| {
+            st.status_line = sonata_runtime::i18n::fmt_signed_out_provider(
+                self.published.config.language,
+                self.catalog.active_provider().display_name(),
+            );
+        });
         self.load_home_feed();
         self.load_explore();
         self.load_radio_mixes();
     }
 
     pub(super) fn load_radio_mixes(&mut self) {
-        if self.config.personal_only_mode {
-            self.radio_loading = false;
-            self.revisions.radio = self.revisions.radio.wrapping_add(1);
+        if self.published.config.personal_only_mode {
+            self.published.radio.mutate(|r| r.radio_loading = false);
             return;
         }
         self.radio_req_id = self.radio_req_id.wrapping_add(1);
         let req_id = self.radio_req_id;
-        self.radio_loading = true;
-        self.revisions.radio = self.revisions.radio.wrapping_add(1);
+        self.published.radio.mutate(|r| r.radio_loading = true);
         let catalog = std::sync::Arc::clone(&self.catalog);
         let int_tx = self.int_tx.clone();
         tokio::spawn(async move {
@@ -830,14 +869,12 @@ impl BackendEngine {
     }
 
     pub(super) fn load_listening_history(&mut self) {
-        if self.config.personal_only_mode || !self.catalog.is_active_signed_in() {
-            self.history_loading = false;
-            self.revisions.history = self.revisions.history.wrapping_add(1);
+        if self.published.config.personal_only_mode || !self.catalog.is_active_signed_in() {
+            self.published.history.mutate(|h| h.history_loading = false);
             return;
         }
         let req_id = self.auth_req_id;
-        self.history_loading = true;
-        self.revisions.history = self.revisions.history.wrapping_add(1);
+        self.published.history.mutate(|h| h.history_loading = true);
         let catalog = std::sync::Arc::clone(&self.catalog);
         let int_tx = self.int_tx.clone();
         tokio::spawn(async move {
@@ -847,15 +884,17 @@ impl BackendEngine {
     }
 
     pub(super) fn load_explore(&mut self) {
-        if self.config.personal_only_mode {
-            self.explore_loading = false;
-            self.revisions.explore = self.revisions.explore.wrapping_add(1);
+        if self.published.config.personal_only_mode {
+            self.published
+                .explore
+                .mutate(|ex| ex.explore_loading = false);
             return;
         }
         self.explore_req_id = self.explore_req_id.wrapping_add(1);
         let req_id = self.explore_req_id;
-        self.explore_loading = true;
-        self.revisions.explore = self.revisions.explore.wrapping_add(1);
+        self.published
+            .explore
+            .mutate(|ex| ex.explore_loading = true);
         let catalog = std::sync::Arc::clone(&self.catalog);
         let int_tx = self.int_tx.clone();
         tokio::spawn(async move {
@@ -876,24 +915,29 @@ impl BackendEngine {
     }
 
     pub(super) fn open_mood_category(&mut self, title: String, browse_id: String, params: String) {
-        let lang = self.config.language;
+        let lang = self.published.config.language;
         let s = sonata_runtime::i18n::strings(lang);
-        if self.config.personal_only_mode {
-            self.status_line = s.personal_only_short.to_string();
+        if self.published.config.personal_only_mode {
+            self.published
+                .status
+                .mutate(|st| st.status_line = s.personal_only_short.to_string());
             return;
         }
         self.mood_req_id = self.mood_req_id.wrapping_add(1);
         let req_id = self.mood_req_id;
-        self.active_nav = NavTarget::MoodCategory {
-            title: title.clone(),
-            browse_id: browse_id.clone(),
-            params: params.clone(),
-        };
-        self.mood_page_title = title.clone();
-        self.mood_page_shelves.clear();
-        self.mood_page_loading = true;
-        self.revisions.explore = self.revisions.explore.wrapping_add(1);
-        self.status_line = sonata_runtime::i18n::fmt_loading_item(lang, &title);
+        self.published.explore.mutate(|ex| {
+            ex.mood_page_title = title.clone();
+            ex.mood_page_shelves.clear();
+            ex.mood_page_loading = true;
+        });
+        self.published.status.mutate(|st| {
+            st.active_nav = NavTarget::MoodCategory {
+                title: title.clone(),
+                browse_id: browse_id.clone(),
+                params: params.clone(),
+            };
+            st.status_line = sonata_runtime::i18n::fmt_loading_item(lang, &title);
+        });
         let catalog = std::sync::Arc::clone(&self.catalog);
         let int_tx = self.int_tx.clone();
         tokio::spawn(async move {
@@ -942,37 +986,42 @@ impl BackendEngine {
 
     pub(super) fn open_mood_by_title(&mut self, title: String) {
         let needle = title.trim().to_lowercase();
+        let lang = self.published.config.language;
         if let Some(tile) = self
+            .published
+            .explore
             .mood_tiles
             .iter()
             .find(|t| {
                 t.title.trim().to_lowercase() == needle
-                    || sonata_runtime::i18n::localize_mood_title(self.config.language, &t.title)
+                    || sonata_runtime::i18n::localize_mood_title(lang, &t.title)
                         .trim()
                         .to_lowercase()
                         == needle
             })
             .cloned()
         {
-            let display =
-                sonata_runtime::i18n::localize_mood_title(self.config.language, &tile.title)
-                    .into_owned();
+            let display = sonata_runtime::i18n::localize_mood_title(lang, &tile.title).into_owned();
             self.open_mood_category(display, tile.browse_id, tile.params);
             return;
         }
         if let Some(chip) = self
+            .published
+            .home
             .home_chips
             .iter()
             .find(|c| {
                 c.label.trim().to_lowercase() == needle
-                    || sonata_runtime::i18n::localize_mood_title(self.config.language, &c.label)
+                    || sonata_runtime::i18n::localize_mood_title(lang, &c.label)
                         .trim()
                         .to_lowercase()
                         == needle
             })
             .cloned()
         {
-            self.active_nav = NavTarget::Home;
+            self.published
+                .status
+                .mutate(|st| st.active_nav = NavTarget::Home);
             self.load_home_with_chip(Some(chip));
             return;
         }
@@ -980,14 +1029,16 @@ impl BackendEngine {
     }
 
     pub(super) fn load_library_extras(&mut self) {
-        if self.config.personal_only_mode || !self.catalog.is_active_signed_in() {
-            self.library_extras_loading = false;
-            self.revisions.playlists = self.revisions.playlists.wrapping_add(1);
+        if self.published.config.personal_only_mode || !self.catalog.is_active_signed_in() {
+            self.published
+                .playlists
+                .mutate(|pl| pl.library_extras_loading = false);
             return;
         }
         let req_id = self.auth_req_id;
-        self.library_extras_loading = true;
-        self.revisions.playlists = self.revisions.playlists.wrapping_add(1);
+        self.published
+            .playlists
+            .mutate(|pl| pl.library_extras_loading = true);
         let catalog = std::sync::Arc::clone(&self.catalog);
         let int_tx = self.int_tx.clone();
         tokio::spawn(async move {
@@ -1004,10 +1055,11 @@ impl BackendEngine {
     }
 
     pub(super) fn record_played_track(&mut self, track: Track) {
-        self.last_played_tracks.retain(|t| t.id != track.id);
-        self.last_played_tracks.insert(0, track);
-        self.last_played_tracks.truncate(50);
-        self.revisions.history = self.revisions.history.wrapping_add(1);
+        self.published.history.mutate(|h| {
+            h.last_played_tracks.retain(|t| t.id != track.id);
+            h.last_played_tracks.insert(0, track);
+            h.last_played_tracks.truncate(50);
+        });
     }
 
     pub(super) fn load_home_feed(&mut self) {
@@ -1015,18 +1067,20 @@ impl BackendEngine {
     }
 
     pub(super) fn load_home_with_chip(&mut self, chip: Option<MoodChip>) {
-        if self.config.personal_only_mode {
-            self.home_loading = false;
-            self.home_error = None;
-            self.revisions.home = self.revisions.home.wrapping_add(1);
+        if self.published.config.personal_only_mode {
+            self.published.home.mutate(|h| {
+                h.home_loading = false;
+                h.home_error = None;
+            });
             return;
         }
         self.home_req_id = self.home_req_id.wrapping_add(1);
         let req_id = self.home_req_id;
-        self.home_loading = true;
-        self.home_error = None;
-        self.active_home_chip = chip.clone();
-        self.revisions.home = self.revisions.home.wrapping_add(1);
+        self.published.home.mutate(|h| {
+            h.home_loading = true;
+            h.home_error = None;
+            h.active_home_chip = chip.clone();
+        });
 
         let catalog = std::sync::Arc::clone(&self.catalog);
         let int_tx = self.int_tx.clone();
@@ -1058,17 +1112,24 @@ impl BackendEngine {
     pub(super) fn open_artist(&mut self, browse_id: String) {
         self.artist_req_id = self.artist_req_id.wrapping_add(1);
         let req_id = self.artist_req_id;
-        self.active_nav = NavTarget::Artist(browse_id.clone());
-        self.artist_loading = true;
-        self.artist_error = None;
-        self.artist_page = None;
-        self.artist_banner_url = None;
-        self.revisions.detail = self.revisions.detail.wrapping_add(1);
-        let s = sonata_runtime::i18n::strings(self.config.language);
-        self.status_line = s.loading_artist_generic.to_string();
+        self.published.detail.mutate(|d| {
+            d.artist_loading = true;
+            d.artist_error = None;
+            d.artist_page = None;
+            d.artist_banner_url = None;
+        });
+        let s = sonata_runtime::i18n::strings(self.published.config.language);
+        self.published.status.mutate(|st| {
+            st.active_nav = NavTarget::Artist {
+                id: browse_id.clone(),
+            };
+            st.status_line = s.loading_artist_generic.to_string();
+        });
 
         if let Some(item_ref) = parse_server_item_id(&browse_id) {
             if let Some(profile) = self
+                .published
+                .servers
                 .server_profiles
                 .iter()
                 .find(|p| p.id == item_ref.server_id)
@@ -1077,8 +1138,10 @@ impl BackendEngine {
                 let client = self.server_client.clone();
                 let int_tx = self.int_tx.clone();
                 let paths = self.paths.clone();
-                let cache_limit = self.config.cache_limit_bytes();
+                let cache_limit = self.published.config.cache_limit_bytes();
                 let fallback_name = self
+                    .published
+                    .servers
                     .server_artists
                     .iter()
                     .find(|a| a.id == browse_id)
@@ -1149,6 +1212,8 @@ impl BackendEngine {
         }
 
         let fallback_thumb = self
+            .published
+            .playlists
             .library_artists
             .iter()
             .find(|a| a.id == browse_id)
@@ -1213,21 +1278,28 @@ impl BackendEngine {
         }
         // Extract primary artist name (avoid passing "Artist A, Artist B" or play-count noise).
         let clean = extract_primary_artist_name(raw);
-        let lang = self.config.language;
+        let lang = self.published.config.language;
         let s = sonata_runtime::i18n::strings(lang);
         if clean.is_empty() || clean.eq_ignore_ascii_case("unknown artist") {
-            self.status_line = s.artist_info_unavailable.to_string();
+            self.published
+                .status
+                .mutate(|st| st.status_line = s.artist_info_unavailable.to_string());
             return;
         }
         self.artist_req_id = self.artist_req_id.wrapping_add(1);
         let req_id = self.artist_req_id;
-        self.active_nav = NavTarget::Artist(format!("name:{clean}"));
-        self.artist_loading = true;
-        self.artist_error = None;
-        self.artist_page = None;
-        self.artist_banner_url = None;
-        self.revisions.detail = self.revisions.detail.wrapping_add(1);
-        self.status_line = sonata_runtime::i18n::fmt_loading_artist(lang, &clean);
+        self.published.detail.mutate(|d| {
+            d.artist_loading = true;
+            d.artist_error = None;
+            d.artist_page = None;
+            d.artist_banner_url = None;
+        });
+        self.published.status.mutate(|st| {
+            st.active_nav = NavTarget::Artist {
+                id: format!("name:{clean}"),
+            };
+            st.status_line = sonata_runtime::i18n::fmt_loading_artist(lang, &clean);
+        });
         let catalog = std::sync::Arc::clone(&self.catalog);
         let int_tx = self.int_tx.clone();
         tokio::spawn(async move {
@@ -1278,21 +1350,34 @@ impl BackendEngine {
         artist: String,
         thumbnail_url: Option<String>,
     ) {
-        let lang = self.config.language;
+        let lang = self.published.config.language;
         let s = sonata_runtime::i18n::strings(lang);
         if let Some(id) = album_id
             .as_deref()
             .map(str::trim)
             .filter(|id| id.starts_with("local-album:"))
         {
-            if let Some(local_alb) = self.local_scan.albums.iter().find(|a| a.id == id) {
+            if let Some(local_alb) = self
+                .published
+                .local
+                .local_scan
+                .albums
+                .iter()
+                .find(|a| a.id == id)
+                .cloned()
+            {
                 self.album_req_id = self.album_req_id.wrapping_add(1);
-                self.album_loading = false;
-                self.album_error = None;
-                self.album_detail = Some(local_alb.to_album_detail());
-                self.revisions.detail = self.revisions.detail.wrapping_add(1);
-                self.active_nav = NavTarget::Album(local_alb.id.clone());
-                self.status_line = sonata_runtime::i18n::fmt_loaded_item(lang, &local_alb.name);
+                self.published.detail.mutate(|d| {
+                    d.album_loading = false;
+                    d.album_error = None;
+                    d.album_detail = Some(local_alb.to_album_detail());
+                });
+                self.published.status.mutate(|st| {
+                    st.active_nav = NavTarget::Album {
+                        id: local_alb.id.clone(),
+                    };
+                    st.status_line = sonata_runtime::i18n::fmt_loaded_item(lang, &local_alb.name);
+                });
                 return;
             }
         }
@@ -1304,6 +1389,8 @@ impl BackendEngine {
         {
             if let Some(item_ref) = parse_server_item_id(&id) {
                 if let Some(profile) = self
+                    .published
+                    .servers
                     .server_profiles
                     .iter()
                     .find(|p| p.id == item_ref.server_id)
@@ -1311,21 +1398,24 @@ impl BackendEngine {
                 {
                     self.album_req_id = self.album_req_id.wrapping_add(1);
                     let req_id = self.album_req_id;
-                    self.active_nav = NavTarget::Album(id.clone());
-                    self.album_loading = true;
-                    self.album_error = None;
-                    self.album_detail = None;
-                    self.revisions.detail = self.revisions.detail.wrapping_add(1);
+                    self.published.detail.mutate(|d| {
+                        d.album_loading = true;
+                        d.album_error = None;
+                        d.album_detail = None;
+                    });
                     let label = if title.trim().is_empty() {
                         s.album
                     } else {
                         title.trim()
                     };
-                    self.status_line = sonata_runtime::i18n::fmt_loading_item(lang, label);
+                    self.published.status.mutate(|st| {
+                        st.active_nav = NavTarget::Album { id: id.clone() };
+                        st.status_line = sonata_runtime::i18n::fmt_loading_item(lang, label);
+                    });
                     let client = self.server_client.clone();
                     let int_tx = self.int_tx.clone();
                     let paths = self.paths.clone();
-                    let cache_limit = self.config.cache_limit_bytes();
+                    let cache_limit = self.published.config.cache_limit_bytes();
                     tokio::spawn(async move {
                         match client.get_album(&profile, &id).await {
                             Ok(mut album) => {
@@ -1383,23 +1473,28 @@ impl BackendEngine {
             })
             .map(str::to_string)
         {
-            if self.config.personal_only_mode {
-                self.status_line = s.personal_only_short.to_string();
+            if self.published.config.personal_only_mode {
+                self.published
+                    .status
+                    .mutate(|st| st.status_line = s.personal_only_short.to_string());
                 return;
             }
             self.album_req_id = self.album_req_id.wrapping_add(1);
             let req_id = self.album_req_id;
-            self.active_nav = NavTarget::Album(id.clone());
-            self.album_loading = true;
-            self.album_error = None;
-            self.album_detail = None;
-            self.revisions.detail = self.revisions.detail.wrapping_add(1);
+            self.published.detail.mutate(|d| {
+                d.album_loading = true;
+                d.album_error = None;
+                d.album_detail = None;
+            });
             let label = if title.trim().is_empty() {
                 s.album
             } else {
                 title.trim()
             };
-            self.status_line = sonata_runtime::i18n::fmt_loading_item(lang, label);
+            self.published.status.mutate(|st| {
+                st.active_nav = NavTarget::Album { id: id.clone() };
+                st.status_line = sonata_runtime::i18n::fmt_loading_item(lang, label);
+            });
             let catalog = std::sync::Arc::clone(&self.catalog);
             let int_tx = self.int_tx.clone();
             let fb_title = (!title.trim().is_empty()).then_some(title);
@@ -1456,27 +1551,44 @@ impl BackendEngine {
             return;
         }
 
-        if let Some(local_alb) = self.local_scan.albums.iter().find(|a| {
-            a.name.eq_ignore_ascii_case(&clean_title)
-                && (artist.trim().is_empty() || a.artist.eq_ignore_ascii_case(artist.trim()))
-        }) {
+        if let Some(local_alb) = self
+            .published
+            .local
+            .local_scan
+            .albums
+            .iter()
+            .find(|a| {
+                a.name.eq_ignore_ascii_case(&clean_title)
+                    && (artist.trim().is_empty() || a.artist.eq_ignore_ascii_case(artist.trim()))
+            })
+            .cloned()
+        {
             self.album_req_id = self.album_req_id.wrapping_add(1);
-            self.album_loading = false;
-            self.album_error = None;
-            self.album_detail = Some(local_alb.to_album_detail());
-            self.revisions.detail = self.revisions.detail.wrapping_add(1);
-            self.active_nav = NavTarget::Album(local_alb.id.clone());
-            self.status_line = sonata_runtime::i18n::fmt_loaded_item(lang, &local_alb.name);
+            self.published.detail.mutate(|d| {
+                d.album_loading = false;
+                d.album_error = None;
+                d.album_detail = Some(local_alb.to_album_detail());
+            });
+            self.published.status.mutate(|st| {
+                st.active_nav = NavTarget::Album {
+                    id: local_alb.id.clone(),
+                };
+                st.status_line = sonata_runtime::i18n::fmt_loaded_item(lang, &local_alb.name);
+            });
             return;
         }
-        if self.config.personal_only_mode {
-            self.status_line = s.personal_only_short.to_string();
+        if self.published.config.personal_only_mode {
+            self.published
+                .status
+                .mutate(|st| st.status_line = s.personal_only_short.to_string());
             return;
         }
 
         self.album_req_id = self.album_req_id.wrapping_add(1);
         let req_id = self.album_req_id;
-        self.status_line = sonata_runtime::i18n::fmt_opening_album(lang, &clean_title);
+        self.published.status.mutate(|st| {
+            st.status_line = sonata_runtime::i18n::fmt_opening_album(lang, &clean_title);
+        });
         let catalog = std::sync::Arc::clone(&self.catalog);
         let int_tx = self.int_tx.clone();
         tokio::spawn(async move {
@@ -1515,18 +1627,24 @@ impl BackendEngine {
     }
 
     pub(super) fn start_track_radio(&mut self, seed: Track) {
-        let lang = self.config.language;
+        let lang = self.published.config.language;
         let s = sonata_runtime::i18n::strings(lang);
-        if self.config.personal_only_mode {
-            self.status_line = s.personal_only_radio_disabled.to_string();
+        if self.published.config.personal_only_mode {
+            self.published
+                .status
+                .mutate(|st| st.status_line = s.personal_only_radio_disabled.to_string());
             return;
         }
-        self.status_line = sonata_runtime::i18n::fmt_starting_artist_radio(lang, &seed.artist);
+        self.published.status.mutate(|st| {
+            st.status_line = sonata_runtime::i18n::fmt_starting_artist_radio(lang, &seed.artist);
+        });
         self.active_queue_playlist_id = None;
         let catalog = std::sync::Arc::clone(&self.catalog);
         let int_tx = self.int_tx.clone();
         let label = sonata_runtime::i18n::fmt_artist_radio_label(lang, &seed.artist);
         let excludes: Vec<String> = self
+            .published
+            .history
             .last_played_tracks
             .iter()
             .take(25)
@@ -1578,20 +1696,24 @@ impl BackendEngine {
     }
 
     pub(super) fn start_quick_radio(&mut self) {
-        let s = sonata_runtime::i18n::strings(self.config.language);
-        if self.config.personal_only_mode {
-            self.status_line = s.personal_only_radio_disabled.to_string();
+        let s = sonata_runtime::i18n::strings(self.published.config.language);
+        if self.published.config.personal_only_mode {
+            self.published
+                .status
+                .mutate(|st| st.status_line = s.personal_only_radio_disabled.to_string());
             return;
         }
-        if let Some(cur) = self.playback.current_track().cloned() {
+        if let Some(cur) = self.current_track().cloned() {
             self.start_track_radio(cur);
             return;
         }
-        if let Some(recent) = self.last_played_tracks.first().cloned() {
+        if let Some(recent) = self.published.history.last_played_tracks.first().cloned() {
             self.start_track_radio(recent);
             return;
         }
         if let Some(first_track) = self
+            .published
+            .home
             .home_shelves
             .iter()
             .flat_map(|s| s.tracks.iter())
@@ -1604,7 +1726,9 @@ impl BackendEngine {
         let catalog = std::sync::Arc::clone(&self.catalog);
         let int_tx = self.int_tx.clone();
         let label = s.quick_radio.to_string();
-        self.status_line = s.starting_quick_radio.to_string();
+        self.published
+            .status
+            .mutate(|st| st.status_line = s.starting_quick_radio.to_string());
         tokio::spawn(async move {
             let tracks = catalog
                 .search_songs("top hits radio mix")
@@ -1625,17 +1749,23 @@ impl BackendEngine {
     ) {
         let norm_id = crate::settings::normalize_collection_id(&id);
         let matched_ytm = self
+            .published
+            .playlists
             .ytm_playlists
             .iter()
-            .find(|p| crate::settings::normalize_collection_id(&p.id) == norm_id);
+            .find(|p| crate::settings::normalize_collection_id(&p.id) == norm_id)
+            .cloned();
         let title = if title.trim().is_empty() {
-            matched_ytm.map(|p| p.name.clone()).unwrap_or(title)
+            matched_ytm
+                .as_ref()
+                .map(|p| p.name.clone())
+                .unwrap_or(title)
         } else {
             title
         };
         let subtitle = if subtitle.trim().is_empty() && matched_ytm.is_some() {
-            let s = sonata_runtime::i18n::strings(self.config.language);
-            let matched_source = matched_ytm.map(|p| p.source);
+            let s = sonata_runtime::i18n::strings(self.published.config.language);
+            let matched_source = matched_ytm.as_ref().map(|p| p.source);
             match matched_source {
                 Some(ProviderSource::Deezer) => "Deezer".to_string(),
                 Some(ProviderSource::Tidal) => "Tidal".to_string(),
@@ -1653,59 +1783,82 @@ impl BackendEngine {
             subtitle
         };
         let thumbnail_url =
-            thumbnail_url.or_else(|| matched_ytm.and_then(|p| p.thumbnail_url.clone()));
+            thumbnail_url.or_else(|| matched_ytm.as_ref().and_then(|p| p.thumbnail_url.clone()));
         let is_owned_ytm =
-            is_liked_songs_playlist_id(&id) || matched_ytm.is_some_and(|p| p.is_owned);
+            is_liked_songs_playlist_id(&id) || matched_ytm.as_ref().is_some_and(|p| p.is_owned);
 
-        self.active_nav = NavTarget::Playlist(id.clone());
-        self.playlist_id = Some(id.clone());
-        self.playlist_heading = title.clone();
-        self.playlist_subtitle = subtitle;
-        self.playlist_cover_url = thumbnail_url;
-        self.playlist_editable = editable || is_owned_ytm;
-        self.revisions.detail = self.revisions.detail.wrapping_add(1);
+        self.published
+            .status
+            .mutate(|st| st.active_nav = NavTarget::Playlist { id: id.clone() });
+        self.published.detail.mutate(|d| {
+            d.playlist_id = Some(id.clone());
+            d.playlist_heading = title.clone();
+            d.playlist_subtitle = subtitle;
+            d.playlist_cover_url = thumbnail_url;
+            d.playlist_editable = editable || is_owned_ytm;
+        });
 
         self.playlist_req_id = self.playlist_req_id.wrapping_add(1);
         let req_id = self.playlist_req_id;
 
         if id == "SONATA:DOWNLOADS" {
-            self.playlist_tracks = self
+            let tracks: Vec<Track> = self
+                .published
+                .downloads
                 .downloaded_tracks
                 .iter()
                 .map(|d| d.to_track())
                 .collect();
-            self.playlist_loading = false;
+            self.published.detail.mutate(|d| {
+                d.playlist_tracks = tracks;
+                d.playlist_loading = false;
+            });
             return;
         }
 
         if id.starts_with(PERSONAL_PLAYLIST_ID_PREFIX) {
-            if let Some(pl) = self.personal_playlists.iter().find(|p| p.id == id) {
-                self.playlist_heading = pl.name.clone();
-                self.playlist_cover_url = pl.tracks.iter().find_map(|t| t.thumbnail_url.clone());
-                self.playlist_editable = true;
-                self.playlist_tracks = pl.tracks.clone();
-                self.playlist_loading = false;
+            if let Some(pl) = self
+                .published
+                .playlists
+                .personal_playlists
+                .iter()
+                .find(|p| p.id == id)
+                .cloned()
+            {
+                self.published.detail.mutate(|d| {
+                    d.playlist_heading = pl.name.clone();
+                    d.playlist_cover_url = pl.tracks.iter().find_map(|t| t.thumbnail_url.clone());
+                    d.playlist_editable = true;
+                    d.playlist_tracks = pl.tracks.clone();
+                    d.playlist_loading = false;
+                });
             } else {
-                self.playlist_tracks.clear();
-                self.playlist_loading = false;
+                self.published.detail.mutate(|d| {
+                    d.playlist_tracks.clear();
+                    d.playlist_loading = false;
+                });
             }
             return;
         }
 
         if let Some(item_ref) = parse_server_item_id(&id) {
             if let Some(profile) = self
+                .published
+                .servers
                 .server_profiles
                 .iter()
                 .find(|p| p.id == item_ref.server_id)
                 .cloned()
             {
-                self.playlist_tracks.clear();
-                self.playlist_loading = true;
+                self.published.detail.mutate(|d| {
+                    d.playlist_tracks.clear();
+                    d.playlist_loading = true;
+                });
                 let client = self.server_client.clone();
                 let int_tx = self.int_tx.clone();
-                let lang = self.config.language;
+                let lang = self.published.config.language;
                 let paths = self.paths.clone();
-                let cache_limit = self.config.cache_limit_bytes();
+                let cache_limit = self.published.config.cache_limit_bytes();
                 tokio::spawn(async move {
                     match client.get_playlist_tracks(&profile, &id).await {
                         Ok(mut tracks) => {
@@ -1750,11 +1903,15 @@ impl BackendEngine {
             }
         }
 
-        if self.config.personal_only_mode {
-            self.playlist_tracks.clear();
-            self.playlist_loading = false;
-            let s = sonata_runtime::i18n::strings(self.config.language);
-            self.status_line = s.personal_only_short.to_string();
+        if self.published.config.personal_only_mode {
+            self.published.detail.mutate(|d| {
+                d.playlist_tracks.clear();
+                d.playlist_loading = false;
+            });
+            let s = sonata_runtime::i18n::strings(self.published.config.language);
+            self.published
+                .status
+                .mutate(|st| st.status_line = s.personal_only_short.to_string());
             return;
         }
 
@@ -1777,24 +1934,28 @@ impl BackendEngine {
                         return;
                     }
                     had_cached = true;
-                    if !cached_name.is_empty() {
-                        self.playlist_heading = cached_name;
-                    }
-                    self.playlist_tracks = cached_tracks;
-                    self.playlist_loading = false;
+                    self.published.detail.mutate(|d| {
+                        if !cached_name.is_empty() {
+                            d.playlist_heading = cached_name;
+                        }
+                        d.playlist_tracks = cached_tracks;
+                        d.playlist_loading = false;
+                    });
                 }
             }
         }
 
         if !had_cached {
-            self.playlist_tracks.clear();
-            self.playlist_loading = true;
+            self.published.detail.mutate(|d| {
+                d.playlist_tracks.clear();
+                d.playlist_loading = true;
+            });
         }
 
         let catalog = std::sync::Arc::clone(&self.catalog);
         let cache_db = self.cache_db.clone();
         let int_tx = self.int_tx.clone();
-        let lang = self.config.language;
+        let lang = self.published.config.language;
         let silent_replace = had_cached && !force_refresh;
 
         tokio::spawn(async move {
@@ -1889,10 +2050,11 @@ impl BackendEngine {
 
     pub(super) fn fetch_search_suggestions(&mut self, query: &str) {
         let q = query.trim().to_string();
-        if q.is_empty() || self.config.personal_only_mode {
-            if !self.search_suggestions.is_empty() {
-                self.search_suggestions.clear();
-                self.revisions.search = self.revisions.search.wrapping_add(1);
+        if q.is_empty() || self.published.config.personal_only_mode {
+            if !self.published.search.search_suggestions.is_empty() {
+                self.published
+                    .search
+                    .mutate(|s| s.search_suggestions.clear());
             }
             return;
         }
@@ -1900,9 +2062,10 @@ impl BackendEngine {
             .catalog
             .is_provider_active(sonata_core::providers::CatalogProvider::YouTubeMusic)
         {
-            if !self.search_suggestions.is_empty() {
-                self.search_suggestions.clear();
-                self.revisions.search = self.revisions.search.wrapping_add(1);
+            if !self.published.search.search_suggestions.is_empty() {
+                self.published
+                    .search
+                    .mutate(|s| s.search_suggestions.clear());
             }
             return;
         }
@@ -1924,40 +2087,44 @@ impl BackendEngine {
         if q.is_empty() {
             return;
         }
-        self.active_nav = NavTarget::Search;
-        self.search_query = q.clone();
-        self.search_suggestions.clear();
-        self.recent_searches
-            .retain(|existing| !existing.eq_ignore_ascii_case(&q));
-        self.recent_searches.insert(0, q.clone());
-        self.recent_searches.truncate(10);
-        self.search_results.clear();
-        self.search_rich = Default::default();
-        self.search_loading = true;
-        self.revisions.search = self.revisions.search.wrapping_add(1);
+        self.published.history.mutate(|h| {
+            h.recent_searches
+                .retain(|existing| !existing.eq_ignore_ascii_case(&q));
+            h.recent_searches.insert(0, q.clone());
+            h.recent_searches.truncate(10);
+        });
+        self.published.search.mutate(|s| {
+            s.search_query = q.clone();
+            s.search_suggestions.clear();
+            s.search_results.clear();
+            s.search_rich = Default::default();
+            s.search_loading = true;
+        });
         self.search_req_id = self.search_req_id.wrapping_add(1);
         let req_id = self.search_req_id;
-        let personal_only = self.config.personal_only_mode;
-        let jiosaavn_enabled = self.config.effective_jiosaavn_enabled();
+        let personal_only = self.published.config.personal_only_mode;
+        let jiosaavn_enabled = self.published.config.effective_jiosaavn_enabled();
+        let lang = self.published.config.language;
         let provider_name = self.catalog.active_provider().display_name();
-        self.status_line = if personal_only {
-            sonata_runtime::i18n::fmt_searching_personal(self.config.language, &q)
-        } else if jiosaavn_enabled {
-            sonata_runtime::i18n::fmt_searching_provider_jiosaavn(
-                self.config.language,
-                provider_name,
-                &q,
-            )
-        } else {
-            sonata_runtime::i18n::fmt_searching_provider(self.config.language, provider_name, &q)
-        };
+        self.published.status.mutate(|st| {
+            st.active_nav = NavTarget::Search;
+            st.status_line = if personal_only {
+                sonata_runtime::i18n::fmt_searching_personal(lang, &q)
+            } else if jiosaavn_enabled {
+                sonata_runtime::i18n::fmt_searching_provider_jiosaavn(lang, provider_name, &q)
+            } else {
+                sonata_runtime::i18n::fmt_searching_provider(lang, provider_name, &q)
+            };
+        });
 
         let catalog = std::sync::Arc::clone(&self.catalog);
         let http = self.http.clone();
         let server_client = self.server_client.clone();
         let needle = q.to_ascii_lowercase();
-        let local_matches: Vec<Track> = if self.config.local_music_enabled {
-            self.local_scan
+        let local_matches: Vec<Track> = if self.published.config.local_music_enabled {
+            self.published
+                .local
+                .local_scan
                 .tracks
                 .iter()
                 .filter(|t| {
@@ -1971,6 +2138,8 @@ impl BackendEngine {
             Vec::new()
         };
         let enabled_servers: Vec<sonata_core::providers::servers::ServerProfile> = self
+            .published
+            .servers
             .server_profiles
             .iter()
             .filter(|p| p.enabled)
@@ -1978,7 +2147,7 @@ impl BackendEngine {
             .collect();
         let int_tx = self.int_tx.clone();
         let paths = self.paths.clone();
-        let cache_limit = self.config.cache_limit_bytes();
+        let cache_limit = self.published.config.cache_limit_bytes();
         tokio::spawn(async move {
             let servers_fut = async {
                 let mut set = tokio::task::JoinSet::new();
@@ -2111,32 +2280,43 @@ impl BackendEngine {
     }
 
     pub(super) fn toggle_save_album(&mut self) {
-        let lang = self.config.language;
+        let lang = self.published.config.language;
         let s = sonata_runtime::i18n::strings(lang);
-        if self.config.personal_only_mode {
-            self.status_line = s.personal_only_short.to_string();
+        if self.published.config.personal_only_mode {
+            self.published
+                .status
+                .mutate(|st| st.status_line = s.personal_only_short.to_string());
             return;
         }
         if !self.catalog.is_active_signed_in() {
-            self.status_line = format!(
-                "Sign in to {} first",
-                self.catalog.active_provider().display_name()
-            );
+            let provider_name = self.catalog.active_provider().display_name();
+            self.published
+                .status
+                .mutate(|st| st.status_line = format!("Sign in to {provider_name} first"));
             return;
         }
-        let Some(ref mut album) = self.album_detail else {
+        let Some((save_target_id, album_id, target_save, title)) =
+            self.published.detail.album_detail.as_ref().map(|album| {
+                let save_target_id = album
+                    .playlist_id
+                    .clone()
+                    .filter(|id| !id.trim().is_empty())
+                    .unwrap_or_else(|| album.id.clone());
+                (
+                    save_target_id,
+                    album.id.clone(),
+                    !album.saved,
+                    album.title.clone(),
+                )
+            })
+        else {
             return;
         };
-        let save_target_id = album
-            .playlist_id
-            .clone()
-            .filter(|id| !id.trim().is_empty())
-            .unwrap_or_else(|| album.id.clone());
-        let album_id = album.id.clone();
-        let target_save = !album.saved;
-        album.saved = target_save;
-        self.revisions.detail = self.revisions.detail.wrapping_add(1);
-        let title = album.title.clone();
+        self.published.detail.mutate(|d| {
+            if let Some(ref mut album) = d.album_detail {
+                album.saved = target_save;
+            }
+        });
         let catalog = std::sync::Arc::clone(&self.catalog);
         let int_tx = self.int_tx.clone();
         tokio::spawn(async move {
@@ -2186,34 +2366,40 @@ impl BackendEngine {
     }
 
     pub(super) fn toggle_like_track(&mut self, track: Track) {
-        let target_liked = !self.liked_track_ids.contains(&track.id);
+        let target_liked = !self.published.liked.liked_track_ids.contains(&track.id);
         self.set_track_like_status(track, target_liked);
     }
 
     pub(super) fn set_track_like_status(&mut self, track: Track, target_liked: bool) {
-        let lang = self.config.language;
+        let lang = self.published.config.language;
         let s = sonata_runtime::i18n::strings(lang);
-        if self.config.personal_only_mode {
-            self.status_line = s.personal_only_short.to_string();
+        if self.published.config.personal_only_mode {
+            self.published
+                .status
+                .mutate(|st| st.status_line = s.personal_only_short.to_string());
             return;
         }
         if !self.catalog.is_active_signed_in() {
-            self.status_line = format!(
-                "Sign in to {} to like songs",
-                self.catalog.active_provider().display_name()
-            );
+            let provider_name = self.catalog.active_provider().display_name();
+            self.published
+                .status
+                .mutate(|st| st.status_line = format!("Sign in to {provider_name} to like songs"));
             return;
         }
         let vllm_restore = if !target_liked
             && self
+                .published
+                .detail
                 .playlist_id
                 .as_deref()
                 .is_some_and(is_liked_songs_playlist_id)
         {
-            self.playlist_tracks
+            self.published
+                .detail
+                .playlist_tracks
                 .iter()
                 .position(|t| t.id == track.id)
-                .map(|idx| (idx, self.playlist_tracks[idx].clone()))
+                .map(|idx| (idx, self.published.detail.playlist_tracks[idx].clone()))
         } else {
             None
         };

@@ -341,6 +341,7 @@ object LocalMusicScanner {
     /** Groups scanned [tracks] into sorted [LocalAlbumGroup] entries. */
     fun groupLocalAlbums(tracks: List<LocalAudioTrack>): List<LocalAlbumGroup> {
         if (tracks.isEmpty()) return emptyList()
+        val strings = SonataStringsResolver.current()
         return tracks
             .groupBy { track ->
                 if (track.albumId > 0L) {
@@ -358,7 +359,6 @@ object LocalMusicScanner {
                     ),
                 )
                 val head = sortedTracks.first()
-                val strings = SonataStringsResolver.current()
                 val albumTitle = head.album.trim().ifEmpty { strings.unknownAlbum }
                 val artists = sortedTracks.map { it.artist.trim() }.filter { it.isNotEmpty() }.distinct()
                 val albumArtist = when {
@@ -495,12 +495,12 @@ object LocalMusicScanner {
                 val trackCol = cursor.getColumnIndex(MediaStore.Audio.Media.TRACK)
                 val dateCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
 
+                val strings = SonataStringsResolver.current()
                 while (cursor.moveToNext()) {
                     val mediaId = cursor.getLong(idCol)
                     if (mediaId <= 0L) continue
                     val rawTitle = if (titleCol >= 0) cursor.getString(titleCol).orEmpty().trim() else ""
                     val title = rawTitle.ifEmpty { "Track $mediaId" }
-                    val strings = SonataStringsResolver.current()
                     val rawArtist = if (artistCol >= 0) cursor.getString(artistCol).orEmpty().trim() else ""
                     val artist = if (rawArtist.isEmpty() || rawArtist == "<unknown>") strings.unknownArtist else rawArtist
                     val rawAlbum = if (albumCol >= 0) cursor.getString(albumCol).orEmpty().trim() else ""

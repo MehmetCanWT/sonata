@@ -16,6 +16,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.sonata_android.AndroidAutomixModelsStatus
@@ -77,7 +78,7 @@ class AutomixPreferencesAndFallbackTest {
 
     @Test
     fun automixEngineFallsBackWhenDisabled() = runTest {
-        val gateway = FakeSonataEngineGateway()
+        val gateway = FakeAutomixGateway()
         val engine = AndroidAutomixEngine(gateway = gateway)
 
         val plan = engine.planTransition(
@@ -100,12 +101,14 @@ class AutomixPreferencesAndFallbackTest {
         assertEquals(AndroidAutomixEngine.KIND_PLAIN_CROSSFADE_FALLBACK, plan.kind)
         assertEquals(6.0, plan.overlapSecs, 1e-6)
         assertEquals(174.0, plan.outCueSecs, 1e-6)
+        assertEquals(1, gateway.planCalls.size)
+        assertFalse(gateway.planCalls.single().automixEnabled)
     }
 
     @Test
     fun automixEngineFallsBackWhenModelsNotDownloaded() = runTest {
-        val gateway = FakeSonataEngineGateway().apply {
-            fakeAutomixStatus = AndroidAutomixModelsStatus(
+        val gateway = FakeAutomixGateway().apply {
+            modelsStatus = AndroidAutomixModelsStatus(
                 ready = false,
                 downloading = false,
                 modelsDir = "/tmp/missing-models",
@@ -113,6 +116,25 @@ class AutomixPreferencesAndFallbackTest {
                 presentFiles = emptyList(),
                 lastError = null,
             )
+            planTransitionHandler = { call ->
+                assertNull(call.outgoingAnalysis)
+                assertNull(call.incomingAnalysis)
+                uniffi.sonata_android.AndroidTransitionPlan(
+                    kind = AndroidAutomixEngine.KIND_PLAIN_CROSSFADE_FALLBACK,
+                    outCueSecs = call.outgoingDurationSecs - call.configuredCrossfadeSecs.toDouble(),
+                    inCueSecs = 0.0,
+                    overlapSecs = call.configuredCrossfadeSecs.toDouble(),
+                    tempoRatio = 1.0,
+                    tempoRampStartRatio = 1.0,
+                    vocalClashAvoided = false,
+                    outBpm = null,
+                    inBpm = null,
+                    loopMixBars = null,
+                    loopStartSecs = null,
+                    loopEndSecs = null,
+                    reason = "missing_track_analysis",
+                )
+            }
         }
         val engine = AndroidAutomixEngine(gateway = gateway)
 
@@ -175,8 +197,8 @@ class AutomixPreferencesAndFallbackTest {
                 )
             }
 
-            val gateway = FakeSonataEngineGateway().apply {
-                fakeAutomixStatus = AndroidAutomixModelsStatus(
+            val gateway = FakeAutomixGateway().apply {
+                modelsStatus = AndroidAutomixModelsStatus(
                     ready = true,
                     downloading = false,
                     modelsDir = modelsDir.absolutePath,
@@ -213,9 +235,7 @@ class AutomixPreferencesAndFallbackTest {
             // Also verify gateway failure during cache/planning falls back cleanly without throwing.
             gateway.automixStatusHandler = { error("gateway unavailable") }
             gateway.getCachedTrackAnalysisHandler = { error("cache unavailable") }
-            gateway.planAutomixTransitionHandler = { _, _, _, _, _, _, _, _, _, _, _, _, _, _ ->
-                error("planner unavailable")
-            }
+            gateway.planTransitionHandler = { error("planner unavailable") }
             val gatewayFallback = inferenceFailEngine.planTransition(
                 context = null,
                 automixEnabled = true,
@@ -284,8 +304,8 @@ class AutomixPreferencesAndFallbackTest {
                 )
             }
 
-            val gateway = FakeSonataEngineGateway().apply {
-                fakeAutomixStatus = AndroidAutomixModelsStatus(
+            val gateway = FakeAutomixGateway().apply {
+                modelsStatus = AndroidAutomixModelsStatus(
                     ready = true,
                     downloading = false,
                     modelsDir = modelsDir.absolutePath,
@@ -293,11 +313,36 @@ class AutomixPreferencesAndFallbackTest {
                     presentFiles = listOf("beat_this_final0_q8.onnx", "vocals_umxhq_int8.onnx"),
                     lastError = null,
                 )
-                decodeBeatThisActivationsHandler = { _, _ ->
+                decodeBeatsHandler = { _, _ ->
                     uniffi.sonata_android.AndroidDecodedBeats(
                         bpm = 120.0,
                         beatsSecs = (0..80).map { it * 0.5 },
                         downbeatsSecs = (0..20).map { it * 2.0 },
+                    )
+                }
+                beatThisMelHandler = {
+                    AndroidBeatThisMel(frames = 10u, nMels = 128u, data = ByteArray(10 * 128 * 4))
+                }
+                umxhqStftHandler = {
+                    AndroidUmxhqStft(frames = 10u, channels = 2u, freqBins = 2049u, data = ByteArray(10 * 2 * 2049 * 4))
+                }
+                planTransitionHandler = { call ->
+                    assertNotNull(call.outgoingAnalysis)
+                    assertNotNull(call.incomingAnalysis)
+                    uniffi.sonata_android.AndroidTransitionPlan(
+                        kind = AndroidAutomixEngine.KIND_BEAT_ALIGNED_CROSSFADE,
+                        outCueSecs = 172.0,
+                        inCueSecs = 0.0,
+                        overlapSecs = 8.0,
+                        tempoRatio = 1.0,
+                        tempoRampStartRatio = 1.0,
+                        vocalClashAvoided = false,
+                        outBpm = 120.0,
+                        inBpm = 120.0,
+                        loopMixBars = null,
+                        loopStartSecs = null,
+                        loopEndSecs = null,
+                        reason = "beat_aligned",
                     )
                 }
             }
@@ -328,9 +373,9 @@ class AutomixPreferencesAndFallbackTest {
 
             assertEquals(AndroidAutomixEngine.KIND_BEAT_ALIGNED_CROSSFADE, plan.kind)
             assertEquals(4, ortCalls) // 2 models x 2 tracks
-            assertNotNull(gateway.fakeTrackAnalyses["test-track-1"])
-            assertNotNull(gateway.fakeTrackAnalyses["test-track-2"])
-            assertTrue(gateway.fakeTrackAnalyses["test-track-1"]!!.beatsSecs.last() >= 135.0)
+            assertNotNull(gateway.savedAnalyses["test-track-1"])
+            assertNotNull(gateway.savedAnalyses["test-track-2"])
+            assertTrue(gateway.savedAnalyses["test-track-1"]!!.beatsSecs.last() >= 135.0)
         } finally {
             modelsDir.deleteRecursively()
         }
@@ -338,7 +383,7 @@ class AutomixPreferencesAndFallbackTest {
 
     @Test
     fun automixEnabledWithZeroCrossfadeUsesDefaultOverlapAndUnknownDurationReturnsTransientBypass() = runTest {
-        val gateway = FakeSonataEngineGateway()
+        val gateway = FakeAutomixGateway()
         val engine = AndroidAutomixEngine(gateway = gateway)
 
         val defaultOverlapPlan = engine.planTransition(

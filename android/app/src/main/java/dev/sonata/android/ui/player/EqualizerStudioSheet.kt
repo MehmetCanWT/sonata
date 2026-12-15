@@ -79,7 +79,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.sonata.android.PlaybackAudioBridge
+import dev.sonata.android.playback.AudioPipelineCoordinator
 import dev.sonata.android.data.SonataPreferences
 import dev.sonata.android.data.SonataSettingsState
 import dev.sonata.android.data.toEqualizerState
@@ -180,15 +180,15 @@ fun EqualizerStudioSheet(
         onSetSpectrumActive(true)
         onDispose {
             onSetSpectrumActive(false)
-            PlaybackAudioBridge.applyEqualizer(latestEqState)
+            AudioPipelineCoordinator.shared.applyEqualizer(latestEqState)
         }
     }
 
     LaunchedEffect(abBypass, eqState) {
         if (abBypass) {
-            PlaybackAudioBridge.applyEqualizer(eqState.copy(enabled = false))
+            AudioPipelineCoordinator.shared.applyEqualizer(eqState.copy(enabled = false))
         } else {
-            PlaybackAudioBridge.applyEqualizer(eqState)
+            AudioPipelineCoordinator.shared.applyEqualizer(eqState)
         }
     }
 

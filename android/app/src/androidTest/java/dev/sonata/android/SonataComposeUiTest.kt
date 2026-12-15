@@ -34,6 +34,8 @@ import dev.sonata.android.ui.i18n.EnglishSourcesStrings
 import dev.sonata.android.ui.player.MusicVideoModePill
 import dev.sonata.android.ui.screens.ConnectSheet
 import dev.sonata.android.ui.screens.ServerDiagnosticState
+import dev.sonata.android.ui.screens.SettingsAppearanceBundle
+import dev.sonata.android.ui.screens.SettingsEcosystemBundle
 import dev.sonata.android.ui.screens.SonataSettingsScreen
 import dev.sonata.android.ui.screens.SourcesHubContent
 import dev.sonata.android.ui.screens.StatsScreen
@@ -279,20 +281,10 @@ class SonataComposeUiTest {
             SonataTheme(darkTheme = true, appLanguage = AppLanguage.ENGLISH) {
                 SonataSettingsScreen(
                     settings = settingsState,
-                    signedIn = false,
-                    accountProfile = null,
-                    supports120Hz = true,
-                    statusMessage = "",
-                    updateInfo = null,
-                    checkingUpdates = false,
-                    installedVersionName = "1.0.7",
                     onUpdateSettings = { transform -> settingsState = transform(settingsState) },
-                    onSignIn = {},
-                    onSignOut = {},
-                    onClearMediaCache = {},
-                    onCheckForUpdates = {},
-                    onDownloadUpdate = {},
                     onBack = {},
+                    appearance = SettingsAppearanceBundle(supports120Hz = true),
+                    ecosystem = SettingsEcosystemBundle(installedVersionName = "1.0.7"),
                 )
             }
         }

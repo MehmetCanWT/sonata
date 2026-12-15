@@ -14,6 +14,7 @@ mod connect;
 mod events;
 mod library;
 pub(crate) mod playback;
+mod published;
 mod snapshot;
 mod state;
 #[cfg(test)]
@@ -21,6 +22,7 @@ mod tests;
 mod types;
 
 pub(crate) use commands::{format_dedup_status, validate_save_queue_as_playlist};
+pub(crate) use published::PublishedState;
 pub(crate) use sonata_core::providers::ytmusic::{
     AlbumDetail, MoodCategoryTile, MoodChip, RichSearchResult,
 };
@@ -31,6 +33,11 @@ pub(crate) use types::{
 };
 
 use connect::{recv_connect_cmd, recv_connect_pair_change};
+use published::{
+    AudioSlice, AuthSlice, ConnectSlice, DownloadsSlice, HomeSlice, LikedSlice, LocalSlice,
+    PlaybackSlice, PlaylistsSlice, RadioSlice, ServersSlice, StatsSlice, StatusSlice,
+    VersionedSlice,
+};
 use state::{
     default_audio_devices_for, initial_audio_pipeline, linux_core_paths, linux_resolver_profile,
     BackendEngine,
@@ -40,18 +47,15 @@ use crate::integrations::mpris::{spawn_mpris, MprisSnapshot, MprisUpdate};
 use crate::integrations::tray::{spawn_tray, TrayState};
 use sonata_core::auth::ExtractedCookies;
 use sonata_core::cache::{enforce_media_cache_limit_async, start_media_cache_maintenance, CacheDb};
-use sonata_core::lyrics::LyricsState;
-use sonata_core::player::{PlaybackState, PlaybackTaskSet};
+use sonata_core::player::PlaybackState;
 use sonata_core::playlists::PersonalPlaylistStore;
 use sonata_core::providers::catalog::{
     ActiveProviderState, ActiveProviderStore, ProviderCapabilities,
 };
-use sonata_core::providers::local::LocalScanResult;
 use sonata_core::providers::servers::{load_server_profiles, ServerClient, ServerProfile};
 use sonata_core::providers::ytmusic::YtMusicClient;
 use sonata_core::providers::{build_http_client, Playlist};
 use sonata_core::scrobble::{ScrobbleClient, ScrobbleConfig};
-use sonata_core::stats::{StatsSummary, StatsWindow};
 use sonata_runtime::auth::{list_supported_browsers, BrowserOption};
 use sonata_runtime::automix::AutomixService;
 use sonata_runtime::catalog::CatalogSession;
@@ -62,8 +66,9 @@ use sonata_runtime::config::{
 use sonata_runtime::discord::{DiscordRpcHandle, DiscordRpcStatus};
 use sonata_runtime::downloads::{DownloadStore, DownloadedCollection, DownloadedTrack};
 use sonata_runtime::player::{
-    DualDeckMpvDriver, NoopAudioDriver, PlaybackAudioDriver, PlaybackSession,
-    PlaybackSessionConfig, PlaybackStreamSource, SessionCommand, SessionPolicy,
+    AudioDspController, DualDeckMpvDriver, ListenTelemetryController, NoopAudioDriver,
+    PlaybackAudioDriver, PlaybackSession, PlaybackSessionConfig, PlaybackStreamSource,
+    SessionCommand, SessionPolicy, TrackMediaLoader,
 };
 use sonata_runtime::process::LinuxStreamResolver;
 use std::collections::{HashMap, HashSet};
@@ -169,138 +174,80 @@ pub(crate) fn spawn_backend(
         capabilities: ProviderCapabilities::for_provider(initial_active_provider),
         accounts: Vec::new(),
     };
-    let initial_snapshot = Arc::new(DesktopSnapshot {
-        snapshot_revision: 0,
-        revisions: SnapshotRevisions::default(),
-        config: config.clone(),
-        active_nav: initial_nav,
-        status_line: initial_status,
-        available_browsers: available_browsers.clone(),
-        signed_in_browser: initial_browser.clone(),
-        user_profile: None,
-        user_avatar_path: None,
-        signing_in: false,
-        sign_in_error: None,
-        provider_state: initial_provider_state,
-        tidal_device_auth: None,
-        ytm_playlists: ytm_playlists.clone(),
-        library_albums: Vec::new(),
-        library_artists: Vec::new(),
-        library_extras_loading: false,
-        home_chips: Vec::new(),
-        active_home_chip: None,
-        home_shelves: Vec::new(),
-        home_loading: !config.personal_only_mode,
-        home_error: None,
-        explore_shelves: Vec::new(),
-        mood_tiles: Vec::new(),
-        explore_loading: false,
-        mood_page_title: String::new(),
-        mood_page_shelves: Vec::new(),
-        mood_page_loading: false,
-        shelf_detail: None,
-        radio_shelves: Vec::new(),
-        radio_loading: !config.personal_only_mode,
-        history_tracks: Vec::new(),
-        history_loading: false,
-        last_played_tracks: Vec::new(),
-        recent_searches: Vec::new(),
-        search_suggestions: Vec::new(),
-        search_query: String::new(),
-        search_results: Vec::new(),
-        search_rich: RichSearchResult::default(),
-        search_loading: false,
-        playlist_id: None,
-        playlist_heading: String::new(),
-        playlist_subtitle: String::new(),
-        playlist_cover_url: None,
-        playlist_editable: false,
-        playlist_tracks: Vec::new(),
-        playlist_loading: false,
-        album_detail: None,
-        album_loading: false,
-        album_error: None,
-        artist_page: None,
-        artist_banner_url: None,
-        artist_loading: false,
-        artist_error: None,
-        liked_track_ids: HashSet::new(),
-        queue: Vec::new(),
-        current_index: None,
-        paused: true,
-        muted: false,
-        position_secs: 0.0,
-        duration_secs: 0.0,
-        volume: config.volume,
-        shuffle: config.shuffle,
-        repeat: config.repeat_mode,
-        autoplay: config.autoplay,
-        stream_badge: s.idle.to_string(),
-        upgrading_quality: false,
-        loading_track: false,
-        playback_speed: config.playback_speed,
-        skip_silence: config.skip_silence,
-        bit_transparent_dsp: initial_bit_transparent_dsp,
-        audio_devices: default_audio_devices_for(config.language),
-        audio_pipeline: initial_audio_pipeline(&config),
-        sleep_timer_remaining_secs: None,
-        video_mode: false,
-        video_loading: false,
-        music_video_candidate: None,
-        available_video_qualities: Vec::new(),
-        lyrics: LyricsState::Idle,
-        lyrics_providers: Vec::new(),
-        active_lyrics_provider_id: None,
-        lyrics_offset_ms: 0,
-        translated_lyrics: None,
-        romanized_lyrics: None,
-        art_path: None,
-        motion_cover_path: None,
-        ambient_rgb: (28, 28, 34),
-        spotify_notice: None,
-        update_info: None,
-        checking_updates: false,
-        downloaded_tracks: downloaded_tracks.clone(),
-        downloaded_collections: downloaded_collections.clone(),
-        synced_collection_ids: synced_collection_ids.clone(),
-        downloaded_track_ids: downloaded_track_ids.clone(),
-        downloading_track_ids: HashSet::new(),
-        upgrading_downloads: false,
-        downloads_total_bytes,
-        discord_status: initial_discord_status,
-        server_profiles: server_profiles.clone(),
-        server_statuses: HashMap::new(),
-        server_health: HashMap::new(),
-        server_speed_tests: HashMap::new(),
-        server_speed_testing: HashSet::new(),
-        active_server_id: active_server_id.clone(),
-        server_libraries: Vec::new(),
-        server_artists: Vec::new(),
-        server_albums: Vec::new(),
-        server_playlists: Vec::new(),
-        server_tracks: Vec::new(),
-        server_current_folder: None,
-        server_loading: false,
-        server_test_result: None,
-        local_scan: LocalScanResult::default(),
-        local_scanning: config.local_music_enabled,
-        personal_playlists: personal_playlists.clone(),
-        scrobble_status: initial_scrobble_status,
-        stats_window: StatsWindow::Week,
-        stats_summary: StatsSummary::default(),
-        stats_loading: true,
-        connect_running: false,
-        connect_http_port: None,
-        connect_pin: None,
-        connect_paired_devices: Vec::new(),
-        connect_pending_pair: None,
-        connect_error: None,
-        automix_models_ready: initial_automix_status.ready,
-        automix_models_downloading: false,
-        automix_models_total_bytes: initial_automix_status.total_bytes,
-        automix_models_error: initial_automix_status.last_error,
-        mixing_state: None,
-    });
+    let initial_published = PublishedState {
+        config: VersionedSlice::new(config.clone()),
+        status: VersionedSlice::new(StatusSlice {
+            active_nav: initial_nav,
+            status_line: initial_status,
+            discord_status: initial_discord_status,
+            ..StatusSlice::default()
+        }),
+        auth: VersionedSlice::new(AuthSlice {
+            available_browsers: available_browsers.clone(),
+            signed_in_browser: initial_browser.clone(),
+            provider_state: initial_provider_state,
+            ..AuthSlice::default()
+        }),
+        playlists: VersionedSlice::new(PlaylistsSlice {
+            ytm_playlists: ytm_playlists.clone(),
+            personal_playlists: personal_playlists.clone(),
+            ..PlaylistsSlice::default()
+        }),
+        home: VersionedSlice::new(HomeSlice {
+            home_loading: !config.personal_only_mode,
+            ..HomeSlice::default()
+        }),
+        radio: VersionedSlice::new(RadioSlice {
+            radio_loading: !config.personal_only_mode,
+            ..RadioSlice::default()
+        }),
+        playback: VersionedSlice::new(PlaybackSlice {
+            volume: config.volume,
+            shuffle: config.shuffle,
+            repeat: config.repeat_mode,
+            autoplay: config.autoplay,
+            stream_badge: s.idle.to_string(),
+            playback_speed: config.playback_speed,
+            skip_silence: config.skip_silence,
+            bit_transparent_dsp: initial_bit_transparent_dsp,
+            ambient_rgb: (28, 28, 34),
+            ..PlaybackSlice::default()
+        }),
+        audio: VersionedSlice::new(AudioSlice {
+            audio_devices: default_audio_devices_for(config.language),
+            audio_pipeline: initial_audio_pipeline(&config),
+        }),
+        downloads: VersionedSlice::new(DownloadsSlice {
+            downloaded_tracks: downloaded_tracks.clone(),
+            downloaded_collections: downloaded_collections.clone(),
+            synced_collection_ids: synced_collection_ids.clone(),
+            downloaded_track_ids: downloaded_track_ids.clone(),
+            downloads_total_bytes,
+            ..DownloadsSlice::default()
+        }),
+        servers: VersionedSlice::new(ServersSlice {
+            server_profiles: server_profiles.clone(),
+            active_server_id: active_server_id.clone(),
+            ..ServersSlice::default()
+        }),
+        local: VersionedSlice::new(LocalSlice {
+            local_scanning: config.local_music_enabled,
+            ..LocalSlice::default()
+        }),
+        stats: VersionedSlice::new(StatsSlice {
+            scrobble_status: initial_scrobble_status,
+            stats_loading: true,
+            ..StatsSlice::default()
+        }),
+        connect: VersionedSlice::new(ConnectSlice {
+            automix_models_ready: initial_automix_status.ready,
+            automix_models_total_bytes: initial_automix_status.total_bytes,
+            automix_models_error: initial_automix_status.last_error,
+            ..ConnectSlice::default()
+        }),
+        ..PublishedState::default()
+    };
+    let initial_snapshot = Arc::new(initial_published.snapshot_at_current_revision(0.0));
 
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (snap_tx, snap_rx) = watch::channel(initial_snapshot);
@@ -369,7 +316,7 @@ pub(crate) fn spawn_backend(
 }
 
 fn compute_bit_transparent_dsp_startup(config: &AppConfig) -> bool {
-    audio_dsp::compute_bit_transparent_dsp(
+    AudioDspController::compute_bit_transparent_dsp(
         config,
         false,
         sanitize_playback_speed(config.playback_speed),
@@ -463,7 +410,8 @@ async fn run_backend_loop(
         "desktop",
         env!("CARGO_PKG_VERSION"),
     );
-    let discord_rpc = DiscordRpcHandle::spawn(playback::discord_config_from(&config));
+    let discord_rpc =
+        DiscordRpcHandle::spawn(ListenTelemetryController::discord_config_from(&config));
     let mut discord_status_rx = discord_rpc.subscribe_status();
     let server_client = ServerClient::new().with_cache_dir(paths.cache_dir.clone());
     let warm_resolver = resolver.clone();
@@ -564,8 +512,86 @@ async fn run_backend_loop(
     };
     let initial_audio_devices = default_audio_devices_for(initial_lang);
     let initial_audio_pipeline = initial_audio_pipeline(&config);
+    let mut published = PublishedState {
+        status: VersionedSlice::new(StatusSlice {
+            active_nav: initial_nav_loop,
+            status_line: initial_status,
+            ..StatusSlice::default()
+        }),
+        auth: VersionedSlice::new(AuthSlice {
+            available_browsers,
+            signed_in_browser: initial_browser.clone(),
+            user_profile: initial_active_profile,
+            provider_state: initial_provider_state_loop,
+            ..AuthSlice::default()
+        }),
+        playlists: VersionedSlice::new(PlaylistsSlice {
+            ytm_playlists,
+            personal_playlists,
+            ..PlaylistsSlice::default()
+        }),
+        home: VersionedSlice::new(HomeSlice {
+            home_loading: !personal_only_startup,
+            ..HomeSlice::default()
+        }),
+        radio: VersionedSlice::new(RadioSlice {
+            radio_loading: !personal_only_startup,
+            ..RadioSlice::default()
+        }),
+        liked: VersionedSlice::new(LikedSlice {
+            liked_track_ids: initial_liked_ids,
+        }),
+        playback: VersionedSlice::new(PlaybackSlice {
+            volume: playback.volume,
+            shuffle: playback.shuffle,
+            repeat: playback.repeat,
+            autoplay: config.autoplay,
+            playback_speed: initial_speed,
+            skip_silence: initial_skip_silence,
+            bit_transparent_dsp: initial_bit_transparent_dsp,
+            ambient_rgb: (28, 28, 34),
+            ..PlaybackSlice::default()
+        }),
+        audio: VersionedSlice::new(AudioSlice {
+            audio_devices: initial_audio_devices,
+            audio_pipeline: initial_audio_pipeline,
+        }),
+        downloads: VersionedSlice::new(DownloadsSlice {
+            downloaded_tracks,
+            downloaded_collections,
+            synced_collection_ids,
+            downloaded_track_ids,
+            downloads_total_bytes,
+            ..DownloadsSlice::default()
+        }),
+        servers: VersionedSlice::new(ServersSlice {
+            server_profiles,
+            active_server_id: active_server_id.clone(),
+            ..ServersSlice::default()
+        }),
+        stats: VersionedSlice::new(StatsSlice {
+            stats_loading: true,
+            ..StatsSlice::default()
+        }),
+        config: VersionedSlice::new(config),
+        ..PublishedState::default()
+    };
+    let initial_scrobble_status = ScrobbleUiStatus {
+        lastfm_enabled: scrobble_config.lastfm.enabled,
+        lastfm_configured: scrobble_config.lastfm.is_configured(),
+        lastfm_username: scrobble_config.lastfm.username.clone(),
+        lastfm_api_key: scrobble_config.lastfm.api_key.clone(),
+        listenbrainz_enabled: scrobble_config.listenbrainz.enabled,
+        listenbrainz_configured: scrobble_config.listenbrainz.is_configured(),
+        listenbrainz_username: scrobble_config.listenbrainz.username.clone(),
+        last_error: None,
+    };
+    published
+        .stats
+        .mutate(|st| st.scrobble_status = initial_scrobble_status);
+
     let mut engine = BackendEngine {
-        config,
+        published,
         paths,
         cache_limit_bytes,
         http,
@@ -577,8 +603,6 @@ async fn run_backend_loop(
         session,
         int_tx,
         snap_tx,
-        snapshot_revision: 0,
-        revisions: SnapshotRevisions::default(),
         progress_tx,
         mpris_tx,
         win_tx,
@@ -586,79 +610,14 @@ async fn run_backend_loop(
         last_tray_state: TrayState::default(),
         window_visible: true,
         ui_compact: false,
-        deferred_media_play_seq: None,
         hyprland_window: None,
+        ytm_profile: None,
+        auth_req_id: 0,
         active_queue_playlist_id: None,
         prefetched_autoplay_seed: None,
         prefetched_autoplay_tracks: Vec::new(),
-        active_nav: initial_nav_loop,
-        status_line: initial_status,
-        available_browsers,
-        signed_in_browser: initial_browser.clone(),
-        ytm_profile: None,
-        user_profile: initial_active_profile,
-        user_avatar_path: None,
-        signing_in: false,
-        sign_in_error: None,
-        provider_state: initial_provider_state_loop,
-        tidal_device_auth: None,
-        auth_req_id: 0,
-        ytm_playlists,
-        library_albums: Vec::new(),
-        library_artists: Vec::new(),
-        library_extras_loading: false,
-        home_chips: Vec::new(),
-        active_home_chip: None,
-        home_shelves: Vec::new(),
-        home_loading: !personal_only_startup,
-        home_error: None,
-        explore_shelves: Vec::new(),
-        mood_tiles: Vec::new(),
-        explore_loading: false,
-        mood_page_title: String::new(),
-        mood_page_shelves: Vec::new(),
-        mood_page_loading: false,
-        shelf_detail: None,
-        radio_shelves: Vec::new(),
-        radio_loading: !personal_only_startup,
-        history_tracks: Vec::new(),
-        history_loading: false,
-        last_played_tracks: Vec::new(),
-        recent_searches: Vec::new(),
-        search_suggestions: Vec::new(),
-        search_query: String::new(),
-        search_results: Vec::new(),
-        search_rich: RichSearchResult::default(),
-        search_loading: false,
-        playlist_id: None,
-        playlist_heading: String::new(),
-        playlist_subtitle: String::new(),
-        playlist_cover_url: None,
-        playlist_editable: false,
-        playlist_tracks: Vec::new(),
-        playlist_loading: false,
-        album_detail: None,
-        album_loading: false,
-        album_error: None,
-        artist_page: None,
-        artist_banner_url: None,
-        artist_loading: false,
-        artist_error: None,
-        liked_track_ids: initial_liked_ids,
-        playback,
-        muted: false,
-        lyrics: LyricsState::Idle,
-        lyrics_providers: Vec::new(),
-        active_lyrics_provider_id: None,
-        lyrics_offset_ms: 0,
-        art_path: None,
-        motion_cover_path: None,
-        motion_cover_attempted_play_seq: None,
-        missing_motion_covers: HashMap::new(),
-        ambient_rgb: (28, 28, 34),
-        spotify_notice: None,
-        update_info: None,
-        checking_updates: false,
+        playback_history: playback.history,
+        playback_position_secs: playback.position_secs,
         home_req_id: 0,
         explore_req_id: 0,
         mood_req_id: 0,
@@ -669,77 +628,30 @@ async fn run_backend_loop(
         album_req_id: 0,
         artist_req_id: 0,
         play_seq: 0,
-        media_tasks: PlaybackTaskSet::default(),
-        upgrading_quality: false,
-        cover_started_play_seq: None,
         config_dirty: false,
-        last_exported_state: None,
-        last_lyrics_export_key: None,
-        playback_speed: initial_speed,
-        skip_silence: initial_skip_silence,
-        bit_transparent_dsp: initial_bit_transparent_dsp,
-        audio_devices: initial_audio_devices,
-        audio_pipeline: initial_audio_pipeline,
-        mixing_state: None,
-        last_auto_eq_device: None,
+        listen_telemetry: ListenTelemetryController::new("desktop"),
+        audio_dsp: AudioDspController::new(),
+        media_loader: TrackMediaLoader::new(),
         sleep_timer_deadline: None,
         last_published_sleep_mins: None,
-        video_mode: false,
-        video_loading: false,
         music_video_candidate: None,
         resolved_music_video: None,
         audio_stream_badge_backup: None,
-        translated_lyrics: None,
-        romanized_lyrics: None,
         discord_rpc,
         download_store,
-        downloaded_tracks,
-        downloaded_collections,
-        synced_collection_ids,
-        downloaded_track_ids,
-        downloading_track_ids: HashSet::new(),
-        upgrading_downloads: false,
         last_smart_sync_at: None,
         in_flight_collection_owners: HashMap::new(),
         collection_download_tasks: HashMap::new(),
-        downloads_total_bytes,
         server_client,
-        server_profiles,
-        server_statuses: HashMap::new(),
-        server_health: HashMap::new(),
-        server_speed_tests: HashMap::new(),
-        server_speed_testing: HashSet::new(),
-        active_server_id: active_server_id.clone(),
-        server_libraries: Vec::new(),
-        server_artists: Vec::new(),
-        server_albums: Vec::new(),
-        server_playlists: Vec::new(),
-        server_tracks: Vec::new(),
-        server_current_folder: None,
-        server_loading: false,
         server_req_id: 0,
-        server_test_result: None,
-        local_scan: LocalScanResult::default(),
-        local_scanning: false,
         local_scan_req_id: 0,
-        personal_playlists,
         scrobble_config,
         scrobble_client,
-        scrobble_tracker: None,
         scrobble_last_error: None,
-        active_listen_session: None,
         stats_db: None,
-        stats_window: StatsWindow::Week,
-        stats_summary: StatsSummary::default(),
-        stats_loading: true,
         connect_handle: None,
         connect_cmd_rx: None,
         connect_pair_rx: None,
-        connect_pin: None,
-        connect_http_port: None,
-        connect_paired_devices: Vec::new(),
-        connect_pending_pair: None,
-        connect_error: None,
         pending_connect_seek: None,
         automix_service,
         automix_downloading: false,
@@ -756,22 +668,15 @@ async fn run_backend_loop(
         engine.load_server_browse(sid, None, None);
     }
     engine.probe_all_server_health();
-    if engine.config.local_music_enabled {
+    if engine.published.config.local_music_enabled {
         engine.scan_local_music();
     }
 
-    if !engine.config.personal_only_mode {
-        let active_provider = engine.catalog.active_provider();
-        if active_provider == sonata_core::providers::CatalogProvider::YouTubeMusic {
-            if let Some(browser_id) = initial_browser {
-                engine.start_sign_in(browser_id);
-            } else if engine.catalog.is_active_signed_in() {
-                engine.refresh_account();
-            } else {
-                engine.load_home_feed();
-                engine.load_explore();
-                engine.load_radio_mixes();
-            }
+    if !engine.published.config.personal_only_mode {
+        if let Some(browser_id) = initial_browser
+            .filter(|_| engine.catalog.active_provider() == CatalogProvider::YouTubeMusic)
+        {
+            engine.start_sign_in(browser_id);
         } else if engine.catalog.is_active_signed_in() {
             engine.refresh_account();
         } else {
@@ -780,8 +685,12 @@ async fn run_backend_loop(
             engine.load_radio_mixes();
         }
     } else {
-        let s = sonata_runtime::i18n::strings(engine.config.language);
-        engine.status_line = s.personal_only_active.to_string();
+        let lang = engine.published.config.language;
+        let s = sonata_runtime::i18n::strings(lang);
+        engine
+            .published
+            .status
+            .mutate(|st| st.status_line = s.personal_only_active.to_string());
     }
     engine.spawn_update_check();
     engine.sync_hyprland_opacity(None);
@@ -793,7 +702,7 @@ async fn run_backend_loop(
     .ok()
     .flatten();
     if let Some(mut saved) = restored_session {
-        if !engine.config.personal_only_mode || saved.retain_personal_only() {
+        if !engine.published.config.personal_only_mode || saved.retain_personal_only() {
             engine.active_queue_playlist_id = saved.active_queue_playlist_id.clone();
             let _ = engine
                 .session
@@ -819,9 +728,9 @@ async fn run_backend_loop(
     smart_sync_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
-        let active_play = !engine.playback.paused
-            && !engine.playback.loading_track
-            && engine.playback.current_track().is_some();
+        let active_play = !engine.published.playback.paused
+            && !engine.published.playback.loading_track
+            && engine.current_track().is_some();
 
         tokio::select! {
             _ = smooth_tick.tick(), if active_play => {
@@ -829,7 +738,7 @@ async fn run_backend_loop(
                     if engine.window_visible && !engine.ui_compact {
                         let _ = engine
                             .progress_tx
-                            .send((engine.playback.position_secs, engine.playback.duration_secs));
+                            .send((engine.playback_position_secs, engine.published.playback.duration_secs));
                     }
                     engine.export_now_playing();
                 }
@@ -858,17 +767,17 @@ async fn run_backend_loop(
                     engine.publish(false).await;
                 }
             }
-            _ = smart_sync_tick.tick(), if !engine.config.personal_only_mode && (engine.config.auto_download_liked || engine.config.auto_upgrade_downloads_to_flac) => {
-                let interval = Duration::from_secs(u64::from(engine.config.smart_sync_interval_hours.max(1)) * 3600);
+            _ = smart_sync_tick.tick(), if !engine.published.config.personal_only_mode && (engine.published.config.auto_download_liked || engine.published.config.auto_upgrade_downloads_to_flac) => {
+                let interval = Duration::from_secs(u64::from(engine.published.config.smart_sync_interval_hours.max(1)) * 3600);
                 let due = engine
                     .last_smart_sync_at
                     .is_none_or(|prev| prev.elapsed() >= interval);
                 if due {
                     engine.last_smart_sync_at = Some(std::time::Instant::now());
-                    if engine.config.auto_download_liked {
+                    if engine.published.config.auto_download_liked {
                         engine.trigger_auto_download_liked_sync().await;
                     }
-                    if engine.config.auto_upgrade_downloads_to_flac {
+                    if engine.published.config.auto_upgrade_downloads_to_flac {
                         engine.upgrade_lossy_downloads().await;
                     }
                 }

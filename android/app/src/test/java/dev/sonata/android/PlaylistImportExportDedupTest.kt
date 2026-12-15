@@ -25,6 +25,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.sonata_android.AndroidDeduplicateResult
 import uniffi.sonata_android.AndroidPersonalPlaylist
 import uniffi.sonata_android.AndroidPlaylist
 import uniffi.sonata_android.AndroidTrack
@@ -65,13 +66,23 @@ class PlaylistImportExportDedupTest {
 
     @Test
     fun `exportPlaylistContentInternal exports valid M3U8 and JSON and updates status`() = runTest {
-        val gateway = FakeSonataEngineGateway()
+        val gateway = FakePersonalStatsGateway()
         val libraryState = MutableStateFlow(LibraryUiState())
         val statusMessage = MutableStateFlow("")
         val tracks = listOf(
             testTrack(id = "test-track-1", title = "Test Song One", artist = "Test Artist A"),
             testTrack(id = "local:/music/test-track-2.flac", title = "Test Song Two", artist = "Test Artist B"),
         )
+        var recordedM3u8Call: Pair<String, List<AndroidTrack>>? = null
+        var recordedJsonCall: Pair<String, List<AndroidTrack>>? = null
+        gateway.exportPlaylistM3u8Handler = { name, items ->
+            recordedM3u8Call = name to items
+            "#EXTM3U\n#PLAYLIST:$name\n#EXT-SONATA-ID:test-track-1\n"
+        }
+        gateway.exportPlaylistJsonHandler = { name, items ->
+            recordedJsonCall = name to items
+            """{"version":1,"name":"$name","tracks":[]}"""
+        }
 
         val m3u8Res = exportPlaylistContentInternal(
             engine = gateway,
@@ -83,12 +94,9 @@ class PlaylistImportExportDedupTest {
             format = "m3u8",
         )
         assertTrue(m3u8Res.isSuccess)
-        val m3u8 = m3u8Res.getOrThrow()
-        assertTrue(m3u8.startsWith("#EXTM3U"))
-        assertTrue(m3u8.contains("#PLAYLIST:Test Mix"))
-        assertTrue(m3u8.contains("#EXT-SONATA-ID:test-track-1"))
-        assertTrue(m3u8.contains("https://music.youtube.com/watch?v=test-track-1"))
-        assertTrue(m3u8.contains("#EXT-SONATA-ID:local:/music/test-track-2.flac"))
+        assertEquals("Test Mix", recordedM3u8Call?.first)
+        assertEquals(tracks, recordedM3u8Call?.second)
+        assertTrue(m3u8Res.getOrThrow().startsWith("#EXTM3U"))
         assertEquals(EnglishSonataStrings.playlistExported("Test Mix", "M3U8"), statusMessage.value)
         assertEquals(statusMessage.value, libraryState.value.addToPlaylistStatus)
 
@@ -102,10 +110,11 @@ class PlaylistImportExportDedupTest {
             format = "json",
         )
         assertTrue(jsonRes.isSuccess)
+        assertEquals("Test Mix", recordedJsonCall?.first)
+        assertEquals(tracks, recordedJsonCall?.second)
         val parsed = JSONObject(jsonRes.getOrThrow())
         assertEquals(1, parsed.getInt("version"))
         assertEquals("Test Mix", parsed.getString("name"))
-        assertEquals(2, parsed.getJSONArray("tracks").length())
         assertEquals(EnglishSonataStrings.playlistExported("Test Mix", "JSON"), statusMessage.value)
 
         val invalidRes = exportPlaylistContentInternal(
@@ -123,19 +132,32 @@ class PlaylistImportExportDedupTest {
 
     @Test
     fun `importPersonalPlaylistContentInternal imports M3U8 and JSON and refreshes personal playlists`() = runTest {
-        val gateway = FakeSonataEngineGateway()
+        val gateway = FakePersonalStatsGateway()
         val libraryState = MutableStateFlow(LibraryUiState())
         val statusMessage = MutableStateFlow("")
         var personalCache = emptyList<AndroidPersonalPlaylist>()
 
-        val m3u8Payload = """
-            #EXTM3U
-            #PLAYLIST:Test M3U8 Import
-            #EXTINF:210,Test Artist - Test Track Alpha
-            #EXT-SONATA-ID:test-track-alpha
-            https://music.youtube.com/watch?v=test-track-alpha
-        """.trimIndent()
+        val importedAlpha = AndroidPersonalPlaylist(
+            id = "personal:pl_alpha",
+            name = "Test M3U8 Import",
+            tracks = listOf(testTrack(id = "test-track-alpha", title = "Test Track Alpha", artist = "Test Artist")),
+            createdAtEpochSecs = 1uL,
+            updatedAtEpochSecs = 1uL,
+        )
+        val importedBeta = AndroidPersonalPlaylist(
+            id = "personal:pl_beta",
+            name = "test-fallback-name",
+            tracks = listOf(testTrack(id = "test-track-beta", title = "Test Track Beta")),
+            createdAtEpochSecs = 2uL,
+            updatedAtEpochSecs = 2uL,
+        )
+        gateway.importPersonalPlaylistHandler = { content, _ ->
+            val next = if (content.startsWith("#EXTM3U")) importedAlpha else importedBeta
+            gateway.personalPlaylists = gateway.personalPlaylists + next
+            next
+        }
 
+        val m3u8Payload = "#EXTM3U\n#PLAYLIST:Test M3U8 Import\nhttps://music.youtube.com/watch?v=test-track-alpha"
         val m3u8Import = importPersonalPlaylistContentInternal(
             engine = gateway,
             strings = EnglishSonataStrings,
@@ -160,16 +182,12 @@ class PlaylistImportExportDedupTest {
             libraryState.value.addToPlaylistStatus,
         )
 
-        val jsonPayload = gateway.exportPlaylistJson(
-            name = "",
-            tracks = listOf(testTrack(id = "test-track-beta", title = "Test Track Beta")),
-        )
         val jsonImport = importPersonalPlaylistContentInternal(
             engine = gateway,
             strings = EnglishSonataStrings,
             libraryState = libraryState,
             statusMessage = statusMessage,
-            content = jsonPayload,
+            content = """{"version":1,"name":"","tracks":[]}""",
             fallbackName = "test-fallback-name",
             currentPersonalCache = { personalCache },
             updatePersonalCache = { personalCache = it },
@@ -181,7 +199,7 @@ class PlaylistImportExportDedupTest {
 
     @Test
     fun `importPersonalPlaylistContentInternal rejects blank and oversized payloads`() = runTest {
-        val gateway = FakeSonataEngineGateway()
+        val gateway = FakePersonalStatsGateway()
         val libraryState = MutableStateFlow(LibraryUiState())
         val statusMessage = MutableStateFlow("")
         var personalCache = emptyList<AndroidPersonalPlaylist>()
@@ -219,15 +237,22 @@ class PlaylistImportExportDedupTest {
 
     @Test
     fun `deduplicatePersonalPlaylistInternal removes duplicates and refreshes active detail`() = runTest {
-        val gateway = FakeSonataEngineGateway()
-        val created = gateway.createPersonalPlaylist("Test Dedup List")
+        val gateway = FakePersonalStatsGateway()
         val t1 = testTrack(id = "test-track-1", title = "Test Anthem (Official Audio)", artist = "Test Artist")
         val t2SameTitle = testTrack(id = "test-track-2", title = "Test Anthem", artist = "Test Artist")
         val t3Unique = testTrack(id = "test-track-3", title = "Test Ballad", artist = "Test Artist")
 
-        val idx = gateway.fakePersonalPlaylists.indexOfFirst { it.id == created.id }
-        val populated = created.copy(tracks = listOf(t1, t1, t2SameTitle, t3Unique))
-        gateway.fakePersonalPlaylists[idx] = populated
+        val playlistId = "personal:pl_dedup"
+        val populated = AndroidPersonalPlaylist(playlistId, "Test Dedup List", listOf(t1, t1, t2SameTitle, t3Unique), 1uL, 1uL)
+        val deduped = populated.copy(tracks = listOf(t1, t3Unique), updatedAtEpochSecs = 2uL)
+        gateway.personalPlaylists = listOf(populated)
+        var pass = 0
+        gateway.deduplicatePersonalPlaylistHandler = { id ->
+            assertEquals(playlistId, id)
+            pass++
+            gateway.personalPlaylists = listOf(deduped)
+            if (pass == 1) AndroidDeduplicateResult(deduped, 2u) else AndroidDeduplicateResult(deduped, 0u)
+        }
 
         var personalCache = listOf(populated)
         val libraryState = MutableStateFlow(
@@ -238,8 +263,8 @@ class PlaylistImportExportDedupTest {
         )
         val detailState = MutableStateFlow(
             CollectionDetailUiState(
-                collectionBrowseId = created.id,
-                collectionTitle = created.name,
+                collectionBrowseId = playlistId,
+                collectionTitle = populated.name,
                 collectionTracks = populated.tracks,
             ),
         )
@@ -251,7 +276,7 @@ class PlaylistImportExportDedupTest {
             libraryState = libraryState,
             detailState = detailState,
             statusMessage = statusMessage,
-            playlistId = created.id,
+            playlistId = playlistId,
             currentPersonalCache = { personalCache },
             updatePersonalCache = { personalCache = it },
             mergePlaylists = ::mergeTestPlaylists,
@@ -273,7 +298,7 @@ class PlaylistImportExportDedupTest {
             libraryState = libraryState,
             detailState = detailState,
             statusMessage = statusMessage,
-            playlistId = created.id,
+            playlistId = playlistId,
             currentPersonalCache = { personalCache },
             updatePersonalCache = { personalCache = it },
             mergePlaylists = ::mergeTestPlaylists,
@@ -317,7 +342,7 @@ class PlaylistImportExportDedupTest {
 
     @Test
     fun `cancelling playlist IO gateway calls propagates CancellationException and avoids stale writes`() = runTest {
-        val gateway = FakeSonataEngineGateway()
+        val gateway = FakePersonalStatsGateway()
         val started = CompletableDeferred<Unit>()
         val gate = CompletableDeferred<AndroidPersonalPlaylist>()
         gateway.importPersonalPlaylistHandler = { _, _ ->

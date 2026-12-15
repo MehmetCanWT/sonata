@@ -6,26 +6,22 @@
 //!    covers under a per-generation `PlaybackTaskSet`.
 //! 3. **Now Playing Export**: writes deduplicated `$XDG_RUNTIME_DIR/sonata/now_playing.json` state.
 
-use super::types::{ExportFingerprint, InternalEvent, UiWindowCmd};
+use super::types::{InternalEvent, UiWindowCmd};
 use super::BackendEngine;
 use crate::integrations::mpris::MprisUpdate;
-use sonata_core::cache::{apply_lyric_offset_secs, lyric_offset_storage_key};
-use sonata_core::lyrics::{lrclib, LyricsState};
+use sonata_core::cache::apply_lyric_offset_secs;
+use sonata_core::lyrics::LyricsState;
 use sonata_core::player::RepeatMode;
 use sonata_core::providers::hifi::{ResolvedMusicVideo, VideoQualityStream};
 use sonata_core::providers::ytmusic::MusicVideoSyncSegment;
 use sonata_core::providers::Track;
-use sonata_core::scrobble::{ScrobbleTrack, ScrobbleTracker};
-use sonata_runtime::discord::DiscordPlaybackState;
 use sonata_runtime::media;
-use sonata_runtime::motion;
 pub(crate) use sonata_runtime::player::merge_measured_audio_badge;
-pub(super) use sonata_runtime::player::{
-    discord_config_from, discord_track_info, now_unix_secs, remaining_sleep_secs,
-    spawn_lyrics_transforms, spawn_scrobble_now_playing, spawn_scrobble_submit,
-    ActiveListenSession, SessionCommand, SessionEvent,
+use sonata_runtime::player::{
+    collect_endless_autoplay_excludes, rank_listener_preferred_artists,
+    select_endless_autoplay_seeds, NowPlayingExportRequest, TrackMediaLoader,
 };
-use std::path::PathBuf;
+pub(super) use sonata_runtime::player::{remaining_sleep_secs, SessionCommand, SessionEvent};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -153,29 +149,13 @@ impl BackendEngine {
         remaining_sleep_secs(self.sleep_timer_deadline)
     }
 
-    pub(super) fn now_unix_secs() -> u64 {
-        now_unix_secs()
-    }
-
     pub(super) fn start_listen_tracking(&mut self, play_seq: u64, track: &Track) {
-        let now_unix = Self::now_unix_secs();
-        let scrobble_track = ScrobbleTrack::from_track(track);
-        self.scrobble_tracker = Some(ScrobbleTracker::start(
-            track.id.clone(),
-            scrobble_track.clone(),
-            now_unix,
-        ));
-        self.active_listen_session = Some(ActiveListenSession::start(
-            play_seq,
-            track.clone(),
-            now_unix,
-        ));
         let int_tx = self.int_tx.clone();
-        spawn_scrobble_now_playing(
-            self.scrobble_client.clone(),
-            self.scrobble_config.clone(),
-            scrobble_track,
-            "desktop",
+        self.listen_telemetry.start(
+            play_seq,
+            track,
+            &self.scrobble_client,
+            &self.scrobble_config,
             move |err| {
                 let _ = int_tx.send(InternalEvent::ScrobbleError(err));
             },
@@ -183,64 +163,36 @@ impl BackendEngine {
     }
 
     pub(super) fn pause_listen_tracking(&mut self) {
-        if let Some(ref mut sess) = self.active_listen_session {
-            sess.pause();
-        }
+        self.listen_telemetry.pause();
     }
 
     pub(super) fn resume_listen_tracking(&mut self) {
-        if let Some(ref mut sess) = self.active_listen_session {
-            sess.resume();
-        }
+        self.listen_telemetry.resume();
     }
 
     pub(super) fn advance_listen_tracking(&mut self) {
-        if self.playback.paused || self.playback.loading_track {
-            return;
-        }
-        let Some(delta) = self
-            .active_listen_session
-            .as_mut()
-            .and_then(|sess| sess.advance(self.play_seq))
-        else {
-            return;
-        };
-
-        if let Some(tracker) = self.scrobble_tracker.as_mut() {
-            if let Some((strack, started_at)) = tracker.advance(delta) {
-                let int_tx = self.int_tx.clone();
-                spawn_scrobble_submit(
-                    self.scrobble_client.clone(),
-                    self.scrobble_config.clone(),
-                    strack.clone(),
-                    started_at,
-                    "desktop",
-                    move |err| {
-                        let _ = int_tx.send(InternalEvent::ScrobbleError(err));
-                    },
-                );
-            }
-        }
+        let is_playing = !self.published.playback.paused && !self.published.playback.loading_track;
+        let int_tx = self.int_tx.clone();
+        self.listen_telemetry.advance(
+            self.play_seq,
+            is_playing,
+            &self.scrobble_client,
+            &self.scrobble_config,
+            move |err| {
+                let _ = int_tx.send(InternalEvent::ScrobbleError(err));
+            },
+        );
     }
 
     pub(super) fn finalize_listen_stats(&mut self) {
-        let Some(finalized) = self
-            .active_listen_session
-            .as_mut()
-            .and_then(ActiveListenSession::finalize_if_eligible)
-        else {
-            return;
-        };
-        let refresh_window =
-            (self.active_nav == super::types::NavTarget::Stats).then_some(self.stats_window);
+        let refresh_window = (self.published.status.active_nav == super::types::NavTarget::Stats)
+            .then_some(self.published.stats.stats_window);
         let int_tx = self.int_tx.clone();
-        sonata_runtime::player::spawn_record_finalized_listen_for_catalog(
-            finalized,
-            self.config.personal_only_mode,
+        self.listen_telemetry.finalize(
+            self.published.config.personal_only_mode,
             &self.catalog,
             self.stats_db.clone(),
             refresh_window,
-            "desktop",
             move |window, summary| {
                 let _ = int_tx.send(InternalEvent::StatsLoaded { window, summary });
             },
@@ -257,27 +209,25 @@ impl BackendEngine {
                 stream_badge,
             } => {
                 for track in &mut queue {
-                    track.liked = self.liked_track_ids.contains(&track.id);
+                    track.liked = self.published.liked.liked_track_ids.contains(&track.id);
                 }
                 let duration_secs = current_index
                     .and_then(|idx| queue.get(idx))
                     .and_then(|track| track.duration_secs)
                     .unwrap_or(0) as f64;
-                self.playback.queue = queue;
-                self.playback.current_index = current_index;
-                self.playback.history = history;
-                self.playback.clear_upcoming();
-                self.playback.active_stream = None;
-                self.playback.base_stream = None;
-                self.playback.paused = true;
-                self.playback.loading_track = false;
-                self.playback.position_secs = position_secs;
-                self.playback.duration_secs = duration_secs;
-                self.playback.stream_badge = stream_badge;
-                self.revisions.queue = self.revisions.queue.wrapping_add(1);
+                self.published.queue.mutate(|q| q.queue = queue);
+                self.playback_history = history;
+                self.playback_position_secs = position_secs;
+                self.published.playback.mutate(|p| {
+                    p.current_index = current_index;
+                    p.paused = true;
+                    p.loading_track = false;
+                    p.duration_secs = duration_secs;
+                    p.stream_badge = stream_badge;
+                });
                 self.last_session_persist_at = Some(Instant::now());
                 self.sync_lyrics_offset_for_active_track().await;
-                if let Some(track) = self.playback.current_track().cloned() {
+                if let Some(track) = self.current_track().cloned() {
                     self.start_client_media_for_track(self.play_seq, track)
                         .await;
                 }
@@ -288,23 +238,27 @@ impl BackendEngine {
                 current_index,
                 status,
             } => {
-                let prev_track_id = self.playback.current_track().map(|t| t.id.clone());
+                let prev_track_id = self.current_track().map(|t| t.id.clone());
                 for track in &mut queue {
-                    track.liked = self.liked_track_ids.contains(&track.id);
+                    track.liked = self.published.liked.liked_track_ids.contains(&track.id);
                 }
-                self.playback.queue = queue;
-                self.playback.current_index = current_index;
-                self.playback
-                    .history
-                    .retain(|&idx| idx < self.playback.queue.len());
-                self.revisions.queue = self.revisions.queue.wrapping_add(1);
-                let next_track_id = self.playback.current_track().map(|t| t.id.clone());
+                let queue_len = queue.len();
+                self.published.queue.mutate(|q| q.queue = queue);
+                if self.published.playback.current_index != current_index {
+                    self.published
+                        .playback
+                        .mutate(|p| p.current_index = current_index);
+                }
+                self.playback_history.retain(|&idx| idx < queue_len);
+                let next_track_id = self.current_track().map(|t| t.id.clone());
                 if next_track_id != prev_track_id {
                     self.sync_lyrics_offset_for_active_track().await;
                 }
                 if let Some(notice) = status {
-                    self.status_line =
-                        sonata_runtime::i18n::format_queue_status(self.config.language, &notice);
+                    let lang = self.published.config.language;
+                    self.published.status.mutate(|st| {
+                        st.status_line = sonata_runtime::i18n::format_queue_status(lang, &notice);
+                    });
                 }
                 self.maybe_prefetch_endless_autoplay();
                 self.persist_playback_session_async();
@@ -316,36 +270,44 @@ impl BackendEngine {
                 ..
             } => {
                 self.finalize_listen_stats();
-                self.scrobble_tracker = None;
-                self.active_listen_session = None;
+                self.listen_telemetry.clear();
                 self.play_seq = generation.value();
-                if let Some(prev) = self.playback.current_index {
-                    if prev != index && prev < self.playback.queue.len() {
-                        self.playback.history.push(prev);
-                        if self.playback.history.len() > 100 {
-                            let excess = self.playback.history.len() - 100;
-                            self.playback.history.drain(..excess);
+                let queue_len = self.published.queue.queue.len();
+                if let Some(prev) = self.published.playback.current_index {
+                    if prev != index && prev < queue_len {
+                        self.playback_history.push(prev);
+                        if self.playback_history.len() > 100 {
+                            let excess = self.playback_history.len() - 100;
+                            self.playback_history.drain(..excess);
                         }
                     }
                 }
-                self.playback.current_index = Some(index);
-                self.playback.position_secs = 0.0;
-                self.playback.duration_secs = track.duration_secs.unwrap_or(0) as f64;
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.playback.loading_track = true;
-                self.playback.paused = true;
-                self.playback.stream_badge = s.badge_resolving.to_string();
-                self.upgrading_quality = false;
+                self.playback_position_secs = 0.0;
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
+                let cfg_skip_silence = self.published.config.skip_silence;
+                let was_video = self.published.playback.video_mode;
+                self.published.playback.mutate(|p| {
+                    p.current_index = Some(index);
+                    p.duration_secs = track.duration_secs.unwrap_or(0) as f64;
+                    p.loading_track = true;
+                    p.paused = true;
+                    p.stream_badge = s.badge_resolving.to_string();
+                    p.upgrading_quality = false;
+                    p.video_loading = false;
+                    if p.video_mode {
+                        p.video_mode = false;
+                        p.skip_silence = cfg_skip_silence;
+                    }
+                });
                 self.music_video_candidate = None;
                 self.resolved_music_video = None;
-                self.video_loading = false;
+                self.sync_music_video_slice();
                 self.audio_stream_badge_backup = None;
-                self.translated_lyrics = None;
-                self.romanized_lyrics = None;
-                self.revisions.lyrics = self.revisions.lyrics.wrapping_add(1);
-                if self.video_mode {
-                    self.video_mode = false;
-                    self.skip_silence = self.config.skip_silence;
+                self.published.lyrics.mutate(|l| {
+                    l.translated_lyrics = None;
+                    l.romanized_lyrics = None;
+                });
+                if was_video {
                     self.refresh_bit_transparent_dsp();
                     let _ = self
                         .session
@@ -358,8 +320,10 @@ impl BackendEngine {
                         .await;
                 }
                 self.sync_lyrics_offset_for_active_track().await;
-                self.status_line =
-                    format!("{}: {} — {}", s.loading_prefix, track.title, track.artist);
+                self.published.status.mutate(|st| {
+                    st.status_line =
+                        format!("{}: {} — {}", s.loading_prefix, track.title, track.artist);
+                });
                 self.record_played_track(track.clone());
                 self.start_client_media_for_track(generation.value(), track)
                     .await;
@@ -368,11 +332,15 @@ impl BackendEngine {
                 self.persist_playback_session_async();
             }
             SessionEvent::PreparingNextTrack { track, .. } => {
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.playback.loading_track = true;
-                self.playback.paused = true;
-                self.playback.stream_badge = s.badge_preparing_next.to_string();
-                self.status_line = format!("{}: {}", s.caching_next_track, track.title);
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
+                self.published.playback.mutate(|p| {
+                    p.loading_track = true;
+                    p.paused = true;
+                    p.stream_badge = s.badge_preparing_next.to_string();
+                });
+                self.published.status.mutate(|st| {
+                    st.status_line = format!("{}: {}", s.caching_next_track, track.title);
+                });
             }
             SessionEvent::StreamLoaded {
                 generation,
@@ -384,19 +352,25 @@ impl BackendEngine {
                 if generation.value() != self.play_seq {
                     return;
                 }
-                self.playback.set_active_stream(stream.clone());
-                self.playback.loading_track = false;
-                self.upgrading_quality = false;
-                self.playback.paused = true;
-                self.playback.position_secs = resume_at;
-                if !self.video_mode {
+                self.playback_position_secs = resume_at;
+                let video_mode = self.published.playback.video_mode;
+                if !video_mode {
                     self.audio_stream_badge_backup = Some(stream.badge.clone());
-                    self.playback.stream_badge = stream.badge;
                 }
-                if let Some(track) = self.playback.current_track().filter(|t| t.id == track_id) {
-                    let s = sonata_runtime::i18n::strings(self.config.language);
-                    self.status_line =
+                let badge = stream.badge;
+                self.published.playback.mutate(|p| {
+                    p.loading_track = false;
+                    p.upgrading_quality = false;
+                    p.paused = true;
+                    if !video_mode {
+                        p.stream_badge = badge;
+                    }
+                });
+                if let Some(track) = self.current_track().filter(|t| t.id == track_id) {
+                    let s = sonata_runtime::i18n::strings(self.published.config.language);
+                    let status =
                         format!("{}: {} — {}", s.starting_prefix, track.title, track.artist);
+                    self.published.status.mutate(|st| st.status_line = status);
                 }
                 self.sync_discord_rpc();
                 self.persist_playback_session_async();
@@ -411,12 +385,17 @@ impl BackendEngine {
                 if generation.value() != self.play_seq {
                     return;
                 }
-                self.playback.loading_track = false;
-                self.playback.paused = false;
-                if !self.video_mode {
+                let video_mode = self.published.playback.video_mode;
+                if !video_mode {
                     self.audio_stream_badge_backup = Some(badge.clone());
-                    self.playback.stream_badge = badge;
                 }
+                self.published.playback.mutate(|p| {
+                    p.loading_track = false;
+                    p.paused = false;
+                    if !video_mode {
+                        p.stream_badge = badge;
+                    }
+                });
                 if was_initial_start {
                     self.start_listen_tracking(generation.value(), &track);
                     if let Some((seek_id, seek_secs)) = self.pending_connect_seek.take() {
@@ -427,30 +406,16 @@ impl BackendEngine {
                                 .await;
                         }
                     }
-                    let s = sonata_runtime::i18n::strings(self.config.language);
-                    self.status_line =
-                        format!("{}: {} — {}", s.playing_prefix, track.title, track.artist);
-                    if !sonata_core::playlists::is_personal_track_id(&track.id)
-                        && !track.is_local()
-                        && !track.is_self_hosted()
-                        && !track.is_jiosaavn()
-                        && !track.is_extension()
-                        && !self.config.personal_only_mode
-                    {
-                        let catalog = Arc::clone(&self.catalog);
-                        let tid = track.id.clone();
-                        let duration = track.duration_secs;
-                        tokio::spawn(async move {
-                            if let Err(err) = catalog.report_playback(&tid, None, duration).await {
-                                tracing::debug!(
-                                    client = "desktop",
-                                    track_id = %tid,
-                                    error = %err,
-                                    "remote playback reporting failed"
-                                );
-                            }
-                        });
-                    }
+                    let s = sonata_runtime::i18n::strings(self.published.config.language);
+                    self.published.status.mutate(|st| {
+                        st.status_line =
+                            format!("{}: {} — {}", s.playing_prefix, track.title, track.artist);
+                    });
+                    self.listen_telemetry.report_playback_start(
+                        &track,
+                        self.published.config.personal_only_mode,
+                        &self.catalog,
+                    );
                 } else {
                     self.resume_listen_tracking();
                 }
@@ -466,26 +431,23 @@ impl BackendEngine {
                 if generation.value() != self.play_seq {
                     return;
                 }
-                if self
-                    .playback
-                    .current_track()
-                    .is_some_and(|t| t.id != track_id)
-                {
+                if self.current_track().is_some_and(|t| t.id != track_id) {
                     return;
                 }
-                let merged = merge_measured_audio_badge(&self.playback.stream_badge, &badge);
-                if !self.video_mode {
+                let merged =
+                    merge_measured_audio_badge(&self.published.playback.stream_badge, &badge);
+                if !self.published.playback.video_mode {
                     self.audio_stream_badge_backup = Some(merged.clone());
                 }
-                self.playback.stream_badge = merged;
+                self.published.playback.mutate(|p| p.stream_badge = merged);
             }
             SessionEvent::PausedChanged {
                 paused,
                 position_secs,
                 ..
             } => {
-                self.playback.paused = paused;
-                self.playback.position_secs = position_secs;
+                self.playback_position_secs = position_secs;
+                self.published.playback.mutate(|p| p.paused = paused);
                 if paused {
                     self.pause_listen_tracking();
                     self.persist_playback_session_async();
@@ -495,7 +457,7 @@ impl BackendEngine {
                 self.sync_discord_rpc();
             }
             SessionEvent::Seeked { position_secs, .. } => {
-                self.playback.position_secs = position_secs;
+                self.playback_position_secs = position_secs;
                 let _ = self.mpris_tx.send(MprisUpdate::Seeked(position_secs));
                 self.sync_discord_rpc();
                 self.persist_playback_session_async();
@@ -509,25 +471,34 @@ impl BackendEngine {
                 if generation.value() != self.play_seq {
                     return;
                 }
-                self.playback.duration_secs = duration_secs;
-                let dur_u64 = duration_secs.round() as u64;
-                if let Some(track) = self
+                self.published
                     .playback
-                    .current_index
-                    .and_then(|idx| self.playback.queue.get_mut(idx))
-                {
-                    if track
-                        .duration_secs
-                        .is_none_or(|prev| prev.abs_diff(dur_u64) > 3)
-                    {
-                        track.duration_secs = Some(dur_u64);
-                        self.revisions.queue = self.revisions.queue.wrapping_add(1);
+                    .mutate(|p| p.duration_secs = duration_secs);
+                let dur_u64 = duration_secs.round() as u64;
+                if let Some(cur_idx) = self.published.playback.current_index {
+                    let needs_dur_update = self
+                        .published
+                        .queue
+                        .queue
+                        .get(cur_idx)
+                        .and_then(|t| t.duration_secs)
+                        != Some(dur_u64)
+                        && self.published.queue.queue.get(cur_idx).is_some_and(|t| {
+                            t.duration_secs
+                                .is_none_or(|prev| prev.abs_diff(dur_u64) > 3)
+                        });
+                    if needs_dur_update {
+                        self.published.queue.mutate(|q| {
+                            if let Some(track) = q.queue.get_mut(cur_idx) {
+                                track.duration_secs = Some(dur_u64);
+                            }
+                        });
                     }
                 }
                 self.sync_discord_rpc();
                 if let Some(lyrics_track) = updated_track {
                     let lyrics_valid = matches!(
-                        &self.lyrics,
+                        &self.published.lyrics.lyrics,
                         LyricsState::Synced(lines)
                             if sonata_core::lyrics::synced_lyrics_match_duration(
                                 lines,
@@ -535,46 +506,34 @@ impl BackendEngine {
                             )
                     );
                     if !lyrics_valid {
-                        let play_seq = self.play_seq;
                         let lyrics_tx = self.int_tx.clone();
-                        let lyrics_http = self.http.clone();
-                        let lyrics_ytm = self.ytm.clone();
-                        let lyrics_cache = self.cache_db.clone();
-                        let lyrics_paths = self.paths.clone();
-                        let lyrics_limit = self.config.cache_limit_bytes();
-                        let lyrics_ext = self.resolver.extension_manager();
-                        let allow_ytm_native = self.catalog.is_provider_enabled(
-                            sonata_core::providers::CatalogProvider::YouTubeMusic,
+                        self.media_loader.spawn_lyrics_fetch(
+                            self.play_seq,
+                            lyrics_track,
+                            self.http.clone(),
+                            &self.catalog,
+                            self.cache_db.clone(),
+                            self.paths.clone(),
+                            self.published.config.cache_limit_bytes(),
+                            self.resolver.extension_manager(),
+                            self.published.config.lyrics_provider_order.clone(),
+                            move |play_seq, track_id, lyrics, providers| {
+                                let _ = lyrics_tx.send(InternalEvent::LyricsReady {
+                                    play_seq,
+                                    track_id,
+                                    lyrics,
+                                    providers,
+                                });
+                            },
                         );
-                        self.media_tasks.spawn(async move {
-                            let providers = lrclib::fetch_all_lyrics_providers_with_options(
-                                &lyrics_http,
-                                &lyrics_ytm,
-                                &lyrics_track,
-                                lyrics_cache.as_ref(),
-                                &lyrics_paths,
-                                lyrics_limit,
-                                lyrics_ext.as_deref(),
-                                allow_ytm_native,
-                            )
-                            .await;
-                            let lyrics = providers
-                                .first()
-                                .map(sonata_runtime::player::lyrics_provider_result_to_state)
-                                .unwrap_or(LyricsState::NotFound);
-                            let _ = lyrics_tx.send(InternalEvent::LyricsReady {
-                                play_seq,
-                                track_id: lyrics_track.id,
-                                lyrics,
-                                providers,
-                            });
-                        });
                     }
                 }
             }
             SessionEvent::UpgradeStarted { generation, .. } => {
                 if generation.value() == self.play_seq {
-                    self.upgrading_quality = true;
+                    self.published
+                        .playback
+                        .mutate(|p| p.upgrading_quality = true);
                 }
             }
             SessionEvent::StreamUpgraded {
@@ -586,19 +545,25 @@ impl BackendEngine {
                 if generation.value() != self.play_seq {
                     return;
                 }
-                self.upgrading_quality = false;
-                self.playback.set_upgraded_stream(stream.clone());
-                self.playback.position_secs = resume_at;
+                self.playback_position_secs = resume_at;
                 self.audio_stream_badge_backup = Some(stream.badge.clone());
-                if !self.video_mode {
-                    self.playback.stream_badge = stream.badge.clone();
-                }
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.status_line = format!("{}: {}", s.upgraded_audio_quality, stream.badge);
+                let badge = stream.badge;
+                self.published.playback.mutate(|p| {
+                    p.upgrading_quality = false;
+                    if !p.video_mode {
+                        p.stream_badge = badge.clone();
+                    }
+                });
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
+                self.published.status.mutate(|st| {
+                    st.status_line = format!("{}: {badge}", s.upgraded_audio_quality);
+                });
             }
             SessionEvent::UpgradeUnavailable { generation, .. } => {
                 if generation.value() == self.play_seq {
-                    self.upgrading_quality = false;
+                    self.published
+                        .playback
+                        .mutate(|p| p.upgrading_quality = false);
                 }
             }
             SessionEvent::UpgradeFallback {
@@ -610,13 +575,17 @@ impl BackendEngine {
                 if generation.value() != self.play_seq {
                     return;
                 }
-                self.upgrading_quality = false;
-                self.playback.position_secs = resume_at;
-                self.playback.paused = true;
-                self.playback.set_active_stream(stream.clone());
-                self.playback.stream_badge = stream.badge;
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.status_line = s.upgrade_failed_continuing.to_string();
+                self.playback_position_secs = resume_at;
+                let badge = stream.badge;
+                self.published.playback.mutate(|p| {
+                    p.upgrading_quality = false;
+                    p.paused = true;
+                    p.stream_badge = badge;
+                });
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
+                self.published
+                    .status
+                    .mutate(|st| st.status_line = s.upgrade_failed_continuing.to_string());
             }
             SessionEvent::RecoveryStarted {
                 generation, track, ..
@@ -624,25 +593,28 @@ impl BackendEngine {
                 if generation.value() != self.play_seq {
                     return;
                 }
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.upgrading_quality = false;
-                self.playback.loading_track = true;
-                self.playback.paused = true;
-                self.playback.stream_badge = s.badge_retrying.to_string();
-                self.status_line = sonata_runtime::i18n::fmt_stream_expired_refreshing(
-                    self.config.language,
-                    &track.title,
-                );
+                let lang = self.published.config.language;
+                let s = sonata_runtime::i18n::strings(lang);
+                self.published.playback.mutate(|p| {
+                    p.upgrading_quality = false;
+                    p.loading_track = true;
+                    p.paused = true;
+                    p.stream_badge = s.badge_retrying.to_string();
+                });
+                self.published.status.mutate(|st| {
+                    st.status_line =
+                        sonata_runtime::i18n::fmt_stream_expired_refreshing(lang, &track.title);
+                });
             }
             SessionEvent::TrackEnded { .. } => {
                 self.finalize_listen_stats();
             }
             SessionEvent::QueueFinished { .. } => {
                 self.finalize_listen_stats();
-                if self.config.autoplay
-                    && !self.config.personal_only_mode
-                    && self.playback.repeat == RepeatMode::Off
-                    && !self.playback.queue.is_empty()
+                if self.published.config.autoplay
+                    && !self.published.config.personal_only_mode
+                    && self.published.playback.repeat == RepeatMode::Off
+                    && !self.published.queue.queue.is_empty()
                 {
                     let play_seq = self.play_seq;
                     if !self.prefetched_autoplay_tracks.is_empty() {
@@ -660,12 +632,16 @@ impl BackendEngine {
                     let playlist_id = self.active_queue_playlist_id.clone();
                     let catalog = Arc::clone(&self.catalog);
                     let int_tx = self.int_tx.clone();
-                    let s = sonata_runtime::i18n::strings(self.config.language);
-                    self.playback.loading_track = true;
-                    self.playback.paused = true;
-                    self.playback.stream_badge = s.badge_radio.to_string();
-                    self.status_line = s.finding_similar_tracks.to_string();
-                    self.media_tasks.spawn(async move {
+                    let s = sonata_runtime::i18n::strings(self.published.config.language);
+                    self.published.playback.mutate(|p| {
+                        p.loading_track = true;
+                        p.paused = true;
+                        p.stream_badge = s.badge_radio.to_string();
+                    });
+                    self.published
+                        .status
+                        .mutate(|st| st.status_line = s.finding_similar_tracks.to_string());
+                    self.media_loader.spawn(async move {
                         let tracks = catalog
                             .fetch_endless_radio_queue(
                                 &seeds,
@@ -679,41 +655,49 @@ impl BackendEngine {
                             int_tx.send(InternalEvent::AutoplayTracksReady { play_seq, tracks });
                     });
                 } else {
-                    let s = sonata_runtime::i18n::strings(self.config.language);
-                    self.playback.paused = true;
-                    self.playback.loading_track = false;
-                    self.playback.position_secs = 0.0;
-                    self.playback.stream_badge = s.badge_finished.to_string();
-                    self.status_line = s.queue_finished.to_string();
-                    self.mixing_state = None;
+                    let s = sonata_runtime::i18n::strings(self.published.config.language);
+                    self.playback_position_secs = 0.0;
+                    self.published.playback.mutate(|p| {
+                        p.paused = true;
+                        p.loading_track = false;
+                        p.stream_badge = s.badge_finished.to_string();
+                        p.mixing_state = None;
+                    });
+                    self.published
+                        .status
+                        .mutate(|st| st.status_line = s.queue_finished.to_string());
                     self.discord_rpc.try_clear_activity();
                 }
             }
             SessionEvent::Stopped { generation } => {
                 self.finalize_listen_stats();
-                self.scrobble_tracker = None;
-                self.active_listen_session = None;
+                self.listen_telemetry.clear();
                 self.play_seq = generation.value();
-                self.media_tasks.restart();
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.playback.paused = true;
-                self.playback.loading_track = false;
-                self.upgrading_quality = false;
-                self.video_mode = false;
-                self.skip_silence = self.config.skip_silence;
+                self.media_loader.restart_tasks();
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
+                let cfg_skip_silence = self.published.config.skip_silence;
+                self.playback_position_secs = 0.0;
+                self.published.playback.mutate(|p| {
+                    p.paused = true;
+                    p.loading_track = false;
+                    p.upgrading_quality = false;
+                    p.video_mode = false;
+                    p.skip_silence = cfg_skip_silence;
+                    p.video_loading = false;
+                    p.stream_badge = s.badge_stopped.to_string();
+                    p.mixing_state = None;
+                });
                 self.refresh_bit_transparent_dsp();
-                self.video_loading = false;
                 self.music_video_candidate = None;
                 self.resolved_music_video = None;
+                self.sync_music_video_slice();
                 self.audio_stream_badge_backup = None;
-                self.translated_lyrics = None;
-                self.romanized_lyrics = None;
-                self.revisions.lyrics = self.revisions.lyrics.wrapping_add(1);
-                self.lyrics_offset_ms = 0;
-                self.last_lyrics_export_key = None;
-                self.playback.position_secs = 0.0;
-                self.playback.stream_badge = s.badge_stopped.to_string();
-                self.mixing_state = None;
+                self.published.lyrics.mutate(|l| {
+                    l.translated_lyrics = None;
+                    l.romanized_lyrics = None;
+                    l.lyrics_offset_ms = 0;
+                });
+                self.listen_telemetry.invalidate_lyrics_export();
                 self.discord_rpc.try_clear_activity();
                 self.persist_playback_session_async();
             }
@@ -726,16 +710,19 @@ impl BackendEngine {
                 if generation.value() != self.play_seq {
                     return;
                 }
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.playback.loading_track = false;
-                self.upgrading_quality = false;
-                self.playback.paused = true;
-                self.playback.stream_badge =
-                    sonata_runtime::i18n::format_error_badge(self.config.language, badge)
-                        .to_string();
-                let localized =
-                    sonata_runtime::i18n::localize_playback_error(self.config.language, &error);
-                self.status_line = format!("{}: {localized}", s.playback_failed);
+                let lang = self.published.config.language;
+                let s = sonata_runtime::i18n::strings(lang);
+                let err_badge = sonata_runtime::i18n::format_error_badge(lang, badge).to_string();
+                self.published.playback.mutate(|p| {
+                    p.loading_track = false;
+                    p.upgrading_quality = false;
+                    p.paused = true;
+                    p.stream_badge = err_badge;
+                });
+                let localized = sonata_runtime::i18n::localize_playback_error(lang, &error);
+                self.published.status.mutate(|st| {
+                    st.status_line = format!("{}: {localized}", s.playback_failed);
+                });
                 if sonata_core::extensions::is_verification_required_error(&error) {
                     if let Some(pending) = self
                         .resolver
@@ -756,10 +743,12 @@ impl BackendEngine {
                 volume,
                 muted,
             } => {
-                self.playback.shuffle = shuffle;
-                self.playback.repeat = repeat;
-                self.playback.volume = volume;
-                self.muted = muted;
+                self.published.playback.mutate(|p| {
+                    p.shuffle = shuffle;
+                    p.repeat = repeat;
+                    p.volume = volume;
+                    p.muted = muted;
+                });
             }
             SessionEvent::PlaybackOptionsChanged {
                 playback_speed,
@@ -767,10 +756,12 @@ impl BackendEngine {
                 video_mode,
                 sleep_timer_remaining_secs,
             } => {
-                let video_changed = self.video_mode != video_mode;
-                self.playback_speed = playback_speed;
-                self.skip_silence = skip_silence;
-                self.video_mode = video_mode;
+                let video_changed = self.published.playback.video_mode != video_mode;
+                self.published.playback.mutate(|p| {
+                    p.playback_speed = playback_speed;
+                    p.skip_silence = skip_silence;
+                    p.video_mode = video_mode;
+                });
                 self.refresh_bit_transparent_dsp();
                 if video_changed {
                     self.sync_lyrics_offset_for_active_track().await;
@@ -789,77 +780,71 @@ impl BackendEngine {
                 active_device,
                 fallback_active,
             } => {
-                let prev_fallback = self.audio_pipeline.device_fallback_active;
-                self.audio_devices = devices;
-                self.audio_pipeline.active_device = active_device;
-                self.audio_pipeline.device_fallback_active = fallback_active;
-                self.revisions.audio = self.revisions.audio.wrapping_add(1);
+                let prev_fallback = self.published.audio.audio_pipeline.device_fallback_active;
+                self.published.audio.mutate(|a| {
+                    a.audio_devices = devices;
+                    a.audio_pipeline.active_device = active_device;
+                    a.audio_pipeline.device_fallback_active = fallback_active;
+                });
                 self.notify_audio_fallback_if_new(prev_fallback);
             }
             SessionEvent::AudioPipelineUpdated(telemetry) => {
-                let prev_fallback = self.audio_pipeline.device_fallback_active;
+                let prev_fallback = self.published.audio.audio_pipeline.device_fallback_active;
                 let active_device = telemetry.active_device.clone();
-                self.audio_pipeline = telemetry;
-                self.revisions.audio = self.revisions.audio.wrapping_add(1);
+                self.published
+                    .audio
+                    .mutate(|a| a.audio_pipeline = telemetry);
                 self.notify_audio_fallback_if_new(prev_fallback);
                 self.maybe_apply_auto_eq_for_device(&active_device).await;
             }
             SessionEvent::MixingStateChanged(state) => {
-                self.mixing_state = state;
+                self.published.playback.mutate(|p| p.mixing_state = state);
             }
         }
     }
 
     fn notify_audio_fallback_if_new(&mut self, prev_fallback: bool) {
-        if self.audio_pipeline.device_fallback_active && !prev_fallback {
-            let s = sonata_runtime::i18n::strings(self.config.language);
-            self.status_line = s.output_device_fallback_notice.to_string();
+        if self.published.audio.audio_pipeline.device_fallback_active && !prev_fallback {
+            let s = sonata_runtime::i18n::strings(self.published.config.language);
+            self.published
+                .status
+                .mutate(|st| st.status_line = s.output_device_fallback_notice.to_string());
         }
     }
 
     pub(super) async fn sync_lyrics_offset_for_active_track(&mut self) {
-        let Some(track_id) = self
-            .playback
-            .current_track()
-            .map(|t| t.id.clone())
-            .filter(|id| !id.trim().is_empty())
-        else {
-            if self.lyrics_offset_ms != 0 {
-                self.lyrics_offset_ms = 0;
-                self.revisions.lyrics = self.revisions.lyrics.wrapping_add(1);
-            }
-            self.last_lyrics_export_key = None;
-            return;
-        };
-        let key = lyric_offset_storage_key(&track_id, self.video_mode);
-        let offset = if let Some(db) = self.cache_db.clone() {
-            tokio::task::spawn_blocking(move || db.get_lyric_offset_ms(&key))
-                .await
-                .unwrap_or(0)
-        } else {
-            0
-        };
-        if self.lyrics_offset_ms != offset {
-            self.lyrics_offset_ms = offset;
-            self.revisions.lyrics = self.revisions.lyrics.wrapping_add(1);
+        let track_id = self.current_track().map(|t| t.id.clone());
+        let offset = self
+            .media_loader
+            .load_lyrics_offset_now(
+                self.cache_db.as_ref(),
+                track_id.as_deref(),
+                self.published.playback.video_mode,
+            )
+            .await;
+        if self.published.lyrics.lyrics_offset_ms != offset {
+            self.published
+                .lyrics
+                .mutate(|l| l.lyrics_offset_ms = offset);
         }
-        self.last_lyrics_export_key = None;
+        self.listen_telemetry.invalidate_lyrics_export();
     }
 
     pub(super) fn refresh_lyrics_transforms(&mut self) {
-        let Some(track_id) = self.playback.current_track().map(|t| t.id.clone()) else {
+        let Some(track_id) = self.current_track().map(|t| t.id.clone()) else {
             return;
         };
-        let translate_lang = (self.config.lyrics_translate && self.translated_lyrics.is_none())
-            .then(|| self.config.language.code().to_string());
-        let run_romanize = self.config.lyrics_romanize && self.romanized_lyrics.is_none();
+        let translate_lang = (self.published.config.lyrics_translate
+            && self.published.lyrics.translated_lyrics.is_none())
+        .then(|| self.published.config.language.code().to_string());
+        let run_romanize = self.published.config.lyrics_romanize
+            && self.published.lyrics.romanized_lyrics.is_none();
         let tx_t = self.int_tx.clone();
         let tx_r = self.int_tx.clone();
-        spawn_lyrics_transforms(
-            &mut self.media_tasks,
+        self.media_loader.spawn_lyrics_transforms(
             self.play_seq,
             track_id,
-            &self.lyrics,
+            &self.published.lyrics.lyrics,
             &self.http,
             &self.paths,
             translate_lang,
@@ -883,7 +868,7 @@ impl BackendEngine {
     }
 
     pub(super) async fn set_video_mode_enabled(&mut self, enabled: bool) {
-        if enabled == self.video_mode && !self.video_loading {
+        if enabled == self.published.playback.video_mode && !self.published.playback.video_loading {
             return;
         }
         if !enabled {
@@ -894,15 +879,19 @@ impl BackendEngine {
                 .map_or(video_pos, |cand| {
                     map_video_to_music_secs(video_pos, &cand.sync_segments)
                 });
-            self.video_mode = false;
-            self.video_loading = false;
-            self.skip_silence = self.config.skip_silence;
+            let cfg_skip_silence = self.published.config.skip_silence;
+            let backup_badge = self.audio_stream_badge_backup.clone();
+            self.playback_position_secs = music_pos;
+            self.published.playback.mutate(|p| {
+                p.video_mode = false;
+                p.video_loading = false;
+                p.skip_silence = cfg_skip_silence;
+                if let Some(backup) = backup_badge {
+                    p.stream_badge = backup;
+                }
+            });
             self.refresh_bit_transparent_dsp();
             self.sync_lyrics_offset_for_active_track().await;
-            self.playback.position_secs = music_pos;
-            if let Some(ref backup) = self.audio_stream_badge_backup {
-                self.playback.stream_badge = backup.clone();
-            }
             let _ = self
                 .session
                 .send(SessionCommand::SetVideoMode {
@@ -912,18 +901,21 @@ impl BackendEngine {
                     seek_secs: Some(music_pos),
                 })
                 .await;
-            let s = sonata_runtime::i18n::strings(self.config.language);
-            self.status_line = s.switched_to_music_mode.to_string();
+            let s = sonata_runtime::i18n::strings(self.published.config.language);
+            self.published
+                .status
+                .mutate(|st| st.status_line = s.switched_to_music_mode.to_string());
             return;
         }
 
-        let Some(track) = self.playback.current_track().cloned() else {
+        let Some(track) = self.current_track().cloned() else {
             return;
         };
         let Some(cand) = self.music_video_candidate.clone() else {
-            self.status_line = sonata_runtime::i18n::strings(self.config.language)
-                .video_unavailable
-                .to_string();
+            let s = sonata_runtime::i18n::strings(self.published.config.language);
+            self.published
+                .status
+                .mutate(|st| st.status_line = s.video_unavailable.to_string());
             return;
         };
 
@@ -938,16 +930,19 @@ impl BackendEngine {
             return;
         }
 
-        self.video_loading = true;
-        self.status_line = sonata_runtime::i18n::strings(self.config.language)
+        self.published.playback.mutate(|p| p.video_loading = true);
+        let loading_msg = sonata_runtime::i18n::strings(self.published.config.language)
             .loading_video
             .to_string();
+        self.published
+            .status
+            .mutate(|st| st.status_line = loading_msg);
         let play_seq = self.play_seq;
         let track_id = track.id;
         let video_id = cand.video_id;
         let core_resolver = self.resolver.inner().clone();
         let int_tx = self.int_tx.clone();
-        self.media_tasks.spawn(async move {
+        self.media_loader.spawn(async move {
             let result = core_resolver
                 .resolve_music_video_streams(&video_id)
                 .await
@@ -975,29 +970,32 @@ impl BackendEngine {
                     .map(|c| c.sync_segments.clone())
                     .unwrap_or_default();
                 self.resolved_music_video = Some(resolved.clone());
+                self.sync_music_video_slice();
                 self.activate_resolved_music_video(&segments, &resolved)
                     .await;
             }
             Ok(_) => {
-                let was_video = self.video_mode;
-                self.video_mode = false;
+                let was_video = self.published.playback.video_mode;
                 if was_video {
+                    self.published.playback.mutate(|p| p.video_mode = false);
                     self.sync_lyrics_offset_for_active_track().await;
                 }
-                self.status_line = sonata_runtime::i18n::strings(self.config.language)
-                    .video_unavailable
-                    .to_string();
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
+                self.published
+                    .status
+                    .mutate(|st| st.status_line = s.video_unavailable.to_string());
             }
             Err(err) => {
-                let was_video = self.video_mode;
-                self.video_mode = false;
+                let was_video = self.published.playback.video_mode;
                 if was_video {
+                    self.published.playback.mutate(|p| p.video_mode = false);
                     self.sync_lyrics_offset_for_active_track().await;
                 }
-                self.status_line = format!(
-                    "{}: {err}",
-                    sonata_runtime::i18n::strings(self.config.language).video_unavailable
-                );
+                let unavail =
+                    sonata_runtime::i18n::strings(self.published.config.language).video_unavailable;
+                self.published
+                    .status
+                    .mutate(|st| st.status_line = format!("{unavail}: {err}"));
             }
         }
     }
@@ -1008,44 +1006,48 @@ impl BackendEngine {
         resolved: &ResolvedMusicVideo,
     ) {
         let Some(stream) =
-            select_video_quality_stream(&resolved.qualities, &self.config.video_quality)
+            select_video_quality_stream(&resolved.qualities, &self.published.config.video_quality)
         else {
-            let was_video = self.video_mode;
-            self.video_mode = false;
+            let was_video = self.published.playback.video_mode;
             if was_video {
+                self.published.playback.mutate(|p| p.video_mode = false);
                 self.sync_lyrics_offset_for_active_track().await;
             }
-            self.status_line = sonata_runtime::i18n::strings(self.config.language)
+            let unavail = sonata_runtime::i18n::strings(self.published.config.language)
                 .video_unavailable
                 .to_string();
+            self.published.status.mutate(|st| st.status_line = unavail);
             return;
         };
 
         let raw_pos = self.interpolated_position();
-        let seek_secs = if self.video_mode {
+        let was_video = self.published.playback.video_mode;
+        let seek_secs = if was_video {
             raw_pos
         } else {
             if self.audio_stream_badge_backup.is_none() {
-                self.audio_stream_badge_backup = Some(self.playback.stream_badge.clone());
+                self.audio_stream_badge_backup = Some(self.published.playback.stream_badge.clone());
             }
             map_music_to_video_secs(raw_pos, segments)
         };
-        let became_video = !self.video_mode;
-        self.video_mode = true;
-        self.video_loading = false;
-        self.skip_silence = false;
-        self.refresh_bit_transparent_dsp();
-        if became_video {
-            self.sync_lyrics_offset_for_active_track().await;
-        }
-        self.playback.position_secs = seek_secs;
         let q_label = if stream.quality_label.trim().is_empty() {
             format!("{}p", stream.height)
         } else {
             stream.quality_label.clone()
         };
-        let s = sonata_runtime::i18n::strings(self.config.language);
-        self.playback.stream_badge = format!("{q_label} · {}", s.badge_video);
+        let s = sonata_runtime::i18n::strings(self.published.config.language);
+        let badge = format!("{q_label} · {}", s.badge_video);
+        self.playback_position_secs = seek_secs;
+        self.published.playback.mutate(|p| {
+            p.video_mode = true;
+            p.video_loading = false;
+            p.skip_silence = false;
+            p.stream_badge = badge;
+        });
+        self.refresh_bit_transparent_dsp();
+        if !was_video {
+            self.sync_lyrics_offset_for_active_track().await;
+        }
         let _ = self
             .session
             .send(SessionCommand::SetVideoMode {
@@ -1055,7 +1057,9 @@ impl BackendEngine {
                 seek_secs: Some(seek_secs),
             })
             .await;
-        self.status_line = format!("{} ({q_label})", s.video_mode_label);
+        self.published.status.mutate(|st| {
+            st.status_line = format!("{} ({q_label})", s.video_mode_label);
+        });
     }
 
     pub(super) async fn apply_video_quality(&mut self, quality: String) {
@@ -1065,10 +1069,11 @@ impl BackendEngine {
             .copied()
             .unwrap_or("Auto")
             .to_string();
-        self.config.video_quality = normalized.clone();
-        self.revisions.config = self.revisions.config.wrapping_add(1);
+        self.published
+            .config
+            .mutate(|c| c.video_quality = normalized.clone());
         self.save_config_async();
-        if self.video_mode {
+        if self.published.playback.video_mode {
             if let Some(resolved) = self.resolved_music_video.clone() {
                 let segments = self
                     .music_video_candidate
@@ -1080,93 +1085,48 @@ impl BackendEngine {
                 return;
             }
         }
-        self.status_line = format!(
-            "{}: {}",
-            sonata_runtime::i18n::strings(self.config.language).video_quality,
-            normalized
-        );
+        let label = sonata_runtime::i18n::strings(self.published.config.language).video_quality;
+        self.published
+            .status
+            .mutate(|st| st.status_line = format!("{label}: {normalized}"));
     }
 
     pub(super) fn listener_preferred_artists(&self) -> Vec<String> {
-        let mut weights: std::collections::HashMap<String, (String, u32)> =
-            std::collections::HashMap::new();
-        let mut bump = |raw: &str, pts: u32| {
-            let trimmed = raw.split(['•', ',', ';']).next().unwrap_or(raw).trim();
-            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("unknown artist") {
-                return;
-            }
-            let key = trimmed.to_ascii_lowercase();
-            let entry = weights
-                .entry(key)
-                .or_insert_with(|| (trimmed.to_string(), 0));
-            entry.1 = entry.1.saturating_add(pts);
-        };
-        for (i, t) in self.playback.queue.iter().rev().take(8).enumerate() {
-            bump(&t.artist, 12u32.saturating_sub(i as u32));
-        }
-        for (i, t) in self.last_played_tracks.iter().take(20).enumerate() {
-            bump(&t.artist, 10u32.saturating_sub((i / 2) as u32).max(2));
-        }
-        for (i, t) in self.history_tracks.iter().take(30).enumerate() {
-            bump(&t.artist, 6u32.saturating_sub((i / 6) as u32).max(1));
-        }
-        let mut ranked: Vec<(String, u32)> = weights.into_values().collect();
-        ranked.sort_by_key(|a| std::cmp::Reverse(a.1));
-        ranked.into_iter().take(12).map(|(name, _)| name).collect()
+        rank_listener_preferred_artists(
+            &self.published.queue.queue,
+            &self.published.history.last_played_tracks,
+            &self.published.history.history_tracks,
+        )
     }
 
     pub(super) fn endless_autoplay_seeds(&self) -> Vec<String> {
-        let is_ytm_seed = |t: &Track| t.is_ytm_native();
-        let mut seeds: Vec<String> = Vec::new();
-        // Anchor endless radio to the user's original session seed (queue head) plus the
-        // currently playing track rather than the lowest-scored tail of previous autoplay batches.
-        if let Some(first) = self.playback.queue.iter().find(|t| is_ytm_seed(t)) {
-            seeds.push(first.id.clone());
-        }
-        if let Some(cur) = self.playback.current_track().filter(|t| is_ytm_seed(t)) {
-            if !seeds.iter().any(|id| id == &cur.id) {
-                seeds.push(cur.id.clone());
-            }
-        }
-        if seeds.len() < 2 {
-            for t in self.playback.queue.iter().filter(|t| is_ytm_seed(t)) {
-                if !seeds.iter().any(|id| id == &t.id) {
-                    seeds.push(t.id.clone());
-                    if seeds.len() >= 2 {
-                        break;
-                    }
-                }
-            }
-        }
-        seeds
+        select_endless_autoplay_seeds(
+            self.catalog.active_provider(),
+            &self.published.queue.queue,
+            self.published.playback.current_index,
+        )
     }
 
     pub(super) fn endless_autoplay_excludes(&self) -> Vec<String> {
-        self.playback
-            .queue
-            .iter()
-            .map(|t| t.id.clone())
-            .chain(
-                self.last_played_tracks
-                    .iter()
-                    .take(40)
-                    .map(|t| t.id.clone()),
-            )
-            .collect()
+        collect_endless_autoplay_excludes(
+            &self.published.queue.queue,
+            &self.published.history.last_played_tracks,
+            40,
+        )
     }
 
     pub(super) fn maybe_prefetch_endless_autoplay(&mut self) {
-        if !self.config.autoplay
-            || self.config.personal_only_mode
-            || self.playback.repeat != RepeatMode::Off
-            || self.playback.queue.is_empty()
+        if !self.published.config.autoplay
+            || self.published.config.personal_only_mode
+            || self.published.playback.repeat != RepeatMode::Off
+            || self.published.queue.queue.is_empty()
         {
             return;
         }
-        let Some(cur_idx) = self.playback.current_index else {
+        let Some(cur_idx) = self.published.playback.current_index else {
             return;
         };
-        if cur_idx + 2 < self.playback.queue.len() {
+        if cur_idx + 2 < self.published.queue.queue.len() {
             return;
         }
         let seeds = self.endless_autoplay_seeds();
@@ -1186,10 +1146,10 @@ impl BackendEngine {
         let excludes = self.endless_autoplay_excludes();
         let preferred_artists = self.listener_preferred_artists();
         let playlist_id = self.active_queue_playlist_id.clone();
-        let ytm = self.ytm.clone();
+        let catalog = Arc::clone(&self.catalog);
         let int_tx = self.int_tx.clone();
         tokio::spawn(async move {
-            let tracks = ytm
+            let tracks = catalog
                 .fetch_endless_radio_queue(
                     &seeds,
                     playlist_id.as_deref(),
@@ -1203,92 +1163,65 @@ impl BackendEngine {
     }
 
     pub(super) fn start_cover_enrichment(&mut self) {
-        if self.config.personal_only_mode {
-            self.motion_cover_path = None;
+        if self.published.config.personal_only_mode {
+            if self.published.playback.motion_cover_path.is_some() {
+                self.published
+                    .playback
+                    .mutate(|p| p.motion_cover_path = None);
+            }
             return;
         }
-        let Some(track) = self.playback.current_track().cloned() else {
+        let Some(track) = self.current_track().cloned() else {
             return;
         };
         let play_seq = self.play_seq;
-
-        if self.cover_started_play_seq != Some(play_seq) {
-            self.cover_started_play_seq = Some(play_seq);
-            let http = self.http.clone();
-            let cache_db = self.cache_db.clone();
-            let paths = self.paths.clone();
-            let cache_limit = self.config.cache_limit_bytes();
-            let int_tx = self.int_tx.clone();
-            let track_clone = track.clone();
-            self.media_tasks.spawn(async move {
-                let Some((url, _source)) =
-                    media::resolve_track_cover(&http, cache_db.as_ref(), &track_clone).await
-                else {
-                    return;
-                };
-                let Some((image, _)) =
-                    media::fetch_and_decode_art(&http, &url, &paths, cache_limit).await
-                else {
-                    return;
-                };
-                let ambient_rgb = media::extract_ambient_rgb(&image);
-                let path = media::art_cache_path_in(&paths, &url);
-                let art_path = tokio::fs::try_exists(&path)
-                    .await
-                    .unwrap_or(false)
-                    .then_some(path);
+        let int_tx = self.int_tx.clone();
+        self.media_loader.spawn_cover_enrichment(
+            play_seq,
+            &track,
+            false,
+            &self.http,
+            self.cache_db.clone(),
+            &self.paths,
+            self.published.config.cache_limit_bytes(),
+            move |payload| {
                 let _ = int_tx.send(InternalEvent::ArtworkEnhanced {
-                    play_seq,
-                    track_id: track_clone.id,
-                    url,
-                    art_path,
-                    ambient_rgb,
+                    play_seq: payload.play_seq,
+                    track_id: payload.track_id,
+                    url: payload.url,
+                    art_path: payload.art_path,
+                    ambient_rgb: payload.ambient_rgb,
                 });
-            });
-        }
-
+            },
+        );
         self.start_motion_cover_for_track(play_seq, &track);
     }
 
-    fn is_motion_cover_negative_cached(&self, track_id: &str) -> bool {
-        const NEGATIVE_MOTION_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
-        self.missing_motion_covers
-            .get(track_id)
-            .is_some_and(|at| at.elapsed() < NEGATIVE_MOTION_CACHE_TTL)
-    }
-
     fn start_motion_cover_for_track(&mut self, play_seq: u64, track: &Track) {
-        if self.config.personal_only_mode
-            || !self.config.motion_covers
-            || self.config.reduce_motion
-            || !self.window_visible
-            || self.motion_cover_path.is_some()
-            || self.motion_cover_attempted_play_seq == Some(play_seq)
-            || self.is_motion_cover_negative_cached(&track.id)
-        {
-            return;
-        }
-        self.motion_cover_attempted_play_seq = Some(play_seq);
-        let anim_http = self.http.clone();
-        let anim_paths = self.paths.clone();
-        let anim_tx = self.int_tx.clone();
-        let anim_track = track.clone();
-        self.media_tasks.spawn(async move {
-            if let Some(path) =
-                motion::resolve_motion_cover_path(&anim_http, &anim_track, &anim_paths, true).await
-            {
-                let _ = anim_tx.send(InternalEvent::AnimatedArtworkReady {
+        let ready_tx = self.int_tx.clone();
+        let missing_tx = self.int_tx.clone();
+        self.media_loader.spawn_motion_cover_path(
+            play_seq,
+            track,
+            self.published.config.personal_only_mode,
+            self.published.config.motion_covers,
+            self.published.config.reduce_motion,
+            self.window_visible,
+            self.published.playback.motion_cover_path.is_some(),
+            &self.http,
+            &self.paths,
+            move |play_seq, track_id, path| {
+                let _ = ready_tx.send(InternalEvent::AnimatedArtworkReady {
                     play_seq,
-                    track_id: anim_track.id,
+                    track_id,
                     path,
                 });
-            } else {
-                let _ = anim_tx.send(InternalEvent::AnimatedArtworkMissing {
-                    play_seq,
-                    track_id: anim_track.id,
-                });
-            }
-        });
+            },
+            move |play_seq, track_id| {
+                let _ =
+                    missing_tx.send(InternalEvent::AnimatedArtworkMissing { play_seq, track_id });
+            },
+        );
     }
 
     /// Catches up UI-deferred music video candidates when the window wakes from tray/taskbar.
@@ -1296,22 +1229,24 @@ impl BackendEngine {
         if !self.window_visible {
             return;
         }
-        let Some(track) = self.playback.current_track().cloned() else {
+        let Some(track) = self.current_track().cloned() else {
             return;
         };
         let play_seq = self.play_seq;
-        if self.deferred_media_play_seq == Some(play_seq) {
-            self.deferred_media_play_seq = None;
+        if self.media_loader.take_deferred_media_if_matching(play_seq) {
             self.spawn_foreground_media_for_track(play_seq, &track);
         }
-        if !self.playback.loading_track {
-            let needs_cover = self.cover_started_play_seq != Some(play_seq);
-            let needs_motion = !self.config.personal_only_mode
-                && self.config.motion_covers
-                && !self.config.reduce_motion
-                && self.motion_cover_path.is_none()
-                && self.motion_cover_attempted_play_seq != Some(play_seq)
-                && !self.is_motion_cover_negative_cached(&track.id);
+        if !self.published.playback.loading_track {
+            let needs_cover = self.media_loader.cover_started_play_seq() != Some(play_seq);
+            let needs_motion = self.media_loader.should_attempt_motion_cover(
+                play_seq,
+                &track.id,
+                self.published.config.personal_only_mode,
+                self.published.config.motion_covers,
+                self.published.config.reduce_motion,
+                self.window_visible,
+                self.published.playback.motion_cover_path.is_some(),
+            );
             if needs_cover || needs_motion {
                 self.start_cover_enrichment();
             }
@@ -1320,11 +1255,11 @@ impl BackendEngine {
 
     fn spawn_foreground_media_for_track(&mut self, play_seq: u64, track: &Track) {
         if !self.window_visible {
-            self.deferred_media_play_seq = Some(play_seq);
+            self.media_loader.defer_foreground_media(play_seq);
             return;
         }
 
-        if !self.config.personal_only_mode
+        if !self.published.config.personal_only_mode
             && track.is_ytm_native()
             && self
                 .catalog
@@ -1333,7 +1268,7 @@ impl BackendEngine {
             let mv_ytm = self.ytm.clone();
             let mv_track = track.clone();
             let mv_tx = self.int_tx.clone();
-            self.media_tasks.spawn(async move {
+            self.media_loader.spawn(async move {
                 let candidate = mv_ytm.resolve_music_video_candidate(&mv_track).await;
                 let _ = mv_tx.send(InternalEvent::MusicVideoCandidateReady {
                     play_seq,
@@ -1344,110 +1279,51 @@ impl BackendEngine {
         }
     }
 
-    fn parse_local_cover_candidate(raw: &str) -> Option<PathBuf> {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        if trimmed
-            .get(..7)
-            .is_some_and(|p| p.eq_ignore_ascii_case("file://"))
-        {
-            return reqwest::Url::parse(trimmed)
-                .ok()
-                .and_then(|u| u.to_file_path().ok());
-        }
-        if trimmed.starts_with("http://")
-            || trimmed.starts_with("https://")
-            || trimmed.starts_with("data:")
-        {
-            return None;
-        }
-        Some(PathBuf::from(trimmed))
-    }
-
-    async fn resolve_local_cover_path_async(raw: &str) -> Option<PathBuf> {
-        let candidate = Self::parse_local_cover_candidate(raw)?;
-        tokio::fs::metadata(&candidate)
-            .await
-            .is_ok_and(|m| m.is_file())
-            .then_some(candidate)
-    }
-
-    #[cfg(test)]
-    fn resolve_local_cover_path(raw: &str) -> Option<PathBuf> {
-        let candidate = Self::parse_local_cover_candidate(raw)?;
-        candidate.is_file().then_some(candidate)
-    }
-
     async fn start_client_media_for_track(&mut self, play_seq: u64, track: Track) {
-        self.media_tasks.restart();
-        self.cover_started_play_seq = None;
-        self.motion_cover_attempted_play_seq = None;
-        self.motion_cover_path = None;
+        self.media_loader.restart_for_track();
 
-        let local_cover = match track.thumbnail_url.as_deref() {
-            Some(raw) => Self::resolve_local_cover_path_async(raw).await,
-            None => None,
-        };
-        if let Some(ref path) = local_cover {
-            self.art_path = Some(path.clone());
-        } else if let Some(url) = track.thumbnail_url.as_deref() {
-            let upscaled = media::upscale_artwork_url(url);
-            let cached = media::art_cache_path_in(&self.paths, &upscaled);
-            self.art_path = tokio::fs::try_exists(&cached)
-                .await
-                .unwrap_or(false)
-                .then_some(cached);
-        } else {
-            self.art_path = None;
-        }
+        let (local_cover, next_art_path) = TrackMediaLoader::resolve_initial_art_paths(
+            track.thumbnail_url.as_deref(),
+            &self.paths,
+        )
+        .await;
+        self.published.playback.mutate(|p| {
+            p.motion_cover_path = None;
+            p.art_path = next_art_path;
+        });
 
         // Always resolve lyrics even while hidden/compact so now_playing.json and lyrics.json stay live.
-        self.lyrics = LyricsState::Loading;
-        self.lyrics_providers.clear();
-        self.active_lyrics_provider_id = None;
-        self.revisions.lyrics = self.revisions.lyrics.wrapping_add(1);
-        let lyrics_track = track.clone();
-        let lyrics_http = self.http.clone();
-        let lyrics_ytm = self.ytm.clone();
-        let lyrics_cache = self.cache_db.clone();
-        let lyrics_paths = self.paths.clone();
-        let lyrics_limit = self.config.cache_limit_bytes();
-        let lyrics_tx = self.int_tx.clone();
-        let lyrics_ext = self.resolver.extension_manager();
-        let allow_ytm_native = self
-            .catalog
-            .is_provider_enabled(sonata_core::providers::CatalogProvider::YouTubeMusic);
-        self.media_tasks.spawn(async move {
-            let providers = lrclib::fetch_all_lyrics_providers_with_options(
-                &lyrics_http,
-                &lyrics_ytm,
-                &lyrics_track,
-                lyrics_cache.as_ref(),
-                &lyrics_paths,
-                lyrics_limit,
-                lyrics_ext.as_deref(),
-                allow_ytm_native,
-            )
-            .await;
-            let lyrics = providers
-                .first()
-                .map(sonata_runtime::player::lyrics_provider_result_to_state)
-                .unwrap_or(LyricsState::NotFound);
-            let _ = lyrics_tx.send(InternalEvent::LyricsReady {
-                play_seq,
-                track_id: lyrics_track.id,
-                lyrics,
-                providers,
-            });
+        self.published.lyrics.mutate(|l| {
+            l.lyrics = LyricsState::Loading;
+            l.lyrics_providers.clear();
+            l.active_lyrics_provider_id = None;
         });
+        let lyrics_tx = self.int_tx.clone();
+        self.media_loader.spawn_lyrics_fetch(
+            play_seq,
+            track.clone(),
+            self.http.clone(),
+            &self.catalog,
+            self.cache_db.clone(),
+            self.paths.clone(),
+            self.published.config.cache_limit_bytes(),
+            self.resolver.extension_manager(),
+            self.published.config.lyrics_provider_order.clone(),
+            move |play_seq, track_id, lyrics, providers| {
+                let _ = lyrics_tx.send(InternalEvent::LyricsReady {
+                    play_seq,
+                    track_id,
+                    lyrics,
+                    providers,
+                });
+            },
+        );
 
         if let Some(local_path) = local_cover {
             if let Some(raw_url) = track.thumbnail_url.clone() {
                 let art_tx = self.int_tx.clone();
                 let track_id = track.id.clone();
-                self.media_tasks.spawn(async move {
+                self.media_loader.spawn(async move {
                     if let Some(ambient) = media::cached_art_ambient_rgb(local_path.clone()).await {
                         let _ = art_tx.send(InternalEvent::ArtworkReady {
                             play_seq,
@@ -1467,11 +1343,13 @@ impl BackendEngine {
             let art_http = self.http.clone();
             let art_tx = self.int_tx.clone();
             let art_paths = self.paths.clone();
-            let art_limit = self.config.cache_limit_bytes();
+            let art_limit = self.published.config.cache_limit_bytes();
             let track_id = track.id.clone();
             let server_art_ctx = if track.is_self_hosted() {
                 sonata_core::providers::servers::parse_server_item_id(&track.id).and_then(|r| {
-                    self.server_profiles
+                    self.published
+                        .servers
+                        .server_profiles
                         .iter()
                         .find(|p| {
                             p.id == r.server_id
@@ -1483,7 +1361,7 @@ impl BackendEngine {
             } else {
                 None
             };
-            self.media_tasks.spawn(async move {
+            self.media_loader.spawn(async move {
                 if let Some((client, profile)) = server_art_ctx {
                     if let Some((ambient, path)) = super::library::cache_self_hosted_art_url(
                         &client, &profile, &url, &art_paths, art_limit,
@@ -1536,20 +1414,20 @@ impl BackendEngine {
         if progress.generation.value() == self.play_seq && progress.generation.value() > 0 {
             progress.interpolated_position()
         } else {
-            self.playback.position_secs
+            self.playback_position_secs
         }
     }
 
     pub(super) fn tick_playback(&mut self) -> bool {
-        if self.playback.paused
-            || self.playback.loading_track
-            || self.playback.current_track().is_none()
+        if self.published.playback.paused
+            || self.published.playback.loading_track
+            || self.current_track().is_none()
         {
             return false;
         }
         let next = self.interpolated_position();
-        if (next - self.playback.position_secs).abs() >= 0.015 {
-            self.playback.position_secs = next;
+        if (next - self.playback_position_secs).abs() >= 0.015 {
+            self.playback_position_secs = next;
             true
         } else {
             false
@@ -1557,130 +1435,72 @@ impl BackendEngine {
     }
 
     pub(super) fn sync_discord_rpc(&self) {
-        let Some(track) = self.playback.current_track() else {
-            self.discord_rpc.try_clear_activity();
-            return;
-        };
         let pos = self.interpolated_position();
-        let dur = if self.playback.duration_secs > 0.0 {
-            self.playback.duration_secs
-        } else {
-            track.duration_secs.unwrap_or(0) as f64
-        };
-        let info = discord_track_info(track, Some(dur));
-        let state = if self.playback.paused || self.playback.loading_track {
-            DiscordPlaybackState::paused(Some(info), pos, self.playback_speed)
-        } else {
-            DiscordPlaybackState::playing(info, pos, self.playback_speed)
-        };
-        self.discord_rpc.try_update_playback(state);
+        self.listen_telemetry.sync_discord_rpc(
+            &self.discord_rpc,
+            &self.published.config,
+            self.current_track(),
+            self.published.playback.paused,
+            self.published.playback.loading_track,
+            pos,
+            Some(self.published.playback.duration_secs),
+            self.published.playback.playback_speed,
+        );
     }
 
     pub(super) fn export_now_playing(&mut self) {
-        let track = self.playback.current_track();
-        let status = match track {
-            None => "Stopped",
-            Some(_) if self.playback.loading_track => "Loading",
-            Some(_) if self.playback.paused => "Paused",
-            Some(_) => "Playing",
-        };
-        let track_id = track.map(|t| t.id.clone()).unwrap_or_default();
         let cur_pos = self.interpolated_position().max(0.0);
-        let dur_secs_f = self.playback.duration_secs.max(0.0);
-        let pos_secs = cur_pos.floor() as u64;
-        let dur_secs = dur_secs_f.floor() as u64;
-        let base_lyric_pos = if self.video_mode {
+        let base_lyric_pos = if self.published.playback.video_mode {
             self.music_video_candidate.as_ref().map_or(cur_pos, |cand| {
                 map_video_to_music_secs(cur_pos, &cand.sync_segments)
             })
         } else {
             cur_pos
         };
-        let lyric_pos = apply_lyric_offset_secs(base_lyric_pos, self.lyrics_offset_ms);
+        let lyric_pos =
+            apply_lyric_offset_secs(base_lyric_pos, self.published.lyrics.lyrics_offset_ms);
 
-        let art_url = track.and_then(super::types::sanitize_external_art_fallback);
-        let art_path_str = self
-            .art_path
-            .as_ref()
-            .map(|p| p.to_string_lossy().into_owned());
-        let motion_art_path = self.motion_cover_path.as_ref();
-        let motion_art_path_str = motion_art_path.map(|p| p.to_string_lossy().into_owned());
-        let motion_art_url = motion_art_path.and_then(|p| media::path_to_file_url(p));
-
-        let audio_device = if self.audio_pipeline.active_device.is_empty() {
-            sonata_runtime::config::sanitize_audio_device(&self.config.audio_device)
+        let pipeline = &self.published.audio.audio_pipeline;
+        let audio_device = if pipeline.active_device.is_empty() {
+            sonata_runtime::config::sanitize_audio_device(&self.published.config.audio_device)
         } else {
-            self.audio_pipeline.active_device.clone()
+            pipeline.active_device.clone()
         };
         let audio_telemetry = media::NowPlayingAudioTelemetry {
             audio_device,
-            current_ao: self.audio_pipeline.current_ao.clone(),
-            audio_exclusive: self.audio_pipeline.audio_exclusive,
-            bit_transparent_dsp: self.bit_transparent_dsp,
-            input_sample_rate_hz: self.audio_pipeline.input_sample_rate_hz,
-            output_sample_rate_hz: self.audio_pipeline.output_sample_rate_hz,
-            input_bit_depth: self.audio_pipeline.input_bit_depth,
-            output_bit_depth: self.audio_pipeline.output_bit_depth,
-            resampled: self.audio_pipeline.resampled,
+            current_ao: pipeline.current_ao.clone(),
+            audio_exclusive: pipeline.audio_exclusive,
+            bit_transparent_dsp: self.published.playback.bit_transparent_dsp,
+            input_sample_rate_hz: pipeline.input_sample_rate_hz,
+            output_sample_rate_hz: pipeline.output_sample_rate_hz,
+            input_bit_depth: pipeline.input_bit_depth,
+            output_bit_depth: pipeline.output_bit_depth,
+            resampled: pipeline.resampled,
         };
 
-        let export = media::NowPlayingExport::build(media::NowPlayingInput {
-            client: "desktop",
-            status,
-            track,
-            quality: &self.playback.stream_badge,
-            position_secs: cur_pos,
-            duration_secs: dur_secs_f,
-            lyrics: &self.lyrics,
-            lyric_position_secs: lyric_pos,
-            translated_lyrics: self.translated_lyrics.as_deref(),
-            romanized_lyrics: self.romanized_lyrics.as_deref(),
-            art_path: art_path_str.as_deref(),
-            art_url: art_url.as_deref(),
-            motion_art_path: motion_art_path_str.as_deref(),
-            motion_art_url: motion_art_url.as_deref(),
-            ambient_rgb: Some(self.ambient_rgb),
-        })
-        .with_audio(Some(audio_telemetry.clone()));
-
-        let lyrics_key = media::build_lyrics_export_key(
-            &track_id,
-            &export,
-            self.translated_lyrics.is_some(),
-            self.romanized_lyrics.is_some(),
-            i64::from(self.lyrics_offset_ms),
-        );
-        if self.last_lyrics_export_key.as_ref() != Some(&lyrics_key) {
-            self.last_lyrics_export_key = Some(lyrics_key);
-            let full_lyrics = media::LyricsExport::build(
-                "desktop",
+        let track = self
+            .published
+            .playback
+            .current_index
+            .and_then(|idx| self.published.queue.queue.get(idx));
+        self.listen_telemetry
+            .export_now_playing(NowPlayingExportRequest {
                 track,
-                &self.lyrics,
-                lyric_pos,
-                self.translated_lyrics.as_deref(),
-                self.romanized_lyrics.as_deref(),
-            );
-            media::write_lyrics_export_bg(full_lyrics);
-        }
-
-        let fingerprint = ExportFingerprint::from_export(
-            track_id,
-            status,
-            &export,
-            self.translated_lyrics.is_some(),
-            self.romanized_lyrics.is_some(),
-            i64::from(self.lyrics_offset_ms),
-            art_path_str,
-            motion_art_path_str,
-            pos_secs,
-            dur_secs,
-            Some(audio_telemetry),
-        );
-        if self.last_exported_state.as_ref() == Some(&fingerprint) {
-            return;
-        }
-        self.last_exported_state = Some(fingerprint);
-        media::write_now_playing_bg(export);
+                loading_track: self.published.playback.loading_track,
+                paused: self.published.playback.paused,
+                quality: &self.published.playback.stream_badge,
+                position_secs: cur_pos,
+                duration_secs: self.published.playback.duration_secs,
+                lyrics: &self.published.lyrics.lyrics,
+                lyric_position_secs: lyric_pos,
+                translated_lyrics: self.published.lyrics.translated_lyrics.as_deref(),
+                romanized_lyrics: self.published.lyrics.romanized_lyrics.as_deref(),
+                lyrics_offset_ms: self.published.lyrics.lyrics_offset_ms,
+                art_path: self.published.playback.art_path.as_deref(),
+                motion_cover_path: self.published.playback.motion_cover_path.as_deref(),
+                ambient_rgb: Some(self.published.playback.ambient_rgb),
+                audio_telemetry: Some(audio_telemetry),
+            });
     }
 }
 
@@ -1689,6 +1509,8 @@ mod tests {
     use super::*;
     use sonata_core::providers::ProviderSource;
     use sonata_runtime::config::AppConfig;
+    use sonata_runtime::media::ExportFingerprint;
+    use sonata_runtime::player::ListenTelemetryController;
 
     #[test]
     fn discord_track_info_clears_ytm_links_for_self_hosted_tracks() {
@@ -1706,7 +1528,7 @@ mod tests {
             set_video_id: None,
             audio_badge: Some("FLAC".to_string()),
         };
-        let info = discord_track_info(&track, Some(215.0));
+        let info = ListenTelemetryController::discord_track_info(&track, Some(215.0));
         assert!(info.listen_url.is_none());
         assert!(info.buttons.is_empty());
         assert!(info.artwork_url.is_none());
@@ -1719,7 +1541,7 @@ mod tests {
             discord_app_id: Some("999999999999999999".to_string()),
             ..Default::default()
         };
-        let dc = discord_config_from(&cfg);
+        let dc = ListenTelemetryController::discord_config_from(&cfg);
         assert!(!dc.enabled);
         assert_eq!(
             dc.effective_app_id(),
@@ -1962,15 +1784,21 @@ mod tests {
             .expect("file url")
             .to_string();
         assert_eq!(
-            BackendEngine::resolve_local_cover_path(&file_url),
+            TrackMediaLoader::resolve_local_cover_path_sync(&file_url),
             Some(file.clone())
         );
         assert_eq!(
-            BackendEngine::resolve_local_cover_path(file.to_string_lossy().as_ref()),
+            TrackMediaLoader::resolve_local_cover_path_sync(file.to_string_lossy().as_ref()),
             Some(file.clone())
         );
-        assert!(BackendEngine::resolve_local_cover_path("https://example.com/cover.jpg").is_none());
-        assert!(BackendEngine::resolve_local_cover_path("file:///nonexistent/path.png").is_none());
+        assert!(
+            TrackMediaLoader::resolve_local_cover_path_sync("https://example.com/cover.jpg")
+                .is_none()
+        );
+        assert!(
+            TrackMediaLoader::resolve_local_cover_path_sync("file:///nonexistent/path.png")
+                .is_none()
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

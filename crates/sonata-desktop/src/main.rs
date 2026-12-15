@@ -938,21 +938,7 @@ async fn acquire_windows_single_instance(
                         break;
                     }
                     let mut connected = server;
-                    server = match ServerOptions::new().create(&pipe_name) {
-                        Ok(next) => next,
-                        Err(_) => {
-                            let mut req = [0u8; 8];
-                            let _ = tokio::time::timeout(
-                                std::time::Duration::from_millis(200),
-                                connected.read(&mut req),
-                            )
-                            .await;
-                            let _ = connected.write_all(b"ok\n").await;
-                            let _ = connected.flush().await;
-                            let _ = win_tx.send(UiWindowCmd::ShowWindow);
-                            break;
-                        }
-                    };
+                    let next_server = ServerOptions::new().create(&pipe_name);
                     let mut req = [0u8; 8];
                     let _ = tokio::time::timeout(
                         std::time::Duration::from_millis(200),
@@ -962,6 +948,10 @@ async fn acquire_windows_single_instance(
                     let _ = connected.write_all(b"ok\n").await;
                     let _ = connected.flush().await;
                     let _ = win_tx.send(UiWindowCmd::ShowWindow);
+                    let Ok(next) = next_server else {
+                        break;
+                    };
+                    server = next;
                 }
             });
             SingleInstanceStatus::Primary(SingleInstanceGuard { _task: Some(task) })

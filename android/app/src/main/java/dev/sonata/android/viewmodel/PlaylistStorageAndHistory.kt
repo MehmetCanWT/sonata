@@ -11,7 +11,7 @@ import dev.sonata.android.SonataViewModel
 import dev.sonata.android.data.MAX_PLAYLIST_IMPORT_BYTES
 import dev.sonata.android.data.PlaylistExportFormat
 import dev.sonata.android.data.PlaylistImportTooLargeException
-import dev.sonata.android.data.SonataEngineGateway
+import dev.sonata.android.data.PersonalStatsGateway
 import dev.sonata.android.data.isLocalTrackId
 import dev.sonata.android.data.isPersonalTrackId
 import dev.sonata.android.data.runSuspendCatching
@@ -351,7 +351,7 @@ internal fun startFifoReorderLoop(
 }
 
 internal suspend fun exportPlaylistContentInternal(
-    engine: SonataEngineGateway,
+    engine: PersonalStatsGateway,
     strings: SonataStrings,
     libraryState: MutableStateFlow<LibraryUiState>,
     statusMessage: MutableStateFlow<String>,
@@ -386,7 +386,7 @@ internal suspend fun exportPlaylistContentInternal(
 }
 
 internal suspend fun importPersonalPlaylistContentInternal(
-    engine: SonataEngineGateway,
+    engine: PersonalStatsGateway,
     strings: SonataStrings,
     libraryState: MutableStateFlow<LibraryUiState>,
     statusMessage: MutableStateFlow<String>,
@@ -442,7 +442,7 @@ internal suspend fun importPersonalPlaylistContentInternal(
 }
 
 internal suspend fun deduplicatePersonalPlaylistInternal(
-    engine: SonataEngineGateway,
+    engine: PersonalStatsGateway,
     strings: SonataStrings,
     libraryState: MutableStateFlow<LibraryUiState>,
     detailState: MutableStateFlow<CollectionDetailUiState>,

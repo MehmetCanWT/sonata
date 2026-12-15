@@ -80,7 +80,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
-import dev.sonata.android.PlaybackAudioBridge
+import dev.sonata.android.playback.AudioPipelineCoordinator
 import dev.sonata.android.PlaybackClockState
 import dev.sonata.android.R
 import dev.sonata.android.data.VideoQualityPreference
@@ -384,12 +384,12 @@ private fun VideoQualityOptionRow(
 internal fun MusicVideoTextureSurface(
     modifier: Modifier = Modifier,
 ) {
-    val videoAspect by PlaybackAudioBridge.videoAspectRatio.collectAsStateWithLifecycle()
+    val videoAspect by AudioPipelineCoordinator.shared.videoAspectRatio.collectAsStateWithLifecycle()
     val textureRef = remember { mutableStateOf<TextureView?>(null) }
 
     DisposableEffect(Unit) {
         onDispose {
-            textureRef.value?.let { PlaybackAudioBridge.clearVideoTextureView(it) }
+            textureRef.value?.let { AudioPipelineCoordinator.shared.clearVideoTextureView(it) }
             textureRef.value = null
         }
     }
@@ -403,18 +403,18 @@ internal fun MusicVideoTextureSurface(
                 )
                 isOpaque = true
                 textureRef.value = this
-                PlaybackAudioBridge.attachVideoTextureView(this)
+                AudioPipelineCoordinator.shared.attachVideoTextureView(this)
                 addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
-                    applyFitCenterTransform(v as TextureView, PlaybackAudioBridge.videoAspectRatio.value)
+                    applyFitCenterTransform(v as TextureView, AudioPipelineCoordinator.shared.videoAspectRatio.value)
                 }
                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                     override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
-                        PlaybackAudioBridge.attachVideoTextureView(this@apply)
-                        applyFitCenterTransform(this@apply, PlaybackAudioBridge.videoAspectRatio.value)
+                        AudioPipelineCoordinator.shared.attachVideoTextureView(this@apply)
+                        applyFitCenterTransform(this@apply, AudioPipelineCoordinator.shared.videoAspectRatio.value)
                     }
 
                     override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
-                        applyFitCenterTransform(this@apply, PlaybackAudioBridge.videoAspectRatio.value)
+                        applyFitCenterTransform(this@apply, AudioPipelineCoordinator.shared.videoAspectRatio.value)
                     }
 
                     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean = true

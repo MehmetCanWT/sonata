@@ -213,7 +213,6 @@ export const TrackRow = memo(function TrackRow({
               <GripVertical className="h-3.5 w-3.5" />
             </span>
           )}
-          {/* Index / Active Equalizer / Hover Play */}
           <button
             type="button"
             onClick={handlePlay}
@@ -247,7 +246,6 @@ export const TrackRow = memo(function TrackRow({
             />
           )}
 
-          {/* Title + Explicit + Artist */}
           <button
             type="button"
             onClick={handlePlay}
@@ -293,7 +291,6 @@ export const TrackRow = memo(function TrackRow({
             </button>
           )}
 
-          {/* Deezer-style column-aligned inline Like + Duration + Menu */}
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"

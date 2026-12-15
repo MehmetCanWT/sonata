@@ -565,7 +565,6 @@ internal fun Material3DetailScreen(
                     if (effectiveReordering) {
                         val rowKey = stableTrackKeys[idx]
                         ReorderableDetailTrackRow(
-                            stableKey = rowKey,
                             track = track,
                             isCurrent = track.id == activeTrackId,
                             isDragging = reorderState.isItemDragging(rowKey),

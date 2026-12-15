@@ -28,9 +28,9 @@ class JioSaavnAndMediaTest {
 
     @Test
     fun canvasResolverDelegatesDiscoveryToRustGatewayWithNegativeCacheUpgradeSemantics() = runTest {
-        val gateway = FakeSonataEngineGateway()
+        val gateway = FakeMediaStreamGateway()
         val calls = AtomicInteger(0)
-        gateway.motionMediaHandler = { track, storefront, country ->
+        gateway.resolveMotionMediaHandler = { track, storefront, country ->
             val attempt = calls.incrementAndGet()
             assertEquals(2, storefront?.length)
             assertEquals(2, country?.length)
@@ -99,9 +99,9 @@ class JioSaavnAndMediaTest {
 
     @Test
     fun canvasResolverPropagatesCancellationAndGatewayExposesJioSaavnOperations() = runTest {
-        val gateway = FakeSonataEngineGateway()
+        val gateway = FakeMediaStreamGateway()
         val gate = CompletableDeferred<AndroidMotionMedia?>()
-        gateway.motionMediaHandler = { _, _, _ -> gate.await() }
+        gateway.resolveMotionMediaHandler = { _, _, _ -> gate.await() }
 
         val job = launch {
             CanvasResolver.resolve(
@@ -129,8 +129,8 @@ class JioSaavnAndMediaTest {
             albumId = null,
             isExplicit = true,
         )
-        gateway.jioSaavnSearchHandler = { _, _ -> listOf(sampleTrack) }
-        gateway.jioSaavnByIdHandler = {
+        gateway.searchJiosaavnHandler = { _, _ -> listOf(sampleTrack) }
+        gateway.resolveJiosaavnByIdHandler = {
             AndroidJioSaavnStream(
                 url = "https://aac.saavncdn.com/123/abc_320.mp4",
                 bitrateKbps = 320u,
@@ -180,10 +180,10 @@ class JioSaavnAndMediaTest {
 
     @Test
     fun canvasResolverResolvesDistinctTracksConcurrentlyWithoutGlobalLock() = runTest {
-        val gateway = FakeSonataEngineGateway()
+        val gateway = FakeMediaStreamGateway()
         val firstStarted = CompletableDeferred<Unit>()
         val firstGate = CompletableDeferred<AndroidMotionMedia?>()
-        gateway.motionMediaHandler = { track, _, _ ->
+        gateway.resolveMotionMediaHandler = { track, _, _ ->
             if (track.id == "vid_slow") {
                 firstStarted.complete(Unit)
                 firstGate.await()

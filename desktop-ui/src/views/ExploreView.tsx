@@ -153,7 +153,6 @@ export function ExploreView({ mode }: ExploreViewProps) {
         </section>
       )}
 
-      {/* Featured Split Hero Card + 5-Track Live Preview (Deezer 03-explore pattern) */}
       {featuredTrackShelf && (
         <section className="space-y-3.5">
           <button

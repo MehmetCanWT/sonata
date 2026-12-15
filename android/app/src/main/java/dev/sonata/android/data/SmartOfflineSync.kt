@@ -220,6 +220,27 @@ object SmartOfflineSyncPlanner {
 }
 
 /**
+ * Narrow domain capabilities required by [SmartOfflineSyncCoordinator].
+ */
+data class SmartSyncGateways(
+    val catalogAuth: CatalogAuthGateway,
+    val media: MediaStreamGateway,
+    val servers: ServersGateway,
+    val personalStats: PersonalStatsGateway,
+    val extensions: ExtensionsGateway,
+) {
+    companion object {
+        fun from(gateway: SonataEngineGateway): SmartSyncGateways = SmartSyncGateways(
+            catalogAuth = gateway,
+            media = gateway,
+            servers = gateway,
+            personalStats = gateway,
+            extensions = gateway,
+        )
+    }
+}
+
+/**
  * Coordinates Smart Offline Sync runs across foreground ViewModel triggers and background JobService runs.
  */
 object SmartOfflineSyncCoordinator {
@@ -246,7 +267,7 @@ object SmartOfflineSyncCoordinator {
     private var attachedDownloadManager: SonataDownloadManager? = null
 
     @Volatile
-    private var attachedEngine: SonataEngineGateway? = null
+    private var attachedGateways: SmartSyncGateways? = null
 
     @Volatile
     private var activeJob: Job? = null
@@ -255,11 +276,11 @@ object SmartOfflineSyncCoordinator {
         context: Context,
         preferences: SonataPreferences,
         downloadManager: SonataDownloadManager,
-        engine: SonataEngineGateway,
+        gateways: SmartSyncGateways,
     ) {
         attachedPreferences = preferences
         attachedDownloadManager = downloadManager
-        attachedEngine = engine
+        attachedGateways = gateways
         val lastRun = readLastRunAtMs(context.applicationContext)
         if (lastRun > 0L) {
             _status.update { current ->
@@ -271,7 +292,7 @@ object SmartOfflineSyncCoordinator {
     fun detachRuntime(
         preferences: SonataPreferences? = null,
         downloadManager: SonataDownloadManager? = null,
-        engine: SonataEngineGateway? = null,
+        gateways: SmartSyncGateways? = null,
     ) {
         if (preferences == null || attachedPreferences === preferences) {
             attachedPreferences = null
@@ -279,8 +300,8 @@ object SmartOfflineSyncCoordinator {
         if (downloadManager == null || attachedDownloadManager === downloadManager) {
             attachedDownloadManager = null
         }
-        if (engine == null || attachedEngine === engine) {
-            attachedEngine = null
+        if (gateways == null || attachedGateways === gateways) {
+            attachedGateways = null
         }
     }
 
@@ -352,11 +373,13 @@ object SmartOfflineSyncCoordinator {
                     return@withLock stopped
                 }
 
-                val engine = attachedEngine ?: NativeSonataEngineGateway(
-                    SonataAndroidEngine(
-                        configDir = appContext.filesDir.absolutePath,
-                        cacheDir = appContext.cacheDir.absolutePath,
-                    ).also { ownedRawEngine = it },
+                val gateways = attachedGateways ?: SmartSyncGateways.from(
+                    NativeSonataEngineGateway(
+                        SonataAndroidEngine(
+                            configDir = appContext.filesDir.absolutePath,
+                            cacheDir = appContext.cacheDir.absolutePath,
+                        ).also { ownedRawEngine = it },
+                    ),
                 )
 
                 _status.value = SmartSyncStatus(
@@ -378,7 +401,7 @@ object SmartOfflineSyncCoordinator {
                 // Ensure DownloadManager has loaded its persisted index before reading snapshots.
                 downloadManager.isDownloaded("")
 
-                val servers = runSuspendCatching { engine.listServers() }.getOrDefault(emptyList())
+                val servers = runSuspendCatching { gateways.servers.listServers() }.getOrDefault(emptyList())
                 if (servers.isNotEmpty()) {
                     SmbProfileRegistry.replaceAll(servers)
                 }
@@ -390,13 +413,14 @@ object SmartOfflineSyncCoordinator {
                     for ((idx, pinned) in pinnedSources.withIndex()) {
                         currentCoroutineContext().ensureActive()
                         val tracks = resolvePinnedCollectionTracks(
-                            engine = engine,
+                            catalogAuth = gateways.catalogAuth,
+                            serversGateway = gateways.servers,
                             pinned = pinned,
                             personalOnlyMode = settings.personalOnlyMode,
                             servers = servers,
                             getPersonalPlaylists = {
                                 personalPlaylists
-                                    ?: runSuspendCatching { engine.listPersonalPlaylists() }
+                                    ?: runSuspendCatching { gateways.personalStats.listPersonalPlaylists() }
                                         .getOrDefault(emptyList())
                                         .also { personalPlaylists = it }
                             },
@@ -415,11 +439,11 @@ object SmartOfflineSyncCoordinator {
 
                 if (config.syncLikedSongs &&
                     !settings.personalOnlyMode &&
-                    runCatching { engine.isSignedIn() }.getOrDefault(false)
+                    runCatching { gateways.catalogAuth.isSignedIn() }.getOrDefault(false)
                 ) {
                     currentCoroutineContext().ensureActive()
                     val likedTracks = runSuspendCatching {
-                        engine.fetchCollectionTracks(LIKED_SONGS_COLLECTION_ID)
+                        gateways.catalogAuth.fetchCollectionTracks(LIKED_SONGS_COLLECTION_ID)
                     }.getOrDefault(emptyList())
                     likedTracks.forEach { track ->
                         candidates.add(
@@ -453,7 +477,7 @@ object SmartOfflineSyncCoordinator {
                     pendingTotal = plan.pendingTracks.size
                     _status.update { it.copy(pendingTotal = pendingTotal) }
 
-                    val signedIn = runCatching { engine.isSignedIn() }.getOrDefault(false)
+                    val signedIn = runCatching { gateways.catalogAuth.isSignedIn() }.getOrDefault(false)
                     val exportExternal = settings.usesExternalDownloadStorage()
 
                     for (candidate in plan.pendingTracks) {
@@ -481,7 +505,8 @@ object SmartOfflineSyncCoordinator {
                         }
 
                         val stream = resolveDownloadStream(
-                            engine = engine,
+                            media = gateways.media,
+                            extensions = gateways.extensions,
                             track = candidate.track,
                             settings = liveSettings,
                             signedIn = signedIn,
@@ -523,7 +548,14 @@ object SmartOfflineSyncCoordinator {
                             !candidate.track.id.startsWith("smb:") &&
                             !isSelfHostedId(candidate.track.id)
                         ) {
-                            val recovered = recoverDownloadStream(engine, candidate.track, liveSettings, signedIn, stream)
+                            val recovered = recoverDownloadStream(
+                                media = gateways.media,
+                                extensions = gateways.extensions,
+                                track = candidate.track,
+                                settings = liveSettings,
+                                signedIn = signedIn,
+                                previous = stream,
+                            )
                             if (recovered != null) {
                                 result = downloadManager.downloadTrack(
                                     track = input.copy(codec = recovered.badge.ifBlank { input.codec }),
@@ -615,7 +647,8 @@ object SmartOfflineSyncCoordinator {
     }
 
     private suspend fun resolvePinnedCollectionTracks(
-        engine: SonataEngineGateway,
+        catalogAuth: CatalogAuthGateway,
+        serversGateway: ServersGateway,
         pinned: PinnedSource,
         personalOnlyMode: Boolean,
         servers: List<AndroidServerProfile>,
@@ -632,20 +665,20 @@ object SmartOfflineSyncCoordinator {
                 if (srv != null) {
                     runSuspendCatching { SmbClient.getAlbumTracks(srv, id) }.getOrDefault(emptyList())
                 } else {
-                    runSuspendCatching { engine.getServerPlaylistTracks(id) }.getOrDefault(emptyList())
+                    runSuspendCatching { serversGateway.getServerPlaylistTracks(id) }.getOrDefault(emptyList())
                 }
             }
             id.startsWith("srv:", ignoreCase = true) || isSelfHostedId(id) -> {
                 if (pinned.isAlbum) {
-                    runSuspendCatching { engine.getServerAlbum(id).tracks }
-                        .getOrElse { runSuspendCatching { engine.getServerPlaylistTracks(id) }.getOrDefault(emptyList()) }
+                    runSuspendCatching { serversGateway.getServerAlbum(id).tracks }
+                        .getOrElse { runSuspendCatching { serversGateway.getServerPlaylistTracks(id) }.getOrDefault(emptyList()) }
                 } else {
-                    runSuspendCatching { engine.getServerPlaylistTracks(id) }
-                        .getOrElse { runSuspendCatching { engine.getServerAlbum(id).tracks }.getOrDefault(emptyList()) }
+                    runSuspendCatching { serversGateway.getServerPlaylistTracks(id) }
+                        .getOrElse { runSuspendCatching { serversGateway.getServerAlbum(id).tracks }.getOrDefault(emptyList()) }
                 }
             }
             personalOnlyMode -> emptyList()
-            else -> runSuspendCatching { engine.fetchCollectionTracks(id) }.getOrDefault(emptyList())
+            else -> runSuspendCatching { catalogAuth.fetchCollectionTracks(id) }.getOrDefault(emptyList())
         }
     }
 }

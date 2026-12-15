@@ -382,6 +382,9 @@ pub(crate) fn write_upload_virtual_png(
 }
 
 /// Uploads pre-encoded base64 PNG bytes as a Kitty virtual placement (`U=1`) under `image_id`.
+///
+/// Replaces `image_id` atomically (`a=T,i=<id>`) without a preceding `a=d` delete so terminals and
+/// `tmux` never flash a blank/gray frame between frames.
 pub(crate) fn write_upload_virtual_b64(
     out: &mut impl Write,
     image_id: u8,
@@ -391,8 +394,6 @@ pub(crate) fn write_upload_virtual_b64(
     if b64_bytes.is_empty() || rect.width == 0 || rect.height == 0 {
         return Ok(());
     }
-    let del = format!("\x1b_Ga=d,d=i,i={image_id},q=2\x1b\\");
-    crate::write_kitty_apc(out, del.as_bytes())?;
 
     let total_chunks = b64_bytes.len().div_ceil(4096);
     let mut apc_buf = Vec::with_capacity(4224);

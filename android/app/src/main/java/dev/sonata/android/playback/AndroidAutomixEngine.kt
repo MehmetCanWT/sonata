@@ -10,7 +10,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
 import android.util.Log
-import dev.sonata.android.data.SonataEngineGateway
+import dev.sonata.android.data.AutomixGateway
 import dev.sonata.android.data.runSuspendCatching
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -665,7 +665,7 @@ class MediaCodecAutomixPcmDecoder : AutomixPcmDecoder {
  * and beat-aligned transition cue selection with guaranteed plain-crossfade fallback.
  */
 class AndroidAutomixEngine(
-    private val gateway: SonataEngineGateway,
+    private val gateway: AutomixGateway,
     private val ortRunner: OrtAutomixRunner = DefaultOrtAutomixRunner(),
     private val pcmDecoder: AutomixPcmDecoder = MediaCodecAutomixPcmDecoder(),
 ) {

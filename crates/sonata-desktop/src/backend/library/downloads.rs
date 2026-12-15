@@ -47,7 +47,7 @@ impl BackendEngine {
 
     async fn ensure_download_store(&mut self) -> Option<DownloadStore> {
         if self.download_store.is_none() {
-            let dir = self.config.effective_downloads_dir();
+            let dir = self.published.config.effective_downloads_dir();
             if let Ok(Ok(store)) =
                 tokio::task::spawn_blocking(move || DownloadStore::open(dir)).await
             {
@@ -63,23 +63,28 @@ impl BackendEngine {
         track: Track,
         collection: Option<DownloadCollectionRef>,
     ) {
-        let lang = self.config.language;
+        let lang = self.published.config.language;
         let Some(store) = self.ensure_download_store().await else {
             let s = sonata_runtime::i18n::strings(lang);
-            self.status_line = s.downloads_store_open_failed.to_string();
+            self.published
+                .status
+                .mutate(|st| st.status_line = s.downloads_store_open_failed.to_string());
             return;
         };
         let track_id = track.id.clone();
         let title = track.title.clone();
-        self.downloading_track_ids.insert(track_id.clone());
-        self.revisions.downloads = self.revisions.downloads.wrapping_add(1);
-        self.status_line = sonata_runtime::i18n::fmt_downloading_item(lang, &title);
+        self.published
+            .downloads
+            .mutate(|d| d.downloading_track_ids.insert(track_id.clone()));
+        self.published
+            .status
+            .mutate(|st| st.status_line = sonata_runtime::i18n::fmt_downloading_item(lang, &title));
 
         let resolver = self.resolver.clone();
         let http = self.http.clone();
         let cache_db = self.cache_db.clone();
-        let hifi = self.config.hifi_substitution;
-        let limit_bytes = self.config.downloads_limit_bytes();
+        let hifi = self.published.config.hifi_substitution;
+        let limit_bytes = self.published.config.downloads_limit_bytes();
         let int_tx = self.int_tx.clone();
         tokio::spawn(async move {
             let ctx = DownloadTrackContext {
@@ -108,7 +113,7 @@ impl BackendEngine {
             return;
         };
         let int_tx = self.int_tx.clone();
-        let lang = self.config.language;
+        let lang = self.published.config.language;
         tokio::spawn(async move {
             match store.delete_track_async(track_id).await {
                 Ok(true) => {
@@ -142,10 +147,12 @@ impl BackendEngine {
         if norm_id.is_empty() || tracks.is_empty() {
             return;
         }
-        let lang = self.config.language;
+        let lang = self.published.config.language;
         let Some(store) = self.ensure_download_store().await else {
             let s = sonata_runtime::i18n::strings(lang);
-            self.status_line = s.downloads_store_open_failed.to_string();
+            self.published
+                .status
+                .mutate(|st| st.status_line = s.downloads_store_open_failed.to_string());
             return;
         };
         let col_meta = DownloadCollectionRef {
@@ -156,7 +163,9 @@ impl BackendEngine {
             position: 0,
         };
         let _ = store.mark_collection_synced_async(col_meta).await;
-        self.synced_collection_ids.insert(norm_id.clone());
+        self.published
+            .downloads
+            .mutate(|d| d.synced_collection_ids.insert(norm_id.clone()));
         self.enqueue_synced_collection_tracks(norm_id, title, source, artwork_url, tracks)
             .await;
     }
@@ -169,13 +178,14 @@ impl BackendEngine {
         artwork_url: Option<String>,
         tracks: Vec<Track>,
     ) {
-        let lang = self.config.language;
+        let lang = self.published.config.language;
         let Some(store) = self.ensure_download_store().await else {
             return;
         };
         let mut seen_ids = HashSet::new();
         let mut already_downloaded_attach = Vec::new();
         let mut to_download = Vec::new();
+        let mut newly_downloading = Vec::new();
         for (pos, track) in tracks.into_iter().enumerate() {
             if track.id.is_empty() || !seen_ids.insert(track.id.clone()) {
                 continue;
@@ -187,17 +197,34 @@ impl BackendEngine {
                 artwork_url: artwork_url.clone(),
                 position: pos,
             };
-            if self.downloaded_track_ids.contains(&track.id) {
+            if self
+                .published
+                .downloads
+                .downloaded_track_ids
+                .contains(&track.id)
+            {
                 already_downloaded_attach.push((track.id, col_ref));
-            } else if self.downloading_track_ids.contains(&track.id) {
+            } else if self
+                .published
+                .downloads
+                .downloading_track_ids
+                .contains(&track.id)
+            {
                 self.in_flight_collection_owners
                     .entry(track.id)
                     .or_default()
                     .push(col_ref);
             } else {
-                self.downloading_track_ids.insert(track.id.clone());
+                newly_downloading.push(track.id.clone());
                 to_download.push((track, col_ref));
             }
+        }
+        if !newly_downloading.is_empty() {
+            self.published.downloads.mutate(|d| {
+                for tid in newly_downloading {
+                    d.downloading_track_ids.insert(tid);
+                }
+            });
         }
         if !already_downloaded_attach.is_empty() {
             let store_attach = store.clone();
@@ -214,23 +241,26 @@ impl BackendEngine {
                 }
             });
         }
-        self.revisions.downloads = self.revisions.downloads.wrapping_add(1);
         if to_download.is_empty() {
             let s = sonata_runtime::i18n::strings(lang);
-            self.status_line = format!("{}: {title}", s.playlist_synced_offline);
+            self.published.status.mutate(|st| {
+                st.status_line = format!("{}: {title}", s.playlist_synced_offline);
+            });
             return;
         }
         if let Some(prev) = self.collection_download_tasks.remove(&norm_id) {
             prev.abort();
         }
-        self.status_line =
-            sonata_runtime::i18n::fmt_downloading_collection(lang, to_download.len(), &title);
+        self.published.status.mutate(|st| {
+            st.status_line =
+                sonata_runtime::i18n::fmt_downloading_collection(lang, to_download.len(), &title);
+        });
 
         let resolver = self.resolver.clone();
         let http = self.http.clone();
         let cache_db = self.cache_db.clone();
-        let hifi = self.config.hifi_substitution;
-        let limit_bytes = self.config.downloads_limit_bytes();
+        let hifi = self.published.config.hifi_substitution;
+        let limit_bytes = self.published.config.downloads_limit_bytes();
         let int_tx = self.int_tx.clone();
         let task_col_id = norm_id.clone();
         let handle = tokio::spawn(async move {
@@ -277,23 +307,25 @@ impl BackendEngine {
         if let Some(handle) = self.collection_download_tasks.remove(&norm_id) {
             handle.abort();
         }
-        self.synced_collection_ids.remove(&norm_id);
+        self.published
+            .downloads
+            .mutate(|d| d.synced_collection_ids.remove(&norm_id));
         for owners in self.in_flight_collection_owners.values_mut() {
             owners.retain(|c| normalize_collection_ownership_id(&c.collection_id) != norm_id);
         }
         self.in_flight_collection_owners
             .retain(|_, owners| !owners.is_empty());
-        if norm_id == LIKED_MUSIC_COLLECTION_ID && self.config.auto_download_liked {
-            self.config.auto_download_liked = false;
-            self.revisions.config = self.revisions.config.wrapping_add(1);
+        if norm_id == LIKED_MUSIC_COLLECTION_ID && self.published.config.auto_download_liked {
+            self.published
+                .config
+                .mutate(|cfg| cfg.auto_download_liked = false);
             self.save_config_async();
         }
-        self.revisions.downloads = self.revisions.downloads.wrapping_add(1);
         let Some(store) = self.download_store.clone() else {
             return;
         };
         let int_tx = self.int_tx.clone();
-        let lang = self.config.language;
+        let lang = self.published.config.language;
         tokio::spawn(async move {
             let removed = store
                 .unmark_collection_synced_and_prune_async(norm_id)
@@ -315,7 +347,12 @@ impl BackendEngine {
         tracks: Vec<Track>,
     ) {
         let norm_id = normalize_collection_ownership_id(collection_id).to_string();
-        if !self.synced_collection_ids.contains(&norm_id) {
+        if !self
+            .published
+            .downloads
+            .synced_collection_ids
+            .contains(&norm_id)
+        {
             return;
         }
         let Some(store) = self.download_store.clone() else {
@@ -347,22 +384,28 @@ impl BackendEngine {
     }
 
     fn liked_collection_title(&self) -> String {
-        self.ytm_playlists
+        self.published
+            .playlists
+            .ytm_playlists
             .iter()
             .find(|p| p.id == LIKED_MUSIC_COLLECTION_ID)
             .map(|p| p.name.clone())
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| {
-                sonata_runtime::i18n::strings(self.config.language)
+                sonata_runtime::i18n::strings(self.published.config.language)
                     .liked_music
                     .to_string()
             })
     }
 
     pub(in crate::backend) async fn trigger_auto_download_liked_track(&mut self, track: Track) {
-        if !self.config.auto_download_liked
-            || self.config.personal_only_mode
-            || self.downloading_track_ids.contains(&track.id)
+        if !self.published.config.auto_download_liked
+            || self.published.config.personal_only_mode
+            || self
+                .published
+                .downloads
+                .downloading_track_ids
+                .contains(&track.id)
         {
             return;
         }
@@ -377,7 +420,7 @@ impl BackendEngine {
     }
 
     pub(in crate::backend) fn detach_liked_track_and_prune(&mut self, track_id: String) {
-        if !self.config.auto_download_liked {
+        if !self.published.config.auto_download_liked {
             return;
         }
         let Some(store) = self.download_store.clone() else {
@@ -400,13 +443,13 @@ impl BackendEngine {
         tracks: Vec<Track>,
         prune_removed: bool,
     ) {
-        if !self.config.auto_download_liked || self.config.personal_only_mode {
+        if !self.published.config.auto_download_liked || self.published.config.personal_only_mode {
             return;
         }
         let Some(store) = self.ensure_download_store().await else {
             return;
         };
-        let lang = self.config.language;
+        let lang = self.published.config.language;
         let title = self.liked_collection_title();
         let artwork_url = tracks.first().and_then(|t| t.thumbnail_url.clone());
         let _ = store
@@ -418,20 +461,21 @@ impl BackendEngine {
                 position: 0,
             })
             .await;
-        self.synced_collection_ids
-            .insert(LIKED_MUSIC_COLLECTION_ID.to_string());
-        for t in &tracks {
-            if !self.downloaded_track_ids.contains(&t.id) {
-                self.downloading_track_ids.insert(t.id.clone());
+        self.published.downloads.mutate(|d| {
+            d.synced_collection_ids
+                .insert(LIKED_MUSIC_COLLECTION_ID.to_string());
+            for t in &tracks {
+                if !d.downloaded_track_ids.contains(&t.id) {
+                    d.downloading_track_ids.insert(t.id.clone());
+                }
             }
-        }
-        self.revisions.downloads = self.revisions.downloads.wrapping_add(1);
+        });
 
         let resolver = self.resolver.clone();
         let http = self.http.clone();
         let cache_db = self.cache_db.clone();
-        let hifi = self.config.hifi_substitution;
-        let limit_bytes = self.config.downloads_limit_bytes();
+        let hifi = self.published.config.hifi_substitution;
+        let limit_bytes = self.published.config.downloads_limit_bytes();
         let int_tx = self.int_tx.clone();
         tokio::spawn(async move {
             let ctx = DownloadTrackContext {
@@ -469,26 +513,28 @@ impl BackendEngine {
     }
 
     pub(in crate::backend) async fn trigger_auto_download_liked_sync(&mut self) {
-        if !self.config.auto_download_liked || self.config.personal_only_mode {
+        if !self.published.config.auto_download_liked || self.published.config.personal_only_mode {
             return;
         }
         let Some(store) = self.ensure_download_store().await else {
             return;
         };
-        let lang = self.config.language;
+        let lang = self.published.config.language;
         let title = self.liked_collection_title();
         let catalog = std::sync::Arc::clone(&self.catalog);
         let cache_db = self.cache_db.clone();
         let resolver = self.resolver.clone();
         let http = self.http.clone();
-        let hifi = self.config.hifi_substitution;
-        let limit_bytes = self.config.downloads_limit_bytes();
+        let hifi = self.published.config.hifi_substitution;
+        let limit_bytes = self.published.config.downloads_limit_bytes();
         let int_tx = self.int_tx.clone();
         let in_memory_vllm = self
+            .published
+            .detail
             .playlist_id
             .as_deref()
             .is_some_and(super::is_liked_songs_playlist_id)
-            .then(|| self.playlist_tracks.clone())
+            .then(|| self.published.detail.playlist_tracks.clone())
             .filter(|v| !v.is_empty());
 
         tokio::spawn(async move {
@@ -542,9 +588,11 @@ impl BackendEngine {
             return;
         };
         let int_tx = self.int_tx.clone();
-        let lang = self.config.language;
+        let lang = self.published.config.language;
         let s = sonata_runtime::i18n::strings(lang);
-        self.status_line = s.clearing_offline_downloads.to_string();
+        self.published
+            .status
+            .mutate(|st| st.status_line = s.clearing_offline_downloads.to_string());
         tokio::spawn(async move {
             let report = store.prune_to_limit_async(0).await.unwrap_or_default();
             let _ = int_tx.send(InternalEvent::StatusMessage(
@@ -563,15 +611,17 @@ impl BackendEngine {
                 Some(PathBuf::from(s))
             }
         });
-        self.config.downloads_dir = normalized;
-        self.revisions.config = self.revisions.config.wrapping_add(1);
+        self.published
+            .config
+            .mutate(|cfg| cfg.downloads_dir = normalized);
         self.save_config_async();
-        let target_dir = self.config.effective_downloads_dir();
+        let target_dir = self.published.config.effective_downloads_dir();
+        let lang = self.published.config.language;
         let open_dir = target_dir.clone();
         let open_res = tokio::task::spawn_blocking(move || DownloadStore::open(&open_dir))
             .await
             .unwrap_or_else(|e| Err(anyhow::anyhow!("download store open task failed: {e}")));
-        let s = sonata_runtime::i18n::strings(self.config.language);
+        let s = sonata_runtime::i18n::strings(lang);
         match open_res {
             Ok(store) => {
                 self.resolver.set_downloads_store(Some(store.clone()));
@@ -579,18 +629,22 @@ impl BackendEngine {
                 let _ = self
                     .win_tx
                     .send(UiWindowCmd::AllowAssetDir(target_dir.join("artwork")));
-                self.status_line = format!("{}: {}", s.downloads_dir, target_dir.display());
+                self.published.status.mutate(|st| {
+                    st.status_line = format!("{}: {}", s.downloads_dir, target_dir.display());
+                });
                 self.refresh_downloads();
             }
             Err(err) => {
-                self.status_line = format!("{}: {err}", s.invalid_downloads_folder);
+                self.published.status.mutate(|st| {
+                    st.status_line = format!("{}: {err}", s.invalid_downloads_folder);
+                });
             }
         }
     }
 
     pub(in crate::backend) fn step_downloads_limit(&mut self, forward: bool) {
         const STEPS: &[u8] = &[0, 1, 2, 5, 10, 20, 50, 100];
-        let cur = self.config.downloads_limit_gb;
+        let cur = self.published.config.downloads_limit_gb;
         let idx = STEPS
             .iter()
             .position(|&v| v == cur)
@@ -602,10 +656,12 @@ impl BackendEngine {
         } else {
             idx - 1
         };
-        self.config.downloads_limit_gb = STEPS[next_idx];
-        self.revisions.config = self.revisions.config.wrapping_add(1);
+        let next_gb = STEPS[next_idx];
+        self.published
+            .config
+            .mutate(|cfg| cfg.downloads_limit_gb = next_gb);
         self.save_config_async();
-        if let Some(limit) = self.config.downloads_limit_bytes() {
+        if let Some(limit) = self.published.config.downloads_limit_bytes() {
             if let Some(store) = self.download_store.clone() {
                 let int_tx = self.int_tx.clone();
                 tokio::spawn(async move {
@@ -616,32 +672,36 @@ impl BackendEngine {
                 });
             }
         }
-        let s = sonata_runtime::i18n::strings(self.config.language);
-        self.status_line = format!(
-            "{}: {}",
-            s.downloads_limit,
-            AppConfig::downloads_limit_label_for(
-                self.config.language,
-                self.config.downloads_limit_gb
-            )
-        );
+        let lang = self.published.config.language;
+        let s = sonata_runtime::i18n::strings(lang);
+        self.published.status.mutate(|st| {
+            st.status_line = format!(
+                "{}: {}",
+                s.downloads_limit,
+                AppConfig::downloads_limit_label_for(lang, next_gb)
+            );
+        });
     }
 
     pub(in crate::backend) async fn upgrade_lossy_downloads(&mut self) {
-        if self.upgrading_downloads || self.config.personal_only_mode {
+        if self.published.downloads.upgrading_downloads || self.published.config.personal_only_mode
+        {
             return;
         }
         let Some(store) = self.ensure_download_store().await else {
             return;
         };
-        self.upgrading_downloads = true;
-        self.revisions.downloads = self.revisions.downloads.wrapping_add(1);
-        self.status_line = "Checking downloads for lossless FLAC upgrades...".to_string();
+        self.published
+            .downloads
+            .mutate(|d| d.upgrading_downloads = true);
+        self.published.status.mutate(|st| {
+            st.status_line = "Checking downloads for lossless FLAC upgrades...".to_string();
+        });
         let resolver = self.resolver.clone();
         let http = self.http.clone();
         let cache_db = self.cache_db.clone();
-        let limit_bytes = self.config.downloads_limit_bytes();
-        let lang = self.config.language;
+        let limit_bytes = self.published.config.downloads_limit_bytes();
+        let lang = self.published.config.language;
         let int_tx = self.int_tx.clone();
         tokio::spawn(async move {
             let ctx = DownloadTrackContext {

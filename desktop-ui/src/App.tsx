@@ -326,7 +326,6 @@ export function App() {
 
   return (
     <div className="m3-surface-canvas relative flex h-screen w-screen flex-col overflow-hidden bg-[var(--md-surface)]">
-      {/* Upper workspace: flush tonal Sidebar + flat Main Viewport + overlays stopping above persistent 80px PlayerDock */}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {showWindowControls && (queueOpen || immersiveOpen) && (
           <div className="absolute right-4 top-3 z-40">
@@ -349,7 +348,6 @@ export function App() {
           </>
         )}
 
-        {/* Main Surface — flat tonal canvas, zero box-in-box border clutter */}
         <main className="isolate @container relative flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--md-surface)]">
           <TopBar heroOverlay={false} isCompactQueue={isCompactQueue} />
           <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
@@ -357,18 +355,15 @@ export function App() {
           </div>
         </main>
 
-        {/* Full-viewport Queue Overlay stopping cleanly above the persistent 80px PlayerDock */}
         {queueOpen && !immersiveOpen && (
           <div className="absolute inset-0 z-30 flex overflow-hidden bg-[var(--md-surface)]">
             <QueuePanel />
           </div>
         )}
 
-        {/* Full-viewport Synced Lyrics Overlay stopping cleanly above the persistent 80px PlayerDock */}
         {immersiveOpen && <ImmersiveLyricsView />}
       </div>
 
-      {/* Centered floating status toast aligned over the persistent 80px PlayerDock */}
       {toastText && (
         <div className="pointer-events-none fixed inset-x-4 bottom-[92px] z-50 flex justify-center">
           <button
@@ -382,7 +377,6 @@ export function App() {
         </div>
       )}
 
-      {/* Persistent full-width 80px Bottom Player Bar across Browse, Queue, and Lyrics */}
       <div className="relative z-40 shrink-0">
         <PlayerDock />
       </div>

@@ -241,7 +241,8 @@ async fn audio_pipeline_modal_renders_four_stages_for_bit_transparent_and_dsp_mo
     assert!(bt_screen.contains("USB Hi-Fi DAC"));
     assert!(bt_screen.contains("Native Rate"));
 
-    // Case 2: Active DSP + Shared + Resampled + VBR + Fallback + Exclusive Unsupported
+    // Case 2: Active DSP + Shared + Resampled + VBR + Fallback
+    app.config.audio_exclusive = false;
     app.config.eq_enabled = true;
     app.config.eq_bands_db = EqPreset::BassBoost.bands_db().unwrap();
     app.config.normalization_mode = NormalizationMode::Dynamic;
@@ -262,7 +263,7 @@ async fn audio_pipeline_modal_renders_four_stages_for_bit_transparent_and_dsp_mo
         configured_device: "alsa/hw:CARD=DAC,DEV=0".to_string(),
         active_device: "auto".to_string(),
         device_fallback_active: true,
-        audio_exclusive: true,
+        audio_exclusive: false,
         exclusive_supported: false,
         ..Default::default()
     };
@@ -276,7 +277,14 @@ async fn audio_pipeline_modal_renders_four_stages_for_bit_transparent_and_dsp_mo
     assert!(dsp_screen.contains("Speed (1.25x)"));
     assert!(dsp_screen.contains("Resampled (44.1 kHz → 48 kHz)"));
     assert!(dsp_screen.contains("Selected output device is unavailable"));
-    assert!(dsp_screen.contains("Exclusive mode requires a direct ALSA"));
+
+    // Case 3: Exclusive requested on unsupported backend bypasses DSP while showing shared + notice
+    app.config.audio_exclusive = true;
+    app.audio_pipeline.audio_exclusive = true;
+    let excl_unsupported_screen = render_screen(&mut app, 96, 32);
+    assert!(excl_unsupported_screen.contains("Bit-Transparent"));
+    assert!(excl_unsupported_screen.contains("Shared"));
+    assert!(excl_unsupported_screen.contains("Exclusive mode requires a direct ALSA"));
 
     // Tiny terminal does not panic.
     let _ = render_screen(&mut app, 28, 8);
@@ -313,7 +321,7 @@ async fn equalizer_modal_renders_custom_presets_save_prompt_and_device_auto_eq()
     assert!(cfg.set_device_eq_profile("auto", Some("Warm Studio")));
 
     let (mut app, _srx, _arx) = crate::app::App::new_for_test(cfg);
-    app.active_eq_preset = Some("Warm Studio".to_string());
+    app.select_custom_eq_preset(0);
     app.modal = crate::app::ActiveModal::Equalizer { selected_band: 0 };
 
     let screen = render_eq(&mut app, 92, 32);
@@ -436,7 +444,7 @@ async fn deezer_playlists_remain_visible_even_with_legacy_spotify_provider_mode(
         .await;
     app.ytm_playlists = vec![
         Playlist {
-            id: "DEEZER:LIKED".to_string(),
+            id: sonata_core::providers::DEEZER_LIKED_ID.to_string(),
             name: "Liked Songs".to_string(),
             source: ProviderSource::Deezer,
             track_count: Some(12),

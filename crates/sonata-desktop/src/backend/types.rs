@@ -5,18 +5,25 @@
 //! 3. **Handle**: `BackendHandle` sends commands and shuts down synchronously via a bounded `sync_channel` timeout.
 //! 4. **Internal Events**: `InternalEvent` and `ExportFingerprint` carry async task completions and deduplicate now-playing exports.
 
+#[cfg(test)]
+use super::published::PublishedState;
+use super::published::{
+    AudioSlice, AuthSlice, ConnectSlice, DetailSlice, DownloadsSlice, ExploreSlice, HistorySlice,
+    HomeSlice, LikedSlice, LocalSlice, LyricsSlice, PlaybackSlice, PlaylistsSlice, QueueSlice,
+    RadioSlice, SearchSlice, ServersSlice, StatsSlice, StatusSlice,
+};
+use serde::Deserialize;
 use sonata_core::auth::ExtractedCookies;
 use sonata_core::automix::AutomixModelsStatus;
 use sonata_core::connect::{
     ConnectAudioDevice, ConnectAudioPipeline, ConnectAudioSettings, ConnectStateSnapshot,
 };
 use sonata_core::lyrics::{LyricsProviderResult, LyricsState};
-use sonata_core::player::{PlaybackState, RepeatMode};
+use sonata_core::player::RepeatMode;
 #[cfg(test)]
 use sonata_core::playlists::is_personal_track_id;
 use sonata_core::playlists::PersonalPlaylist;
-use sonata_core::providers::catalog::ActiveProviderState;
-use sonata_core::providers::hifi::{ResolvedMusicVideo, VideoQualityStream};
+use sonata_core::providers::hifi::ResolvedMusicVideo;
 use sonata_core::providers::local::LocalScanResult;
 use sonata_core::providers::servers::{
     ServerHealthReport, ServerKind, ServerLibrary, ServerProfile, ServerSpeedTestReport,
@@ -29,27 +36,28 @@ use sonata_core::providers::ytmusic::{
 use sonata_core::providers::{CatalogProvider, Playlist, ProviderSource, StreamQualityTier, Track};
 use sonata_core::stats::{StatsSummary, StatsWindow};
 use sonata_core::updater::UpdateCheckResult;
-use sonata_runtime::auth::BrowserOption;
 use sonata_runtime::config::{
-    detect_eq_preset, eq_bands_are_flat, sanitize_audio_device, sanitize_crossfade_secs,
-    sanitize_eq_bands, sanitize_eq_preamp_db, AppConfig, EqPreset, NormalizationMode,
-    EQ_BAND_COUNT,
+    detect_eq_preset, eq_bands_are_flat, migrate_eq_bands_5_to_10, sanitize_audio_device,
+    sanitize_crossfade_secs, sanitize_eq_bands, sanitize_eq_preamp_db, AppConfig, EqPreset,
+    NormalizationMode, EQ_BAND_COUNT,
 };
-use sonata_runtime::connect::{PairedDeviceInfo, PendingPairRequest};
+#[cfg(test)]
 use sonata_runtime::discord::DiscordRpcStatus;
-use sonata_runtime::downloads::{DownloadCollectionRef, DownloadedCollection, DownloadedTrack};
+use sonata_runtime::downloads::{DownloadedCollection, DownloadedTrack};
 use sonata_runtime::i18n::AppLanguage;
 use sonata_runtime::player::mpv::is_bit_transparent_dsp;
-use sonata_runtime::player::{AudioOutputDevice, AudioPipelineTelemetry, MixingState};
-use std::collections::{HashMap, HashSet};
+use sonata_runtime::player::{AudioOutputDevice, AudioPipelineTelemetry};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind")]
 pub(crate) enum NavTarget {
+    #[default]
     Home,
     Explore,
     Radio,
@@ -58,9 +66,15 @@ pub(crate) enum NavTarget {
     Stats,
     Search,
     Queue,
-    Playlist(String),
-    Album(String),
-    Artist(String),
+    Playlist {
+        id: String,
+    },
+    Album {
+        id: String,
+    },
+    Artist {
+        id: String,
+    },
     MoodCategory {
         title: String,
         browse_id: String,
@@ -82,22 +96,82 @@ pub(crate) enum UiWindowCmd {
     OpenExtensionVerification { ext_id: String, auth_url: String },
 }
 
-#[derive(Debug)]
+fn default_true() -> bool {
+    true
+}
+
+fn deserialize_sleep_minutes_as_secs<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<u64>::deserialize(deserializer).map(|mins| mins.map(|m| m.saturating_mul(60)))
+}
+
+fn deserialize_eq_bands_from_slice<'de, D>(
+    deserializer: D,
+) -> Result<[f32; EQ_BAND_COUNT], D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Vec::<f32>::deserialize(deserializer).map(|bands| migrate_eq_bands_5_to_10(&bands))
+}
+
+fn deserialize_trimmed_opt_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer)
+        .map(|opt| opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
+}
+
+fn deserialize_trimmed_opt_path<'de, D>(deserializer: D) -> Result<Option<PathBuf>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_trimmed_opt_string(deserializer).map(|opt| opt.map(PathBuf::from))
+}
+
+fn deserialize_home_shelf_from_ui<'de, D>(deserializer: D) -> Result<HomeShelf, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    crate::ipc::library::UiHomeShelfDto::deserialize(deserializer).map(Into::into)
+}
+
+fn deserialize_opt_mood_chip_from_ui<'de, D>(deserializer: D) -> Result<Option<MoodChip>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<crate::ipc::library::UiMoodChipDto>::deserialize(deserializer)
+        .map(|opt| opt.map(Into::into))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type")]
 pub(crate) enum BackendCmd {
-    Navigate(NavTarget),
+    Navigate {
+        target: NavTarget,
+    },
     OpenCollection {
         id: String,
         title: String,
         subtitle: String,
+        #[serde(default)]
         thumbnail_url: Option<String>,
         editable: bool,
     },
-    OpenArtist(String),
-    OpenArtistByName(String),
+    OpenArtist {
+        id: String,
+    },
+    OpenArtistByName {
+        name: String,
+    },
     OpenAlbum {
+        #[serde(default)]
         album_id: Option<String>,
         title: String,
         artist: String,
+        #[serde(default)]
         thumbnail_url: Option<String>,
     },
     OpenMoodCategory {
@@ -105,9 +179,17 @@ pub(crate) enum BackendCmd {
         browse_id: String,
         params: String,
     },
-    OpenMoodByTitle(String),
-    OpenShelfDetail(HomeShelf),
-    SelectHomeChip(Option<MoodChip>),
+    OpenMoodByTitle {
+        title: String,
+    },
+    OpenShelfDetail {
+        #[serde(deserialize_with = "deserialize_home_shelf_from_ui")]
+        shelf: HomeShelf,
+    },
+    SelectHomeChip {
+        #[serde(default, deserialize_with = "deserialize_opt_mood_chip_from_ui")]
+        chip: Option<MoodChip>,
+    },
     RefreshActivePlaylist,
     RefreshHome,
     RefreshExplore,
@@ -115,45 +197,85 @@ pub(crate) enum BackendCmd {
     RefreshLibrary,
     RefreshHistory,
     RefreshAccount,
-    StartTrackRadio(Track),
+    StartTrackRadio {
+        track: Track,
+    },
     StartQuickRadio,
-    SignInWithBrowser(String),
+    SignInWithBrowser {
+        browser_id: String,
+    },
     ClearSignInError,
     SignOut,
-    SetActiveProvider(CatalogProvider),
-    SignOutProvider(CatalogProvider),
-    SignInDeezerArl(String),
+    SetActiveProvider {
+        provider: CatalogProvider,
+    },
+    SignOutProvider {
+        provider: CatalogProvider,
+    },
+    SignInDeezerArl {
+        arl: String,
+    },
     SignInQobuzCredentials {
         email_or_username: String,
         password: String,
     },
-    SignInQobuzToken(String),
+    SignInQobuzToken {
+        token: String,
+    },
     StartTidalDeviceAuth,
-    PollTidalDeviceAuth(String),
+    PollTidalDeviceAuth {
+        device_code: String,
+    },
     CancelTidalDeviceAuth,
-    SetAudioQuality(StreamQualityTier),
-    SelectLyricsProvider(String),
-    SetLyricsProviderOrder(Vec<String>),
-    SetAutoUpgradeDownloadsToFlac(bool),
+    SetAudioQuality {
+        tier: StreamQualityTier,
+    },
+    SelectLyricsProvider {
+        provider_id: String,
+    },
+    SetLyricsProviderOrder {
+        order: Vec<String>,
+    },
+    SetAutoUpgradeDownloadsToFlac {
+        enabled: bool,
+    },
     UpgradeLossyDownloads,
-    SetSmartSyncIntervalHours(u8),
-    SetActiveUserCounterEnabled(bool),
-    DeleteRemotePlaylist(String),
+    SetSmartSyncIntervalHours {
+        hours: u8,
+    },
+    SetActiveUserCounterEnabled {
+        enabled: bool,
+    },
+    DeleteRemotePlaylist {
+        playlist_id: String,
+    },
     ToggleFollowArtist {
         channel_id: String,
         subscribe: bool,
     },
-    FetchSearchSuggestions(String),
-    Search(String),
+    FetchSearchSuggestions {
+        query: String,
+    },
+    Search {
+        query: String,
+    },
     PlayTracks {
         tracks: Vec<Track>,
         start_index: usize,
         shuffle: bool,
     },
-    PlayQueueIndex(usize),
-    PlayTrackNext(Track),
-    AddTrackToQueue(Track),
-    RemoveFromQueue(usize),
+    PlayQueueIndex {
+        index: usize,
+    },
+    PlayTrackNext {
+        track: Track,
+    },
+    AddTrackToQueue {
+        track: Track,
+    },
+    RemoveFromQueue {
+        index: usize,
+    },
     MoveQueueItem {
         from: usize,
         to: usize,
@@ -161,35 +283,66 @@ pub(crate) enum BackendCmd {
     ClearQueue,
     ShuffleQueue,
     TogglePause,
-    SetPaused(bool),
+    SetPaused {
+        paused: bool,
+    },
     Stop,
     NextTrack,
     PrevTrack,
-    SeekAbsolute(f64),
-    SeekRelative(f64),
-    SetVolume(u8),
+    SeekAbsolute {
+        secs: f64,
+    },
+    SeekRelative {
+        secs: f64,
+    },
+    SetVolume {
+        volume: u8,
+    },
     ToggleMute,
     ToggleShuffle,
-    SetShuffle(bool),
+    SetShuffle {
+        shuffle: bool,
+    },
     CycleRepeat,
-    SetRepeat(RepeatMode),
+    SetRepeat {
+        mode: RepeatMode,
+    },
     ToggleAutoplay,
     ToggleHiFi,
     ToggleJioSaavn,
     TogglePersonalOnlyMode,
-    SetAutoDownloadLiked(bool),
+    SetAutoDownloadLiked {
+        enabled: bool,
+    },
     ToggleLocalMusicEnabled,
-    AddLocalMusicDir(PathBuf),
-    RemoveLocalMusicDir(PathBuf),
+    AddLocalMusicDir {
+        path: PathBuf,
+    },
+    RemoveLocalMusicDir {
+        path: PathBuf,
+    },
     ScanLocalMusic,
     ToggleAttributePersonalToYtm,
-    StepCacheLimit(bool),
+    StepCacheLimit {
+        up: bool,
+    },
     ToggleMotionCovers,
     ToggleReduceMotion,
-    SetLanguage(AppLanguage),
-    SetPlaybackSpeed(f64),
+    SetLanguage {
+        language: AppLanguage,
+    },
+    SetPlaybackSpeed {
+        speed: f64,
+    },
     ToggleSkipSilence,
-    SetSleepTimer(Option<u64>),
+    SetSleepTimer {
+        #[serde(
+            default,
+            rename = "minutes",
+            deserialize_with = "deserialize_sleep_minutes_as_secs"
+        )]
+        seconds: Option<u64>,
+    },
     ToggleLyricsTranslate,
     ToggleLyricsRomanize,
     SetLyricsOffset {
@@ -198,37 +351,60 @@ pub(crate) enum BackendCmd {
     StepLyricsOffset {
         delta_ms: i32,
     },
-    SetVideoMode(bool),
-    SetVideoQuality(String),
-    ToggleLike(Track),
+    SetVideoMode {
+        enabled: bool,
+    },
+    SetVideoQuality {
+        quality: String,
+    },
+    ToggleLike {
+        track: Track,
+    },
     ToggleSaveAlbum,
     ToggleSavePlaylist {
         id: String,
         title: String,
+        #[serde(default)]
         thumbnail_url: Option<String>,
         save: bool,
     },
-    CreateYtmPlaylist(String),
-    CreatePersonalPlaylist(String),
-    SaveQueueAsPersonalPlaylist(String),
+    CreateYtmPlaylist {
+        name: String,
+    },
+    CreatePersonalPlaylist {
+        name: String,
+    },
+    SaveQueueAsPersonalPlaylist {
+        name: String,
+    },
     ImportPersonalPlaylist {
         content: String,
         fallback_name: String,
     },
-    DeduplicatePersonalPlaylist(String),
+    DeduplicatePersonalPlaylist {
+        id: String,
+    },
     ExportPlaylist {
         name: String,
         tracks: Vec<Track>,
         format: String,
     },
-    DeletePersonalPlaylist(String),
+    DeletePersonalPlaylist {
+        id: String,
+    },
     EditPlaylist {
         playlist_id: String,
+        #[serde(default, deserialize_with = "deserialize_trimmed_opt_string")]
         title: Option<String>,
+        #[serde(default, deserialize_with = "deserialize_trimmed_opt_string")]
         description: Option<String>,
+        #[serde(default, deserialize_with = "deserialize_trimmed_opt_string")]
         privacy: Option<String>,
+        #[serde(default, deserialize_with = "deserialize_trimmed_opt_path")]
         cover_path: Option<PathBuf>,
+        #[serde(default, deserialize_with = "deserialize_trimmed_opt_string")]
         cover_base64: Option<String>,
+        #[serde(default, deserialize_with = "deserialize_trimmed_opt_string")]
         cover_mime: Option<String>,
     },
     ReorderPlaylistTrack {
@@ -250,83 +426,137 @@ pub(crate) enum BackendCmd {
         track: Track,
         playlist_id: String,
     },
-    RemoveTrackFromPlaylist(usize),
+    RemoveTrackFromPlaylist {
+        index: usize,
+    },
     ClickLinkSpotify,
     CheckForUpdates,
     RefreshDownloads,
     DownloadTrack {
         track: Track,
-        collection: Option<DownloadCollectionRef>,
+        #[serde(default)]
+        collection_id: Option<String>,
+        #[serde(default)]
+        collection_title: Option<String>,
     },
-    RemoveDownloadedTrack(String),
+    RemoveDownloadedTrack {
+        track_id: String,
+    },
     DownloadCollection {
         collection_id: String,
         title: String,
         source: ProviderSource,
+        #[serde(default)]
         artwork_url: Option<String>,
         tracks: Vec<Track>,
     },
-    RemoveDownloadedCollection(String),
-    SetDownloadsDir(Option<PathBuf>),
-    StepDownloadsLimit(bool),
+    RemoveDownloadedCollection {
+        collection_id: String,
+    },
+    SetDownloadsDir {
+        #[serde(default, deserialize_with = "deserialize_trimmed_opt_path")]
+        path: Option<PathBuf>,
+    },
+    StepDownloadsLimit {
+        up: bool,
+    },
     ClearAllDownloads,
     ToggleDiscordRpc,
     RefreshServers,
     SaveServerProfile {
+        #[serde(default)]
         id: Option<String>,
         name: String,
         kind: ServerKind,
         base_url: String,
+        #[serde(default)]
         username: Option<String>,
+        #[serde(default)]
         password: Option<String>,
+        #[serde(default)]
         api_key: Option<String>,
+        #[serde(default)]
         bearer_token: Option<String>,
+        #[serde(default)]
         share: Option<String>,
+        #[serde(default)]
         domain: Option<String>,
+        #[serde(default)]
         local_mount_path: Option<PathBuf>,
+        #[serde(default)]
         allow_insecure_lan_http: bool,
     },
     TestServerDraft {
         name: String,
         kind: ServerKind,
         base_url: String,
+        #[serde(default)]
         username: Option<String>,
+        #[serde(default)]
         password: Option<String>,
+        #[serde(default)]
         api_key: Option<String>,
+        #[serde(default)]
         bearer_token: Option<String>,
+        #[serde(default)]
         share: Option<String>,
+        #[serde(default)]
         domain: Option<String>,
+        #[serde(default)]
         local_mount_path: Option<PathBuf>,
+        #[serde(default)]
         allow_insecure_lan_http: bool,
     },
-    ProbeServerHealth(String),
-    RunServerSpeedTest(String),
-    ToggleServerEnabled(String),
-    RemoveServerProfile(String),
+    ProbeServerHealth {
+        id: String,
+    },
+    RunServerSpeedTest {
+        id: String,
+    },
+    ToggleServerEnabled {
+        id: String,
+    },
+    RemoveServerProfile {
+        id: String,
+    },
     SelectServer {
         server_id: String,
+        #[serde(default)]
         library_id: Option<String>,
+        #[serde(default)]
         folder_path: Option<String>,
     },
-    SetWindowAddress(Option<String>),
+    SetWindowAddress {
+        #[serde(default)]
+        addr: Option<String>,
+    },
+    #[serde(skip)]
     SetWindowVisible(bool),
-    SetUiCompact(bool),
+    SetUiCompact {
+        compact: bool,
+    },
     ToggleGapless,
-    SetCrossfade(u8),
+    SetCrossfade {
+        secs: u8,
+    },
     ToggleAutomix,
     DownloadAutomixModels,
     DeleteAutomixModels,
     SetEqualizer {
         enabled: bool,
+        #[serde(deserialize_with = "deserialize_eq_bands_from_slice")]
         bands_db: [f32; EQ_BAND_COUNT],
+        #[serde(default = "default_true")]
         persist: bool,
     },
     SetEqualizerPreamp {
         preamp_db: f32,
+        #[serde(default = "default_true")]
         persist: bool,
     },
     SaveCustomEqPreset {
         name: String,
+        #[serde(deserialize_with = "deserialize_eq_bands_from_slice")]
         bands_db: [f32; EQ_BAND_COUNT],
     },
     DeleteCustomEqPreset {
@@ -337,9 +567,12 @@ pub(crate) enum BackendCmd {
     },
     SetDeviceEqProfile {
         device: String,
+        #[serde(default)]
         preset: Option<String>,
     },
-    SetNormalizationMode(NormalizationMode),
+    SetNormalizationMode {
+        mode: NormalizationMode,
+    },
     SetAudioDevice {
         device: String,
     },
@@ -351,10 +584,13 @@ pub(crate) enum BackendCmd {
     SaveScrobbleConfig {
         lastfm_enabled: bool,
         lastfm_api_key: String,
+        #[serde(default)]
         lastfm_api_secret: Option<String>,
+        #[serde(default)]
         lastfm_session_key: Option<String>,
         lastfm_username: String,
         listenbrainz_enabled: bool,
+        #[serde(default)]
         listenbrainz_token: Option<String>,
         listenbrainz_username: String,
     },
@@ -362,13 +598,24 @@ pub(crate) enum BackendCmd {
         lastfm: bool,
         listenbrainz: bool,
     },
-    LoadListeningStats(StatsWindow),
+    LoadListeningStats {
+        window: StatsWindow,
+    },
     ToggleConnect,
-    SetConnectDeviceName(String),
+    SetConnectDeviceName {
+        name: String,
+    },
     RegenerateConnectPin,
-    UnpairConnectDevice(String),
-    ApproveConnectPair(String),
-    RejectConnectPair(String),
+    UnpairConnectDevice {
+        device_id: String,
+    },
+    ApproveConnectPair {
+        request_id: String,
+    },
+    RejectConnectPair {
+        request_id: String,
+    },
+    #[serde(skip)]
     Shutdown(std::sync::mpsc::SyncSender<()>),
 }
 
@@ -415,277 +662,33 @@ pub(crate) struct SnapshotRevisions {
 pub(crate) struct DesktopSnapshot {
     pub snapshot_revision: u64,
     pub revisions: SnapshotRevisions,
-    pub config: AppConfig,
-    pub active_nav: NavTarget,
-    pub status_line: String,
-    pub available_browsers: Vec<BrowserOption>,
-    pub signed_in_browser: Option<String>,
-    pub user_profile: Option<YtAccountProfile>,
-    pub user_avatar_path: Option<PathBuf>,
-    pub signing_in: bool,
-    pub sign_in_error: Option<String>,
-    pub provider_state: ActiveProviderState,
-    pub tidal_device_auth: Option<TidalDeviceAuthSession>,
-    pub ytm_playlists: Vec<Playlist>,
-    pub library_albums: Vec<HomeCard>,
-    pub library_artists: Vec<HomeCard>,
-    pub library_extras_loading: bool,
-    pub home_chips: Vec<MoodChip>,
-    pub active_home_chip: Option<MoodChip>,
-    pub home_shelves: Vec<HomeShelf>,
-    pub home_loading: bool,
-    pub home_error: Option<String>,
-    pub explore_shelves: Vec<HomeShelf>,
-    pub mood_tiles: Vec<MoodCategoryTile>,
-    pub explore_loading: bool,
-    pub mood_page_title: String,
-    pub mood_page_shelves: Vec<HomeShelf>,
-    pub mood_page_loading: bool,
-    pub shelf_detail: Option<HomeShelf>,
-    pub radio_shelves: Vec<HomeShelf>,
-    pub radio_loading: bool,
-    pub history_tracks: Vec<Track>,
-    pub history_loading: bool,
-    pub last_played_tracks: Vec<Track>,
-    pub recent_searches: Vec<String>,
-    pub search_suggestions: Vec<String>,
-    pub search_query: String,
-    pub search_results: Vec<Track>,
-    pub search_rich: RichSearchResult,
-    pub search_loading: bool,
-    pub playlist_id: Option<String>,
-    pub playlist_heading: String,
-    pub playlist_subtitle: String,
-    pub playlist_cover_url: Option<String>,
-    pub playlist_editable: bool,
-    pub playlist_tracks: Vec<Track>,
-    pub playlist_loading: bool,
-    pub album_detail: Option<AlbumDetail>,
-    pub album_loading: bool,
-    pub album_error: Option<String>,
-    pub artist_page: Option<ArtistPage>,
-    pub artist_banner_url: Option<String>,
-    pub artist_loading: bool,
-    pub artist_error: Option<String>,
-    pub liked_track_ids: std::collections::HashSet<String>,
-    pub queue: Vec<Track>,
-    pub current_index: Option<usize>,
-    pub paused: bool,
-    pub muted: bool,
     pub position_secs: f64,
-    pub duration_secs: f64,
-    pub volume: u8,
-    pub shuffle: bool,
-    pub repeat: RepeatMode,
-    pub autoplay: bool,
-    pub stream_badge: String,
-    pub upgrading_quality: bool,
-    pub loading_track: bool,
-    pub playback_speed: f64,
-    pub skip_silence: bool,
-    pub bit_transparent_dsp: bool,
-    pub audio_devices: Vec<AudioOutputDevice>,
-    pub audio_pipeline: AudioPipelineTelemetry,
-    pub sleep_timer_remaining_secs: Option<u64>,
-    pub video_mode: bool,
-    pub video_loading: bool,
-    pub music_video_candidate: Option<MusicVideoCandidate>,
-    pub available_video_qualities: Vec<VideoQualityStream>,
-    pub lyrics: LyricsState,
-    pub lyrics_providers: Vec<LyricsProviderResult>,
-    pub active_lyrics_provider_id: Option<String>,
-    pub lyrics_offset_ms: i32,
-    pub translated_lyrics: Option<Vec<String>>,
-    pub romanized_lyrics: Option<Vec<String>>,
-    pub art_path: Option<PathBuf>,
-    pub motion_cover_path: Option<PathBuf>,
-    pub ambient_rgb: (u8, u8, u8),
-    pub spotify_notice: Option<String>,
-    pub update_info: Option<UpdateCheckResult>,
-    pub checking_updates: bool,
-    pub downloaded_tracks: Vec<DownloadedTrack>,
-    pub downloaded_collections: Vec<DownloadedCollection>,
-    pub synced_collection_ids: HashSet<String>,
-    pub downloaded_track_ids: HashSet<String>,
-    pub downloading_track_ids: HashSet<String>,
-    pub upgrading_downloads: bool,
-    pub downloads_total_bytes: u64,
-    pub discord_status: DiscordRpcStatus,
-    pub server_profiles: Vec<ServerProfile>,
-    pub server_statuses: HashMap<String, String>,
-    pub server_health: HashMap<String, ServerHealthReport>,
-    pub server_speed_tests: HashMap<String, ServerSpeedTestReport>,
-    pub server_speed_testing: HashSet<String>,
-    pub active_server_id: Option<String>,
-    pub server_libraries: Vec<ServerLibrary>,
-    pub server_artists: Vec<HomeCard>,
-    pub server_albums: Vec<HomeCard>,
-    pub server_playlists: Vec<Playlist>,
-    pub server_tracks: Vec<Track>,
-    pub server_current_folder: Option<String>,
-    pub server_loading: bool,
-    pub server_test_result: Option<Result<String, String>>,
-    pub local_scan: LocalScanResult,
-    pub local_scanning: bool,
-    pub personal_playlists: Vec<PersonalPlaylist>,
-    pub scrobble_status: ScrobbleUiStatus,
-    pub stats_window: StatsWindow,
-    pub stats_summary: StatsSummary,
-    pub stats_loading: bool,
-    pub connect_running: bool,
-    pub connect_http_port: Option<u16>,
-    pub connect_pin: Option<String>,
-    pub connect_paired_devices: Vec<PairedDeviceInfo>,
-    pub connect_pending_pair: Option<PendingPairRequest>,
-    pub connect_error: Option<String>,
-    pub automix_models_ready: bool,
-    pub automix_models_downloading: bool,
-    pub automix_models_total_bytes: u64,
-    pub automix_models_error: Option<String>,
-    pub mixing_state: Option<MixingState>,
+    pub config: Arc<AppConfig>,
+    pub status: Arc<StatusSlice>,
+    pub auth: Arc<AuthSlice>,
+    pub playlists: Arc<PlaylistsSlice>,
+    pub home: Arc<HomeSlice>,
+    pub explore: Arc<ExploreSlice>,
+    pub radio: Arc<RadioSlice>,
+    pub history: Arc<HistorySlice>,
+    pub search: Arc<SearchSlice>,
+    pub detail: Arc<DetailSlice>,
+    pub liked: Arc<LikedSlice>,
+    pub queue: Arc<QueueSlice>,
+    pub playback: Arc<PlaybackSlice>,
+    pub audio: Arc<AudioSlice>,
+    pub lyrics: Arc<LyricsSlice>,
+    pub downloads: Arc<DownloadsSlice>,
+    pub servers: Arc<ServersSlice>,
+    pub local: Arc<LocalSlice>,
+    pub stats: Arc<StatsSlice>,
+    pub connect: Arc<ConnectSlice>,
 }
 
 #[cfg(test)]
 impl DesktopSnapshot {
     pub(crate) fn test_sample() -> Self {
-        Self {
-            snapshot_revision: 0,
-            revisions: SnapshotRevisions::default(),
-            config: AppConfig::default(),
-            active_nav: NavTarget::Home,
-            status_line: String::new(),
-            available_browsers: Vec::new(),
-            signed_in_browser: None,
-            user_profile: None,
-            user_avatar_path: None,
-            signing_in: false,
-            sign_in_error: None,
-            provider_state: ActiveProviderState {
-                active_provider: CatalogProvider::YouTubeMusic,
-                capabilities: sonata_core::providers::catalog::ProviderCapabilities::for_provider(
-                    CatalogProvider::YouTubeMusic,
-                ),
-                accounts: Vec::new(),
-            },
-            tidal_device_auth: None,
-            ytm_playlists: Vec::new(),
-            library_albums: Vec::new(),
-            library_artists: Vec::new(),
-            library_extras_loading: false,
-            home_chips: Vec::new(),
-            active_home_chip: None,
-            home_shelves: Vec::new(),
-            home_loading: false,
-            home_error: None,
-            explore_shelves: Vec::new(),
-            mood_tiles: Vec::new(),
-            explore_loading: false,
-            mood_page_title: String::new(),
-            mood_page_shelves: Vec::new(),
-            mood_page_loading: false,
-            shelf_detail: None,
-            radio_shelves: Vec::new(),
-            radio_loading: false,
-            history_tracks: Vec::new(),
-            history_loading: false,
-            last_played_tracks: Vec::new(),
-            recent_searches: Vec::new(),
-            search_suggestions: Vec::new(),
-            search_query: String::new(),
-            search_results: Vec::new(),
-            search_rich: RichSearchResult::default(),
-            search_loading: false,
-            playlist_id: None,
-            playlist_heading: String::new(),
-            playlist_subtitle: String::new(),
-            playlist_cover_url: None,
-            playlist_editable: false,
-            playlist_tracks: Vec::new(),
-            playlist_loading: false,
-            album_detail: None,
-            album_loading: false,
-            album_error: None,
-            artist_page: None,
-            artist_banner_url: None,
-            artist_loading: false,
-            artist_error: None,
-            liked_track_ids: HashSet::new(),
-            queue: Vec::new(),
-            current_index: None,
-            paused: true,
-            muted: false,
-            position_secs: 0.0,
-            duration_secs: 0.0,
-            volume: 80,
-            shuffle: false,
-            repeat: RepeatMode::Off,
-            autoplay: true,
-            stream_badge: String::new(),
-            upgrading_quality: false,
-            loading_track: false,
-            playback_speed: 1.0,
-            skip_silence: false,
-            bit_transparent_dsp: true,
-            audio_devices: Vec::new(),
-            audio_pipeline: AudioPipelineTelemetry::default(),
-            sleep_timer_remaining_secs: None,
-            video_mode: false,
-            video_loading: false,
-            music_video_candidate: None,
-            available_video_qualities: Vec::new(),
-            lyrics: LyricsState::Idle,
-            lyrics_providers: Vec::new(),
-            active_lyrics_provider_id: None,
-            lyrics_offset_ms: 0,
-            translated_lyrics: None,
-            romanized_lyrics: None,
-            art_path: None,
-            motion_cover_path: None,
-            ambient_rgb: (0, 0, 0),
-            spotify_notice: None,
-            update_info: None,
-            checking_updates: false,
-            downloaded_tracks: Vec::new(),
-            downloaded_collections: Vec::new(),
-            synced_collection_ids: HashSet::new(),
-            downloaded_track_ids: HashSet::new(),
-            downloading_track_ids: HashSet::new(),
-            upgrading_downloads: false,
-            downloads_total_bytes: 0,
-            discord_status: DiscordRpcStatus::Disconnected,
-            server_profiles: Vec::new(),
-            server_statuses: HashMap::new(),
-            server_health: HashMap::new(),
-            server_speed_tests: HashMap::new(),
-            server_speed_testing: HashSet::new(),
-            active_server_id: None,
-            server_libraries: Vec::new(),
-            server_artists: Vec::new(),
-            server_albums: Vec::new(),
-            server_playlists: Vec::new(),
-            server_tracks: Vec::new(),
-            server_current_folder: None,
-            server_loading: false,
-            server_test_result: None,
-            local_scan: LocalScanResult::default(),
-            local_scanning: false,
-            personal_playlists: Vec::new(),
-            scrobble_status: ScrobbleUiStatus::default(),
-            stats_window: StatsWindow::Week,
-            stats_summary: StatsSummary::default(),
-            stats_loading: false,
-            connect_running: false,
-            connect_http_port: None,
-            connect_pin: None,
-            connect_paired_devices: Vec::new(),
-            connect_pending_pair: None,
-            connect_error: None,
-            automix_models_ready: false,
-            automix_models_downloading: false,
-            automix_models_total_bytes: 0,
-            automix_models_error: None,
-            mixing_state: None,
-        }
+        PublishedState::default().snapshot_at_current_revision(0.0)
     }
 }
 
@@ -743,7 +746,6 @@ pub(super) fn compute_active_library_sources(
 }
 
 pub(super) use sonata_runtime::connect::{can_play_track_in_mode, filter_transfer_tracks};
-pub(super) use sonata_runtime::media::ExportFingerprint;
 #[cfg(test)]
 use sonata_runtime::player::track_source_tag;
 
@@ -811,8 +813,6 @@ pub(super) fn format_server_speed_badge_for(
 pub(super) fn format_server_speed_badge(report: &ServerSpeedTestReport) -> String {
     format_server_speed_badge_for(report, sonata_runtime::i18n::AppLanguage::En)
 }
-
-pub(super) use sonata_runtime::mpris::sanitize_external_art_fallback;
 
 #[derive(Clone)]
 pub(crate) struct BackendHandle {
@@ -1378,22 +1378,22 @@ pub(super) fn build_connect_state_snapshot(
     assemble_connect_snapshot(
         device_id,
         snap.config.effective_connect_device_name(),
-        &snap.queue,
-        snap.current_index,
-        snap.paused,
-        snap.muted,
-        snap.loading_track,
+        &snap.queue.queue,
+        snap.playback.current_index,
+        snap.playback.paused,
+        snap.playback.muted,
+        snap.playback.loading_track,
         snap.position_secs,
-        snap.duration_secs,
-        snap.volume,
-        snap.shuffle,
-        snap.repeat,
+        snap.playback.duration_secs,
+        snap.playback.volume,
+        snap.playback.shuffle,
+        snap.playback.repeat,
         &snap.config,
-        &snap.audio_devices,
-        &snap.audio_pipeline,
-        snap.video_mode,
-        snap.playback_speed,
-        snap.skip_silence,
+        &snap.audio.audio_devices,
+        &snap.audio.audio_pipeline,
+        snap.playback.video_mode,
+        snap.playback.playback_speed,
+        snap.playback.skip_silence,
     )
 }
 
@@ -1402,25 +1402,22 @@ pub(super) fn build_connect_state_snapshot(
 pub(super) fn build_connect_snapshot(
     device_id: &str,
     device_name: &str,
-    playback: &PlaybackState,
-    muted: bool,
-    loading_track: bool,
+    queue: &[Track],
+    playback: &PlaybackSlice,
+    position_secs: f64,
     config: &AppConfig,
     audio_devices: &[AudioOutputDevice],
     audio_pipeline: &AudioPipelineTelemetry,
-    video_mode: bool,
-    playback_speed: f64,
-    skip_silence: bool,
 ) -> ConnectStateSnapshot {
     assemble_connect_snapshot(
         device_id,
         device_name,
-        &playback.queue,
+        queue,
         playback.current_index,
         playback.paused,
-        muted,
-        loading_track,
-        playback.position_secs,
+        playback.muted,
+        playback.loading_track,
+        position_secs,
         playback.duration_secs,
         playback.volume,
         playback.shuffle,
@@ -1428,9 +1425,9 @@ pub(super) fn build_connect_snapshot(
         config,
         audio_devices,
         audio_pipeline,
-        video_mode,
-        playback_speed,
-        skip_silence,
+        playback.video_mode,
+        playback.playback_speed,
+        playback.skip_silence,
     )
 }
 
@@ -1635,30 +1632,29 @@ mod tests {
 
     #[test]
     fn connect_snapshot_and_transfer_queue_filtering_respect_mode() {
-        let mut playback = PlaybackState::new(72);
         let t1 = dummy_track("local:/music/a.flac", ProviderSource::YouTubeMusic);
         let t2 = dummy_track("ytm123", ProviderSource::YouTubeMusic);
         let t3 = dummy_track("smb:nas:b.flac", ProviderSource::YouTubeMusic);
-        playback.queue = vec![t1.clone(), t2.clone(), t3.clone()];
-        playback.current_index = Some(2);
-        playback.paused = false;
-        playback.position_secs = 42.5;
-        playback.duration_secs = 180.0;
+        let queue = vec![t1.clone(), t2.clone(), t3.clone()];
+        let mut playback = PlaybackSlice {
+            current_index: Some(2),
+            paused: false,
+            duration_secs: 180.0,
+            volume: 72,
+            ..PlaybackSlice::default()
+        };
 
         let cfg = AppConfig::default();
         let default_pipeline = AudioPipelineTelemetry::default();
         let snap = build_connect_snapshot(
             "dev-1",
             "Sonata Desk",
+            &queue,
             &playback,
-            false,
-            false,
+            42.5,
             &cfg,
             &[],
             &default_pipeline,
-            false,
-            1.0,
-            false,
         );
         assert!(snap.playing);
         assert!(!snap.paused);
@@ -1670,18 +1666,16 @@ mod tests {
         assert!(snap.audio_settings.is_some());
         assert!(snap.audio_pipeline.is_some());
 
+        playback.muted = true;
         let muted_snap = build_connect_snapshot(
             "dev-1",
             "Sonata Desk",
+            &queue,
             &playback,
-            true,
-            false,
+            42.5,
             &cfg,
             &[],
             &default_pipeline,
-            false,
-            1.0,
-            false,
         );
         assert_eq!(muted_snap.volume, 0);
 
@@ -1749,62 +1743,72 @@ mod tests {
     }
 
     fn sample_desktop_snapshot() -> DesktopSnapshot {
-        DesktopSnapshot {
-            discord_status: DiscordRpcStatus::Disabled,
-            connect_running: true,
-            connect_http_port: Some(45390),
-            connect_pin: Some("123456".to_string()),
-            ..DesktopSnapshot::test_sample()
-        }
+        let mut snap = DesktopSnapshot::test_sample();
+        Arc::make_mut(&mut snap.status).discord_status = DiscordRpcStatus::Disabled;
+        let connect = Arc::make_mut(&mut snap.connect);
+        connect.connect_running = true;
+        connect.connect_http_port = Some(45390);
+        connect.connect_pin = Some("123456".to_string());
+        snap
     }
 
     #[test]
     fn build_connect_state_snapshot_populates_audio_settings_and_pipeline() {
         let mut desktop_snap = sample_desktop_snapshot();
-        desktop_snap.config.connect_device_name = "Test Desk".to_string();
-        desktop_snap.config.eq_enabled = true;
-        desktop_snap.config.eq_bands_db = [3.0, 1.0, -1.0, 2.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0];
-        desktop_snap.config.upsert_custom_eq_preset(
-            "Studio Test",
-            [3.0, 1.0, -1.0, 2.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0],
-        );
-        desktop_snap.config.normalization_mode = NormalizationMode::ReplayGainAlbum;
-        desktop_snap.config.audio_device = "alsa/hw:1,0".to_string();
-        desktop_snap.config.audio_exclusive = false;
-        desktop_snap.config.crossfade_secs = 4;
-        desktop_snap.playback_speed = 1.25;
-        desktop_snap.skip_silence = true;
-        desktop_snap.video_mode = false;
-        desktop_snap.queue = vec![dummy_track("test-track-1", ProviderSource::YouTubeMusic)];
-        desktop_snap.current_index = Some(0);
-        desktop_snap.paused = false;
+        {
+            let cfg = Arc::make_mut(&mut desktop_snap.config);
+            cfg.connect_device_name = "Test Desk".to_string();
+            cfg.eq_enabled = true;
+            cfg.eq_bands_db = [3.0, 1.0, -1.0, 2.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0];
+            cfg.upsert_custom_eq_preset(
+                "Studio Test",
+                [3.0, 1.0, -1.0, 2.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0],
+            );
+            cfg.normalization_mode = NormalizationMode::ReplayGainAlbum;
+            cfg.audio_device = "alsa/hw:1,0".to_string();
+            cfg.audio_exclusive = false;
+            cfg.crossfade_secs = 4;
+        }
+        Arc::make_mut(&mut desktop_snap.queue).queue =
+            vec![dummy_track("test-track-1", ProviderSource::YouTubeMusic)];
         desktop_snap.position_secs = 15.0;
-        desktop_snap.duration_secs = 240.0;
-        desktop_snap.volume = 68;
-        desktop_snap.audio_devices = vec![
-            AudioOutputDevice::new("auto", "System Default"),
-            AudioOutputDevice::new("alsa/hw:1,0", "Test USB DAC"),
-        ];
-        desktop_snap.audio_pipeline = AudioPipelineTelemetry {
-            source_label: "Test Source".to_string(),
-            delivery: "cached".to_string(),
-            codec: Some("flac".to_string()),
-            bitrate_kbps: Some(980),
-            input_sample_rate_hz: Some(96_000),
-            input_bit_depth: Some(24),
-            input_channels: Some(2),
-            output_sample_rate_hz: Some(96_000),
-            output_bit_depth: Some(24),
-            output_channels: Some(2),
-            resampled: false,
-            current_ao: Some("alsa".to_string()),
-            configured_device: "alsa/hw:1,0".to_string(),
-            active_device: "alsa/hw:1,0".to_string(),
-            device_fallback_active: false,
-            audio_exclusive: true,
-            exclusive_supported: true,
-            ..AudioPipelineTelemetry::default()
-        };
+        {
+            let pb = Arc::make_mut(&mut desktop_snap.playback);
+            pb.playback_speed = 1.25;
+            pb.skip_silence = true;
+            pb.video_mode = false;
+            pb.current_index = Some(0);
+            pb.paused = false;
+            pb.duration_secs = 240.0;
+            pb.volume = 68;
+        }
+        {
+            let audio = Arc::make_mut(&mut desktop_snap.audio);
+            audio.audio_devices = vec![
+                AudioOutputDevice::new("auto", "System Default"),
+                AudioOutputDevice::new("alsa/hw:1,0", "Test USB DAC"),
+            ];
+            audio.audio_pipeline = AudioPipelineTelemetry {
+                source_label: "Test Source".to_string(),
+                delivery: "cached".to_string(),
+                codec: Some("flac".to_string()),
+                bitrate_kbps: Some(980),
+                input_sample_rate_hz: Some(96_000),
+                input_bit_depth: Some(24),
+                input_channels: Some(2),
+                output_sample_rate_hz: Some(96_000),
+                output_bit_depth: Some(24),
+                output_channels: Some(2),
+                resampled: false,
+                current_ao: Some("alsa".to_string()),
+                configured_device: "alsa/hw:1,0".to_string(),
+                active_device: "alsa/hw:1,0".to_string(),
+                device_fallback_active: false,
+                audio_exclusive: true,
+                exclusive_supported: true,
+                ..AudioPipelineTelemetry::default()
+            };
+        }
 
         let connect_snap = build_connect_state_snapshot("test-dev-1", &desktop_snap);
         assert_eq!(connect_snap.device_name, "Test Desk");
@@ -1859,7 +1863,7 @@ mod tests {
         );
 
         // Exclusive mode bypasses crossfade in Connect DSP stages.
-        desktop_snap.config.audio_exclusive = true;
+        Arc::make_mut(&mut desktop_snap.config).audio_exclusive = true;
         let excl_stages = build_connect_state_snapshot("test-dev-1", &desktop_snap)
             .audio_pipeline
             .expect("pipeline")
@@ -1867,11 +1871,17 @@ mod tests {
         assert!(!excl_stages.iter().any(|st| st == en.dsp_stage_crossfade));
 
         // Video mode disables skip-silence while keeping bit-transparent detection accurate.
-        desktop_snap.config.eq_enabled = false;
-        desktop_snap.config.normalization_mode = NormalizationMode::Off;
-        desktop_snap.config.crossfade_secs = 0;
-        desktop_snap.playback_speed = 1.0;
-        desktop_snap.video_mode = true;
+        {
+            let cfg = Arc::make_mut(&mut desktop_snap.config);
+            cfg.eq_enabled = false;
+            cfg.normalization_mode = NormalizationMode::Off;
+            cfg.crossfade_secs = 0;
+        }
+        {
+            let pb = Arc::make_mut(&mut desktop_snap.playback);
+            pb.playback_speed = 1.0;
+            pb.video_mode = true;
+        }
         let bit_transparent = build_connect_state_snapshot("test-dev-1", &desktop_snap)
             .audio_pipeline
             .expect("pipeline")

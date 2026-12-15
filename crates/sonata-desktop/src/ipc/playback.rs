@@ -289,7 +289,7 @@ pub(crate) struct UiQueueSliceDto {
 impl From<&DesktopSnapshot> for UiQueueSliceDto {
     fn from(s: &DesktopSnapshot) -> Self {
         Self {
-            queue: sanitize_ui_tracks(&s.queue),
+            queue: sanitize_ui_tracks(&s.queue.queue),
         }
     }
 }
@@ -325,47 +325,48 @@ pub(crate) struct UiPlaybackSliceDto {
 
 impl UiPlaybackSliceDto {
     pub(crate) fn from_snapshot(s: &DesktopSnapshot, live_pos: f64, live_dur: f64) -> Self {
+        let p = &s.playback;
         let duration_secs = if live_dur > 0.0 {
             live_dur
         } else {
-            s.duration_secs
+            p.duration_secs
         };
         Self {
-            current_index: s.current_index,
-            paused: s.paused,
-            muted: s.muted,
+            current_index: p.current_index,
+            paused: p.paused,
+            muted: p.muted,
             position_secs: live_pos,
             duration_secs,
-            volume: s.volume,
-            shuffle: s.shuffle,
-            repeat: s.repeat,
+            volume: p.volume,
+            shuffle: p.shuffle,
+            repeat: p.repeat,
             autoplay: s.config.autoplay,
-            stream_badge: s.stream_badge.clone(),
-            upgrading_quality: s.upgrading_quality,
-            loading_track: s.loading_track,
-            playback_speed: s.playback_speed,
-            skip_silence: s.skip_silence,
-            bit_transparent_dsp: s.bit_transparent_dsp,
-            sleep_timer_remaining_secs: s.sleep_timer_remaining_secs,
-            video_mode: s.video_mode,
-            video_loading: s.video_loading,
-            has_music_video_candidate: s.music_video_candidate.is_some(),
-            available_video_qualities: s
+            stream_badge: p.stream_badge.clone(),
+            upgrading_quality: p.upgrading_quality,
+            loading_track: p.loading_track,
+            playback_speed: p.playback_speed,
+            skip_silence: p.skip_silence,
+            bit_transparent_dsp: p.bit_transparent_dsp,
+            sleep_timer_remaining_secs: p.sleep_timer_remaining_secs,
+            video_mode: p.video_mode,
+            video_loading: p.video_loading,
+            has_music_video_candidate: p.has_music_video_candidate,
+            available_video_qualities: p
                 .available_video_qualities
                 .iter()
                 .map(|q: &VideoQualityStream| q.quality_label.clone())
                 .collect(),
-            art_path: s
+            art_path: p
                 .art_path
                 .as_ref()
-                .map(|p| p.to_string_lossy().into_owned()),
-            ambient_rgb: s.ambient_rgb,
-            has_motion_cover: s.motion_cover_path.is_some(),
-            motion_cover_path: s
+                .map(|path| path.to_string_lossy().into_owned()),
+            ambient_rgb: p.ambient_rgb,
+            has_motion_cover: p.motion_cover_path.is_some(),
+            motion_cover_path: p
                 .motion_cover_path
                 .as_ref()
-                .map(|p| p.to_string_lossy().into_owned()),
-            mixing_state: s.mixing_state.as_ref().map(MixingStateDto::from),
+                .map(|path| path.to_string_lossy().into_owned()),
+            mixing_state: p.mixing_state.as_ref().map(MixingStateDto::from),
         }
     }
 }
@@ -378,13 +379,14 @@ pub(crate) struct UiAudioSliceDto {
 
 impl From<&DesktopSnapshot> for UiAudioSliceDto {
     fn from(s: &DesktopSnapshot) -> Self {
+        let a = &s.audio;
         Self {
-            audio_devices: s
+            audio_devices: a
                 .audio_devices
                 .iter()
                 .map(AudioOutputDeviceDto::from)
                 .collect(),
-            audio_pipeline: AudioPipelineDto::from(&s.audio_pipeline),
+            audio_pipeline: AudioPipelineDto::from(&a.audio_pipeline),
         }
     }
 }
@@ -422,17 +424,18 @@ pub(crate) struct UiLyricsSliceDto {
 
 impl From<&DesktopSnapshot> for UiLyricsSliceDto {
     fn from(s: &DesktopSnapshot) -> Self {
+        let l = &s.lyrics;
         Self {
-            lyrics: UiLyricsDto::from(&s.lyrics),
-            lyrics_providers: s
+            lyrics: UiLyricsDto::from(&l.lyrics),
+            lyrics_providers: l
                 .lyrics_providers
                 .iter()
                 .map(UiLyricsProviderDto::from)
                 .collect(),
-            active_lyrics_provider_id: s.active_lyrics_provider_id.clone(),
-            lyrics_offset_ms: s.lyrics_offset_ms,
-            translated_lyrics: s.translated_lyrics.clone(),
-            romanized_lyrics: s.romanized_lyrics.clone(),
+            active_lyrics_provider_id: l.active_lyrics_provider_id.clone(),
+            lyrics_offset_ms: l.lyrics_offset_ms,
+            translated_lyrics: l.translated_lyrics.clone(),
+            romanized_lyrics: l.romanized_lyrics.clone(),
         }
     }
 }

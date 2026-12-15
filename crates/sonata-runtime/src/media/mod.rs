@@ -168,24 +168,14 @@ fn write_ephemeral_file_atomic(path: &Path, content: &[u8]) -> std::io::Result<(
         #[cfg(windows)]
         {
             // Retry briefly if an external bar/widget temporarily holds a read handle on Windows.
-            let mut last_err = None;
             for attempt in 0..3 {
                 match fs::rename(&tmp_path, path) {
-                    Ok(()) => {
-                        last_err = None;
-                        break;
-                    }
-                    Err(err) if attempt < 2 => {
-                        last_err = Some(err);
+                    Ok(()) => break,
+                    Err(_) if attempt < 2 => {
                         std::thread::sleep(std::time::Duration::from_millis(8));
                     }
-                    Err(err) => {
-                        last_err = Some(err);
-                    }
+                    Err(err) => return Err(err),
                 }
-            }
-            if let Some(err) = last_err {
-                return Err(err);
             }
         }
         #[cfg(not(windows))]

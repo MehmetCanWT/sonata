@@ -281,11 +281,11 @@ async fn download_and_cache_motion_mp4(
 
 const FFMPEG_HLS_PROTOCOL_WHITELIST: &str = "https,tls,tcp,crypto";
 const FFMPEG_LOCAL_MP4_PROTOCOL_WHITELIST: &str = "file,pipe";
-const SONATA_LOOP_MARKER: &[u8] = b"sonata-loop-v1";
+const SONATA_LOOP_MARKER: &[u8] = b"sonata-loop-v2";
 
 fn build_ffmpeg_hls_remux_attempts(hls_url: &str, out_path: &Path) -> Vec<Vec<String>> {
     let out = out_path.to_string_lossy().into_owned();
-    let vf = "scale=480:480:force_original_aspect_ratio=increase:flags=lanczos,crop=480:480";
+    let vf = "fps=24,scale=480:480:force_original_aspect_ratio=increase:flags=lanczos,crop=480:480";
     vec![
         vec![
             "-y".to_string(),
@@ -296,28 +296,32 @@ fn build_ffmpeg_hls_remux_attempts(hls_url: &str, out_path: &Path) -> Vec<Vec<St
             "-i".to_string(),
             hls_url.to_string(),
             "-t".to_string(),
-            "5.0".to_string(),
+            "6.0".to_string(),
             "-an".to_string(),
             "-c:v".to_string(),
             "libx264".to_string(),
             "-preset".to_string(),
-            "ultrafast".to_string(),
-            "-tune".to_string(),
-            "fastdecode".to_string(),
+            "fast".to_string(),
             "-profile:v".to_string(),
-            "main".to_string(),
+            "baseline".to_string(),
             "-bf".to_string(),
             "0".to_string(),
             "-g".to_string(),
-            "30".to_string(),
+            "1".to_string(),
+            "-keyint_min".to_string(),
+            "1".to_string(),
+            "-sc_threshold".to_string(),
+            "0".to_string(),
+            "-x264-params".to_string(),
+            "repeat-headers=1:open-gop=0".to_string(),
             "-crf".to_string(),
-            "21".to_string(),
+            "24".to_string(),
             "-pix_fmt".to_string(),
             "yuv420p".to_string(),
             "-vf".to_string(),
             vf.to_string(),
             "-metadata".to_string(),
-            "comment=sonata-loop-v1".to_string(),
+            "comment=sonata-loop-v2".to_string(),
             "-movflags".to_string(),
             "+faststart".to_string(),
             "-f".to_string(),
@@ -333,18 +337,20 @@ fn build_ffmpeg_hls_remux_attempts(hls_url: &str, out_path: &Path) -> Vec<Vec<St
             "-i".to_string(),
             hls_url.to_string(),
             "-t".to_string(),
-            "5.0".to_string(),
+            "6.0".to_string(),
             "-an".to_string(),
             "-c:v".to_string(),
             "libopenh264".to_string(),
             "-bf".to_string(),
             "0".to_string(),
+            "-g".to_string(),
+            "1".to_string(),
             "-pix_fmt".to_string(),
             "yuv420p".to_string(),
             "-vf".to_string(),
             vf.to_string(),
             "-metadata".to_string(),
-            "comment=sonata-loop-v1".to_string(),
+            "comment=sonata-loop-v2".to_string(),
             "-movflags".to_string(),
             "+faststart".to_string(),
             "-f".to_string(),
@@ -360,16 +366,20 @@ fn build_ffmpeg_hls_remux_attempts(hls_url: &str, out_path: &Path) -> Vec<Vec<St
             "-i".to_string(),
             hls_url.to_string(),
             "-t".to_string(),
-            "5.0".to_string(),
+            "6.0".to_string(),
             "-an".to_string(),
             "-c:v".to_string(),
             "mpeg4".to_string(),
+            "-bf".to_string(),
+            "0".to_string(),
+            "-g".to_string(),
+            "1".to_string(),
             "-q:v".to_string(),
             "5".to_string(),
             "-vf".to_string(),
             vf.to_string(),
             "-metadata".to_string(),
-            "comment=sonata-loop-v1".to_string(),
+            "comment=sonata-loop-v2".to_string(),
             "-movflags".to_string(),
             "+faststart".to_string(),
             "-f".to_string(),
@@ -385,12 +395,12 @@ fn build_ffmpeg_hls_remux_attempts(hls_url: &str, out_path: &Path) -> Vec<Vec<St
             "-i".to_string(),
             hls_url.to_string(),
             "-t".to_string(),
-            "5.0".to_string(),
+            "6.0".to_string(),
             "-an".to_string(),
             "-c:v".to_string(),
             "copy".to_string(),
             "-metadata".to_string(),
-            "comment=sonata-loop-v1".to_string(),
+            "comment=sonata-loop-v2".to_string(),
             "-movflags".to_string(),
             "+faststart".to_string(),
             "-f".to_string(),
@@ -480,7 +490,6 @@ fn is_fragmented_mp4_header(bytes: &[u8]) -> bool {
     bytes.windows(4).any(|w| w == b"moof" || w == b"hlsf")
 }
 
-#[cfg(test)]
 fn is_normalized_motion_mp4_header(bytes: &[u8]) -> bool {
     !is_fragmented_mp4_header(bytes)
         && bytes
@@ -509,29 +518,30 @@ async fn is_normalized_motion_mp4_file(path: &Path) -> bool {
     {
         return true;
     }
-    if file_len > head_len as u64 {
-        let tail_start = file_len.saturating_sub(32_768);
-        if file
-            .seek(std::io::SeekFrom::Start(tail_start))
-            .await
-            .is_ok()
-        {
-            let mut tail = Vec::new();
-            if file.read_to_end(&mut tail).await.is_ok() {
-                return !is_fragmented_mp4_header(&tail)
-                    && tail
-                        .windows(SONATA_LOOP_MARKER.len())
-                        .any(|w| w == SONATA_LOOP_MARKER);
-            }
-        }
+    if file_len <= head_len as u64 {
+        return false;
     }
-    false
+    let tail_start = file_len.saturating_sub(32_768);
+    if file
+        .seek(std::io::SeekFrom::Start(tail_start))
+        .await
+        .is_err()
+    {
+        return false;
+    }
+    let mut tail = Vec::new();
+    if file.read_to_end(&mut tail).await.is_err() {
+        return false;
+    }
+    is_normalized_motion_mp4_header(&tail)
 }
 
 fn build_ffmpeg_mp4_normalize_attempts(src: &Path, tmp: &Path) -> Vec<Vec<String>> {
     let src_str = src.to_string_lossy().into_owned();
     let tmp_str = tmp.to_string_lossy().into_owned();
-    let vf = "scale='min(720,iw)':'min(720,ih)':force_original_aspect_ratio=decrease:flags=lanczos,pad=ceil(iw/2)*2:ceil(ih/2)*2";
+    // All-intra Baseline H.264 (`-g 1` + `repeat-headers=1`) makes every frame an independent
+    // IDR keyframe, eliminating WebKitGTK/GStreamer gray inter-frame glitches on seamless loop wraps.
+    let vf = "fps=24,scale='min(540,iw)':'min(540,ih)':force_original_aspect_ratio=decrease:flags=lanczos,pad=ceil(iw/2)*2:ceil(ih/2)*2";
     vec![
         vec![
             "-y".to_string(),
@@ -545,27 +555,33 @@ fn build_ffmpeg_mp4_normalize_attempts(src: &Path, tmp: &Path) -> Vec<Vec<String
             "+genpts".to_string(),
             "-i".to_string(),
             src_str.clone(),
+            "-t".to_string(),
+            "6.0".to_string(),
             "-an".to_string(),
             "-c:v".to_string(),
             "libx264".to_string(),
             "-preset".to_string(),
-            "ultrafast".to_string(),
-            "-tune".to_string(),
-            "fastdecode".to_string(),
+            "fast".to_string(),
             "-profile:v".to_string(),
-            "main".to_string(),
+            "baseline".to_string(),
             "-bf".to_string(),
             "0".to_string(),
             "-g".to_string(),
-            "30".to_string(),
+            "1".to_string(),
+            "-keyint_min".to_string(),
+            "1".to_string(),
+            "-sc_threshold".to_string(),
+            "0".to_string(),
+            "-x264-params".to_string(),
+            "repeat-headers=1:open-gop=0".to_string(),
             "-crf".to_string(),
-            "21".to_string(),
+            "24".to_string(),
             "-pix_fmt".to_string(),
             "yuv420p".to_string(),
             "-vf".to_string(),
             vf.to_string(),
             "-metadata".to_string(),
-            "comment=sonata-loop-v1".to_string(),
+            "comment=sonata-loop-v2".to_string(),
             "-movflags".to_string(),
             "+faststart".to_string(),
             "-avoid_negative_ts".to_string(),
@@ -586,17 +602,21 @@ fn build_ffmpeg_mp4_normalize_attempts(src: &Path, tmp: &Path) -> Vec<Vec<String
             "+genpts".to_string(),
             "-i".to_string(),
             src_str.clone(),
+            "-t".to_string(),
+            "6.0".to_string(),
             "-an".to_string(),
             "-c:v".to_string(),
             "libopenh264".to_string(),
             "-bf".to_string(),
             "0".to_string(),
+            "-g".to_string(),
+            "1".to_string(),
             "-pix_fmt".to_string(),
             "yuv420p".to_string(),
             "-vf".to_string(),
             vf.to_string(),
             "-metadata".to_string(),
-            "comment=sonata-loop-v1".to_string(),
+            "comment=sonata-loop-v2".to_string(),
             "-movflags".to_string(),
             "+faststart".to_string(),
             "-avoid_negative_ts".to_string(),
@@ -617,11 +637,13 @@ fn build_ffmpeg_mp4_normalize_attempts(src: &Path, tmp: &Path) -> Vec<Vec<String
             "+genpts".to_string(),
             "-i".to_string(),
             src_str,
+            "-t".to_string(),
+            "6.0".to_string(),
             "-an".to_string(),
             "-c:v".to_string(),
             "copy".to_string(),
             "-metadata".to_string(),
-            "comment=sonata-loop-v1".to_string(),
+            "comment=sonata-loop-v2".to_string(),
             "-movflags".to_string(),
             "+faststart".to_string(),
             "-avoid_negative_ts".to_string(),
@@ -709,7 +731,9 @@ async fn persist_motion_mp4(cache_path: &Path, bytes: &[u8]) {
     if normalize_motion_mp4(raw_guard.path(), cache_path).await {
         return;
     }
-    if replace_motion_file(raw_guard.path(), cache_path).await {
+    if !is_fragmented_mp4_header(&bytes[..bytes.len().min(65_536)])
+        && replace_motion_file(raw_guard.path(), cache_path).await
+    {
         raw_guard.disarm();
     }
 }
@@ -801,6 +825,7 @@ mod tests {
 
         assert!(attempts[0].windows(2).any(|w| w == ["-c:v", "libx264"]));
         assert!(attempts[0].windows(2).any(|w| w == ["-bf", "0"]));
+        assert!(attempts[0].windows(2).any(|w| w == ["-g", "1"]));
         assert!(attempts[0].windows(2).any(|w| w == ["-pix_fmt", "yuv420p"]));
         assert!(attempts[1].windows(2).any(|w| w == ["-c:v", "libopenh264"]));
         assert!(attempts[1].windows(2).any(|w| w == ["-pix_fmt", "yuv420p"]));
@@ -810,7 +835,7 @@ mod tests {
         for attempt in &attempts {
             assert!(attempt
                 .windows(2)
-                .any(|w| w == ["-metadata", "comment=sonata-loop-v1"]));
+                .any(|w| w == ["-metadata", "comment=sonata-loop-v2"]));
         }
     }
 
@@ -824,10 +849,13 @@ mod tests {
             b"\x00\x00\x00\x20ftypisom\x00\x00\x02\x00isomiso2avc1moov"
         ));
         assert!(is_normalized_motion_mp4_header(
+            b"\x00\x00\x00\x20ftypisom\x00\x00moov...sonata-loop-v2"
+        ));
+        assert!(!is_normalized_motion_mp4_header(
             b"\x00\x00\x00\x20ftypisom\x00\x00moov...sonata-loop-v1"
         ));
         assert!(!is_normalized_motion_mp4_header(
-            b"\x00\x00\x00\x1cftypiso5hlsfsonata-loop-v1"
+            b"\x00\x00\x00\x1cftypiso5hlsfsonata-loop-v2"
         ));
     }
 
@@ -857,7 +885,7 @@ mod tests {
         for args in build_ffmpeg_mp4_normalize_attempts(src, tmp) {
             assert!(args
                 .windows(2)
-                .any(|w| w == ["-metadata", "comment=sonata-loop-v1"]));
+                .any(|w| w == ["-metadata", "comment=sonata-loop-v2"]));
             let wl_pos = args
                 .windows(2)
                 .position(|w| w == ["-protocol_whitelist", FFMPEG_LOCAL_MP4_PROTOCOL_WHITELIST])

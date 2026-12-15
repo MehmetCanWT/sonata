@@ -10,6 +10,7 @@ import android.widget.TextView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.sonata.android.data.WidgetTheme
+import dev.sonata.android.playback.AudioPipelineCoordinator
 import dev.sonata.android.widget.SonataWidgetActionReceiver
 import dev.sonata.android.widget.SonataWidgetUpdater
 import dev.sonata.android.widget.WidgetControl
@@ -89,9 +90,12 @@ class SonataWidgetInstrumentedTest {
         val context = instrumentation.targetContext
         val receiver = SonataWidgetActionReceiver()
         val calls = mutableListOf<Pair<WidgetControl, String>>()
-        val previous = PlaybackQueueBridge.onWidgetTrackAction
+        val coordinator = AudioPipelineCoordinator.shared
+        val previous = coordinator.queueCallbacks
         try {
-            PlaybackQueueBridge.onWidgetTrackAction = { control, trackId -> calls += control to trackId }
+            coordinator.updateQueueCallbacks {
+                it.copy(onWidgetTrackAction = { control, trackId -> calls += control to trackId })
+            }
             instrumentation.runOnMainSync {
                 for (action in listOf(
                     SonataWidgetActionReceiver.ACTION_LIKE,
@@ -107,7 +111,7 @@ class SonataWidgetInstrumentedTest {
                 calls,
             )
         } finally {
-            PlaybackQueueBridge.onWidgetTrackAction = previous
+            coordinator.setQueueCallbacks(previous)
         }
     }
 

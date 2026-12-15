@@ -42,7 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.sonata.android.AudioOutputDeviceInfo
-import dev.sonata.android.PlaybackAudioBridge
+import dev.sonata.android.playback.AudioPipelineCoordinator
 import dev.sonata.android.data.LosslessUpgradeStatus
 import dev.sonata.android.data.MAX_STORAGE_LIMIT_GB
 import dev.sonata.android.data.MIN_STORAGE_LIMIT_GB
@@ -631,7 +631,7 @@ internal fun PlaybackCategoryContent(
     secondaryText: Color,
     accentTint: Color,
     onUpdateSettings: ((SonataSettingsState) -> SonataSettingsState) -> Unit,
-    activeOutputDevice: AudioOutputDeviceInfo = PlaybackAudioBridge.activeOutputDevice.value,
+    activeOutputDevice: AudioOutputDeviceInfo = AudioPipelineCoordinator.shared.activeOutputDevice.value,
     automixModelsStatus: AndroidAutomixModelsStatus? = null,
     onDownloadAutomixModels: () -> Unit = {},
     onDeleteAutomixModels: () -> Unit = {},

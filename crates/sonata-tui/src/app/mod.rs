@@ -26,7 +26,7 @@ use sonata_core::cache::{
 use sonata_core::connect::ConnectCommand;
 use sonata_core::lyrics::{LyricsProviderResult, LyricsState};
 use sonata_core::paths::CorePaths;
-use sonata_core::player::{PlaybackState, PlaybackTaskSet};
+use sonata_core::player::PlaybackState;
 use sonata_core::providers::hifi::{
     FastStartMode, ResolverProfile, StreamFallbackMode, UpgradeDelivery,
 };
@@ -34,23 +34,24 @@ use sonata_core::providers::spotify::SpotifyClient;
 use sonata_core::providers::ytmusic::YtMusicClient;
 use sonata_core::providers::{build_http_client, CatalogProvider, Playlist, ProviderSource, Track};
 use sonata_core::redaction::sensitive_text;
-use sonata_core::scrobble::{ScrobbleClient, ScrobbleConfig, ScrobbleTracker};
+use sonata_core::scrobble::{ScrobbleClient, ScrobbleConfig};
 use sonata_core::stats::{StatsDb, StatsSummary, StatsWindow};
 use sonata_core::updater::UpdateCheckResult;
 use sonata_runtime::auth::extract_browser_cookies;
 use sonata_runtime::automix::AutomixService;
 use sonata_runtime::config::{
-    migrate_eq_bands_5_to_10, sanitize_audio_device, sanitize_crossfade_secs, sanitize_eq_bands,
-    sanitize_eq_preamp_db, AppConfig,
+    sanitize_audio_device, sanitize_crossfade_secs, sanitize_eq_bands, sanitize_eq_preamp_db,
+    AppConfig,
 };
 use sonata_runtime::connect::{
     ConnectHandle, ConnectServerConfig, PairedDeviceInfo, PendingPairRequest,
 };
 use sonata_runtime::hyprland;
 use sonata_runtime::player::{
-    mpv::audio_backend_supports_exclusive, AudioOutputDevice, AudioPipelineTelemetry, MixingState,
-    MpvEvent, PlaybackAudioDriver, PlaybackSession, PlaybackSessionConfig, PlaybackSessionHandle,
-    PlaybackStreamSource, SessionCommand, SessionEvent, SessionPolicy,
+    AudioDspController, AudioOutputDevice, AudioPipelineTelemetry, ListenTelemetryController,
+    MixingState, MpvEvent, PlaybackAudioDriver, PlaybackSession, PlaybackSessionConfig,
+    PlaybackSessionHandle, PlaybackStreamSource, SessionCommand, SessionEvent, SessionPolicy,
+    TrackMediaLoader,
 };
 use sonata_runtime::process::LinuxStreamResolver;
 use std::collections::VecDeque;
@@ -92,7 +93,6 @@ pub(crate) struct App {
     pub kitty_art_png: Option<Vec<u8>>,
     pub motion_cover_path: Option<std::path::PathBuf>,
     pub anim_art_frames: Vec<(Option<StatefulProtocol>, Vec<u8>)>,
-    pub kitty_motion_b64: Vec<String>,
     pub anim_art_idx: usize,
     pub anim_fps: f32,
     pub last_anim_step: Instant,
@@ -114,9 +114,6 @@ pub(crate) struct App {
     pub lyrics_cur_active: Option<usize>,
     pub lyrics_changed_at: Instant,
     pub lyrics_offset_ms: i32,
-    pub lyrics_offset_cache: std::collections::HashMap<String, i32>,
-    pub lyrics_offset_write_lock: Arc<tokio::sync::Mutex<()>>,
-    pub lyrics_offset_write_seq: Arc<AtomicU64>,
     pub lyrics_cache_rev: u64,
     pub lyrics_layout_cache: Option<TuiLyricsLayoutCache>,
     pub playback: PlaybackState,
@@ -167,11 +164,10 @@ pub(crate) struct App {
     pub mpris_tx: mpsc::UnboundedSender<crate::mpris::MprisUpdate>,
     pub tracks_req_id: u64,
     pub play_seq: u64,
-    pub media_tasks: PlaybackTaskSet,
-    pub cover_started_play_seq: Option<u64>,
     pub config_dirty: bool,
-    pub last_exported_state: Option<ExportFingerprint>,
-    pub last_lyrics_export_key: Option<String>,
+    pub listen_telemetry: ListenTelemetryController,
+    pub audio_dsp: AudioDspController,
+    pub media_loader: TrackMediaLoader,
     pub fx: UiEffects,
     pub download_store: Option<sonata_runtime::downloads::DownloadStore>,
     pub downloaded_tracks: Vec<sonata_runtime::downloads::DownloadedTrack>,
@@ -191,9 +187,7 @@ pub(crate) struct App {
     pub audio_devices: Vec<AudioOutputDevice>,
     pub audio_pipeline: AudioPipelineTelemetry,
     pub audio_pipeline_opened_from_settings: bool,
-    pub active_eq_preset: Option<String>,
     pub eq_save_input: Option<String>,
-    pub last_auto_eq_device: Option<String>,
     pub translated_lyrics: Option<Vec<String>>,
     pub romanized_lyrics: Option<Vec<String>>,
     pub server_client: sonata_core::providers::servers::ServerClient,
@@ -221,9 +215,7 @@ pub(crate) struct App {
     pub server_speed_testing: std::collections::HashSet<String>,
     pub scrobble_config: ScrobbleConfig,
     pub scrobble_client: ScrobbleClient,
-    pub scrobble_tracker: Option<ScrobbleTracker>,
     pub scrobble_last_error: Option<String>,
-    pub active_listen_session: Option<TuiListenSession>,
     pub stats_db: Option<StatsDb>,
     pub stats_window: StatsWindow,
     pub stats_summary: StatsSummary,
@@ -260,8 +252,6 @@ impl Drop for App {
         }
     }
 }
-
-pub(crate) use sonata_runtime::player::ActiveListenSession as TuiListenSession;
 
 pub(crate) async fn recv_connect_cmd(
     rx: &mut Option<mpsc::Receiver<ConnectCommand>>,
@@ -364,7 +354,7 @@ impl App {
             .into_iter()
             .collect();
         let discord_cfg = if enable_integrations {
-            Self::discord_config_from(&config)
+            ListenTelemetryController::discord_config_from(&config)
         } else {
             sonata_runtime::discord::DiscordConfig {
                 enabled: false,
@@ -457,18 +447,8 @@ impl App {
             mpv_rx,
         );
 
-        let initial_provider_cache_key = match catalog.active_provider() {
-            CatalogProvider::YouTubeMusic => "ytm",
-            CatalogProvider::Deezer => "deezer",
-            CatalogProvider::Tidal => "tidal",
-            CatalogProvider::Qobuz => "qobuz",
-        };
-        let initial_liked_cache_key = match catalog.active_provider() {
-            CatalogProvider::YouTubeMusic => "YTM:VLLM",
-            CatalogProvider::Deezer => "DZR:DEEZER:LIKED",
-            CatalogProvider::Tidal => "TDL:TIDAL:LIKED",
-            CatalogProvider::Qobuz => "QBZ:QOBUZ:LIKED",
-        };
+        let initial_provider_cache_key = catalog.active_provider().as_key();
+        let initial_liked_cache_key = catalog.active_provider().liked_cache_key();
         let initial_liked_ids: std::collections::HashSet<String> = cache_db
             .as_ref()
             .and_then(|db| db.get_playlist(initial_liked_cache_key))
@@ -518,7 +498,6 @@ impl App {
             kitty_art_png: None,
             motion_cover_path: None,
             anim_art_frames: Vec::new(),
-            kitty_motion_b64: Vec::new(),
             anim_art_idx: 0,
             anim_fps: 16.0,
             last_anim_step: Instant::now(),
@@ -540,9 +519,6 @@ impl App {
             lyrics_cur_active: None,
             lyrics_changed_at: Instant::now(),
             lyrics_offset_ms: 0,
-            lyrics_offset_cache: std::collections::HashMap::new(),
-            lyrics_offset_write_lock: Arc::new(tokio::sync::Mutex::new(())),
-            lyrics_offset_write_seq: Arc::new(AtomicU64::new(0)),
             lyrics_cache_rev: 0,
             lyrics_layout_cache: None,
             playback,
@@ -593,11 +569,10 @@ impl App {
             mpris_tx,
             tracks_req_id: 0,
             play_seq: 0,
-            media_tasks: PlaybackTaskSet::default(),
-            cover_started_play_seq: None,
             config_dirty: false,
-            last_exported_state: None,
-            last_lyrics_export_key: None,
+            listen_telemetry: ListenTelemetryController::new("tui"),
+            audio_dsp: AudioDspController::new(),
+            media_loader: TrackMediaLoader::new(),
             download_store,
             downloaded_tracks: Vec::new(),
             downloaded_collections: Vec::new(),
@@ -624,9 +599,7 @@ impl App {
                 ..Default::default()
             },
             audio_pipeline_opened_from_settings: false,
-            active_eq_preset: None,
             eq_save_input: None,
-            last_auto_eq_device: None,
             translated_lyrics: None,
             romanized_lyrics: None,
             server_client,
@@ -652,9 +625,7 @@ impl App {
             server_speed_testing: std::collections::HashSet::new(),
             scrobble_config,
             scrobble_client,
-            scrobble_tracker: None,
             scrobble_last_error: None,
-            active_listen_session: None,
             stats_db: None,
             stats_window: StatsWindow::Week,
             stats_summary: StatsSummary::default(),
@@ -945,12 +916,7 @@ impl App {
                 )
                     as Arc<dyn PlaybackStreamSource>));
 
-                let lib_cache_key = match active_provider {
-                    CatalogProvider::YouTubeMusic => "ytm",
-                    CatalogProvider::Deezer => "deezer",
-                    CatalogProvider::Tidal => "tidal",
-                    CatalogProvider::Qobuz => "qobuz",
-                };
+                let lib_cache_key = active_provider.as_key();
                 if let Some(db) = self.cache_db.clone() {
                     let ytm_cache = ytm_playlists.clone();
                     let spf_cache = spotify_playlists.clone();
@@ -1061,23 +1027,33 @@ impl App {
                     return;
                 }
                 if let Some(track) = self.playback.current_track().filter(|t| t.id == track_id) {
-                    self.active_lyrics_provider_id =
-                        providers.first().map(|p| p.provider_id.clone());
-                    self.lyrics_providers = providers;
-                    if let LyricsState::Synced(ref lines) = lyrics {
-                        if !sonata_core::lyrics::has_advancing_timestamps(lines)
-                            || !sonata_core::lyrics::synced_lyrics_match_duration(
-                                lines,
-                                track.duration_secs,
-                            )
-                        {
-                            if matches!(self.lyrics, LyricsState::Loading) {
-                                self.lyrics = LyricsState::NotFound;
+                    let resolved = TrackMediaLoader::resolve_lyrics_candidates(
+                        providers,
+                        &self.config.lyrics_provider_order,
+                        track.duration_secs,
+                    );
+                    if resolved.active_provider_id.is_some() {
+                        self.active_lyrics_provider_id = resolved.active_provider_id;
+                        self.lyrics = resolved.lyrics;
+                        self.lyrics_providers = resolved.providers;
+                    } else {
+                        self.active_lyrics_provider_id = None;
+                        self.lyrics_providers.clear();
+                        if let LyricsState::Synced(ref lines) = lyrics {
+                            if !sonata_core::lyrics::has_advancing_timestamps(lines)
+                                || !sonata_core::lyrics::synced_lyrics_match_duration(
+                                    lines,
+                                    track.duration_secs,
+                                )
+                            {
+                                if matches!(self.lyrics, LyricsState::Loading) {
+                                    self.lyrics = LyricsState::NotFound;
+                                }
+                                return;
                             }
-                            return;
                         }
+                        self.lyrics = lyrics;
                     }
-                    self.lyrics = lyrics;
                     self.translated_lyrics = None;
                     self.romanized_lyrics = None;
                     self.lyrics_cache_rev = self.lyrics_cache_rev.wrapping_add(1);
@@ -1211,8 +1187,9 @@ impl App {
                 video_mode,
                 offset_ms,
             } => {
-                let key = sonata_core::cache::lyric_offset_storage_key(&track_id, video_mode);
-                let cached = *self.lyrics_offset_cache.entry(key).or_insert(offset_ms);
+                let cached = self
+                    .media_loader
+                    .record_loaded_lyrics_offset(&track_id, video_mode, offset_ms);
                 if self.video_mode == video_mode
                     && self
                         .playback
@@ -1220,7 +1197,7 @@ impl App {
                         .is_some_and(|t| t.id == track_id)
                 {
                     self.lyrics_offset_ms = cached;
-                    self.last_lyrics_export_key = None;
+                    self.listen_telemetry.invalidate_lyrics_export();
                     self.export_now_playing();
                 }
             }
@@ -1260,10 +1237,10 @@ impl App {
                     .is_some_and(|track| track.id == track_id)
                     && !frames.is_empty()
                 {
+                    self.media_loader.mark_motion_cover_ready(&track_id);
                     let capped_len = frames.len().min(crate::ui::kitty::MAX_KITTY_MOTION_FRAMES);
                     let frames: Vec<_> = frames.into_iter().take(capped_len).collect();
                     self.motion_cover_path = Some(motion_path);
-                    self.kitty_motion_b64 = vec![String::new(); frames.len()];
                     self.kitty_motion_uploaded_frames = vec![None; frames.len()];
                     self.anim_art_frames = frames;
                     self.anim_art_idx = 0;
@@ -1275,6 +1252,10 @@ impl App {
                     self.export_now_playing();
                 }
             }
+            AppEvent::AnimatedArtworkMissing { play_seq, track_id } => {
+                self.media_loader
+                    .mark_motion_cover_missing(play_seq, self.play_seq, track_id);
+            }
             AppEvent::PlaylistCreated(pl) => {
                 self.status_line = sonata_runtime::i18n::fmt_created_provider_playlist(
                     self.config.language,
@@ -1284,12 +1265,7 @@ impl App {
                 self.ytm_playlists.push(pl);
                 if let Some(db) = self.cache_db.clone() {
                     let ytm_cache = self.ytm_playlists.clone();
-                    let lib_cache_key = match self.catalog.active_provider() {
-                        CatalogProvider::YouTubeMusic => "ytm",
-                        CatalogProvider::Deezer => "deezer",
-                        CatalogProvider::Tidal => "tidal",
-                        CatalogProvider::Qobuz => "qobuz",
-                    };
+                    let lib_cache_key = self.catalog.active_provider().as_key();
                     tokio::task::spawn_blocking(move || {
                         db.put_library(lib_cache_key, &ytm_cache);
                     });
@@ -1817,12 +1793,7 @@ impl App {
                         .and_then(|a| a.profile)
                 });
                 self.refresh_session_label();
-                let lib_cache_key = match active {
-                    CatalogProvider::YouTubeMusic => "ytm",
-                    CatalogProvider::Deezer => "deezer",
-                    CatalogProvider::Tidal => "tidal",
-                    CatalogProvider::Qobuz => "qobuz",
-                };
+                let lib_cache_key = active.as_key();
                 if let Some(db) = self.cache_db.clone() {
                     let cache_copy = playlists.clone();
                     tokio::task::spawn_blocking(move || {
@@ -2070,11 +2041,11 @@ impl App {
             self.config.language.prev()
         };
         self.save_config_async();
-        let ytm = self.ytm.clone();
+        let catalog = Arc::clone(&self.catalog);
         let lang_code = self.config.language.code();
         let db_opt = self.cache_db.clone();
         tokio::spawn(async move {
-            ytm.set_language(lang_code).await;
+            catalog.set_language(lang_code).await;
             if let Some(db) = db_opt {
                 let _ = tokio::task::spawn_blocking(move || db.invalidate_playlist(None)).await;
             }
@@ -2119,18 +2090,15 @@ impl App {
         }
         let mut visual_dirty = (prev_pos.floor() as i64) != (next_pos.floor() as i64);
         if !visual_dirty {
-            if let sonata_core::lyrics::LyricsState::Synced(ref lines) = self.lyrics {
+            if let LyricsState::Synced(ref lines) = self.lyrics {
                 if !lines.is_empty() {
                     let eff_pos = sonata_core::cache::apply_lyric_offset_secs(
                         next_pos,
                         self.lyrics_offset_ms,
                     );
                     let active = sonata_core::lyrics::active_line_index(lines, eff_pos);
-                    if active != self.lyrics_cur_active
-                        || self.lyrics_changed_at.elapsed() < Duration::from_millis(320)
-                    {
-                        visual_dirty = true;
-                    }
+                    visual_dirty = active != self.lyrics_cur_active
+                        || self.lyrics_changed_at.elapsed() < Duration::from_millis(320);
                 }
             }
         }
@@ -2169,7 +2137,7 @@ impl App {
         let session_path = self.paths.playback_session_path();
         let (report, media_joined, _, _) = tokio::join!(
             self.session.shutdown(),
-            self.media_tasks
+            self.media_loader
                 .shutdown(std::time::Duration::from_millis(800)),
             self.discord_rpc.shutdown(),
             async {
@@ -2477,92 +2445,42 @@ impl App {
                 preset,
                 bands_db,
             } => {
-                let trimmed_preset = preset
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|name| !name.is_empty());
-                let resolved_bands = if let Some(preset_name) = trimmed_preset {
-                    if let Some(bands) = self.config.resolve_eq_preset_bands(preset_name) {
-                        self.active_eq_preset = Some(
-                            self.config
-                                .canonical_eq_preset_name(preset_name)
-                                .unwrap_or_else(|| preset_name.to_string()),
-                        );
-                        bands
-                    } else {
-                        self.active_eq_preset = None;
-                        bands_db
-                            .as_deref()
-                            .filter(|raw| !raw.is_empty())
-                            .map(migrate_eq_bands_5_to_10)
-                            .unwrap_or_else(|| sanitize_eq_bands(self.config.eq_bands_db))
-                    }
-                } else if let Some(raw) = bands_db.as_deref().filter(|r| !r.is_empty()) {
-                    self.active_eq_preset = None;
-                    migrate_eq_bands_5_to_10(raw)
-                } else {
-                    sanitize_eq_bands(self.config.eq_bands_db)
-                };
-                self.set_equalizer(enabled, resolved_bands, true);
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.status_line = if enabled {
-                    format!("{}: {}", s.equalizer, self.current_eq_preset_label())
-                } else {
-                    format!("{}: {}", s.equalizer, s.disabled)
-                };
+                let resolved_bands = self.audio_dsp.resolve_connect_eq_bands(
+                    &self.config,
+                    preset.as_deref(),
+                    bands_db.as_deref(),
+                );
+                let outcome =
+                    self.audio_dsp
+                        .apply_equalizer(&mut self.config, enabled, resolved_bands, true);
+                self.apply_dsp_outcome(outcome);
             }
             ConnectCommand::SetNormalization { mode } => {
                 let Some(parsed) = parse_normalization_mode_wire(&mode) else {
                     return;
                 };
-                self.config.normalization_mode = parsed;
-                self.save_config_async();
-                self.enqueue_session_cmd(SessionCommand::SetNormalizationMode(parsed));
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.status_line = format!(
-                    "{}: {}",
-                    s.normalization,
-                    parsed.label_for(self.config.language)
-                );
+                let outcome = self.audio_dsp.apply_normalization(&mut self.config, parsed);
+                self.apply_dsp_outcome(outcome);
             }
             ConnectCommand::SetAudioDevice { device } => {
                 if device.chars().any(char::is_control) {
                     return;
                 }
-                let sanitized = sanitize_audio_device(&device);
-                self.config.audio_device = sanitized.clone();
-                self.audio_pipeline.configured_device = sanitized.clone();
-                self.audio_pipeline.active_device = sanitized.clone();
-                self.audio_pipeline.device_fallback_active = false;
-                self.audio_pipeline.exclusive_supported = audio_backend_supports_exclusive(
-                    &sanitized,
-                    self.audio_pipeline.current_ao.as_deref(),
+                let outcome = self.audio_dsp.apply_audio_device(
+                    &mut self.config,
+                    &mut self.audio_pipeline,
+                    &self.audio_devices,
+                    &device,
                 );
-                self.save_config_async();
-                self.enqueue_session_cmd(SessionCommand::SetAudioDevice(sanitized.clone()));
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                let label = self.audio_device_label(&sanitized);
-                self.status_line = format!("{}: {label}", s.output_device);
-                self.apply_auto_eq_for_active_device();
+                self.apply_dsp_outcome(outcome);
             }
             ConnectCommand::SetAudioExclusive { enabled } => {
-                self.config.audio_exclusive = enabled;
-                self.audio_pipeline.audio_exclusive = enabled;
-                self.save_config_async();
-                self.enqueue_session_cmd(SessionCommand::SetAudioExclusive(enabled));
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.status_line = if enabled && !self.audio_pipeline.exclusive_supported {
-                    format!(
-                        "{}: {} — {}",
-                        s.exclusive_mode, s.enabled, s.exclusive_unsupported_notice
-                    )
-                } else {
-                    format!(
-                        "{}: {}",
-                        s.exclusive_mode,
-                        if enabled { s.enabled } else { s.disabled }
-                    )
-                };
+                let outcome = self.audio_dsp.apply_audio_exclusive(
+                    &mut self.config,
+                    &mut self.audio_pipeline,
+                    enabled,
+                );
+                self.apply_dsp_outcome(outcome);
             }
             ConnectCommand::TransferQueue {
                 tracks,
@@ -2920,7 +2838,7 @@ mod tests {
         app.handle_connect_command(ConnectCommand::SetAudioDevice {
             device: "alsa/hw:CARD=DAC,DEV=0".to_string(),
         });
-        expected_saves += 2; // SetAudioDevice + apply_auto_eq_for_active_device
+        expected_saves += 1; // SetAudioDevice + Auto-EQ applied in one DspUpdateOutcome
         assert_eq!(app.config.audio_device, "alsa/hw:CARD=DAC,DEV=0");
         assert!(app.audio_pipeline.exclusive_supported);
         assert!(app.config.eq_enabled);

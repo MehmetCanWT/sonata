@@ -144,6 +144,11 @@ import dev.sonata.android.ui.screens.FollowedArtistsScreen
 import dev.sonata.android.ui.screens.MoodCategoryScreen
 import dev.sonata.android.ui.screens.RadioMixesScreen
 import dev.sonata.android.ui.screens.ServersScreen
+import dev.sonata.android.ui.screens.SettingsAppearanceBundle
+import dev.sonata.android.ui.screens.SettingsDownloadsBundle
+import dev.sonata.android.ui.screens.SettingsEcosystemBundle
+import dev.sonata.android.ui.screens.SettingsPlaybackBundle
+import dev.sonata.android.ui.screens.SettingsSourcesBundle
 import dev.sonata.android.ui.screens.SonataSettingsScreen
 import dev.sonata.android.ui.screens.StatsScreen
 import dev.sonata.android.ui.wear.SonataWearApp
@@ -728,7 +733,7 @@ private fun SonataAppContent(
     }
 
     if (showAudioOutputSheet) {
-        val outputDevice by PlaybackAudioBridge.activeOutputDevice.collectAsStateWithLifecycle()
+        val outputDevice by vm.activeOutputDevice.collectAsStateWithLifecycle()
         val pipelineInfo by vm.audioPipelineInfo.collectAsStateWithLifecycle()
         val connectState by vm.connectState.collectAsStateWithLifecycle()
         dev.sonata.android.ui.player.AudioOutputSheet(
@@ -2870,77 +2875,11 @@ private fun SettingsSheetHost(
     }
     val discordConnected by vm.discordConnected.collectAsStateWithLifecycle()
     val discordStatus by vm.discordStatus.collectAsStateWithLifecycle()
-    val activeOutputDevice by PlaybackAudioBridge.activeOutputDevice.collectAsStateWithLifecycle()
+    val activeOutputDevice by vm.activeOutputDevice.collectAsStateWithLifecycle()
     val smartSyncStatus by vm.smartSyncStatus.collectAsStateWithLifecycle()
     val losslessUpgradeStatus by vm.losslessUpgradeStatus.collectAsStateWithLifecycle()
-    SonataSettingsScreen(
-        settings = settings,
-        signedIn = authState.signedIn,
-        accountProfile = authState.accountProfile,
-        supports120Hz = ecosystemState.supports120Hz,
-        statusMessage = statusMessage,
-        updateInfo = updateState.updateInfo,
-        checkingUpdates = updateState.checkingUpdates,
-        installedVersionName = updateState.installedVersionName,
-        downloadStorageStats = downloadStorageStats,
-        onUpdateSettings = vm::updateSettings,
-        onSignIn = { vm.openProviderSignInPicker() },
-        onSignOut = vm::signOut,
-        activeProvider = authState.activeProvider,
-        providerAccounts = authState.providerAccounts,
-        onSelectProvider = vm::switchActiveProvider,
-        onSignInProvider = { provider -> vm.openLoginSheet(provider) },
-        onSignOutProvider = vm::signOutProvider,
-        onClearMediaCache = vm::clearMediaCache,
-        onClearImageCache = vm::clearImageCache,
-        onClearAllDownloads = vm::clearAllDownloads,
-        onCheckForUpdates = { vm.checkForUpdates(autoPopup = true, isManual = true) },
-        onDownloadUpdate = vm::downloadAndInstallUpdate,
-        onBack = vm::dismissSettingsSheet,
-        discordConnected = discordConnected,
-        discordStatus = discordStatus,
-        onSaveDiscordToken = vm::saveDiscordToken,
-        onClearDiscordToken = vm::signOutDiscord,
-        onReconnectDiscord = vm::reconnectDiscord,
-        serverCount = serversState.servers.size,
-        enabledServerCount = serversState.servers.count { it.enabled },
-        onOpenServers = { vm.openServersScreen() },
-        localTrackCount = serversState.localMusicLibrary.tracks.size,
-        localPermissionGranted = serversState.localMusicLibrary.permissionGranted,
-        servers = serversState.servers,
-        serverDiagnostics = serversState.serverDiagnostics,
-        onRequestLocalPermission = onRequestLocalPermission,
-        onRescanLocalMusic = vm::scanLocalMusic,
-        onProbeServerHealth = vm::probeServerHealth,
-        onRunServerSpeedTest = vm::runServerSpeedTest,
-        onRescanServer = vm::rescanServerSource,
-        onOpenServer = { srvId -> vm.openServersScreen(srvId) },
-        scrobbleConfig = ecosystemState.scrobbleConfig,
-        onSaveScrobbleConfig = vm::saveScrobbleConfig,
-        connectState = connectState,
-        onOpenConnect = vm::openConnectSheet,
-        statsSummary = ecosystemState.statsSummary,
-        onOpenStats = vm::openStatsScreen,
-        localTracks = serversState.localMusicLibrary.tracks,
-        onPlayLocalTrack = vm::playTrack,
-        localAvailableFolders = serversState.localMusicLibrary.availableFolders,
-        onToggleExcludeNonMusic = { excluded ->
-            vm.updateSettings { it.copy(excludeNonMusicAudio = excluded) }
-        },
-        activeOutputDevice = activeOutputDevice,
-        smartSyncStatus = smartSyncStatus,
-        onTriggerSmartSync = { vm.triggerSmartOfflineSync(manual = true) },
-        onCancelSmartSync = vm::cancelSmartOfflineSync,
-        losslessUpgradeStatus = losslessUpgradeStatus,
-        onUpdateDownloadsToFlac = vm::triggerLosslessDownloadsUpgrade,
-        automixModelsStatus = ecosystemState.automixModelsStatus,
-        onDownloadAutomixModels = vm::downloadAutomixModels,
-        onDeleteAutomixModels = vm::deleteAutomixModels,
-        onOpenEqualizerStudio = onOpenEqualizerStudio,
-        onOpenAudioPipeline = onOpenAudioPipeline,
-        extensionGateway = vm.currentEngineGateway(),
-        onExtensionVerificationRequested = vm::requestExtensionVerification,
-        onToggleLocalMusicFolder = { folder ->
+    val toggleLocalMusicFolder = remember(vm) {
+        { folder: String ->
             val normalizedTarget = dev.sonata.android.data.LocalMusicScanner.normalizeFolderPath(folder)
             val targetKey = normalizedTarget.lowercase(Locale.ROOT)
             vm.updateSettings { current ->
@@ -2957,12 +2896,89 @@ private fun SettingsSheetHost(
                 }
                 current.copy(localMusicFolders = updated)
             }
-        },
-        onAddLocalMusicFolder = onAddLocalMusicFolder,
-        onClearLocalMusicFolders = {
-            vm.updateSettings { it.copy(localMusicFolders = emptySet()) }
-        },
-        onOpenWatchSync = onOpenWatchSync,
+        }
+    }
+    SonataSettingsScreen(
+        settings = settings,
+        onUpdateSettings = vm::updateSettings,
+        onBack = vm::dismissSettingsSheet,
+        appearance = SettingsAppearanceBundle(
+            supports120Hz = ecosystemState.supports120Hz,
+        ),
+        playback = SettingsPlaybackBundle(
+            activeOutputDevice = activeOutputDevice,
+            automixModelsStatus = ecosystemState.automixModelsStatus,
+            onDownloadAutomixModels = vm::downloadAutomixModels,
+            onDeleteAutomixModels = vm::deleteAutomixModels,
+            onOpenEqualizerStudio = onOpenEqualizerStudio,
+            onOpenAudioPipeline = onOpenAudioPipeline,
+        ),
+        sources = SettingsSourcesBundle(
+            signedIn = authState.signedIn,
+            accountProfile = authState.accountProfile,
+            activeProvider = authState.activeProvider,
+            providerAccounts = authState.providerAccounts,
+            onSignIn = { vm.openProviderSignInPicker() },
+            onSignOut = vm::signOut,
+            onSelectProvider = vm::switchActiveProvider,
+            onSignInProvider = { provider -> vm.openLoginSheet(provider) },
+            onSignOutProvider = vm::signOutProvider,
+            servers = serversState.servers,
+            serverDiagnostics = serversState.serverDiagnostics,
+            onOpenServers = { vm.openServersScreen() },
+            onOpenServer = { srvId -> vm.openServersScreen(srvId) },
+            onProbeServerHealth = vm::probeServerHealth,
+            onRunServerSpeedTest = vm::runServerSpeedTest,
+            onRescanServer = vm::rescanServerSource,
+            localTrackCount = serversState.localMusicLibrary.tracks.size,
+            localPermissionGranted = serversState.localMusicLibrary.permissionGranted,
+            localTracks = serversState.localMusicLibrary.tracks,
+            localAvailableFolders = serversState.localMusicLibrary.availableFolders,
+            onRequestLocalPermission = onRequestLocalPermission,
+            onRescanLocalMusic = vm::scanLocalMusic,
+            onPlayLocalTrack = vm::playTrack,
+            onToggleExcludeNonMusic = { excluded ->
+                vm.updateSettings { it.copy(excludeNonMusicAudio = excluded) }
+            },
+            onToggleLocalMusicFolder = toggleLocalMusicFolder,
+            onAddLocalMusicFolder = onAddLocalMusicFolder,
+            onClearLocalMusicFolders = {
+                vm.updateSettings { it.copy(localMusicFolders = emptySet()) }
+            },
+            extensionSessionCoordinator = vm.extensionSessionCoordinator,
+            onExtensionVerificationRequested = vm::requestExtensionVerification,
+        ),
+        downloads = SettingsDownloadsBundle(
+            downloadStorageStats = downloadStorageStats,
+            smartSyncStatus = smartSyncStatus,
+            losslessUpgradeStatus = losslessUpgradeStatus,
+            onTriggerSmartSync = { vm.triggerSmartOfflineSync(manual = true) },
+            onCancelSmartSync = vm::cancelSmartOfflineSync,
+            onUpdateDownloadsToFlac = vm::triggerLosslessDownloadsUpgrade,
+            onClearMediaCache = vm::clearMediaCache,
+            onClearImageCache = vm::clearImageCache,
+            onClearAllDownloads = vm::clearAllDownloads,
+        ),
+        ecosystem = SettingsEcosystemBundle(
+            statusMessage = statusMessage,
+            installedVersionName = updateState.installedVersionName,
+            updateInfo = updateState.updateInfo,
+            checkingUpdates = updateState.checkingUpdates,
+            onCheckForUpdates = { vm.checkForUpdates(autoPopup = true, isManual = true) },
+            onDownloadUpdate = vm::downloadAndInstallUpdate,
+            discordConnected = discordConnected,
+            discordStatus = discordStatus,
+            onSaveDiscordToken = vm::saveDiscordToken,
+            onClearDiscordToken = vm::signOutDiscord,
+            onReconnectDiscord = vm::reconnectDiscord,
+            scrobbleConfig = ecosystemState.scrobbleConfig,
+            onSaveScrobbleConfig = vm::saveScrobbleConfig,
+            connectState = connectState,
+            onOpenConnect = vm::openConnectSheet,
+            statsSummary = ecosystemState.statsSummary,
+            onOpenStats = vm::openStatsScreen,
+            onOpenWatchSync = onOpenWatchSync,
+        ),
     )
 }
 

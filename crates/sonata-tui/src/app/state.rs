@@ -26,7 +26,7 @@ use sonata_core::scrobble::ScrobbleConfig;
 use sonata_core::stats::{StatsDb, StatsSummary, StatsWindow};
 use sonata_core::updater::UpdateCheckResult;
 use sonata_runtime::config::{
-    sanitize_audio_device, sanitize_crossfade_secs, sanitize_eq_bands, EqPreset, NormalizationMode,
+    sanitize_audio_device, sanitize_crossfade_secs, sanitize_eq_bands, NormalizationMode,
 };
 use sonata_runtime::hyprland;
 use sonata_runtime::player::{mpv::is_effective_eq_active, SessionCommand};
@@ -194,8 +194,9 @@ pub(crate) use sonata_runtime::connect::{
     can_play_track_in_mode as can_play_tui_track,
     filter_transfer_tracks as filter_tui_transfer_tracks,
 };
-pub(crate) use sonata_runtime::media::ExportFingerprint;
-pub(crate) use sonata_runtime::player::track_source_tag as tui_track_source_tag;
+pub(crate) use sonata_runtime::player::{
+    track_source_tag as tui_track_source_tag, SelectedEqPreset,
+};
 
 /// Destination playlist item shown in the TUI Add-to-Playlist modal.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -220,12 +221,7 @@ pub(crate) fn resolve_tui_playlist_add_targets(
         .collect();
     if !is_personal_track_id(&track.id) && !personal_only_mode && ytm_authenticated {
         for pl in ytm_playlists {
-            if pl.source == track.source
-                && !matches!(
-                    pl.id.as_str(),
-                    "VLLM" | "LM" | "TIDAL:LIKED" | "QOBUZ:LIKED" | "DEEZER:LIKED"
-                )
-            {
+            if pl.source == track.source && !super::library::is_liked_songs_playlist_id(&pl.id) {
                 targets.push(TuiPlaylistAddTarget::Ytm(pl.clone()));
             }
         }
@@ -252,10 +248,7 @@ pub(crate) fn count_tui_playlist_add_targets(
                         | ProviderSource::Tidal
                         | ProviderSource::Qobuz
                         | ProviderSource::Deezer
-                ) && !matches!(
-                    pl.id.as_str(),
-                    "VLLM" | "LM" | "TIDAL:LIKED" | "QOBUZ:LIKED" | "DEEZER:LIKED"
-                )
+                ) && !super::library::is_liked_songs_playlist_id(&pl.id)
             })
             .count();
     }
@@ -603,12 +596,6 @@ pub(crate) struct ServerBrowserState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SelectedEqPreset {
-    Builtin(sonata_runtime::config::EqPreset),
-    Custom(String),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ActiveModal {
     None,
     ImageWarning(usize),
@@ -739,6 +726,10 @@ pub(crate) enum AppEvent {
         fps: f32,
         motion_path: std::path::PathBuf,
         frames: Vec<(Option<StatefulProtocol>, Vec<u8>)>,
+    },
+    AnimatedArtworkMissing {
+        play_seq: u64,
+        track_id: String,
     },
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Mpris(MprisCmd),
@@ -939,6 +930,58 @@ impl App {
         )
     }
 
+    pub(crate) fn library_source_label(&self, source: TuiLibrarySource) -> &'static str {
+        let s = sonata_runtime::i18n::strings(self.config.language);
+        match source {
+            TuiLibrarySource::YouTube => match self.catalog.active_provider() {
+                sonata_core::providers::CatalogProvider::YouTubeMusic => s.youtube,
+                other => other.display_name(),
+            },
+            TuiLibrarySource::Local => s.local,
+            TuiLibrarySource::Jellyfin => s.jellyfin,
+            TuiLibrarySource::Subsonic => s.subsonic,
+            TuiLibrarySource::Smb => s.smb,
+            TuiLibrarySource::WebDav => s.webdav,
+        }
+    }
+
+    pub(crate) fn play_listening_stat_track(&mut self, row_idx: usize) {
+        let Some(stat) = self.stats_summary.top_tracks.get(row_idx) else {
+            return;
+        };
+        let source = ProviderSource::from_short_tag(&stat.source_tag)
+            .unwrap_or(ProviderSource::YouTubeMusic);
+        let tr = Track {
+            id: stat.track_id.clone(),
+            title: stat.title.clone(),
+            artist: stat.artist.clone(),
+            album: stat.album.clone(),
+            duration_secs: None,
+            thumbnail_url: None,
+            source,
+            audio_badge: (!stat.source_tag.is_empty()).then(|| stat.source_tag.clone()),
+            set_video_id: None,
+            liked: false,
+            album_id: None,
+            is_explicit: false,
+        };
+        if can_play_tui_track(
+            &tr,
+            self.config.personal_only_mode,
+            self.downloaded_track_ids.contains(&tr.id),
+        ) {
+            self.modal = ActiveModal::None;
+            self.enqueue_session_cmd(sonata_runtime::player::SessionCommand::PlayQueue {
+                tracks: vec![tr],
+                start_index: 0,
+                push_history: false,
+            });
+        } else {
+            let s = sonata_runtime::i18n::strings(self.config.language);
+            self.status_line = s.personal_only_streaming_disabled.to_string();
+        }
+    }
+
     pub(crate) fn cycle_library_source(&mut self, forward: bool) {
         let sources = self.active_library_sources();
         if sources.is_empty() {
@@ -956,19 +999,7 @@ impl App {
         self.active_source = sources[next];
         self.rebuild_sidebar();
         let s = sonata_runtime::i18n::strings(self.config.language);
-        let label = match self.active_source {
-            TuiLibrarySource::YouTube => match self.catalog.active_provider() {
-                sonata_core::providers::CatalogProvider::YouTubeMusic => s.youtube,
-                sonata_core::providers::CatalogProvider::Deezer => "Deezer",
-                sonata_core::providers::CatalogProvider::Tidal => "Tidal",
-                sonata_core::providers::CatalogProvider::Qobuz => "Qobuz",
-            },
-            TuiLibrarySource::Local => s.local,
-            TuiLibrarySource::Jellyfin => s.jellyfin,
-            TuiLibrarySource::Subsonic => s.subsonic,
-            TuiLibrarySource::Smb => s.smb,
-            TuiLibrarySource::WebDav => s.webdav,
-        };
+        let label = self.library_source_label(self.active_source);
         self.status_line = format!("{}: {label}", s.sources);
     }
 
@@ -981,19 +1012,7 @@ impl App {
             self.rebuild_sidebar();
         }
         let s = sonata_runtime::i18n::strings(self.config.language);
-        let label = match self.active_source {
-            TuiLibrarySource::YouTube => match self.catalog.active_provider() {
-                sonata_core::providers::CatalogProvider::YouTubeMusic => s.youtube,
-                sonata_core::providers::CatalogProvider::Deezer => "Deezer",
-                sonata_core::providers::CatalogProvider::Tidal => "Tidal",
-                sonata_core::providers::CatalogProvider::Qobuz => "Qobuz",
-            },
-            TuiLibrarySource::Local => s.local,
-            TuiLibrarySource::Jellyfin => s.jellyfin,
-            TuiLibrarySource::Subsonic => s.subsonic,
-            TuiLibrarySource::Smb => s.smb,
-            TuiLibrarySource::WebDav => s.webdav,
-        };
+        let label = self.library_source_label(self.active_source);
         self.status_line = format!("{}: {label}", s.sources);
     }
 
@@ -1256,10 +1275,10 @@ impl App {
         if !self.config.motion_covers {
             self.anim_art_frames.clear();
             self.kitty_motion_uploaded_frames.clear();
-            self.kitty_motion_b64.clear();
             self.motion_cover_path = None;
             self.clear_kitty_images();
         } else {
+            self.media_loader.clear_motion_cover_negative_cache();
             self.start_motion_cover_for_current_track();
         }
         let i18n = sonata_runtime::i18n::strings(self.config.language);
@@ -1462,7 +1481,7 @@ impl App {
         let eq_preset = match self.resolve_selected_eq_preset() {
             Some(SelectedEqPreset::Builtin(preset)) => preset.label().to_string(),
             Some(SelectedEqPreset::Custom(name)) => name,
-            None => EqPreset::Custom.label().to_string(),
+            None => sonata_runtime::config::EqPreset::Custom.label().to_string(),
         };
         snapshot.audio_settings = Some(ConnectAudioSettings {
             eq_enabled: self.config.eq_enabled,

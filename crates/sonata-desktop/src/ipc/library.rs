@@ -8,105 +8,14 @@
 //!    `UiRadioSliceDto`, `UiHistorySliceDto`, `UiSearchSliceDto`, `UiDetailSliceDto`,
 //!    `UiLikedSliceDto`, `UiDownloadsSliceDto`, and `UiLocalSliceDto` plus `format_playlist_export`.
 
-use crate::backend::{
-    AlbumDetail, DesktopSnapshot, MoodCategoryTile, MoodChip, NavTarget, RichSearchResult,
-};
+use crate::backend::{AlbumDetail, DesktopSnapshot, MoodCategoryTile, MoodChip, RichSearchResult};
 use serde::{Deserialize, Serialize};
 use sonata_core::playlists::PersonalPlaylist;
 use sonata_core::providers::ytmusic::{ArtistPage, HomeCard, HomeCardKind, HomeShelf};
 use sonata_core::providers::{Playlist, ProviderSource, Track};
 use sonata_runtime::downloads::{DownloadedCollection, DownloadedTrack};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind")]
-pub(crate) enum NavTargetDto {
-    Home,
-    Explore,
-    Radio,
-    Library,
-    History,
-    Stats,
-    Search,
-    Queue,
-    Playlist {
-        id: String,
-    },
-    Album {
-        id: String,
-    },
-    Artist {
-        id: String,
-    },
-    MoodCategory {
-        title: String,
-        browse_id: String,
-        params: String,
-    },
-    ShelfDetail {
-        title: String,
-    },
-    Settings,
-}
-
-impl From<&NavTarget> for NavTargetDto {
-    fn from(nav: &NavTarget) -> Self {
-        match nav {
-            NavTarget::Home => Self::Home,
-            NavTarget::Explore => Self::Explore,
-            NavTarget::Radio => Self::Radio,
-            NavTarget::Library => Self::Library,
-            NavTarget::History => Self::History,
-            NavTarget::Stats => Self::Stats,
-            NavTarget::Search => Self::Search,
-            NavTarget::Queue => Self::Queue,
-            NavTarget::Playlist(id) => Self::Playlist { id: id.clone() },
-            NavTarget::Album(id) => Self::Album { id: id.clone() },
-            NavTarget::Artist(id) => Self::Artist { id: id.clone() },
-            NavTarget::MoodCategory {
-                title,
-                browse_id,
-                params,
-            } => Self::MoodCategory {
-                title: title.clone(),
-                browse_id: browse_id.clone(),
-                params: params.clone(),
-            },
-            NavTarget::ShelfDetail { title } => Self::ShelfDetail {
-                title: title.clone(),
-            },
-            NavTarget::Settings => Self::Settings,
-        }
-    }
-}
-
-impl From<NavTargetDto> for NavTarget {
-    fn from(nav: NavTargetDto) -> Self {
-        match nav {
-            NavTargetDto::Home => Self::Home,
-            NavTargetDto::Explore => Self::Explore,
-            NavTargetDto::Radio => Self::Radio,
-            NavTargetDto::Library => Self::Library,
-            NavTargetDto::History => Self::History,
-            NavTargetDto::Stats => Self::Stats,
-            NavTargetDto::Search => Self::Search,
-            NavTargetDto::Queue => Self::Queue,
-            NavTargetDto::Playlist { id } => Self::Playlist(id),
-            NavTargetDto::Album { id } => Self::Album(id),
-            NavTargetDto::Artist { id } => Self::Artist(id),
-            NavTargetDto::MoodCategory {
-                title,
-                browse_id,
-                params,
-            } => Self::MoodCategory {
-                title,
-                browse_id,
-                params,
-            },
-            NavTargetDto::ShelfDetail { title } => Self::ShelfDetail { title },
-            NavTargetDto::Settings => Self::Settings,
-        }
-    }
-}
+pub(crate) use crate::backend::NavTarget as NavTargetDto;
 
 pub(crate) fn sanitize_ui_track(track: &Track) -> Track {
     let mut out = track.clone();
@@ -400,12 +309,13 @@ pub(crate) struct UiPlaylistsSliceDto {
 
 impl From<&DesktopSnapshot> for UiPlaylistsSliceDto {
     fn from(s: &DesktopSnapshot) -> Self {
+        let pl = &s.playlists;
         Self {
-            ytm_playlists: s.ytm_playlists.clone(),
-            library_albums: s.library_albums.iter().map(UiHomeCardDto::from).collect(),
-            library_artists: s.library_artists.iter().map(UiHomeCardDto::from).collect(),
-            library_extras_loading: s.library_extras_loading,
-            personal_playlists: s.personal_playlists.clone(),
+            ytm_playlists: pl.ytm_playlists.clone(),
+            library_albums: pl.library_albums.iter().map(UiHomeCardDto::from).collect(),
+            library_artists: pl.library_artists.iter().map(UiHomeCardDto::from).collect(),
+            library_extras_loading: pl.library_extras_loading,
+            personal_playlists: pl.personal_playlists.clone(),
         }
     }
 }
@@ -421,12 +331,13 @@ pub(crate) struct UiHomeSliceDto {
 
 impl From<&DesktopSnapshot> for UiHomeSliceDto {
     fn from(s: &DesktopSnapshot) -> Self {
+        let h = &s.home;
         Self {
-            home_chips: s.home_chips.iter().map(UiMoodChipDto::from).collect(),
-            active_home_chip: s.active_home_chip.as_ref().map(UiMoodChipDto::from),
-            home_shelves: s.home_shelves.iter().map(UiHomeShelfDto::from).collect(),
-            home_loading: s.home_loading,
-            home_error: s.home_error.clone(),
+            home_chips: h.home_chips.iter().map(UiMoodChipDto::from).collect(),
+            active_home_chip: h.active_home_chip.as_ref().map(UiMoodChipDto::from),
+            home_shelves: h.home_shelves.iter().map(UiHomeShelfDto::from).collect(),
+            home_loading: h.home_loading,
+            home_error: h.home_error.clone(),
         }
     }
 }
@@ -444,22 +355,27 @@ pub(crate) struct UiExploreSliceDto {
 
 impl From<&DesktopSnapshot> for UiExploreSliceDto {
     fn from(s: &DesktopSnapshot) -> Self {
+        let ex = &s.explore;
         Self {
-            explore_shelves: s.explore_shelves.iter().map(UiHomeShelfDto::from).collect(),
-            mood_tiles: s
+            explore_shelves: ex
+                .explore_shelves
+                .iter()
+                .map(UiHomeShelfDto::from)
+                .collect(),
+            mood_tiles: ex
                 .mood_tiles
                 .iter()
                 .map(UiMoodCategoryTileDto::from)
                 .collect(),
-            explore_loading: s.explore_loading,
-            mood_page_title: s.mood_page_title.clone(),
-            mood_page_shelves: s
+            explore_loading: ex.explore_loading,
+            mood_page_title: ex.mood_page_title.clone(),
+            mood_page_shelves: ex
                 .mood_page_shelves
                 .iter()
                 .map(UiHomeShelfDto::from)
                 .collect(),
-            mood_page_loading: s.mood_page_loading,
-            shelf_detail: s.shelf_detail.as_ref().map(UiHomeShelfDto::from),
+            mood_page_loading: ex.mood_page_loading,
+            shelf_detail: ex.shelf_detail.as_ref().map(UiHomeShelfDto::from),
         }
     }
 }
@@ -472,9 +388,10 @@ pub(crate) struct UiRadioSliceDto {
 
 impl From<&DesktopSnapshot> for UiRadioSliceDto {
     fn from(s: &DesktopSnapshot) -> Self {
+        let r = &s.radio;
         Self {
-            radio_shelves: s.radio_shelves.iter().map(UiHomeShelfDto::from).collect(),
-            radio_loading: s.radio_loading,
+            radio_shelves: r.radio_shelves.iter().map(UiHomeShelfDto::from).collect(),
+            radio_loading: r.radio_loading,
         }
     }
 }
@@ -489,11 +406,12 @@ pub(crate) struct UiHistorySliceDto {
 
 impl From<&DesktopSnapshot> for UiHistorySliceDto {
     fn from(s: &DesktopSnapshot) -> Self {
+        let h = &s.history;
         Self {
-            history_tracks: sanitize_ui_tracks(&s.history_tracks),
-            history_loading: s.history_loading,
-            last_played_tracks: sanitize_ui_tracks(&s.last_played_tracks),
-            recent_searches: s.recent_searches.clone(),
+            history_tracks: sanitize_ui_tracks(&h.history_tracks),
+            history_loading: h.history_loading,
+            last_played_tracks: sanitize_ui_tracks(&h.last_played_tracks),
+            recent_searches: h.recent_searches.clone(),
         }
     }
 }
@@ -509,12 +427,13 @@ pub(crate) struct UiSearchSliceDto {
 
 impl From<&DesktopSnapshot> for UiSearchSliceDto {
     fn from(s: &DesktopSnapshot) -> Self {
+        let sr = &s.search;
         Self {
-            search_suggestions: s.search_suggestions.clone(),
-            search_query: s.search_query.clone(),
-            search_results: sanitize_ui_tracks(&s.search_results),
-            search_rich: UiRichSearchResultDto::from(&s.search_rich),
-            search_loading: s.search_loading,
+            search_suggestions: sr.search_suggestions.clone(),
+            search_query: sr.search_query.clone(),
+            search_results: sanitize_ui_tracks(&sr.search_results),
+            search_rich: UiRichSearchResultDto::from(&sr.search_rich),
+            search_loading: sr.search_loading,
         }
     }
 }
@@ -539,21 +458,22 @@ pub(crate) struct UiDetailSliceDto {
 
 impl From<&DesktopSnapshot> for UiDetailSliceDto {
     fn from(s: &DesktopSnapshot) -> Self {
+        let d = &s.detail;
         Self {
-            playlist_id: s.playlist_id.clone(),
-            playlist_heading: s.playlist_heading.clone(),
-            playlist_subtitle: s.playlist_subtitle.clone(),
-            playlist_cover_url: s.playlist_cover_url.clone(),
-            playlist_editable: s.playlist_editable,
-            playlist_tracks: sanitize_ui_tracks(&s.playlist_tracks),
-            playlist_loading: s.playlist_loading,
-            album_detail: s.album_detail.as_ref().map(UiAlbumDetailDto::from),
-            album_loading: s.album_loading,
-            album_error: s.album_error.clone(),
-            artist_page: s.artist_page.as_ref().map(UiArtistPageDto::from),
-            artist_banner_url: s.artist_banner_url.clone(),
-            artist_loading: s.artist_loading,
-            artist_error: s.artist_error.clone(),
+            playlist_id: d.playlist_id.clone(),
+            playlist_heading: d.playlist_heading.clone(),
+            playlist_subtitle: d.playlist_subtitle.clone(),
+            playlist_cover_url: d.playlist_cover_url.clone(),
+            playlist_editable: d.playlist_editable,
+            playlist_tracks: sanitize_ui_tracks(&d.playlist_tracks),
+            playlist_loading: d.playlist_loading,
+            album_detail: d.album_detail.as_ref().map(UiAlbumDetailDto::from),
+            album_loading: d.album_loading,
+            album_error: d.album_error.clone(),
+            artist_page: d.artist_page.as_ref().map(UiArtistPageDto::from),
+            artist_banner_url: d.artist_banner_url.clone(),
+            artist_loading: d.artist_loading,
+            artist_error: d.artist_error.clone(),
         }
     }
 }
@@ -566,7 +486,7 @@ pub(crate) struct UiLikedSliceDto {
 impl From<&DesktopSnapshot> for UiLikedSliceDto {
     fn from(s: &DesktopSnapshot) -> Self {
         Self {
-            liked_track_ids: s.liked_track_ids.iter().cloned().collect(),
+            liked_track_ids: s.liked.liked_track_ids.iter().cloned().collect(),
         }
     }
 }
@@ -584,14 +504,15 @@ pub(crate) struct UiDownloadsSliceDto {
 
 impl From<&DesktopSnapshot> for UiDownloadsSliceDto {
     fn from(s: &DesktopSnapshot) -> Self {
+        let dl = &s.downloads;
         Self {
-            downloaded_tracks: s.downloaded_tracks.clone(),
-            downloaded_collections: s.downloaded_collections.clone(),
-            synced_collection_ids: s.synced_collection_ids.iter().cloned().collect(),
-            downloaded_track_ids: s.downloaded_track_ids.iter().cloned().collect(),
-            downloading_track_ids: s.downloading_track_ids.iter().cloned().collect(),
-            upgrading_downloads: s.upgrading_downloads,
-            downloads_total_bytes: s.downloads_total_bytes,
+            downloaded_tracks: dl.downloaded_tracks.clone(),
+            downloaded_collections: dl.downloaded_collections.clone(),
+            synced_collection_ids: dl.synced_collection_ids.iter().cloned().collect(),
+            downloaded_track_ids: dl.downloaded_track_ids.iter().cloned().collect(),
+            downloading_track_ids: dl.downloading_track_ids.iter().cloned().collect(),
+            upgrading_downloads: dl.upgrading_downloads,
+            downloads_total_bytes: dl.downloads_total_bytes,
         }
     }
 }
@@ -604,9 +525,10 @@ pub(crate) struct UiLocalSliceDto {
 
 impl From<&DesktopSnapshot> for UiLocalSliceDto {
     fn from(s: &DesktopSnapshot) -> Self {
+        let l = &s.local;
         Self {
-            local_tracks: s.local_scan.tracks.clone(),
-            local_scanning: s.local_scanning,
+            local_tracks: l.local_scan.tracks.clone(),
+            local_scanning: l.local_scanning,
         }
     }
 }

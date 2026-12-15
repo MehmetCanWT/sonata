@@ -4,7 +4,6 @@
 //! 2. **Pairing & State**: `refresh_connect_pair_state` and `publish_connect_snapshot` mirror live playback and audio settings.
 //! 3. **Command Handling**: `handle_connect_command` validates transferred queues off-thread and forwards remote controls.
 
-use super::audio_dsp::resolve_connect_eq_bands;
 use super::types::{
     build_connect_snapshot, filter_transfer_tracks, parse_connect_normalization_mode,
 };
@@ -35,9 +34,14 @@ pub(super) async fn recv_connect_pair_change(
 
 impl BackendEngine {
     pub(super) async fn sync_connect_server(&mut self) {
-        if self.config.connect_enabled {
+        if self.published.config.connect_enabled {
             if let Some(ref handle) = self.connect_handle {
-                handle.set_device_name(self.config.effective_connect_device_name().to_string());
+                handle.set_device_name(
+                    self.published
+                        .config
+                        .effective_connect_device_name()
+                        .to_string(),
+                );
                 self.publish_connect_snapshot();
                 return;
             }
@@ -47,72 +51,97 @@ impl BackendEngine {
             }
             self.connect_cmd_rx = None;
             self.connect_pair_rx = None;
-            self.connect_pin = None;
-            self.connect_http_port = None;
-            self.connect_paired_devices.clear();
-            self.connect_pending_pair = None;
-            self.connect_error = None;
-            self.revisions.connect = self.revisions.connect.wrapping_add(1);
+            self.published.connect.mutate(|c| {
+                c.connect_running = false;
+                c.connect_pin = None;
+                c.connect_http_port = None;
+                c.connect_paired_devices.clear();
+                c.connect_pending_pair = None;
+                c.connect_error = None;
+            });
             return;
         }
-        self.connect_error = None;
+        let device_name = self
+            .published
+            .config
+            .effective_connect_device_name()
+            .to_string();
+        let lang = self.published.config.language;
         let cfg = ConnectServerConfig {
-            device_name: self.config.effective_connect_device_name().to_string(),
+            device_name,
             paired_store_path: self.paths.connect_paired_path(),
             ..ConnectServerConfig::default()
         };
         match ConnectHandle::start(cfg).await {
             Ok((handle, cmd_rx)) => {
-                self.connect_pin = Some(handle.current_pin());
-                self.connect_http_port = Some(handle.http_port());
-                self.connect_paired_devices = handle.paired_devices();
+                let pin = Some(handle.current_pin());
+                let port = Some(handle.http_port());
+                let paired = handle.paired_devices();
                 self.connect_pair_rx = Some(handle.subscribe_pair_requests());
-                self.connect_pending_pair = handle.pending_pair_requests().into_iter().next();
+                let pending = handle.pending_pair_requests().into_iter().next();
                 self.connect_handle = Some(handle);
                 self.connect_cmd_rx = Some(cmd_rx);
-                self.revisions.connect = self.revisions.connect.wrapping_add(1);
+                self.published.connect.mutate(|c| {
+                    c.connect_running = true;
+                    c.connect_pin = pin;
+                    c.connect_http_port = port;
+                    c.connect_paired_devices = paired;
+                    c.connect_pending_pair = pending;
+                    c.connect_error = None;
+                });
                 self.publish_connect_snapshot();
             }
             Err(err) => {
-                let s = sonata_runtime::i18n::strings(self.config.language);
+                let s = sonata_runtime::i18n::strings(lang);
                 let safe = sensitive_text(&err.to_string());
                 tracing::warn!(client = "desktop", error = %safe, "failed to start Sonata Connect");
-                self.connect_error = Some(format!("{}: {safe}", s.connect_start_failed));
-                self.revisions.connect = self.revisions.connect.wrapping_add(1);
+                self.published.connect.mutate(|c| {
+                    c.connect_error = Some(format!("{}: {safe}", s.connect_start_failed));
+                });
             }
         }
     }
 
     pub(super) fn refresh_connect_pair_state(&mut self) {
-        if let Some(ref mut rx) = self.connect_pair_rx {
-            let pending = rx.borrow_and_update().clone();
-            self.connect_pending_pair = pending.into_iter().next();
-        }
-        if let Some(ref handle) = self.connect_handle {
-            self.connect_paired_devices = handle.paired_devices();
-        }
-        self.revisions.connect = self.revisions.connect.wrapping_add(1);
+        let pending = self
+            .connect_pair_rx
+            .as_mut()
+            .and_then(|rx| rx.borrow_and_update().clone().into_iter().next());
+        let paired = self.connect_handle.as_ref().map(|h| h.paired_devices());
+        self.published.connect.mutate(|c| {
+            c.connect_pending_pair = pending;
+            if let Some(p) = paired {
+                c.connect_paired_devices = p;
+            }
+        });
     }
 
     pub(super) fn publish_connect_snapshot(&mut self) {
         let Some(ref handle) = self.connect_handle else {
             return;
         };
-        self.connect_paired_devices = handle.paired_devices();
-        self.connect_pin = Some(handle.current_pin());
-        self.connect_pending_pair = handle.pending_pair_requests().into_iter().next();
+        let paired = handle.paired_devices();
+        let pin = Some(handle.current_pin());
+        let pending = handle.pending_pair_requests().into_iter().next();
+        if self.published.connect.connect_paired_devices != paired
+            || self.published.connect.connect_pin != pin
+            || self.published.connect.connect_pending_pair != pending
+        {
+            self.published.connect.mutate(|c| {
+                c.connect_paired_devices = paired;
+                c.connect_pin = pin;
+                c.connect_pending_pair = pending;
+            });
+        }
         let snapshot = build_connect_snapshot(
             "",
-            self.config.effective_connect_device_name(),
-            &self.playback,
-            self.muted,
-            self.playback.loading_track,
-            &self.config,
-            &self.audio_devices,
-            &self.audio_pipeline,
-            self.video_mode,
-            self.playback_speed,
-            self.skip_silence,
+            self.published.config.effective_connect_device_name(),
+            &self.published.queue.queue,
+            &self.published.playback,
+            self.playback_position_secs,
+            &self.published.config,
+            &self.published.audio.audio_devices,
+            &self.published.audio.audio_pipeline,
         );
         handle.update_state(snapshot);
     }
@@ -146,11 +175,12 @@ impl BackendEngine {
             }
             ConnectCommand::SetVolume { volume } => {
                 let clamped = volume.min(100);
-                self.muted = false;
-                self.playback.volume = clamped;
-                self.config.volume = clamped;
+                self.published.playback.mutate(|pb| {
+                    pb.muted = false;
+                    pb.volume = clamped;
+                });
+                self.published.config.mutate(|cfg| cfg.volume = clamped);
                 self.config_dirty = true;
-                self.revisions.config = self.revisions.config.wrapping_add(1);
                 let _ = self.session.send(SessionCommand::SetVolume(clamped)).await;
             }
             ConnectCommand::TransferQueue {
@@ -158,14 +188,15 @@ impl BackendEngine {
                 start_index,
                 position_secs,
             } => {
-                let local_roots = if self.config.local_music_enabled {
-                    self.config.effective_local_music_dirs()
+                let local_roots = if self.published.config.local_music_enabled {
+                    self.published.config.effective_local_music_dirs()
                 } else {
                     Vec::new()
                 };
-                let personal_only = self.config.personal_only_mode;
-                let downloaded_ids = self.downloaded_track_ids.clone();
-                let server_profiles = self.server_profiles.clone();
+                let personal_only = self.published.config.personal_only_mode;
+                let downloaded_ids = self.published.downloads.downloaded_track_ids.clone();
+                let server_profiles = self.published.servers.server_profiles.clone();
+                let lang = self.published.config.language;
                 let filtered_res = tokio::task::spawn_blocking(move || {
                     filter_transfer_tracks(
                         tracks,
@@ -179,16 +210,20 @@ impl BackendEngine {
                 .await
                 .unwrap_or(None);
                 let Some((filtered, idx)) = filtered_res else {
-                    let s = sonata_runtime::i18n::strings(self.config.language);
-                    self.status_line = s.connect_handoff_ignored.to_string();
+                    let s = sonata_runtime::i18n::strings(lang);
+                    self.published
+                        .status
+                        .mutate(|st| st.status_line = s.connect_handoff_ignored.to_string());
                     return;
                 };
                 self.pending_connect_seek = filtered
                     .get(idx)
                     .filter(|_| position_secs.is_finite() && position_secs > 0.5)
                     .map(|t| (t.id.clone(), position_secs.max(0.0)));
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.status_line = s.connect_queue_adopted.to_string();
+                let s = sonata_runtime::i18n::strings(lang);
+                self.published
+                    .status
+                    .mutate(|st| st.status_line = s.connect_queue_adopted.to_string());
                 let _ = self
                     .session
                     .send(SessionCommand::PlayQueue {
@@ -203,8 +238,11 @@ impl BackendEngine {
                 preset,
                 bands_db,
             } => {
-                let resolved_bands =
-                    resolve_connect_eq_bands(&self.config, preset.as_deref(), bands_db.as_deref());
+                let resolved_bands = self.audio_dsp.resolve_connect_eq_bands(
+                    &self.published.config,
+                    preset.as_deref(),
+                    bands_db.as_deref(),
+                );
                 self.apply_equalizer_command(enabled, resolved_bands, true)
                     .await;
             }

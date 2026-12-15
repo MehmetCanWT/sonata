@@ -21,13 +21,15 @@ import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.extractor.metadata.id3.TextInformationFrame
 import androidx.media3.extractor.metadata.vorbis.VorbisComment
-import dev.sonata.android.data.AudioPipelineBus
 import dev.sonata.android.data.NormalizationMode
-import dev.sonata.android.data.formatMeasuredAudioBadge
 import dev.sonata.android.data.normalizeAudioCodecLabel
 import dev.sonata.android.data.parseHttpContentLength
 import dev.sonata.android.data.parseHttpContentRangeTotal
@@ -292,13 +294,14 @@ internal object MediaPipelineStore {
     fun recordMeasuredContentBytes(
         uri: String,
         bytes: Long,
+        currentBitrateKbps: Int = 0,
         onNeedBitrateRefresh: (() -> Unit)? = null,
     ) {
         if (uri.isBlank() || bytes <= 0L) return
         synchronized(contentBytesLock) {
             measuredContentBytesByUri[uri] = bytes
         }
-        if (AudioPipelineBus.info.value.bitrateKbps <= 0) {
+        if (currentBitrateKbps <= 0) {
             onNeedBitrateRefresh?.invoke()
         }
     }
@@ -341,18 +344,138 @@ internal object MediaPipelineStore {
 }
 
 /**
- * Publishes active ExoPlayer format, bitrate, and cache telemetry to [AudioPipelineBus].
+ * Thin Media3 `AnalyticsListener` adapter translating ExoPlayer format, decoder, AudioTrack,
+ * and cache callbacks into [AudioPipelineEvent]s dispatched to [AudioPipelineCoordinator].
  */
 @OptIn(UnstableApi::class)
 internal class MediaPipelineTelemetry(
     private val context: Context,
     private val serviceScope: CoroutineScope,
+    private val coordinator: AudioPipelineCoordinator = AudioPipelineCoordinator.shared,
 ) {
     @Volatile
     private var lastCacheCheckKey: String? = null
 
     @Volatile
     private var lastCacheCheckResult: Boolean = false
+
+    fun createAnalyticsListener(
+        exoPlayer: ExoPlayer,
+        simpleCache: SimpleCache,
+        isActivePlayer: () -> Boolean,
+        onContentBytesMeasured: (String, Long) -> Unit,
+        onAudioInputFormatReady: () -> Unit,
+        onAudioSessionIdReady: () -> Unit,
+    ): AnalyticsListener = object : AnalyticsListener {
+        override fun onAudioDecoderInitialized(
+            eventTime: AnalyticsListener.EventTime,
+            decoderName: String,
+            initializedTimestampMs: Long,
+            initializationDurationMs: Long,
+        ) {
+            if (!isActivePlayer()) return
+            publishDecoderInitialized(exoPlayer, decoderName)
+        }
+
+        override fun onAudioTrackInitialized(
+            eventTime: AnalyticsListener.EventTime,
+            audioTrackConfig: AudioSink.AudioTrackConfig,
+        ) {
+            if (!isActivePlayer()) return
+            publishAudioTrackInitialized(exoPlayer, audioTrackConfig)
+        }
+
+        override fun onAudioInputFormatChanged(
+            eventTime: AnalyticsListener.EventTime,
+            format: Format,
+            decoderReuseEvaluation: DecoderReuseEvaluation?,
+        ) {
+            if (!isActivePlayer()) return
+            publishFormatTelemetry(
+                exoPlayer = exoPlayer,
+                simpleCache = simpleCache,
+                tracksFormat = findSelectedAudioFormat(exoPlayer.currentTracks),
+                decoderFormat = format,
+            )
+            onAudioInputFormatReady()
+        }
+
+        override fun onTracksChanged(
+            eventTime: AnalyticsListener.EventTime,
+            tracks: Tracks,
+        ) {
+            if (!isActivePlayer()) return
+            val activeFormat = findSelectedAudioFormat(tracks)
+            val decoderFormat = exoPlayer.audioFormat
+            if (activeFormat != null || decoderFormat != null) {
+                publishFormatTelemetry(
+                    exoPlayer = exoPlayer,
+                    simpleCache = simpleCache,
+                    tracksFormat = activeFormat,
+                    decoderFormat = decoderFormat,
+                )
+            } else {
+                publishSourceOnly(exoPlayer, simpleCache)
+            }
+        }
+
+        override fun onLoadCompleted(
+            eventTime: AnalyticsListener.EventTime,
+            loadEventInfo: LoadEventInfo,
+            mediaLoadData: MediaLoadData,
+        ) {
+            if (!isActivePlayer()) return
+            if (mediaLoadData.dataType != C.DATA_TYPE_MEDIA) return
+            val uriString = exoPlayer.currentMediaItem?.localConfiguration?.uri?.toString()
+                ?: loadEventInfo.uri.toString()
+            if (uriString.isBlank()) return
+            val rangeTotal = parseHttpContentRangeTotal(loadEventInfo.responseHeaders)
+            val spec = loadEventInfo.dataSpec
+            val isFullRequest = spec.position == 0L &&
+                spec.length == C.LENGTH_UNSET.toLong() &&
+                !spec.uri.toString().contains("range=", ignoreCase = true)
+            val headerLength = if (isFullRequest) {
+                parseHttpContentLength(loadEventInfo.responseHeaders)
+            } else {
+                0L
+            }
+            val totalBytes = when {
+                rangeTotal > 0L -> rangeTotal
+                headerLength > 0L -> headerLength
+                else -> 0L
+            }
+            if (totalBytes > 0L) {
+                onContentBytesMeasured(uriString, totalBytes)
+            }
+            if (isFullRequest && loadEventInfo.bytesLoaded > 0L) {
+                MediaPipelineStore.recordCompletedLoadBytes(uriString, loadEventInfo.bytesLoaded)
+            }
+            if (coordinator.pipelineInfo.value.bitrateKbps <= 0) {
+                refreshFormatTelemetryIfPossible(exoPlayer, simpleCache)
+            }
+        }
+
+        override fun onIsPlayingChanged(
+            eventTime: AnalyticsListener.EventTime,
+            isPlaying: Boolean,
+        ) {
+            if (!isActivePlayer()) return
+            publishSourceOnly(exoPlayer, simpleCache)
+            if (isPlaying && coordinator.pipelineInfo.value.bitrateKbps <= 0) {
+                refreshFormatTelemetryIfPossible(exoPlayer, simpleCache)
+            }
+        }
+
+        override fun onAudioSessionIdChanged(
+            eventTime: AnalyticsListener.EventTime,
+            audioSessionId: Int,
+        ) {
+            if (!isActivePlayer()) return
+            if (audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId > 0) {
+                onAudioSessionIdReady()
+            }
+        }
+    }
 
     fun findSelectedAudioFormat(tracks: Tracks): Format? {
         return tracks.groups
@@ -364,34 +487,6 @@ internal class MediaPipelineTelemetry(
                     ?.let { group.getTrackFormat(it) }
             }
             .firstOrNull()
-    }
-
-    fun resetPipelineForMediaItem(mediaItem: MediaItem?) {
-        val nextMediaId = mediaItem?.mediaId.orEmpty()
-        val uriString = mediaItem?.localConfiguration?.uri?.toString().orEmpty()
-        val isOffline = uriString.startsWith("file://") || uriString.startsWith("content://")
-        val sourceLabel = resolvePipelineSourceLabel(mediaItem)
-        AudioPipelineBus.update { current ->
-            if (current.mediaId == nextMediaId && current.mediaId.isNotBlank()) {
-                current
-            } else {
-                current.copy(
-                    sourceLabel = sourceLabel,
-                    codec = "—",
-                    bitrateKbps = 0,
-                    sampleRateHz = 0,
-                    channelCount = 0,
-                    fromCache = false,
-                    fromOfflineDownload = isOffline,
-                    bitDepthBits = 0,
-                    mediaId = nextMediaId,
-                    measuredBadge = "",
-                    decoderName = "",
-                    decoderOutputEncoding = C.ENCODING_INVALID,
-                    audioTrackSampleRateHz = 0,
-                )
-            }
-        }
     }
 
     fun refreshFormatTelemetryIfPossible(
@@ -422,15 +517,14 @@ internal class MediaPipelineTelemetry(
         val isCached = queryCacheStatusAsync(simpleCache, cacheKey, isOffline)
         val mediaId = mediaItem?.mediaId.orEmpty()
         val sourceLabel = resolvePipelineSourceLabel(mediaItem)
-        AudioPipelineBus.update { current ->
-            val next = current.copy(
+        coordinator.dispatch(
+            AudioPipelineEvent.SourceUpdated(
+                mediaId = mediaId,
                 sourceLabel = sourceLabel,
                 fromCache = isCached,
                 fromOfflineDownload = isOffline,
-                mediaId = mediaId.ifBlank { current.mediaId },
-            )
-            if (next == current) current else next
-        }
+            ),
+        )
     }
 
     fun publishFormatTelemetry(
@@ -509,64 +603,19 @@ internal class MediaPipelineTelemetry(
             durationMs = durationMs,
         )
 
-        AudioPipelineBus.update { current ->
-            val sameTrack = current.mediaId.isNotBlank() && current.mediaId == mediaId
-            val effectiveCodec = if (codecLabel != "PCM" || !sameTrack || current.codec == "—") {
-                codecLabel
-            } else {
-                current.codec
-            }
-            val effectiveBitrate = if (measuredBitrateKbps > 0) {
-                measuredBitrateKbps
-            } else if (sameTrack) {
-                current.bitrateKbps
-            } else {
-                0
-            }
-            val effectiveSampleRate = if (sampleRateHz > 0) {
-                sampleRateHz
-            } else if (sameTrack) {
-                current.sampleRateHz
-            } else {
-                0
-            }
-            val effectiveChannels = if (channelCount > 0) {
-                channelCount
-            } else if (sameTrack) {
-                current.channelCount
-            } else {
-                0
-            }
-            val effectiveBitDepth = if (bitDepthBits > 0) {
-                bitDepthBits
-            } else if (sameTrack) {
-                current.bitDepthBits
-            } else {
-                0
-            }
-            val badge = formatMeasuredAudioBadge(
-                codec = effectiveCodec,
-                bitrateKbps = effectiveBitrate,
-                sampleRateHz = effectiveSampleRate,
-                bitDepthBits = effectiveBitDepth,
-            )
-            val next = current.copy(
+        coordinator.dispatch(
+            AudioPipelineEvent.FormatMeasured(
+                mediaId = mediaId,
                 sourceLabel = sourceLabel,
-                codec = effectiveCodec,
-                bitrateKbps = effectiveBitrate,
-                sampleRateHz = effectiveSampleRate,
-                channelCount = effectiveChannels,
+                codec = codecLabel,
+                bitrateKbps = measuredBitrateKbps,
+                sampleRateHz = sampleRateHz,
+                channelCount = channelCount,
+                bitDepthBits = bitDepthBits,
                 fromCache = isCached,
                 fromOfflineDownload = isOffline,
-                bitDepthBits = effectiveBitDepth,
-                mediaId = mediaId,
-                measuredBadge = badge,
-                decoderName = if (sameTrack) current.decoderName else "",
-                decoderOutputEncoding = if (sameTrack) current.decoderOutputEncoding else C.ENCODING_INVALID,
-                audioTrackSampleRateHz = if (sameTrack) current.audioTrackSampleRateHz else 0,
-            )
-            if (next == current) current else next
-        }
+            ),
+        )
 
         // For local files / content URIs with missing container bitrate, measure file size off Main thread.
         if (measuredBitrateKbps <= 0 && isOffline && uri != null && durationMs > 0L) {
@@ -581,21 +630,12 @@ internal class MediaPipelineTelemetry(
                         durationMs = durationMs,
                     )
                     if (computed > 0) {
-                        AudioPipelineBus.update { current ->
-                            if (current.mediaId != mediaId) return@update current
-                            val effectiveBitrate = if (current.bitrateKbps > 0) current.bitrateKbps else computed
-                            val badge = formatMeasuredAudioBadge(
-                                codec = current.codec,
-                                bitrateKbps = effectiveBitrate,
-                                sampleRateHz = current.sampleRateHz,
-                                bitDepthBits = current.bitDepthBits,
-                            )
-                            val next = current.copy(
-                                bitrateKbps = effectiveBitrate,
-                                measuredBadge = badge,
-                            )
-                            if (next == current) current else next
-                        }
+                        coordinator.dispatch(
+                            AudioPipelineEvent.LocalBitrateMeasured(
+                                mediaId = mediaId,
+                                bitrateKbps = computed,
+                            ),
+                        )
                     }
                 }
             }
@@ -609,19 +649,12 @@ internal class MediaPipelineTelemetry(
         val cleanName = decoderName.trim()
         if (cleanName.isEmpty()) return
         val mediaId = exoPlayer.currentMediaItem?.mediaId.orEmpty()
-        AudioPipelineBus.update { current ->
-            if (mediaId.isNotBlank() && current.mediaId.isNotBlank() && current.mediaId != mediaId) {
-                return@update current
-            }
-            if (current.decoderName == cleanName && (mediaId.isBlank() || current.mediaId == mediaId)) {
-                current
-            } else {
-                current.copy(
-                    decoderName = cleanName,
-                    mediaId = mediaId.ifBlank { current.mediaId },
-                )
-            }
-        }
+        coordinator.dispatch(
+            AudioPipelineEvent.DecoderInitialized(
+                mediaId = mediaId,
+                decoderName = cleanName,
+            ),
+        )
     }
 
     fun publishAudioTrackInitialized(
@@ -629,18 +662,13 @@ internal class MediaPipelineTelemetry(
         audioTrackConfig: AudioSink.AudioTrackConfig,
     ) {
         val mediaId = exoPlayer.currentMediaItem?.mediaId.orEmpty()
-        AudioPipelineBus.update { current ->
-            if (mediaId.isNotBlank() && current.mediaId.isNotBlank() && current.mediaId != mediaId) {
-                return@update current
-            }
-            val nextRate = audioTrackConfig.sampleRate.takeIf { it > 0 } ?: current.audioTrackSampleRateHz
-            val next = current.copy(
-                decoderOutputEncoding = audioTrackConfig.encoding,
-                audioTrackSampleRateHz = nextRate,
-                mediaId = mediaId.ifBlank { current.mediaId },
-            )
-            if (next == current) current else next
-        }
+        coordinator.dispatch(
+            AudioPipelineEvent.AudioTrackInitialized(
+                mediaId = mediaId,
+                encoding = audioTrackConfig.encoding,
+                sampleRateHz = audioTrackConfig.sampleRate,
+            ),
+        )
     }
 
     private fun queryCacheStatusAsync(
@@ -656,13 +684,7 @@ internal class MediaPipelineTelemetry(
             }.getOrDefault(false)
             lastCacheCheckKey = cacheKey
             lastCacheCheckResult = cached
-            AudioPipelineBus.update { current ->
-                if (current.fromOfflineDownload || current.fromCache == cached) {
-                    current
-                } else {
-                    current.copy(fromCache = cached)
-                }
-            }
+            coordinator.dispatch(AudioPipelineEvent.CacheStatusResolved(fromCache = cached))
         }
         return false
     }

@@ -1939,14 +1939,14 @@ private val KaraokeSweepStops = arrayOf(
     1f to Color.Black.copy(alpha = 0f),
 )
 
-private data class KaraokeWordSpan(
+internal data class KaraokeWordSpan(
     val startChar: Int,
     val endChar: Int,
     val startMs: Long,
     val endMs: Long,
 )
 
-private fun buildKaraokeSpans(
+internal fun buildKaraokeSpans(
     text: String,
     lineStartMs: Long,
     lineEndMs: Long,
@@ -1958,6 +1958,7 @@ private fun buildKaraokeSpans(
     if (words.isNotEmpty()) {
         val spans = ArrayList<KaraokeWordSpan>(words.size)
         var cursor = 0
+        var prevEndMs = 0L
         words.forEachIndexed { idx, word ->
             val token = word.text.trim()
             val found = if (token.isNotEmpty()) text.indexOf(token, startIndex = cursor) else -1
@@ -1970,13 +1971,49 @@ private fun buildKaraokeSpans(
             if (endChar > startChar) {
                 cursor = endChar
             }
-            val startMs = (word.startSecs * 1000.0).roundToInt().toLong().coerceAtLeast(0L)
+            val rawStartMs = (word.startSecs * 1000.0).roundToInt().toLong().coerceAtLeast(0L)
+            val startMs = maxOf(rawStartMs, if (idx == 0) 0L else prevEndMs.coerceAtMost(rawStartMs))
             val fallbackNext = words.getOrNull(idx + 1)?.startSecs?.let { (it * 1000.0).roundToInt().toLong() }
-            val rawEnd = word.endSecs?.let { (it * 1000.0).roundToInt().toLong() } ?: fallbackNext ?: safeLineEnd
+            val explicitEnd = word.endSecs?.let { (it * 1000.0).roundToInt().toLong() }
+            val rawEnd = when {
+                explicitEnd != null && explicitEnd > startMs -> explicitEnd
+                fallbackNext != null && fallbackNext > startMs -> {
+                    val gap = fallbackNext - startMs
+                    if (gap > 2_200L) {
+                        minOf(fallbackNext, startMs + (token.length * 140L).coerceIn(380L, 2_200L))
+                    } else {
+                        fallbackNext
+                    }
+                }
+                else -> {
+                    val naturalLastEnd = startMs + (token.length * 110L).coerceIn(320L, 1_800L)
+                    minOf(safeLineEnd, naturalLastEnd)
+                }
+            }
             val endMs = maxOf(rawEnd, startMs + 60L)
+            prevEndMs = endMs
             spans.add(KaraokeWordSpan(startChar, endChar, startMs, endMs))
         }
-        if (spans.isNotEmpty()) return spans
+        if (spans.isNotEmpty()) {
+            // Absorb leading opening delimiters (e.g. '(' in "(Ooh, yeah)") and trailing closing
+            // punctuation (e.g. ')') into the boundary spans so parenthetical vocals sweep cleanly.
+            val first = spans.first()
+            if (first.startChar > 0) {
+                val leading = text.substring(0, first.startChar)
+                if (leading.all { it.isWhitespace() || it in "([\"'“‘¿¡" }) {
+                    spans[0] = first.copy(startChar = 0)
+                }
+            }
+            val lastIdx = spans.lastIndex
+            val last = spans[lastIdx]
+            if (last.endChar < text.length) {
+                val trailing = text.substring(last.endChar)
+                if (trailing.all { it.isWhitespace() || it in ")]\"'”’,.!?;:" }) {
+                    spans[lastIdx] = last.copy(endChar = text.length)
+                }
+            }
+            return spans
+        }
     }
 
     // Synthesize smooth proportional spans with punctuation cadence weights when word timestamps are absent.
@@ -1994,7 +2031,8 @@ private fun buildKaraokeSpans(
         }
     }
     val totalWeight = matches.sumOf { wordCadenceWeight(it.value).toDouble() }.toFloat().coerceAtLeast(1f)
-    val duration = (safeLineEnd - lineStartMs).coerceIn(250L, 6_200L)
+    val maxNaturalMs = (text.length * 95L).coerceIn(900L, 5_500L)
+    val duration = (safeLineEnd - lineStartMs).coerceIn(250L, maxNaturalMs)
     var accWeight = 0f
     return matches.map { m ->
         val w = wordCadenceWeight(m.value)

@@ -127,11 +127,12 @@ pub(crate) fn window_toggle_maximize(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub(crate) fn window_close(state: State<'_, AppState>) -> Result<(), String> {
-    if crate::integrations::tray::is_tray_active() {
-        let _ = state.win_tx.send(UiWindowCmd::HideWindow);
+    let cmd = if crate::integrations::tray::is_tray_active() {
+        UiWindowCmd::HideWindow
     } else {
-        let _ = state.win_tx.send(UiWindowCmd::QuitApp);
-    }
+        UiWindowCmd::QuitApp
+    };
+    let _ = state.win_tx.send(cmd);
     Ok(())
 }
 

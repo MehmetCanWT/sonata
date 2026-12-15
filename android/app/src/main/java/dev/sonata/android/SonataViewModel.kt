@@ -9,9 +9,6 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.hardware.display.DisplayManager
 import android.media.AudioManager
-import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
 import android.util.Log
 import kotlin.math.roundToInt
 import android.view.Display
@@ -25,28 +22,36 @@ import dev.sonata.android.connect.ConnectUiState
 import dev.sonata.android.data.AppLanguage
 import dev.sonata.android.data.ActiveDownload
 import dev.sonata.android.data.ActiveUserCounter
-import dev.sonata.android.data.AudioPipelineBus
 import dev.sonata.android.data.AudioPipelineInfo
+import dev.sonata.android.data.AutoDownloadLikedReaction
 import dev.sonata.android.data.CanvasMedia
 import dev.sonata.android.data.CanvasResolver
+import dev.sonata.android.data.DeviceAutoEqReaction
 import dev.sonata.android.data.DownloadedTrackRecord
+import dev.sonata.android.data.ExtensionSessionKeepAliveScheduler
+import dev.sonata.android.data.LocalMusicReaction
 import dev.sonata.android.data.NativeSonataEngineGateway
+import dev.sonata.android.data.SettingsReactions
 import dev.sonata.android.data.SmbClient
 import dev.sonata.android.data.SmbProfileRegistry
 import dev.sonata.android.data.SmartOfflineSyncCoordinator
 import dev.sonata.android.data.SmartOfflineSyncScheduler
+import dev.sonata.android.data.SmartSyncGateways
 import dev.sonata.android.data.SmartSyncStatus
 import dev.sonata.android.data.SonataDownloadManager
 import dev.sonata.android.data.SonataEngineGateway
 import dev.sonata.android.data.SonataPreferences
 import dev.sonata.android.data.SonataSettingsState
 import dev.sonata.android.data.VideoQualityPreference
+import dev.sonata.android.data.computeSettingsReactions
 import dev.sonata.android.data.isPersonalTrackId
+import dev.sonata.android.data.resolveEffectiveLanguageCode
 import dev.sonata.android.data.runSuspendCatching
 import dev.sonata.android.data.toAndroidAudioQualityTier
 import dev.sonata.android.data.toEqualizerState
 import dev.sonata.android.data.withEqualizerState
 import dev.sonata.android.discord.DiscordRpcStatus
+import dev.sonata.android.playback.AudioPipelineCoordinator
 import dev.sonata.android.playback.AutoEqParser
 import dev.sonata.android.playback.EqDefaults
 import dev.sonata.android.playback.EqualizerState
@@ -54,34 +59,53 @@ import dev.sonata.android.playback.LiveAutoDataProvider
 import dev.sonata.android.playback.ScrobbleAndStatsTracker
 import dev.sonata.android.ui.i18n.SonataStrings
 import dev.sonata.android.ui.i18n.resolveSonataStrings
+import dev.sonata.android.viewmodel.AndroidExtensionNetworkMonitor
 import dev.sonata.android.viewmodel.AppNavigationUiState
 import dev.sonata.android.viewmodel.AuthAndEngineController
 import dev.sonata.android.viewmodel.AuthUiState
 import dev.sonata.android.viewmodel.CollectionDetailUiState
+import dev.sonata.android.viewmodel.ConnectTelemetryPort
+import dev.sonata.android.viewmodel.CoreControllerEnv
 import dev.sonata.android.viewmodel.DownloadsController
+import dev.sonata.android.viewmodel.DownloadsPort
 import dev.sonata.android.viewmodel.EcosystemAndStatsController
 import dev.sonata.android.viewmodel.EcosystemStatsUiState
+import dev.sonata.android.viewmodel.ExtensionSessionCoordinator
 import dev.sonata.android.viewmodel.HomeExploreUiState
+import dev.sonata.android.viewmodel.LazyConnectTelemetryPort
+import dev.sonata.android.viewmodel.LazyDownloadsPort
+import dev.sonata.android.viewmodel.LazyLibraryActionsPort
+import dev.sonata.android.viewmodel.LazyPlaybackActionsPort
+import dev.sonata.android.viewmodel.LazySearchExplorePort
+import dev.sonata.android.viewmodel.LazySourcesPort
+import dev.sonata.android.viewmodel.LazyStreamCachePort
+import dev.sonata.android.viewmodel.LazyVideoModePort
+import dev.sonata.android.viewmodel.LibraryActionsPort
 import dev.sonata.android.viewmodel.LibraryAndPlaylistsController
 import dev.sonata.android.viewmodel.LibraryUiState
 import dev.sonata.android.viewmodel.LyricsUiState
+import dev.sonata.android.viewmodel.NavigationUiPort
+import dev.sonata.android.viewmodel.PendingExtensionVerificationUi
+import dev.sonata.android.viewmodel.PlaybackActionsPort
 import dev.sonata.android.viewmodel.PlaybackQueueController
 import dev.sonata.android.viewmodel.PlaybackUiState
 import dev.sonata.android.viewmodel.PlaylistStorageAndHistory
 import dev.sonata.android.viewmodel.SearchAndExploreController
+import dev.sonata.android.viewmodel.SearchExplorePort
 import dev.sonata.android.viewmodel.SearchUiState
 import dev.sonata.android.viewmodel.ServersAndSourcesController
 import dev.sonata.android.viewmodel.ServersSourcesUiState
+import dev.sonata.android.viewmodel.SessionCoordinator
+import dev.sonata.android.viewmodel.SharedStateSlices
+import dev.sonata.android.viewmodel.SourcesPort
+import dev.sonata.android.viewmodel.StreamCachePort
 import dev.sonata.android.viewmodel.UpdateUiState
 import dev.sonata.android.viewmodel.VideoAndRadioController
+import dev.sonata.android.viewmodel.VideoModePort
 import dev.sonata.android.viewmodel.VideoModeUiState
 import dev.sonata.android.viewmodel.WebViewJsCipherSolver
 import dev.sonata.android.ui.components.ExtensionVerificationBrowser
-import dev.sonata.android.ui.components.extensionCallbackMatchesChallenge
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.withTimeoutOrNull
+import dev.sonata.android.ui.components.ExtensionWebSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import android.os.SystemClock
@@ -120,9 +144,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     )
 
     private val cipherSolver = WebViewJsCipherSolver(application)
-    @Volatile private var attachedSyncEngine: SonataEngineGateway? = null
-    fun currentEngineGateway(): SonataEngineGateway? = attachedSyncEngine
-    @Volatile private var lastAppliedLanguageCode: String? = null
+    @Volatile private var attachedSyncGateways: SmartSyncGateways? = null
     @Volatile private var lastAutoEqDeviceId: String? = null
 
     internal val prefs: SharedPreferences by lazy {
@@ -154,685 +176,255 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
 
     private val scrobbleAndStatsTracker = ScrobbleAndStatsTracker()
 
+    private val navigationPort = object : NavigationUiPort {
+        override fun dismissLoginSheet() {
+            _navigationState.update { it.copy(showLoginSheet = false) }
+        }
+
+        override fun setShowServersSheet(visible: Boolean) {
+            _navigationState.update { it.copy(showServersSheet = visible) }
+        }
+
+        override fun setShowStatsScreen(visible: Boolean) {
+            _navigationState.update { it.copy(showStatsScreen = visible) }
+        }
+
+        override fun setShowConnectSheet(visible: Boolean) {
+            _navigationState.update { it.copy(showConnectSheet = visible) }
+        }
+
+        override fun navigateToSearchTab() {
+            _navigationState.update { it.copy(activeTab = AndroidTab.Search) }
+        }
+
+        override fun requestExtensionVerification(
+            extensionId: String,
+            authUrl: String,
+            retryTrack: AndroidTrack?,
+            retrySearch: Boolean,
+            playbackGeneration: Long?,
+        ) {
+            extensionSessionCoordinator.offerVerification(
+                PendingExtensionVerificationUi(
+                    extensionId = extensionId,
+                    authUrl = authUrl,
+                    retryTrack = retryTrack,
+                    retrySearch = retrySearch,
+                    playbackGeneration = playbackGeneration,
+                ),
+            )
+        }
+    }
+
     internal val authEngineController: AuthAndEngineController by lazy {
         AuthAndEngineController(
             scope = viewModelScope,
             stringsProvider = ::uiStrings,
             statusEmitter = { _statusMessage.value = it },
             onEnsureBootstrap = ::ensureEngineBootstrapIfFailed,
-            onSignedInClearedAndReady = { engine, profile ->
-                playbackController.handleAuthChangeDropGuestPlayback(isSignOut = false)
-                libraryController.clearSessionCachesAndState(isSignOut = false)
-                searchExploreController.resetOnAuthChange()
-                searchExploreController.refreshHomeAndExploreRateLimited(
-                    forceManual = true,
-                    showBlockingSpinner = true,
-                    forceBypassCooldown = true,
-                )
-                searchExploreController.refreshRadioRateLimited(forceManual = true)
-                libraryController.refreshListeningHistory()
-                if (profile == null) {
-                    val fetched = runSuspendCatching { engine.getAccountProfile() }.getOrNull()
-                    authEngineController.updateProfileIfChanged(signedIn = true, profile = fetched)
-                }
-            },
-            onSignedOutClearedAndReady = {
-                playbackController.handleAuthChangeDropGuestPlayback(isSignOut = true)
-                libraryController.clearSessionCachesAndState(isSignOut = true)
-                searchExploreController.resetOnAuthChange()
-                searchExploreController.refreshHomeAndExploreRateLimited(
-                    forceManual = true,
-                    showBlockingSpinner = false,
-                    forceBypassCooldown = true,
-                )
-                searchExploreController.refreshRadioRateLimited(forceManual = true)
-            },
-            onDismissLoginSheet = { _navigationState.update { it.copy(showLoginSheet = false) } },
-            onActiveProviderChanged = { _, state ->
-                val activeKey = state.activeProvider.toKey()
-                val activeSignedIn = state.accounts.firstOrNull { it.provider == state.activeProvider }?.signedIn == true
-                libraryController.clearSessionCachesAndState(isSignOut = !activeSignedIn)
-                val restoredHistory = storageAndHistory.loadLocalLastPlayedHistory(activeSignedIn, activeKey)
-                libraryController._lastPlayedTracks.value = restoredHistory
-                libraryController._libraryState.update { it.copy(lastPlayedTracks = restoredHistory) }
-                searchExploreController.resetOnAuthChange()
-                searchExploreController.hydrateFromSwrCacheIfEmpty()
-                searchExploreController.refreshHomeAndExploreRateLimited(
-                    forceManual = true,
-                    showBlockingSpinner = true,
-                    forceBypassCooldown = true,
-                )
-                searchExploreController.refreshRadioRateLimited(forceManual = true)
-                if (activeSignedIn && state.capabilities.supportsRemoteHistory) {
-                    libraryController.refreshListeningHistory()
-                }
-            },
+            navigationPort = navigationPort,
+            sessionCoordinatorProvider = { sessionCoordinator },
         )
     }
+
+    private val controllerEnv: CoreControllerEnv by lazy {
+        CoreControllerEnv(
+            scope = viewModelScope,
+            preferences = preferences,
+            engineAccess = authEngineController,
+            stringsProvider = ::uiStrings,
+            statusMessage = _statusMessage,
+            cacheDirProvider = { getApplication<Application>().cacheDir },
+        )
+    }
+
+    private val sharedSlices: SharedStateSlices = object : SharedStateSlices {
+        override val authState: StateFlow<AuthUiState> get() = authEngineController.authState
+        override val playbackState: StateFlow<PlaybackUiState> get() = playbackController.playbackState
+        override val libraryState: StateFlow<LibraryUiState> get() = libraryController.libraryState
+        override val detailState: StateFlow<CollectionDetailUiState> get() = libraryController.detailState
+        override val lastPlayedTracks: StateFlow<List<AndroidTrack>> get() = libraryController.lastPlayedTracks
+        override val homeExploreState: StateFlow<HomeExploreUiState> get() = searchExploreController.homeExploreState
+        override val searchState: StateFlow<SearchUiState> get() = searchExploreController.searchState
+        override val serversState: StateFlow<ServersSourcesUiState> get() = serversController.serversState
+        override val videoState: StateFlow<VideoModeUiState> get() = videoRadioController.videoState
+        override val downloads: StateFlow<List<DownloadedTrackRecord>> get() = downloadsController.downloads
+    }
+
+    internal val sessionCoordinator: SessionCoordinator by lazy {
+        SessionCoordinator(
+            authProvider = { authEngineController },
+            playbackProvider = { playbackController },
+            libraryProvider = { libraryController },
+            searchExploreProvider = { searchExploreController },
+            sourcesProvider = { serversController },
+            emitStatus = { _statusMessage.value = it },
+        )
+    }
+
+    private val lazyStreamCachePort: StreamCachePort = LazyStreamCachePort { playbackController }
+    private val lazyDownloadsPort: DownloadsPort = LazyDownloadsPort { downloadsController }
+    private val lazyVideoModePort: VideoModePort = LazyVideoModePort { videoRadioController }
+    private val lazyConnectTelemetryPort: ConnectTelemetryPort = LazyConnectTelemetryPort { ecosystemController }
+    private val lazyPlaybackActionsPort: PlaybackActionsPort = LazyPlaybackActionsPort { playbackController }
+    private val lazyLibraryActionsPort: LibraryActionsPort = LazyLibraryActionsPort { libraryController }
+    private val lazySearchExplorePort: SearchExplorePort = LazySearchExplorePort { searchExploreController }
+    private val lazySourcesPort: SourcesPort = LazySourcesPort { serversController }
 
     internal val serversController: ServersAndSourcesController by lazy {
         ServersAndSourcesController(
             application = application,
-            scope = viewModelScope,
-            preferences = preferences,
-            engineProvider = { authEngineController.requireEngineOrNull() },
-            engineUnavailableMessage = { authEngineController.engineUnavailableMessage() },
-            stringsProvider = ::uiStrings,
-            statusEmitter = { _statusMessage.value = it },
-            onShowServersSheet = { visible -> _navigationState.update { it.copy(showServersSheet = visible) } },
-            onClearSelfHostedStreamCaches = { playbackController.clearSelfHostedStreamCaches() },
-            onClearServerSpecificCaches = { serverId ->
-                libraryController.artistPageCache.clear()
-                playbackController.clearServerStreamCaches(serverId)
-            },
-            onOpenArtist = { id, name -> libraryController.openArtist(id, name) },
-            onOpenServerAlbumInDetail = { id, title, artist, cover, year ->
-                libraryController.openServerAlbumById(id, title, artist, cover, year)
-            },
+            env = controllerEnv,
+            navigationPort = navigationPort,
+            streamCachePort = lazyStreamCachePort,
+            libraryActionsPort = lazyLibraryActionsPort,
         )
     }
 
     internal val downloadsController: DownloadsController by lazy {
         DownloadsController(
             application = application,
-            scope = viewModelScope,
-            preferences = preferences,
-            engineProvider = { authEngineController.requireEngineOrNull() },
-            engineUnavailableMessage = { authEngineController.engineUnavailableMessage() },
-            stringsProvider = ::uiStrings,
-            statusEmitter = { _statusMessage.value = it },
-            addToPlaylistStatusEmitter = { msg -> libraryController.setAddToPlaylistStatus(msg) },
-            serversProvider = { serversController.serversState.value.servers },
-            signedInProvider = { authEngineController.authState.value.signedIn },
-            likedTrackIdsProvider = { libraryController.libraryState.value.likedTrackIds },
-            getCachedStream = { playbackController.getCachedStream(it) },
-            putCachedStream = { id, stream -> playbackController.putCachedStream(id, stream) },
-            removeCachedStream = { playbackController.removeCachedStream(it) },
-            clearStreamCache = { playbackController.clearStreamCache() },
-            activeCacheKeyRemover = { playbackController.removeActiveCacheKey(it) },
-            activeTrackBadgeProvider = { id ->
-                playbackController.playbackState.value.takeIf { it.activeTrack?.id == id }?.streamBadge
-            },
-            clearLyricsCacheState = { playbackController.clearLyricsFetchedMarker() },
-            getCachedVideoCandidate = { videoRadioController.getCachedVideoCandidate(it) },
-            putCachedVideoCandidate = { id, cand -> videoRadioController.putCachedVideoCandidate(id, cand) },
-            resolveOrFetchMusicVideo = { videoRadioController.resolveOrFetchMusicVideo(it) },
-            onRefreshOpenDownloadsDetail = { libraryController.refreshOpenDownloadsCollectionIfVisible() },
-            onPlayTracks = { target, queue -> playbackController.playTrack(target, queue) },
-            onExtensionVerificationRequired = { extId, authUrl ->
-                offerExtensionVerification(PendingExtensionVerificationUi(extId, authUrl, null))
-            },
+            env = controllerEnv,
+            slices = sharedSlices,
+            streamCachePort = lazyStreamCachePort,
+            videoModePort = lazyVideoModePort,
+            libraryActionsPort = lazyLibraryActionsPort,
+            playbackActionsPort = lazyPlaybackActionsPort,
+            navigationPort = navigationPort,
         )
     }
 
     internal val ecosystemController: EcosystemAndStatsController by lazy {
         EcosystemAndStatsController(
             application = application,
-            scope = viewModelScope,
-            preferences = preferences,
+            env = controllerEnv,
+            slices = sharedSlices,
             prefs = prefs,
-            playbackClock = playbackController.playbackClock,
-            playbackStateFlow = playbackController.playbackState,
-            engineProvider = { authEngineController.requireEngineOrNull() },
-            engineUnavailableMessage = { authEngineController.engineUnavailableMessage() },
-            stringsProvider = ::uiStrings,
-            statusEmitter = { _statusMessage.value = it },
-            likedTrackIdsProvider = { libraryController.libraryState.value.likedTrackIds },
+            playbackActionsPort = lazyPlaybackActionsPort,
+            libraryActionsPort = lazyLibraryActionsPort,
+            navigationPort = navigationPort,
             autoDataProviderProvider = { autoDataProvider },
-            fetchTracksForCollectionAction = { eng, id -> libraryController.fetchTracksForCollectionAction(eng, id) },
-            putAutoPlaylistTracks = { id, tracks -> libraryController.putAutoPlaylistTracks(id, tracks) },
-            onPlayTrack = { target, queue -> playbackController.playTrack(target, queue) },
-            onFetchLyrics = { playbackController.fetchLyricsInBackground(it) },
-            onPauseLocalPlaybackForConnect = {
-                playbackController.pauseLocalPlaybackForConnect()
-                videoRadioController.videoSwitchJob?.cancel()
-            },
-            onShowStatsScreen = { visible -> _navigationState.update { it.copy(showStatsScreen = visible) } },
-            onShowConnectSheet = { visible -> _navigationState.update { it.copy(showConnectSheet = visible) } },
-            onApplyRemoteMirroredState = { remoteActive, track, queue, idx, playing, badge ->
-                playbackController.applyRemoteMirroredState(remoteActive, track, queue, idx, playing, badge)
-            },
-            onApplyLocalRestoredState = { track, queue, idx, badge ->
-                playbackController.applyLocalRestoredState(track, queue, idx, badge)
-            },
-            localControllerPositionProvider = {
-                runCatching { playbackController.controller?.currentPosition?.coerceAtLeast(0L) }.getOrNull()
-            },
-            localControllerDurationProvider = {
-                runCatching { playbackController.controller?.duration?.coerceAtLeast(0L) }.getOrNull()
-            },
-            onStageCrossfadeNextIfEligible = { playbackController.stageCrossfadeNextIfEligible() },
             onHostCommand = ::handleIncomingConnectHostCommand,
         )
     }
 
     internal val searchExploreController: SearchAndExploreController by lazy {
         SearchAndExploreController(
-            scope = viewModelScope,
-            preferences = preferences,
-            engineProvider = { authEngineController.requireEngineOrNull() },
-            engineUnavailableMessage = { authEngineController.engineUnavailableMessage() },
-            ensureEngineBootstrapIfFailed = ::ensureEngineBootstrapIfFailed,
-            engineInitFailedProvider = { authEngineController.engineInitFailed },
-            stringsProvider = ::uiStrings,
-            statusEmitter = { _statusMessage.value = it },
-            serversProvider = { serversController.serversState.value.servers },
-            localTracksProvider = { serversController.serversState.value.localMusicLibrary.tracks },
-            downloadedTracksProvider = {
-                downloadsController.downloads.value.map { downloadsController.downloadedRecordToAndroidTrack(it) }
-            },
-            dislikedTrackIdsProvider = { libraryController.libraryState.value.dislikedTrackIds },
-            lastPlayedProvider = { libraryController.lastPlayedTracks.value },
+            env = controllerEnv,
+            slices = sharedSlices,
+            downloadsPort = lazyDownloadsPort,
+            libraryActionsPort = lazyLibraryActionsPort,
+            playbackActionsPort = lazyPlaybackActionsPort,
+            sourcesPort = lazySourcesPort,
+            navigationPort = navigationPort,
+            sessionCoordinatorProvider = { sessionCoordinator },
             onHomeProfileFetched = { profile ->
                 authEngineController.updateProfileIfChanged(signedIn = true, profile = profile)
             },
-            onHomeLibraryPlaylistsFetched = { playlists ->
-                libraryController.applyFetchedRemotePlaylists(playlists)
-            },
-            onHomeLikedTracksFetched = { likedTracks ->
-                val reconciled = libraryController.reconcileRemoteLikedTracks(likedTracks)
-                libraryController.updateLatestLikedCover(
-                    reconciled.firstNotNullOfOrNull { libraryController.resolveTrackCoverUrl(it) },
-                )
-            },
-            onHomeHistoryFetched = { history ->
-                libraryController.mergeYtmListeningHistory(history)
-            },
-            onHomeSavedAlbumsAndArtistsFetched = { albums, artists ->
-                libraryController.applyFetchedSavedAlbumsAndFollowedArtists(albums, artists)
-            },
-            onHomeDisplayShelvesUpdated = { displayShelves ->
-                libraryController.refreshRecentArtistCardsForShelves(displayShelves)
-            },
-            onPersonalOnlyFeedCleared = {
-                authEngineController.setSignedOutPersonalOnly()
-                val localOnly = libraryController.mergePlaylistsWithLocal(emptyList())
-                libraryController._libraryState.update {
-                    it.copy(playlists = localOnly, ownedPlaylistIds = emptySet())
-                }
-            },
-            onEnsureActiveTrackFromHome = { _, firstTracks ->
-                playbackController.ensureFallbackActiveTrackFromHome(firstTracks)
-            },
-            onScheduleWarmupAndPrefetch = { displayShelves ->
-                playbackController.scheduleWarmupAndPrefetchFromHome(displayShelves)
-            },
-            onPrefetchSearchResults = { tracks ->
-                playbackController.prefetchStreams(tracks, delayMs = 1_500L)
-            },
-            onCancelPrefetch = { playbackController.cancelPrefetch() },
-            onPrepareSearchNavigation = {
-                _navigationState.update { it.copy(activeTab = AndroidTab.Search) }
-                libraryController.closeCollection()
-                playbackController.hideLyricsOnTabSwitch()
-            },
-            onPrepareMoodNavigation = {
-                libraryController.closeCollection()
-                playbackController.hideLyricsOnTabSwitch()
-            },
-            onScanLocalMusic = { serversController.scanLocalMusic() },
-            cacheDirProvider = { getApplication<Application>().cacheDir },
             signedInHintProvider = { prefs.getBoolean("last_ytm_signed_in", false) },
             signedInHintRecorder = { signedIn -> prefs.edit().putBoolean("last_ytm_signed_in", signedIn).apply() },
             languageCodeProvider = { resolveEffectiveLanguageCode(preferences.state.value.appLanguage) },
-            activeProviderKeyProvider = { authEngineController.authState.value.activeProvider.toKey() },
-            onExtensionVerificationRequired = { extId, authUrl ->
-                offerExtensionVerification(PendingExtensionVerificationUi(extId, authUrl, null, retrySearch = true))
-            },
         )
     }
 
     internal val libraryController: LibraryAndPlaylistsController by lazy {
         LibraryAndPlaylistsController(
-            scope = viewModelScope,
-            preferences = preferences,
+            env = controllerEnv,
+            slices = sharedSlices,
             storage = storageAndHistory,
-            engineProvider = { authEngineController.requireEngineOrNull() },
-            engineUnavailableMessage = { authEngineController.engineUnavailableMessage() },
-            stringsProvider = ::uiStrings,
-            statusMessageFlow = _statusMessage,
-            signedInProvider = { authEngineController.authState.value.signedIn },
-            accountProfileProvider = { authEngineController.authState.value.accountProfile },
-            serversProvider = { serversController.serversState.value.servers },
-            serverSourceSnapshotsProvider = { serversController.serversState.value.serverSourceSnapshots },
-            localMusicLibraryProvider = { serversController.serversState.value.localMusicLibrary },
-            downloadsProvider = { downloadsController.downloads.value },
-            downloadedRecordToTrack = { downloadsController.downloadedRecordToAndroidTrack(it) },
-            isDownloadedProvider = { downloadsController.downloadManager.isDownloaded(it) },
-            shelvesProvider = { searchExploreController.homeExploreState.value.shelves },
-            exploreShelvesProvider = { searchExploreController.homeExploreState.value.exploreShelves },
-            radioMixShelvesProvider = { searchExploreController.homeExploreState.value.radioMixShelves },
-            moodCategoryShelvesProvider = { searchExploreController.homeExploreState.value.moodCategoryShelves },
-            searchTracksProvider = { searchExploreController.searchState.value.tracks },
-            activeTrackProvider = { playbackController.playbackState.value.activeTrack },
-            queueProvider = { playbackController.playbackState.value.queue },
-            originalQueueProvider = { playbackController.playbackState.value.originalQueue },
-            queueIndexProvider = { playbackController.playbackState.value.queueIndex },
-            isPlayingProvider = { playbackController.playbackState.value.isPlaying },
-            shuffleEnabledProvider = { playbackController.playbackState.value.shuffleEnabled },
-            shuffledPlaylistIdsProvider = { playbackController.playbackState.value.shuffledPlaylistIds },
-            activeQueuePlaylistIdProvider = { playbackController.activeQueuePlaylistId },
-            onUpdatePlaybackShuffleAndQueue = { shuffle, queue, origQueue, idx, plIds ->
-                playbackController.updateShuffleAndQueueFromLibrary(shuffle, queue, origQueue, idx, plIds)
-            },
-            onPlayTrack = { track, queueList, preserveOrder, explicitIdx, origOverride, startInVideoMode ->
-                playbackController.playTrack(track, queueList, preserveOrder, explicitIdx, origOverride, startInVideoMode)
-            },
-            onToggleGlobalShuffle = { playbackController.toggleShuffle() },
-            onStageCrossfadeNextIfEligible = { playbackController.stageCrossfadeNextIfEligible() },
-            onSyncRemoteQueueIfConnected = { q, idx, play ->
-                ecosystemController.syncRemoteQueueIfConnected(q, idx, play)
-            },
-            onDownloadTrack = { downloadsController.downloadTrack(it) },
-            onDownloadCollection = { tracks, id -> downloadsController.downloadCollection(tracks, id) },
-            isCollectionSyncedProvider = { downloadsController.downloadManager.isCollectionSynced(it) },
-            onCollectionTracksAdded = { collectionId, tracks ->
-                downloadsController.onTracksAddedToCollection(collectionId, tracks)
-            },
-            onCollectionTrackRemoved = { collectionId, trackId ->
-                downloadsController.onTrackRemovedFromCollection(collectionId, trackId)
-            },
-            onReconcileSyncedCollection = { collectionId, tracks ->
-                downloadsController.reconcileSyncedCollection(collectionId, tracks)
-            },
-            onAutoDownloadLikedTrack = { track ->
-                downloadsController.downloadTrack(
-                    track,
-                    collectionId = dev.sonata.android.data.SonataDownloadManager.LIKED_MUSIC_COLLECTION_ID,
-                )
-            },
-            onDetachLikedAutoDownload = { trackId ->
-                downloadsController.detachLikedTrackAndPruneIfOrphaned(trackId)
-            },
-            onSyncLikedAutoDownloads = { tracks, pruneRemoved ->
-                downloadsController.syncLikedMusicAutoDownloads(tracks, pruneRemoved = pruneRemoved)
-            },
-            onTriggerSmartOfflineSync = { downloadsController.triggerSmartOfflineSync(it) },
-            onOpenMoodCategory = { title, id, params -> searchExploreController.openMoodCategory(title, id, params) },
-            onClearMoodCategory = { searchExploreController.clearMoodStateForOverlay() },
-            onSearchFallback = { q -> searchExploreController.search(q) },
-            onPrefetchTracks = { tracks, delayMs -> playbackController.prefetchStreams(tracks, delayMs = delayMs) },
-            onCancelPrefetch = { playbackController.cancelPrefetch() },
-            onFilterHomeShelvesDisliked = { dislikedIds -> searchExploreController.filterDislikedShelves(dislikedIds) },
-            onRateLimitError = { searchExploreController.handleRateLimitIfNeeded(it) },
-            cacheDirProvider = { getApplication<Application>().cacheDir },
-            activeProviderKeyProvider = { authEngineController.authState.value.activeProvider.toKey() },
+            downloadsPort = lazyDownloadsPort,
+            playbackActionsPort = lazyPlaybackActionsPort,
+            searchExplorePort = lazySearchExplorePort,
+            connectTelemetryPort = lazyConnectTelemetryPort,
         )
     }
 
     internal val videoRadioController: VideoAndRadioController by lazy {
         VideoAndRadioController(
-            scope = viewModelScope,
-            preferences = preferences,
-            downloadManager = downloadsController.downloadManager,
-            playbackGeneration = playbackController.playbackGeneration,
-            playbackClock = playbackController.playbackClock,
-            engineProvider = { authEngineController.requireEngineOrNull() },
-            engineUnavailableMessage = { authEngineController.engineUnavailableMessage() },
-            stringsProvider = ::uiStrings,
-            statusEmitter = { _statusMessage.value = it },
-            playbackStateProvider = { playbackController.playbackState.value },
-            controllerProvider = { playbackController.controller },
-            downloadsProvider = { downloadsController.downloads.value },
-            downloadedRecordToTrack = { downloadsController.downloadedRecordToAndroidTrack(it) },
-            localTracksProvider = { serversController.serversState.value.localMusicLibrary.tracks },
-            personalPlaylistsProvider = { libraryController.libraryState.value.personalPlaylists },
-            serverSnapshotsProvider = { serversController.serversState.value.serverSourceSnapshots },
-            dislikedTrackIdsProvider = { libraryController.libraryState.value.dislikedTrackIds },
-            likedTrackIdsProvider = { libraryController.libraryState.value.likedTrackIds },
-            lastPlayedProvider = { libraryController.lastPlayedTracks.value },
-            shelvesProvider = { searchExploreController.homeExploreState.value.shelves },
-            exploreShelvesProvider = { searchExploreController.homeExploreState.value.exploreShelves },
-            radioMixShelvesProvider = { searchExploreController.homeExploreState.value.radioMixShelves },
-            buildPreferredArtists = { playbackController.buildPreferredArtists() },
-            selectDistinctArtistIds = { tracks, max -> playbackController.selectDistinctArtistIds(tracks, max) },
-            isGenerationActive = { gen, id -> playbackController.isGenerationActive(gen, id) },
-            applyAudioSettings = { playbackController.applyAudioSettings(it) },
-            stageCrossfadeNextIfEligible = { playbackController.stageCrossfadeNextIfEligible() },
-            cancelCrossfadeJobsAndAudio = { playbackController.cancelCrossfadeJobsAndAudio() },
-            cancelUpgradeJob = { playbackController.upgradeJob?.cancel() },
-            clearUpgradingQualityFlag = { playbackController.clearUpgradingQualityFlag() },
-            updateStreamBadge = { playbackController.updateStreamBadge(it) },
-            setBaseStreamBadge = { id, badge -> playbackController.setBaseStreamBadge(id, badge) },
-            resolveDisplayBadgeForTrack = { id, badge -> playbackController.resolveDisplayBadgeForTrack(id, badge) },
-            getCachedStream = { playbackController.getCachedStream(it) },
-            putCachedStream = { id, stream -> playbackController.putCachedStream(id, stream) },
-            buildMediaItem = { track, stream -> playbackController.buildMediaItem(track, stream) },
-            buildOfflineMediaItem = { track, uri -> playbackController.buildOfflineMediaItem(track, uri) },
-            resolveReplayGainForOfflineUri = { track, uri, gen ->
-                playbackController.resolveReplayGainForOfflineUri(track, uri, gen)
-            },
-            launchBackgroundQualityUpgrade = { gen, eng, track, stream ->
-                playbackController.launchBackgroundQualityUpgrade(gen, eng, track, stream)
-            },
-            ensureCanvasIfMissing = { track, gen -> playbackController.ensureCanvasIfMissing(track, gen) },
-            onPlayTrack = { first, queue -> playbackController.playTrack(first, queue) },
-            supportsMusicVideoProvider = { authEngineController.authState.value.capabilities.supportsMusicVideo },
+            env = controllerEnv,
+            slices = sharedSlices,
+            downloadsPort = lazyDownloadsPort,
+            playbackActionsPort = lazyPlaybackActionsPort,
+            streamCachePort = lazyStreamCachePort,
         )
     }
 
     internal val playbackController: PlaybackQueueController by lazy {
         PlaybackQueueController(
             application = application,
-            scope = viewModelScope,
-            preferences = preferences,
+            env = controllerEnv,
+            slices = sharedSlices,
             prefs = prefs,
-            downloadManager = downloadsController.downloadManager,
+            downloadsPort = lazyDownloadsPort,
             scrobbleAndStatsTracker = scrobbleAndStatsTracker,
-            engineProvider = { authEngineController.requireEngineOrNull() },
-            engineUnavailableMessage = { authEngineController.engineUnavailableMessage() },
-            stringsProvider = ::uiStrings,
-            statusEmitter = { _statusMessage.value = it },
-            signedInProvider = { authEngineController.authState.value.signedIn },
-            serversProvider = { serversController.serversState.value.servers },
-            downloadsProvider = { downloadsController.downloads.value },
-            collectionBrowseIdProvider = { libraryController.detailState.value.collectionBrowseId },
-            collectionTracksProvider = { libraryController.detailState.value.collectionTracks },
-            shelvesProvider = { searchExploreController.homeExploreState.value.shelves },
-            likedTrackIdsProvider = { libraryController.libraryState.value.likedTrackIds },
-            dislikedTrackIdsProvider = { libraryController.libraryState.value.dislikedTrackIds },
-            dislikedTracksProvider = { libraryController.libraryState.value.dislikedTracks },
-            lastPlayedProvider = { libraryController.lastPlayedTracks.value },
-            trackCollectionContextMap = libraryController.trackCollectionContext,
-            resolveLocalContentUri = { serversController.resolveLocalContentUri(it) },
-            resolveLocalInitialBadge = { serversController.resolveLocalInitialBadge(it) },
-            resolveYtmVideoIdForTrack = { eng, track -> libraryController.resolveYtmVideoIdForTrack(eng, track) },
-            onRecordLastPlayed = { libraryController.recordLastPlayed(it) },
-            onMergeYtmHistory = { libraryController.mergeYtmListeningHistory(it) },
-            onRateLimitError = { searchExploreController.handleRateLimitIfNeeded(it) },
+            sourcesPort = lazySourcesPort,
+            libraryActionsPort = lazyLibraryActionsPort,
+            searchExplorePort = lazySearchExplorePort,
+            connectTelemetryPort = lazyConnectTelemetryPort,
+            videoModePort = lazyVideoModePort,
+            navigationPort = navigationPort,
             autoDataProviderProvider = { autoDataProvider },
-            onPlayAutoMediaId = { ecosystemController.playAutoMediaId(it) },
-            isRemoteConnectActive = { ecosystemController.isRemoteConnectActive() },
-            isRemotePlaying = { ecosystemController.connectController.state.value.remoteState?.isPlaying == true },
-            remotePeerNameProvider = { ecosystemController.connectController.state.value.activePeer?.deviceName.orEmpty() },
-            onRemoteTransferQueue = { queue, idx ->
-                ecosystemController.connectController.transferQueue(
-                    tracks = queue,
-                    startIndex = idx,
-                    positionMs = 0L,
-                    playWhenReady = true,
-                )
-            },
-            onRemoteNext = { ecosystemController.connectPlaybackRouter.nextTrack {} },
-            onRemotePrev = { ecosystemController.connectPlaybackRouter.prevTrack {} },
-            onRemoteTogglePlayPause = { cur -> ecosystemController.connectPlaybackRouter.togglePlayPause(cur) {} },
-            onRemoteSeekTo = { pos -> ecosystemController.connectPlaybackRouter.seekTo(pos) {} },
-            onRemotePause = { ecosystemController.connectPlaybackRouter.pause() },
-            onMarkPendingRemoteTransfer = { ecosystemController.markPendingRemoteTransfer(it) },
-            onSyncRemoteQueueIfConnected = { q, idx, play -> ecosystemController.syncRemoteQueueIfConnected(q, idx, play) },
-            onNotifyDiscordSeek = { ecosystemController.notifyDiscordSeek() },
-            onDispatchScrobbleNowPlaying = { ecosystemController.dispatchScrobbleNowPlaying(it) },
-            onDispatchScrobbleSubmit = { t, ts -> ecosystemController.dispatchScrobbleSubmit(t, ts) },
-            onDispatchRecordListeningStat = { t, src, secs, at ->
-                ecosystemController.dispatchRecordListeningStat(t, src, secs, at)
-            },
-            videoModeEnabledProvider = { videoRadioController.videoState.value.videoModeEnabled },
-            videoCandidateNullProvider = { videoRadioController.videoState.value.musicVideoCandidate == null },
-            onClearVideoState = { videoRadioController.clearVideoState() },
-            onClearVideoCandidateOnPersonalOnly = { videoRadioController.clearVideoCandidateOnPersonalOnly() },
-            onProbeMusicVideoForTrack = { track, gen -> videoRadioController.probeMusicVideoForTrack(track, gen) },
-            onStartDirectVideoMode = { track, gen, onFallback ->
-                videoRadioController.startDirectVideoMode(track, gen, onFallback)
-            },
-            onToggleLikeTrack = { trackId -> libraryController.toggleStarTrack(trackId) },
-            onExtensionVerificationRequired = { extId, authUrl, retryTrack ->
-                offerExtensionVerification(PendingExtensionVerificationUi(
-                    extId, authUrl,
-                    retryTrack.takeIf { playbackController.playbackState.value.activeTrack?.id == it.id },
-                    playbackGeneration = playbackController.playbackGeneration.current,
-                ))
-            },
-            onAutoDownloadFlacTrack = { track ->
-                downloadsController.downloadTrack(track)
-            },
-            activeProviderKeyProvider = { authEngineController.authState.value.activeProvider.toKey() },
         )
     }
 
-    data class PendingExtensionVerificationUi(
-        val extensionId: String,
-        val authUrl: String,
-        val retryTrack: AndroidTrack?,
-        val retrySearch: Boolean = false,
-        val trySilently: Boolean = true,
-        val userInitiated: Boolean = false,
-        val networkRevision: Long = 0L,
-        val playbackGeneration: Long? = null,
-    )
+    val extensionSessionCoordinator: ExtensionSessionCoordinator by lazy {
+        ExtensionSessionCoordinator(
+            scope = viewModelScope,
+            ioDispatcher = Dispatchers.IO,
+            mainDispatcher = Dispatchers.Main,
+            extensionsProvider = { authEngineController.requireExtensionsOrNull() },
+            networkMonitor = AndroidExtensionNetworkMonitor(application),
+            keepAliveScheduler = { enabled ->
+                ExtensionSessionKeepAliveScheduler.syncSchedule(application, enabled = enabled)
+            },
+            clockMs = SystemClock::elapsedRealtime,
+            verifiedStatusMessage = { uiStrings().extensionSessionVerified },
+            verificationFailedStatusMessage = { uiStrings().extensionVerificationFailed },
+            onStatusMessage = { _statusMessage.value = it },
+            onClearStreamCache = { playbackController.clearStreamCache() },
+            onRetryLosslessPlayback = { playbackController.retryLosslessPlayback() },
+            onRetryLosslessRepairs = { downloadsController.retryLosslessRepairs() },
+            onRetrySearch = { searchExploreController.search() },
+            onRetryTrackPlayback = { current ->
+                val retry = current.retryTrack ?: return@ExtensionSessionCoordinator
+                if (current.playbackGeneration == playbackController.playbackGeneration.current &&
+                    playbackController.playbackState.value.activeTrack?.id == retry.id
+                ) {
+                    val pb = playbackController.playbackState.value
+                    if (pb.isPlaying || playbackController.playbackClock.positionMs > 0L) {
+                        playbackController.retryLosslessPlayback()
+                    } else {
+                        playbackController.playTrack(
+                            retry,
+                            pb.queue.ifEmpty { listOf(retry) },
+                        )
+                    }
+                }
+            },
+            onClearWebSession = ExtensionWebSession::clear,
+        )
+    }
 
-    private val _pendingExtensionVerification = MutableStateFlow<PendingExtensionVerificationUi?>(null)
-    val pendingExtensionVerification: StateFlow<PendingExtensionVerificationUi?> =
-        _pendingExtensionVerification.asStateFlow()
+    val pendingExtensionVerification: StateFlow<PendingExtensionVerificationUi?>
+        get() = extensionSessionCoordinator.pendingVerification
 
     fun refreshSearchExtensionProviders() = searchExploreController.refreshAvailableExtensionProviders()
 
     fun selectSearchExtensionProvider(extId: String?) = searchExploreController.selectExtensionProvider(extId)
 
-    @Volatile private var extensionVerificationPausedUntil = 0L
-    @Volatile private var extensionGrantExchangeInFlight = false
-    private val extensionVerificationLock = Any()
-    private val extensionMaintenanceWake = Channel<Unit>(Channel.CONFLATED)
+    fun onAppForegrounded() = extensionSessionCoordinator.onAppForegrounded()
 
-    fun onAppForegrounded() {
-        extensionMaintenanceWake.trySend(Unit)
-    }
+    fun requestExtensionVerification(extensionId: String, authUrl: String) =
+        extensionSessionCoordinator.requestVerification(extensionId, authUrl)
 
-    fun requestExtensionVerification(extensionId: String, authUrl: String) {
-        extensionVerificationPausedUntil = 0L
-        offerExtensionVerification(
-            PendingExtensionVerificationUi(
-                extensionId = extensionId,
-                authUrl = authUrl,
-                retryTrack = null,
-                trySilently = false,
-                userInitiated = true,
-            ),
-        )
-    }
+    fun openInteractiveExtensionVerification() =
+        extensionSessionCoordinator.openInteractiveVerification()
 
-    fun openInteractiveExtensionVerification() {
-        extensionVerificationPausedUntil = 0L
-        _pendingExtensionVerification.update { current ->
-            current?.copy(trySilently = false, userInitiated = true)
-        }
-    }
+    fun dismissExtensionVerification() =
+        extensionSessionCoordinator.dismissVerification()
 
-    private fun offerExtensionVerification(request: PendingExtensionVerificationUi) {
-        synchronized(extensionVerificationLock) {
-            if (!request.userInitiated &&
-                (extensionGrantExchangeInFlight || SystemClock.elapsedRealtime() < extensionVerificationPausedUntil)
-            ) return
-            val current = _pendingExtensionVerification.value
-            if (current == null) {
-                _pendingExtensionVerification.value = request
-            } else if (current.extensionId == request.extensionId) {
-                _pendingExtensionVerification.value = current.copy(
-                    retryTrack = request.retryTrack ?: current.retryTrack,
-                    retrySearch = request.retrySearch || current.retrySearch,
-                    trySilently = if (request.userInitiated) false else current.trySilently,
-                    userInitiated = request.userInitiated || current.userInitiated,
-                    playbackGeneration = request.playbackGeneration ?: current.playbackGeneration,
-                )
-            }
-        }
-    }
-
-    fun dismissExtensionVerification() {
-        extensionVerificationPausedUntil = SystemClock.elapsedRealtime() + 1_800_000L
-        _pendingExtensionVerification.value = null
-    }
-
-    private suspend fun acceptBrowserGrant(callback: String) {
-        val active = _pendingExtensionVerification.value
-        if (active != null) {
-            if (extensionCallbackMatchesChallenge(callback, active.authUrl)) {
-                completeExtensionVerification(active.extensionId, active.authUrl, callback)
-            }
-            return
-        }
-        // On a cold return, match the persisted challenge before opening any WebView.
-        val engine = authEngineController.requireEngineOrNull() ?: return
-        val installed = org.json.JSONObject(engine.extensionsSnapshotJson()).optJSONArray("installed") ?: return
-        for (i in 0 until installed.length()) {
-            val ext = installed.optJSONObject(i) ?: continue
-            val url = ext.optString("pendingAuthUrl")
-            if (!ext.optBoolean("enabled") || !extensionCallbackMatchesChallenge(callback, url)) continue
-            val id = ext.getString("id")
-            offerExtensionVerification(PendingExtensionVerificationUi(id, url, null))
-            completeExtensionVerification(id, url, callback)
-            return
-        }
-    }
-
-    private suspend fun watchExtensionSessions() {
-        val connectivity = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val wake = Channel<Unit>(Channel.CONFLATED)
-        fun onlineNetwork(): Network? = connectivity.activeNetwork?.takeIf {
-            connectivity.getNetworkCapabilities(it)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
-        }
-        val initial = onlineNetwork()
-        val callback = object : ConnectivityManager.NetworkCallback() {
-            private var validated: Network? = initial
-
-            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-                if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
-                    if (validated == network) validated = null
-                } else if (validated != network) {
-                    validated = network
-                    wake.trySend(Unit)
-                }
-            }
-
-            override fun onLost(network: Network) {
-                if (validated == network) validated = null
-            }
-        }
-        val registered = runCatching { connectivity.registerDefaultNetworkCallback(callback) }.isSuccess
-        try {
-            while (currentCoroutineContext().isActive) {
-                if (onlineNetwork() != null) runSuspendCatching { maintainExtensionSessions() }
-                val networkReconnected = withTimeoutOrNull(60_000L) {
-                    kotlinx.coroutines.selects.select<Boolean> {
-                        wake.onReceive { true }
-                        extensionMaintenanceWake.onReceive { false }
-                    }
-                }
-                if (networkReconnected == true) {
-                    runSuspendCatching { reconnectPendingVerification() }
-                }
-            }
-        } finally {
-            if (registered) runCatching { connectivity.unregisterNetworkCallback(callback) }
-            wake.close()
-        }
-    }
-
-    private suspend fun reconnectPendingVerification() {
-        val active = _pendingExtensionVerification.value ?: return
-        val engine = authEngineController.requireEngineOrNull() ?: return
-        // The native coordinator reuses live challenges and replaces expired ones.
-        val result = engine.extensionsStartVerificationJson(active.extensionId)
-        val url = if (result == "null") null else org.json.JSONObject(result).getString("authUrl")
-        _pendingExtensionVerification.update { current ->
-            if (current == null || current.extensionId != active.extensionId || current.authUrl != active.authUrl) {
-                current
-            } else if (url == null) {
-                null
-            } else {
-                current.copy(authUrl = url, networkRevision = current.networkRevision + 1)
-            }
-        }
-    }
-
-    private suspend fun maintainExtensionSessions() {
-        val engine = authEngineController.requireEngineOrNull() ?: return
-        val snapshot = runSuspendCatching { engine.extensionsSnapshotJson() }.getOrNull() ?: return
-        val installed = runCatching { org.json.JSONObject(snapshot).optJSONArray("installed") }.getOrNull() ?: return
-        var hasSignedSessionExtension = false
-        for (i in 0 until installed.length()) {
-            val extension = installed.optJSONObject(i) ?: continue
-            if (!extension.optBoolean("enabled") || !extension.optBoolean("requiresSignedSession")) continue
-            hasSignedSessionExtension = true
-            // Installation and explicit Reset Session require a user-initiated first verification.
-            if (!extension.optBoolean("sessionPresent") && !extension.optBoolean("sessionAuthenticated") &&
-                extension.optString("pendingAuthUrl").let { it.isBlank() || it == "null" }
-            ) continue
-            // Refresh authenticated sessions even while a different gateway needs interaction.
-            // New challenges are serialized so multiple extensions cannot replace the active callback.
-            if (!extension.optBoolean("sessionAuthenticated") &&
-                (_pendingExtensionVerification.value != null || extensionGrantExchangeInFlight || SystemClock.elapsedRealtime() < extensionVerificationPausedUntil)
-            ) continue
-            val id = extension.optString("id")
-            val result = runSuspendCatching { engine.extensionsStartVerificationJson(id) }.getOrNull() ?: continue
-            val pending = runCatching { org.json.JSONObject(result) }.getOrNull() ?: continue
-            val url = pending.optString("authUrl")
-            if (url.isNotBlank() && _pendingExtensionVerification.value == null) {
-                offerExtensionVerification(PendingExtensionVerificationUi(id, url, null))
-            }
-        }
-        dev.sonata.android.data.ExtensionSessionKeepAliveScheduler.syncSchedule(
-            getApplication(),
-            enabled = hasSignedSessionExtension,
-        )
-    }
-
-    fun completeExtensionVerification(extensionId: String, authUrl: String, grantOrUrl: String) {
-        val current = synchronized(extensionVerificationLock) {
-            val pending = _pendingExtensionVerification.value ?: return
-            if (pending.extensionId != extensionId || pending.authUrl != authUrl || extensionGrantExchangeInFlight) return
-            extensionGrantExchangeInFlight = true
-            _pendingExtensionVerification.value = null
-            pending
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val engine = authEngineController.requireEngineOrNull() ?: return@launch
-                runSuspendCatching { engine.extensionsCompleteGrantJson(current.extensionId, grantOrUrl) }
-                    .onSuccess {
-                        extensionVerificationPausedUntil = 0L
-                        dev.sonata.android.data.ExtensionSessionKeepAliveScheduler.syncSchedule(
-                            getApplication(),
-                            enabled = true,
-                        )
-                        _statusMessage.value = uiStrings().extensionSessionVerified
-                        playbackController.clearStreamCache()
-                        if (current.retryTrack == null) {
-                            kotlinx.coroutines.withContext(Dispatchers.Main) {
-                                playbackController.retryLosslessPlayback(engine)
-                            }
-                        }
-                        downloadsController.retryLosslessRepairs()
-                        if (current.retrySearch) {
-                            searchExploreController.search()
-                        }
-                        current.retryTrack?.let { retry ->
-                            kotlinx.coroutines.withContext(Dispatchers.Main) {
-                                if (current.playbackGeneration == playbackController.playbackGeneration.current &&
-                                    playbackController.playbackState.value.activeTrack?.id == retry.id
-                                ) {
-                                    val pb = playbackController.playbackState.value
-                                    if (pb.isPlaying || playbackController.playbackClock.positionMs > 0L) {
-                                        playbackController.retryLosslessPlayback(engine)
-                                    } else {
-                                        playbackController.playTrack(
-                                            retry,
-                                            pb.queue.ifEmpty { listOf(retry) },
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        extensionMaintenanceWake.trySend(Unit)
-                    }
-                    .onFailure {
-                        extensionVerificationPausedUntil = SystemClock.elapsedRealtime() + 300_000L
-                        _statusMessage.value = uiStrings().extensionVerificationFailed
-                    }
-            } finally {
-                extensionGrantExchangeInFlight = false
-            }
-        }
-    }
+    fun completeExtensionVerification(extensionId: String, authUrl: String, grantOrUrl: String) =
+        extensionSessionCoordinator.completeVerification(extensionId, authUrl, grantOrUrl)
 
     // Exposed focused StateFlow slices
     val playbackState: StateFlow<PlaybackUiState> get() = playbackController.playbackState
@@ -859,8 +451,11 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     val smartSyncStatus: StateFlow<SmartSyncStatus> get() = downloadsController.smartSyncStatus
     val losslessUpgradeStatus: StateFlow<dev.sonata.android.data.LosslessUpgradeStatus> get() = downloadsController.losslessUpgradeStatus
     val currentCanvas: StateFlow<CanvasMedia?> get() = playbackController.currentCanvas
-    val audioPipelineInfo: StateFlow<AudioPipelineInfo> = AudioPipelineBus.info
-    val mixingState: StateFlow<MixingVisualState> = PlaybackAudioBridge.mixingState
+    internal val audioCoordinator: AudioPipelineCoordinator = AudioPipelineCoordinator.shared
+
+    val audioPipelineInfo: StateFlow<AudioPipelineInfo> = audioCoordinator.pipelineInfo
+    val mixingState: StateFlow<MixingVisualState> = audioCoordinator.mixingState
+    val activeOutputDevice: StateFlow<AudioOutputDeviceInfo> = audioCoordinator.activeOutputDevice
     val settingsState: StateFlow<SonataSettingsState> get() = preferences.state
     val sleepTimerRemainingMinutes: StateFlow<Int?> get() = playbackController.sleepTimerRemainingMinutes
     val activeLyricsSource: StateFlow<String> get() = playbackController.activeLyricsSource
@@ -872,7 +467,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     internal val autoDataProvider: LiveAutoDataProvider by lazy {
         LiveAutoDataProvider(
             likedTracksProvider = {
-                libraryController.likedTracksCache.ifEmpty {
+                libraryController.currentLikedTracksSnapshot().ifEmpty {
                     val likedIds = libraryController.libraryState.value.likedTrackIds
                     (searchExploreController.homeExploreState.value.tracks + libraryController.lastPlayedTracks.value)
                         .filter { it.id in likedIds }
@@ -885,7 +480,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                     playlistId == DOWNLOADS_PLAYLIST_ID ->
                         downloadsController.downloads.value.map { downloadsController.downloadedRecordToAndroidTrack(it) }
                     playlistId.startsWith(dev.sonata.android.ui.components.PERSONAL_PLAYLIST_ID_PREFIX) ->
-                        libraryController.personalPlaylistsCache.firstOrNull { it.id == playlistId }?.tracks.orEmpty()
+                        libraryController.currentPersonalPlaylistsSnapshot().firstOrNull { it.id == playlistId }?.tracks.orEmpty()
                     playlistId.startsWith(LOCAL_PLAYLIST_PREFIX) -> libraryController.getLocalPlaylistTracks(playlistId)
                     else -> libraryController.getAutoPlaylistTracks(playlistId)
                 }
@@ -909,10 +504,10 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     init {
         viewModelScope.launch(Dispatchers.IO) {
             for (callback in ExtensionVerificationBrowser.callbacks) {
-                runSuspendCatching { acceptBrowserGrant(callback) }
+                runSuspendCatching { extensionSessionCoordinator.acceptBrowserGrant(callback) }
             }
         }
-        viewModelScope.launch(Dispatchers.IO) { watchExtensionSessions() }
+        viewModelScope.launch(Dispatchers.IO) { extensionSessionCoordinator.watchSessions() }
         val displayManager = application.getSystemService(DisplayManager::class.java)
         val defaultDisplay = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)
         val supports120Hz = defaultDisplay?.supportedModes?.any { it.refreshRate >= 115f } ?: false
@@ -948,17 +543,6 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     internal fun uiStrings(): SonataStrings = resolveSonataStrings(preferences.state.value.appLanguage)
-
-    private fun resolveEffectiveLanguageCode(appLanguage: AppLanguage): String = when (appLanguage) {
-        AppLanguage.TURKISH -> "tr"
-        AppLanguage.RUSSIAN -> "ru"
-        AppLanguage.ENGLISH -> "en"
-        AppLanguage.SYSTEM -> when (Locale.getDefault().language.lowercase(Locale.ROOT)) {
-            "tr" -> "tr"
-            "ru" -> "ru"
-            else -> "en"
-        }
-    }
 
     private fun ensureEngineBootstrapIfFailed() {
         if (authEngineController.shouldRestartBootstrap()) {
@@ -1018,7 +602,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     private fun observeOutputDeviceAutoEq() {
         viewModelScope.launch {
             kotlinx.coroutines.withContext(Dispatchers.IO) { preferences.ensureLoadedState() }
-            PlaybackAudioBridge.activeOutputDevice.collect { device ->
+            audioCoordinator.activeOutputDevice.collect { device ->
                 applyAutoEqForDeviceIfNeeded(device.id)
             }
         }
@@ -1036,7 +620,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             val nextEq = state.toEqualizerState()
                 .copy(enabled = resolved.eqEnabled)
                 .withBandGains(resolved.bandsDb, resolved.presetName)
-            PlaybackAudioBridge.applyEqualizer(nextEq)
+            audioCoordinator.applyEqualizer(nextEq)
             state.withEqualizerState(nextEq)
         }
     }
@@ -1080,108 +664,109 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setEqSpectrumActive(active: Boolean) {
-        PlaybackAudioBridge.setEqSpectrumEnabled(active)
+        audioCoordinator.setEqSpectrumEnabled(active)
     }
 
     fun readEqSpectrum(outBands: FloatArray) {
-        PlaybackAudioBridge.copyEqSpectrum(outBands)
+        audioCoordinator.copyEqSpectrum(outBands)
     }
 
     private fun observePreferences(supports120Hz: Boolean) {
         viewModelScope.launch {
+            // Wait for initial persisted preferences before establishing the baseline so
+            // cold-start disk load is emitted with previous == null instead of triggering
+            // transition-only side effects.
+            kotlinx.coroutines.withContext(Dispatchers.IO) { preferences.ensureLoadedState() }
             var prevPrefs: SonataSettingsState? = null
             preferences.state.collect { prefsState ->
-                val resolvedFps = if (prefsState.fpsLimit >= 120 && supports120Hz) 120 else 60
-                playbackController.syncPreferences(prefsState, prevPrefs)
-                ecosystemController.syncPreferenceVisualFlags(prefsState.liquidGlassEnabled, resolvedFps)
-                serversController.syncPreferencesFlags(
-                    personalOnlyMode = prefsState.personalOnlyMode,
-                    localMusicEnabled = prefsState.localMusicEnabled,
-                    attributePersonalToYtm = prefsState.attributePersonalToYtm,
+                val reactions = computeSettingsReactions(
+                    previous = prevPrefs,
+                    current = prefsState,
+                    supports120Hz = supports120Hz,
                 )
-                _navigationState.update { nav ->
-                    if (nav.personalOnlyMode == prefsState.personalOnlyMode) nav
-                    else nav.copy(personalOnlyMode = prefsState.personalOnlyMode)
-                }
-
-                val previous = prevPrefs
-                if (previous != null && previous.connectEnabled != prefsState.connectEnabled) {
-                    ecosystemController.applyConnectEnabledRuntime(prefsState.connectEnabled)
-                }
-                if (previous != null && previous.connectDeviceName != prefsState.connectDeviceName) {
-                    ecosystemController.connectController.updateDeviceName(prefsState.connectDeviceName)
-                }
-                if (previous != null && (
-                        previous.localMusicEnabled != prefsState.localMusicEnabled ||
-                            previous.excludeNonMusicAudio != prefsState.excludeNonMusicAudio ||
-                            previous.localMusicMinDurationSecs != prefsState.localMusicMinDurationSecs ||
-                            previous.localMusicFolders != prefsState.localMusicFolders
-                        )
-                ) {
-                    if (prefsState.localMusicEnabled) serversController.scanLocalMusic()
-                    else serversController.clearLocalTrackCaches()
-                }
-                if (previous != null && previous.personalOnlyMode != prefsState.personalOnlyMode) {
-                    onPersonalOnlyModeChanged(prefsState.personalOnlyMode)
-                }
-                if (previous != null && previous.deviceAutoEqEnabled != prefsState.deviceAutoEqEnabled) {
-                    if (prefsState.deviceAutoEqEnabled) {
-                        applyAutoEqForDeviceIfNeeded(PlaybackAudioBridge.activeOutputDevice.value.id, force = true)
-                    } else {
-                        lastAutoEqDeviceId = null
-                    }
-                }
-                if (previous != null && !previous.anonymousUsageStatsEnabled && prefsState.anonymousUsageStatsEnabled) {
-                    viewModelScope.launch(Dispatchers.IO) {
-                        ActiveUserCounter.pingIfEligible(getApplication(), enabled = true)
-                    }
-                }
-                if (previous != null && (
-                        previous.smartOfflineSyncEnabled != prefsState.smartOfflineSyncEnabled ||
-                            previous.smartSyncPinnedPlaylists != prefsState.smartSyncPinnedPlaylists ||
-                            previous.smartSyncLikedSongs != prefsState.smartSyncLikedSongs ||
-                            previous.smartSyncWifiOnly != prefsState.smartSyncWifiOnly ||
-                            previous.smartSyncIntervalHours != prefsState.smartSyncIntervalHours
-                        )
-                ) {
-                    SmartOfflineSyncScheduler.syncSchedule(getApplication(), prefsState)
-                }
+                dispatchSettingsReactions(prefsState, reactions)
                 prevPrefs = prefsState
+            }
+        }
+    }
 
-                val effectiveLang = resolveEffectiveLanguageCode(prefsState.appLanguage)
-                val previousLang = lastAppliedLanguageCode
-                if (previousLang != null && previousLang != effectiveLang) {
-                    lastAppliedLanguageCode = effectiveLang
-                    searchExploreController.clearSwrCaches()
-                    libraryController.onLanguageChanged()
-                    playbackController.clearStreamCache()
-                    searchExploreController.lastHomeExploreFetchAtMs = 0L
-                    searchExploreController.lastRadioFetchAtMs = 0L
-                    viewModelScope.launch(Dispatchers.IO) {
-                        val engine = authEngineController.requireEngineOrNull() ?: return@launch
-                        runSuspendCatching { engine.setLanguage(effectiveLang) }
-                        loadHome(forceRefresh = true)
-                    }
-                }
+    private fun dispatchSettingsReactions(
+        prefsState: SonataSettingsState,
+        reactions: SettingsReactions,
+    ) {
+        playbackController.syncPreferences(prefsState, reactions)
+        if (reactions.syncVisualFlags) {
+            ecosystemController.syncPreferenceVisualFlags(prefsState.liquidGlassEnabled, reactions.resolvedFps)
+        }
+        if (reactions.syncServerFlags) {
+            serversController.syncPreferencesFlags(
+                personalOnlyMode = prefsState.personalOnlyMode,
+                localMusicEnabled = prefsState.localMusicEnabled,
+                attributePersonalToYtm = prefsState.attributePersonalToYtm,
+            )
+        }
+        if (reactions.syncNavigationPersonalOnly) {
+            _navigationState.update { nav ->
+                if (nav.personalOnlyMode == prefsState.personalOnlyMode) nav
+                else nav.copy(personalOnlyMode = prefsState.personalOnlyMode)
+            }
+        }
+        if (reactions.applyConnectEnabled) {
+            ecosystemController.applyConnectEnabledRuntime(prefsState.connectEnabled)
+        }
+        if (reactions.updateConnectDeviceName) {
+            ecosystemController.connectController.updateDeviceName(prefsState.connectDeviceName)
+        }
+        when (reactions.localMusicAction) {
+            LocalMusicReaction.RESCAN -> serversController.scanLocalMusic()
+            LocalMusicReaction.CLEAR -> serversController.clearLocalTrackCaches()
+            LocalMusicReaction.NONE -> Unit
+        }
+        if (reactions.personalOnlyModeChanged) {
+            onPersonalOnlyModeChanged(prefsState.personalOnlyMode)
+        }
+        when (reactions.deviceAutoEqAction) {
+            DeviceAutoEqReaction.APPLY_FOR_ACTIVE_DEVICE ->
+                applyAutoEqForDeviceIfNeeded(audioCoordinator.activeOutputDevice.value.id, force = true)
+            DeviceAutoEqReaction.RESET_LAST_DEVICE ->
+                lastAutoEqDeviceId = null
+            DeviceAutoEqReaction.NONE -> Unit
+        }
+        if (reactions.pingAnonymousUsageStats) {
+            viewModelScope.launch(Dispatchers.IO) {
+                ActiveUserCounter.pingIfEligible(getApplication(), enabled = true)
+            }
+        }
+        if (reactions.refreshWidgets) {
+            SonataWidgetUpdater.requestUpdateAll(getApplication())
+        }
+        if (reactions.syncSmartOfflineSchedule) {
+            SmartOfflineSyncScheduler.syncSchedule(getApplication(), prefsState)
+        }
+        if (reactions.triggerSmartOfflineSyncNow) {
+            triggerSmartOfflineSync(manual = false)
+        }
+        when (reactions.autoDownloadLikedAction) {
+            AutoDownloadLikedReaction.TRIGGER_SYNC -> triggerAutoDownloadLikedSync()
+            AutoDownloadLikedReaction.DISABLE -> downloadsController.onAutoDownloadLikedDisabled()
+            AutoDownloadLikedReaction.NONE -> Unit
+        }
+        if (reactions.effectiveLanguageChanged) {
+            val effectiveLang = reactions.effectiveLanguageCode
+            sessionCoordinator.prepareLanguageChange()
+            viewModelScope.launch(Dispatchers.IO) {
+                val engine = authEngineController.requireCatalogAuthOrNull() ?: return@launch
+                runSuspendCatching { engine.setLanguage(effectiveLang) }
+                loadHome(forceRefresh = true)
             }
         }
     }
 
     private fun onPersonalOnlyModeChanged(enabled: Boolean) {
-        if (enabled) {
-            searchExploreController.cancelJobsOnPersonalOnly()
-            playbackController.onPersonalOnlyModeActivated()
-            val personalHistory = libraryController.lastPlayedTracks.value.filter { isPersonalTrackId(it.id) }
-            libraryController.applyPersonalOnlyLibraryClear(personalHistory)
-            _statusMessage.value = dev.sonata.android.ui.i18n.sourcesStrings(preferences.state.value.appLanguage).personalOnlyModeBadge
-            serversController.scanLocalMusic()
-        } else {
-            searchExploreController.lastHomeExploreFetchAtMs = 0L
-            searchExploreController.lastRadioFetchAtMs = 0L
-            libraryController.restoreHistoryOnPersonalOnlyDisabled()
-            loadHome(forceRefresh = true)
-            refreshRadioRateLimited(forceManual = true)
-        }
+        sessionCoordinator.onPersonalOnlyModeChanged(
+            enabled = enabled,
+            personalOnlyBadge = dev.sonata.android.ui.i18n.sourcesStrings(preferences.state.value.appLanguage).personalOnlyModeBadge,
+        )
     }
 
     @OptIn(UnstableApi::class)
@@ -1192,11 +777,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 runCatching { File(application.cacheDir, "sonata/android_home.json").delete() }
 
                 val loadedSettings = preferences.ensureLoadedState()
-                kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
-                    playbackController.syncPreferences(loadedSettings, null)
-                }
                 val initialPersonalOnly = loadedSettings.personalOnlyMode
-                lastAppliedLanguageCode = resolveEffectiveLanguageCode(loadedSettings.appLanguage)
                 if (!initialPersonalOnly) {
                     searchExploreController.hydrateFromSwrCacheIfEmpty()
                 }
@@ -1212,7 +793,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 val restoredTrack = restoredSession?.let { it.queue.getOrNull(it.queueIndex) ?: it.queue.firstOrNull() }
                     ?: fallbackTrack
                 val savedBadge = if (restoredTrack != null) prefs.getString("last_track_badge", null).orEmpty() else ""
-                libraryController.latestLikedCoverUrl = prefs.getString("last_liked_cover_url", null)?.takeIf { it.isNotBlank() }
+                libraryController.initSavedLikedCoverUrl(prefs.getString("last_liked_cover_url", null))
                 playbackController.restoreSavedSessionIfQueueEmpty(restoredSession, fallbackTrack, savedBadge, initialPersonalOnly)
                 ecosystemController.syncPreferenceVisualFlags(loadedSettings.liquidGlassEnabled, savedFps)
 
@@ -1234,13 +815,12 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }.getOrElse { err ->
                     authEngineController.markBootstrapFailed(activeDeferred, err)
-                    searchExploreController._homeExploreState.update { it.copy(loading = false) }
+                    sessionCoordinator.onBootstrapFailed()
                     Log.e("SonataEngine", "Failed to initialize SonataAndroidEngine", err)
                     return@launch
                 }
 
                 val initialLangCode = resolveEffectiveLanguageCode(loadedSettings.appLanguage)
-                lastAppliedLanguageCode = initialLangCode
                 runSuspendCatching { engine.setLanguage(initialLangCode) }
                 runSuspendCatching {
                     engine.setAudioQuality(preferences.state.value.audioQuality.toAndroidAudioQualityTier())
@@ -1248,12 +828,13 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 CanvasResolver.attachGateway(engine)
                 authEngineController.markEngineReady(activeDeferred, engine)
                 ecosystemController.refreshAutomixModelsStatus()
-                attachedSyncEngine = engine
+                val syncGateways = SmartSyncGateways.from(engine)
+                attachedSyncGateways = syncGateways
                 SmartOfflineSyncCoordinator.attachRuntime(
                     context = application,
                     preferences = preferences,
                     downloadManager = downloadsController.downloadManager,
-                    engine = engine,
+                    gateways = syncGateways,
                 )
                 SmartOfflineSyncScheduler.syncSchedule(application, loadedSettings)
                 if (loadedSettings.smartOfflineSyncEnabled) {
@@ -1312,11 +893,6 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                     shelves = searchExploreController.homeExploreState.value.shelves,
                 )
                 serversController.setInitialServers(initialServers)
-                serversController.syncPreferencesFlags(
-                    personalOnlyMode = loadedSettings.personalOnlyMode,
-                    localMusicEnabled = loadedSettings.localMusicEnabled,
-                    attributePersonalToYtm = loadedSettings.attributePersonalToYtm,
-                )
                 ecosystemController.applyInitialVisualAndStats(
                     supports120Hz = supports120Hz,
                     fpsLimit = savedFps,
@@ -1442,44 +1018,13 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
 
     // Settings
     fun updateSettings(transform: (SonataSettingsState) -> SonataSettingsState) {
-        val oldSettings = preferences.state.value
         preferences.update(transform)
-        val newSettings = preferences.state.value
-        playbackController.applyAudioSettings(newSettings)
-        if (oldSettings.appLanguage != newSettings.appLanguage ||
-            oldSettings.themeMode != newSettings.themeMode ||
-            oldSettings.widgetTheme != newSettings.widgetTheme
-        ) {
-            dev.sonata.android.widget.SonataWidgetUpdater.requestUpdateAll(getApplication())
-        }
-        if (oldSettings.crossfadeEnabled != newSettings.crossfadeEnabled ||
-            oldSettings.crossfadeSeconds != newSettings.crossfadeSeconds ||
-            oldSettings.automixEnabled != newSettings.automixEnabled
-        ) {
-            playbackController.stageCrossfadeNextIfEligible()
-        }
-        if (oldSettings.smartOfflineSyncEnabled != newSettings.smartOfflineSyncEnabled ||
-            oldSettings.smartSyncPinnedPlaylists != newSettings.smartSyncPinnedPlaylists ||
-            oldSettings.smartSyncLikedSongs != newSettings.smartSyncLikedSongs ||
-            oldSettings.smartSyncWifiOnly != newSettings.smartSyncWifiOnly ||
-            oldSettings.smartSyncStorageLimitGb != newSettings.smartSyncStorageLimitGb
-        ) {
-            SmartOfflineSyncScheduler.syncSchedule(getApplication(), newSettings)
-            if (!oldSettings.smartOfflineSyncEnabled && newSettings.smartOfflineSyncEnabled) {
-                triggerSmartOfflineSync(manual = false)
-            }
-        }
-        if (!oldSettings.autoDownloadLiked && newSettings.autoDownloadLiked) {
-            triggerAutoDownloadLikedSync()
-        } else if (oldSettings.autoDownloadLiked && !newSettings.autoDownloadLiked) {
-            downloadsController.onAutoDownloadLikedDisabled()
-        }
     }
 
     private fun triggerAutoDownloadLikedSync() {
         viewModelScope.launch(Dispatchers.IO) {
             val engine = if (!preferences.state.value.personalOnlyMode) {
-                authEngineController.requireEngineOrNull()
+                authEngineController.requireCatalogAuthOrNull()
             } else {
                 null
             }
@@ -1493,7 +1038,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             if (remoteLiked != null) {
                 libraryController.reconcileRemoteLikedTracks(remoteLiked)
             } else {
-                val cachedLiked = libraryController.likedTracksCache
+                val cachedLiked = libraryController.currentLikedTracksSnapshot()
                 if (cachedLiked.isNotEmpty()) {
                     downloadsController.syncLikedMusicAutoDownloads(cachedLiked, pruneRemoved = false)
                 }
@@ -1784,13 +1329,13 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     override fun onCleared() {
-        PlaybackAudioBridge.clearAutoProviders()
+        audioCoordinator.clearAutoProviders()
         SmartOfflineSyncCoordinator.detachRuntime(
             preferences = preferences,
             downloadManager = downloadsController.downloadManager,
-            engine = attachedSyncEngine,
+            gateways = attachedSyncGateways,
         )
-        attachedSyncEngine = null
+        attachedSyncGateways = null
         CanvasResolver.detachGateway()
         playbackController.onCleared()
         videoRadioController.onCleared()

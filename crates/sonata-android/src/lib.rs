@@ -16,6 +16,7 @@ mod automix;
 mod domain_types;
 mod error;
 mod extensions_media;
+mod extensions_types;
 mod media_types;
 mod personal_stats;
 mod playlists_playback;
@@ -33,6 +34,13 @@ pub use domain_types::{
     AndroidTrackStat, AndroidTransitionPlan, AndroidUmxhqStft, AndroidWebDavListing,
 };
 pub use error::SonataAndroidError;
+pub use extensions_types::{
+    AndroidExtensionActionResult, AndroidExtensionCatalog, AndroidExtensionCatalogEntry,
+    AndroidExtensionLogEntry, AndroidExtensionMaintenanceReport, AndroidExtensionQualityOption,
+    AndroidExtensionRegistry, AndroidExtensionRoleKind, AndroidExtensionRoles,
+    AndroidExtensionSettingEntry, AndroidExtensionSettingField, AndroidExtensionSettingValue,
+    AndroidExtensionsSnapshot, AndroidInstalledExtension, AndroidPendingExtensionVerification,
+};
 pub use media_types::{
     parse_flac_header, parse_lyrics_text, parse_ttml_lyrics, AndroidAccountProfile,
     AndroidActiveProviderState, AndroidArtistPage, AndroidAudioQualityTier, AndroidCatalogProvider,
@@ -55,18 +63,15 @@ use sonata_core::extensions::ExtensionManager;
 use sonata_core::lyrics;
 use sonata_core::paths::CorePaths;
 use sonata_core::playlists::PersonalPlaylistStore;
-use sonata_core::providers::catalog::ProviderCapabilities;
-use sonata_core::providers::deezer::DeezerClient;
+use sonata_core::providers::catalog::CatalogSession;
 use sonata_core::providers::hifi::{
     FastStartMode, JsCipherBridge, ResolverProfile, SolvedCipherPair, StreamFallbackMode,
     StreamResolver, UpgradeDelivery,
 };
-use sonata_core::providers::qobuz::QobuzClient;
 use sonata_core::providers::servers::{
     jellyfin, load_server_profiles, parse_server_item_id, webdav, ServerClient, ServerKind,
     ServerProfile,
 };
-use sonata_core::providers::tidal::TidalClient;
 use sonata_core::providers::ytmusic::YtMusicClient;
 use sonata_core::providers::{CatalogProvider, StreamQualityTier};
 use sonata_core::scrobble::{ScrobbleClient, ScrobbleConfig};
@@ -199,16 +204,6 @@ impl JsCipherBridge for AndroidCipherBridgeAdapter {
     }
 }
 
-struct AuthSession {
-    active_provider: CatalogProvider,
-    cookies: ExtractedCookies,
-    ytm: YtMusicClient,
-    tidal: TidalClient,
-    qobuz: QobuzClient,
-    deezer: DeezerClient,
-    resolver: StreamResolver,
-}
-
 #[derive(uniffi::Object)]
 pub struct SonataAndroidEngine {
     http: reqwest::Client,
@@ -217,7 +212,8 @@ pub struct SonataAndroidEngine {
     cipher_bridge: RwLock<Option<Arc<dyn JsCipherBridge>>>,
     language: RwLock<String>,
     audio_quality: RwLock<StreamQualityTier>,
-    session: RwLock<AuthSession>,
+    catalog: CatalogSession,
+    resolver: RwLock<StreamResolver>,
     server_lock: Arc<tokio::sync::Mutex<()>>,
     server_id_seq: std::sync::atomic::AtomicU64,
     personal_playlists: PersonalPlaylistStore,
@@ -232,7 +228,7 @@ pub struct SonataAndroidEngine {
 
 impl SonataAndroidEngine {
     async fn invalidate_cached_playlists(&self) {
-        let provider = self.current_active_provider();
+        let provider = self.catalog.active_provider();
         let cache_dir = self.paths.cache_dir.clone();
         let file = playlists_cache_file(provider);
         let _ = tokio::task::spawn_blocking(move || {
@@ -244,162 +240,34 @@ impl SonataAndroidEngine {
         .await;
     }
 
-    pub(crate) fn current_active_provider(&self) -> CatalogProvider {
-        self.session
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .active_provider
-    }
-
-    pub(crate) fn is_provider_signed_in(&self, provider: CatalogProvider) -> bool {
-        let guard = self
-            .session
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        match provider {
-            CatalogProvider::YouTubeMusic => guard.cookies.has_ytm_auth(),
-            CatalogProvider::Tidal => guard.tidal.is_authenticated_sync(),
-            CatalogProvider::Qobuz => guard.qobuz.is_authenticated_sync(),
-            CatalogProvider::Deezer => guard.deezer.is_authenticated_sync(),
-        }
-    }
-
-    pub(crate) fn is_provider_enabled(&self, provider: CatalogProvider) -> bool {
-        self.current_active_provider() == provider && self.is_provider_signed_in(provider)
-    }
-
-    pub(crate) fn first_signed_in_provider(&self) -> Option<CatalogProvider> {
-        [
-            CatalogProvider::Deezer,
-            CatalogProvider::Tidal,
-            CatalogProvider::Qobuz,
-            CatalogProvider::YouTubeMusic,
-        ]
-        .into_iter()
-        .find(|&p| self.is_provider_signed_in(p))
-    }
-
-    pub(crate) fn require_provider_enabled(
-        &self,
-        provider: CatalogProvider,
-    ) -> Result<(), SonataAndroidError> {
-        if self.is_provider_enabled(provider) {
-            return Ok(());
-        }
-        let label = match provider {
-            CatalogProvider::YouTubeMusic => "YouTube Music",
-            CatalogProvider::Tidal => "Tidal",
-            CatalogProvider::Qobuz => "Qobuz",
-            CatalogProvider::Deezer => "Deezer",
-        };
-        Err(SonataAndroidError::AuthRequired {
-            reason: format!("{label} is disabled or not signed in"),
-        })
-    }
-
-    pub(crate) fn require_active_signed_in_provider(
-        &self,
-    ) -> Result<CatalogProvider, SonataAndroidError> {
-        let active = self.current_active_provider();
-        self.require_provider_enabled(active)?;
-        Ok(active)
-    }
-
-    pub(crate) fn current_tidal(&self) -> TidalClient {
-        self.session
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .tidal
-            .clone()
-    }
-
-    pub(crate) fn current_qobuz(&self) -> QobuzClient {
-        self.session
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .qobuz
-            .clone()
-    }
-
-    pub(crate) fn current_deezer(&self) -> DeezerClient {
-        self.session
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .deezer
-            .clone()
-    }
-
     pub(crate) fn build_active_provider_state(&self) -> AndroidActiveProviderState {
-        let active_provider = self.current_active_provider();
-        let tidal_prof = self
-            .current_tidal()
-            .cached_profile_sync()
-            .map(AndroidAccountProfile::from);
-        let qobuz_prof = self
-            .current_qobuz()
-            .cached_profile_sync()
-            .map(AndroidAccountProfile::from);
-        let deezer_prof = self
-            .current_deezer()
-            .cached_profile_sync()
-            .map(AndroidAccountProfile::from);
-        let accounts = [
-            CatalogProvider::YouTubeMusic,
-            CatalogProvider::Tidal,
-            CatalogProvider::Qobuz,
-            CatalogProvider::Deezer,
-        ]
-        .into_iter()
-        .map(|provider| {
-            let signed_in = self.is_provider_signed_in(provider);
-            let profile = if signed_in {
-                match provider {
-                    CatalogProvider::YouTubeMusic => {
+        let state = self.catalog.active_provider_state(None);
+        let accounts = state
+            .accounts
+            .into_iter()
+            .map(|acct| {
+                let profile = if acct.signed_in {
+                    acct.profile.map(AndroidAccountProfile::from).or_else(|| {
                         load_provider_cached_json::<AndroidAccountProfile>(
                             &self.paths.cache_dir,
-                            provider,
-                            &profile_cache_file(provider),
+                            acct.provider,
+                            &profile_cache_file(acct.provider),
                             CACHE_PROFILE_FILE,
                         )
-                    }
-                    CatalogProvider::Tidal => tidal_prof.clone().or_else(|| {
-                        load_provider_cached_json::<AndroidAccountProfile>(
-                            &self.paths.cache_dir,
-                            provider,
-                            &profile_cache_file(provider),
-                            CACHE_PROFILE_FILE,
-                        )
-                    }),
-                    CatalogProvider::Qobuz => qobuz_prof.clone().or_else(|| {
-                        load_provider_cached_json::<AndroidAccountProfile>(
-                            &self.paths.cache_dir,
-                            provider,
-                            &profile_cache_file(provider),
-                            CACHE_PROFILE_FILE,
-                        )
-                    }),
-                    CatalogProvider::Deezer => deezer_prof.clone().or_else(|| {
-                        load_provider_cached_json::<AndroidAccountProfile>(
-                            &self.paths.cache_dir,
-                            provider,
-                            &profile_cache_file(provider),
-                            CACHE_PROFILE_FILE,
-                        )
-                    }),
+                    })
+                } else {
+                    None
+                };
+                AndroidProviderAccountStatus {
+                    provider: acct.provider.into(),
+                    signed_in: acct.signed_in,
+                    profile,
                 }
-            } else {
-                None
-            };
-            AndroidProviderAccountStatus {
-                provider: provider.into(),
-                signed_in,
-                profile,
-            }
-        })
-        .collect();
+            })
+            .collect();
         AndroidActiveProviderState {
-            active_provider: active_provider.into(),
-            capabilities: ProviderCapabilities::for_provider(active_provider).into(),
+            active_provider: state.active_provider.into(),
+            capabilities: state.capabilities.into(),
             accounts,
         }
     }
@@ -549,18 +417,13 @@ impl SonataAndroidEngine {
     }
 
     fn current_ytm(&self) -> YtMusicClient {
-        self.session
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .ytm
-            .clone()
+        self.catalog.ytm()
     }
 
     fn current_resolver(&self) -> StreamResolver {
-        self.session
+        self.resolver
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .resolver
             .clone()
     }
 
@@ -580,23 +443,18 @@ impl SonataAndroidEngine {
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "constructs all native provider clients and StreamResolver for AuthSession"
+        reason = "constructs StreamResolver with Android resolver profile, cipher bridge, and extensions"
     )]
-    fn build_session(
+    fn build_resolver(
         http: &reqwest::Client,
         paths: &CorePaths,
         cache_db: Option<CacheDb>,
-        active_provider: CatalogProvider,
-        cookies: ExtractedCookies,
+        ytm: &YtMusicClient,
+        cookies: &ExtractedCookies,
         cipher_bridge: Option<Arc<dyn JsCipherBridge>>,
         extensions: Arc<ExtensionManager>,
-        language: &str,
         audio_quality: StreamQualityTier,
-    ) -> AuthSession {
-        let ytm = YtMusicClient::new(http.clone(), cookies.clone()).with_language(language);
-        let tidal = TidalClient::new(http.clone(), paths.clone()).with_language(language);
-        let qobuz = QobuzClient::new(http.clone(), paths.clone()).with_language(language);
-        let deezer = DeezerClient::new(http.clone(), paths.clone()).with_language(language);
+    ) -> StreamResolver {
         let resolver = StreamResolver::with_profile(
             http.clone(),
             ytm.clone(),
@@ -610,15 +468,7 @@ impl SonataAndroidEngine {
         if let Some(bridge) = cipher_bridge {
             resolver.set_js_cipher_bridge(bridge);
         }
-        AuthSession {
-            active_provider,
-            cookies,
-            ytm,
-            tidal,
-            qobuz,
-            deezer,
-            resolver,
-        }
+        resolver
     }
 
     async fn load_scrobble_config_internal(&self) -> Result<ScrobbleConfig, SonataAndroidError> {

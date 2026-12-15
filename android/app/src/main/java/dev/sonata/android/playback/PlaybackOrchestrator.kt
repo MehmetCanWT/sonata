@@ -1,8 +1,12 @@
 package dev.sonata.android.playback
 
 import androidx.media3.common.Player
-import dev.sonata.android.data.SonataEngineGateway
+import dev.sonata.android.data.CatalogAuthGateway
+import dev.sonata.android.data.MediaStreamGateway
+import dev.sonata.android.data.isPersonalTrackId
 import dev.sonata.android.data.runSuspendCatching
+import dev.sonata.android.ui.i18n.EnglishSonataStrings
+import dev.sonata.android.ui.i18n.SonataStrings
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -394,22 +398,155 @@ data class OrchestratedPlaybackState(
 }
 
 /**
- * Focused, Android-framework-free playback orchestrator exercising the exact same generation,
- * job cancellation, recovery budget, atomic stream swap, queue navigation, and foreground
- * ended-state transition rules used by `SonataViewModel` and `PlaybackService`.
+ * Pluggable stream resolution strategy for [PlaybackOrchestrationController].
+ * Default implementation calls [MediaStreamGateway] and [CatalogAuthGateway] directly (used by
+ * standalone JVM tests); production [dev.sonata.android.viewmodel.PlaybackQueueController] plugs
+ * in stream caching, JioSaavn/SMB/self-hosted routing, and extension verification handling.
+ */
+interface PlaybackStreamDelegate {
+    suspend fun resolveBaseStream(
+        media: MediaStreamGateway,
+        track: AndroidTrack,
+        cachedStream: AndroidResolvedStream?,
+    ): Result<AndroidResolvedStream> = runSuspendCatching {
+        cachedStream ?: media.resolveStream(track)
+    }
+
+    fun canResolveExplicitCounterpart(track: AndroidTrack): Boolean =
+        !track.isExplicit && !track.id.startsWith("ext:") && track.title.isNotBlank()
+
+    suspend fun resolveExplicitCounterpart(
+        catalogAuth: CatalogAuthGateway,
+        track: AndroidTrack,
+    ): AndroidTrack? = runSuspendCatching {
+        catalogAuth.resolveExplicitCounterpart(track)
+    }.getOrNull()
+
+    suspend fun resolveUpgradeStream(
+        media: MediaStreamGateway,
+        track: AndroidTrack,
+        currentStream: AndroidResolvedStream,
+    ): AndroidResolvedStream? = runSuspendCatching {
+        media.resolveHifiUpgrade(track, currentStream)
+    }.getOrNull()
+
+    suspend fun resolveRecoveryStream(
+        media: MediaStreamGateway,
+        track: AndroidTrack,
+    ): Result<AndroidResolvedStream> = runSuspendCatching {
+        media.resolveRecovery(track)
+    }
+}
+
+internal object DefaultPlaybackStreamDelegate : PlaybackStreamDelegate
+
+/**
+ * Production lifecycle hooks emitted by [PlaybackOrchestrationController] after generation checks
+ * and atomic player swaps succeed, keeping UI state, persistence, and prefetching synchronized
+ * with the real orchestrator without coupling core orchestration logic to Android UI types.
+ */
+interface PlaybackOrchestratorCallbacks {
+    fun canAttemptQualityUpgrade(track: AndroidTrack, currentStream: AndroidResolvedStream): Boolean =
+        !isPersonalTrackId(track.id)
+
+    fun onEngineUnavailable(generation: Long, track: AndroidTrack) {}
+
+    fun onExplicitCounterpartMatched(
+        generation: Long,
+        originalTrack: AndroidTrack,
+        explicitTrack: AndroidTrack,
+        upgradedQueue: List<AndroidTrack>,
+    ) {}
+
+    fun onStreamSwapCommitted(
+        generation: Long,
+        track: AndroidTrack,
+        stream: AndroidResolvedStream,
+        queue: List<AndroidTrack>,
+        queueIndex: Int,
+        positionMs: Long,
+        playIntent: Boolean,
+    ) {}
+
+    fun onStreamSwapSkipped(generation: Long, track: AndroidTrack) {}
+
+    fun onStreamPlaybackFailed(generation: Long, track: AndroidTrack, error: Throwable) {}
+
+    fun onUpgradeStateChanged(generation: Long, track: AndroidTrack, upgrading: Boolean) {}
+
+    fun onUpgradeSwapCommitted(
+        generation: Long,
+        track: AndroidTrack,
+        upgradedStream: AndroidResolvedStream,
+        positionMs: Long,
+        playIntent: Boolean,
+    ) {}
+
+    fun onRecoveryAttemptStarted(generation: Long, track: AndroidTrack, attempt: Int) {}
+
+    fun onRecoverySwapCommitted(
+        generation: Long,
+        track: AndroidTrack,
+        recoveredStream: AndroidResolvedStream,
+        positionMs: Long,
+        playIntent: Boolean,
+    ) {}
+
+    fun onRecoveryFailed(
+        generation: Long,
+        track: AndroidTrack,
+        error: Throwable,
+        exhausted: Boolean,
+    ) {}
+}
+
+internal object NoOpPlaybackOrchestratorCallbacks : PlaybackOrchestratorCallbacks
+
+/**
+ * Focused, Android-framework-free playback orchestrator owning monotonic playback generation,
+ * job cancellation, recovery budget, atomic stream swap, explicit counterpart race, Hi-Fi
+ * upgrade swap, queue navigation, and foreground ended-state transition rules for both
+ * production [dev.sonata.android.viewmodel.PlaybackQueueController] and JVM unit tests.
  */
 class PlaybackOrchestrationController(
     private val scope: CoroutineScope,
-    private val gateway: SonataEngineGateway,
-    private val player: StreamSwapPlayer,
+    private val catalogAuthProvider: suspend () -> CatalogAuthGateway?,
+    private val mediaProvider: suspend () -> MediaStreamGateway?,
+    private val playerProvider: () -> StreamSwapPlayer?,
     private val endedGuard: EndedStateTransitionGuard = EndedStateTransitionGuard(),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val random: Random = Random.Default,
-    private val stringsProvider: () -> dev.sonata.android.ui.i18n.SonataStrings = { dev.sonata.android.ui.i18n.EnglishSonataStrings },
+    private val stringsProvider: () -> SonataStrings = { EnglishSonataStrings },
+    private val streamDelegate: PlaybackStreamDelegate = DefaultPlaybackStreamDelegate,
+    private val callbacks: PlaybackOrchestratorCallbacks = NoOpPlaybackOrchestratorCallbacks,
+    private val upgradeSwapper: (suspend (track: AndroidTrack, upgraded: AndroidResolvedStream, stillCurrent: () -> Boolean) -> StreamSwapResult?)? = null,
+    recoveryMaxAttempts: Int = RecoveryBudget.DEFAULT_MAX_ATTEMPTS,
 ) {
+    constructor(
+        scope: CoroutineScope,
+        catalogAuth: CatalogAuthGateway,
+        media: MediaStreamGateway,
+        player: StreamSwapPlayer,
+        endedGuard: EndedStateTransitionGuard = EndedStateTransitionGuard(),
+        ioDispatcher: CoroutineDispatcher = Dispatchers.Default,
+        mainDispatcher: CoroutineDispatcher = Dispatchers.Default,
+        random: Random = Random.Default,
+        stringsProvider: () -> SonataStrings = { EnglishSonataStrings },
+    ) : this(
+        scope = scope,
+        catalogAuthProvider = { catalogAuth },
+        mediaProvider = { media },
+        playerProvider = { player },
+        endedGuard = endedGuard,
+        ioDispatcher = ioDispatcher,
+        mainDispatcher = mainDispatcher,
+        random = random,
+        stringsProvider = stringsProvider,
+    )
+
     val generationCounter = PlaybackGenerationCounter()
-    val recoveryBudget = RecoveryBudget()
+    val recoveryBudget = RecoveryBudget(recoveryMaxAttempts)
 
     private val _state = MutableStateFlow(OrchestratedPlaybackState())
     val state: StateFlow<OrchestratedPlaybackState> = _state.asStateFlow()
@@ -420,6 +557,117 @@ class PlaybackOrchestrationController(
     private var lyricsJob: Job? = null
     private var searchJob: Job? = null
     private var autoplayJob: Job? = null
+
+    private fun isCurrentGenerationAndTrack(generation: Long, trackId: String?): Boolean =
+        PlaybackEligibility.canAcceptGenerationResult(
+            expectedGeneration = generation,
+            currentGeneration = generationCounter.current,
+            expectedTrackId = trackId,
+            activeTrackId = _state.value.activeTrack?.id,
+        )
+
+    /**
+     * Advances the monotonic generation counter and cancels any in-flight execution jobs.
+     * Used by [dev.sonata.android.viewmodel.PlaybackQueueController] at the start of every
+     * track transition (including offline/remote/video routes) so stale async results drop.
+     */
+    fun prepareNewGeneration(
+        activeTrack: AndroidTrack?,
+        queue: List<AndroidTrack>,
+        queueIndex: Int,
+        streamBadge: String = "",
+    ): Long {
+        cancelPlaybackExecutionJobs()
+        val generation = generationCounter.next()
+        _state.update {
+            it.copy(
+                generation = generation,
+                queue = queue,
+                queueIndex = queueIndex,
+                activeTrack = activeTrack,
+                streamBadge = streamBadge,
+                isBuffering = activeTrack != null,
+                isUpgradingQuality = false,
+            )
+        }
+        return generation
+    }
+
+    /**
+     * Synchronizes orchestrated active track / queue / generation metadata when a transition
+     * is committed externally (e.g. seamless dual-deck crossfade commit or queue drop).
+     */
+    fun syncExternalTransition(
+        generation: Long,
+        activeTrack: AndroidTrack?,
+        queue: List<AndroidTrack>,
+        queueIndex: Int,
+        streamBadge: String = "",
+        isPlaying: Boolean = _state.value.isPlaying,
+    ) {
+        _state.update {
+            it.copy(
+                generation = generation,
+                activeTrack = activeTrack,
+                queue = queue,
+                queueIndex = queueIndex,
+                streamBadge = streamBadge,
+                isPlaying = isPlaying,
+                isBuffering = false,
+                isUpgradingQuality = false,
+            )
+        }
+    }
+
+    fun advanceAndInvalidateGeneration(): Long {
+        cancelPlaybackExecutionJobs()
+        val generation = generationCounter.next()
+        _state.update {
+            it.copy(
+                generation = generation,
+                activeTrack = null,
+                activeStream = null,
+                queue = emptyList(),
+                originalQueue = emptyList(),
+                queueIndex = -1,
+                isPlaying = false,
+                isBuffering = false,
+                isUpgradingQuality = false,
+                streamBadge = "",
+            )
+        }
+        return generation
+    }
+
+    fun cancelQualityUpgrade() {
+        upgradeJob?.cancel()
+        upgradeJob = null
+    }
+
+    fun cancelPlaybackExecutionJobs(
+        includeUpgrade: Boolean = true,
+        includeRecovery: Boolean = true,
+    ) {
+        playJob?.cancel()
+        playJob = null
+        if (includeUpgrade) {
+            upgradeJob?.cancel()
+            upgradeJob = null
+        }
+        if (includeRecovery) {
+            recoveryJob?.cancel()
+            recoveryJob = null
+        }
+        autoplayJob?.cancel()
+        autoplayJob = null
+        lyricsJob?.cancel()
+        lyricsJob = null
+    }
+
+    fun onCleared() {
+        cancelPlaybackExecutionJobs()
+        cancelSearch()
+    }
 
     fun setQueueOptions(
         repeatMode: Int = _state.value.repeatMode,
@@ -459,13 +707,6 @@ class PlaybackOrchestrationController(
         queueList: List<AndroidTrack>? = null,
         attemptHifiUpgrade: Boolean = true,
     ): Long {
-        playJob?.cancel()
-        upgradeJob?.cancel()
-        recoveryJob?.cancel()
-        autoplayJob?.cancel()
-        lyricsJob?.cancel()
-
-        val generation = generationCounter.next()
         val updatedQueue = when {
             !queueList.isNullOrEmpty() ->
                 if (queueList.any { it.id == track.id }) queueList else listOf(track) + queueList
@@ -475,6 +716,8 @@ class PlaybackOrchestrationController(
         val updatedIndex = updatedQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
 
         val s = stringsProvider()
+        cancelPlaybackExecutionJobs()
+        val generation = generationCounter.next()
         _state.update {
             val nextOriginal = when {
                 !queueList.isNullOrEmpty() && !it.shuffleEnabled -> updatedQueue
@@ -495,72 +738,159 @@ class PlaybackOrchestrationController(
             )
         }
 
-        playJob = scope.launch(ioDispatcher) {
-            val (effectiveTrack, effectiveQueue, streamResult) = coroutineScope {
-                val baseDeferred = async { runSuspendCatching { gateway.resolveStream(track) } }
-                val explicitDeferred = if (!track.isExplicit && track.title.isNotBlank()) {
-                    async {
-                        withTimeoutOrNull(1_200L) {
-                            runSuspendCatching { gateway.resolveExplicitCounterpart(track) }.getOrNull()
-                        }
+        executeOnlineStreamPlayback(
+            generation = generation,
+            track = track,
+            queue = updatedQueue,
+            queueIndex = updatedIndex,
+            cachedStream = null,
+            initialPositionMs = 0L,
+            attemptHifiUpgrade = attemptHifiUpgrade,
+        )
+
+        return generation
+    }
+
+    /**
+     * Cancels any active play/upgrade/recovery job and launches [block] as the single tracked
+     * playback execution job on [ioDispatcher].
+     */
+    fun launchPlayWork(block: suspend CoroutineScope.() -> Unit) {
+        playJob?.cancel()
+        upgradeJob?.cancel()
+        recoveryJob?.cancel()
+        playJob = scope.launch(ioDispatcher, block = block)
+    }
+
+    /**
+     * Executes generation-isolated online stream resolution (with parallel explicit counterpart
+     * race), atomic player swap on [mainDispatcher], and optional background Hi-Fi upgrade.
+     */
+    fun executeOnlineStreamPlayback(
+        generation: Long,
+        track: AndroidTrack,
+        queue: List<AndroidTrack>,
+        queueIndex: Int,
+        cachedStream: AndroidResolvedStream? = null,
+        initialPositionMs: Long = 0L,
+        attemptHifiUpgrade: Boolean = true,
+        beforeResolveAsync: (suspend () -> Unit)? = null,
+        shouldContinueAfterResolve: () -> Boolean = { true },
+        onBeforeSwapSuccess: ((effectiveTrack: AndroidTrack, stream: AndroidResolvedStream) -> Unit)? = null,
+    ) {
+        launchPlayWork {
+            executeOnlineStreamPlaybackSuspending(
+                generation = generation,
+                track = track,
+                queue = queue,
+                queueIndex = queueIndex,
+                cachedStream = cachedStream,
+                initialPositionMs = initialPositionMs,
+                attemptHifiUpgrade = attemptHifiUpgrade,
+                beforeResolveAsync = beforeResolveAsync,
+                shouldContinueAfterResolve = shouldContinueAfterResolve,
+                onBeforeSwapSuccess = onBeforeSwapSuccess,
+            )
+        }
+    }
+
+    suspend fun executeOnlineStreamPlaybackSuspending(
+        generation: Long,
+        track: AndroidTrack,
+        queue: List<AndroidTrack>,
+        queueIndex: Int,
+        cachedStream: AndroidResolvedStream? = null,
+        initialPositionMs: Long = 0L,
+        attemptHifiUpgrade: Boolean = true,
+        beforeResolveAsync: (suspend () -> Unit)? = null,
+        shouldContinueAfterResolve: () -> Boolean = { true },
+        onBeforeSwapSuccess: ((effectiveTrack: AndroidTrack, stream: AndroidResolvedStream) -> Unit)? = null,
+    ) = coroutineScope {
+        beforeResolveAsync?.invoke()
+        if (!isActive || !generationCounter.isCurrent(generation)) return@coroutineScope
+
+        val media = mediaProvider() ?: run {
+            if (isCurrentGenerationAndTrack(generation, track.id)) {
+                _state.update { it.copy(isBuffering = false, isPlaying = false) }
+                callbacks.onEngineUnavailable(generation, track)
+            }
+            return@coroutineScope
+        }
+        if (!isActive || !generationCounter.isCurrent(generation) || !shouldContinueAfterResolve()) return@coroutineScope
+
+        val (effectiveTrack, effectiveQueue, streamResult) = coroutineScope {
+            val baseDeferred = async {
+                streamDelegate.resolveBaseStream(media, track, cachedStream)
+            }
+            val explicitDeferred = if (streamDelegate.canResolveExplicitCounterpart(track)) {
+                async {
+                    withTimeoutOrNull(1_200L) {
+                        val catalogAuth = catalogAuthProvider() ?: return@withTimeoutOrNull null
+                        streamDelegate.resolveExplicitCounterpart(catalogAuth, track)
                     }
-                } else {
-                    null
                 }
-                val explicitMatch = explicitDeferred?.await()?.takeIf { it.id != track.id }
-                if (explicitMatch != null) {
-                    baseDeferred.cancel()
-                    if (!isActive || !generationCounter.isCurrent(generation)) {
-                        return@coroutineScope Triple(
-                            track,
-                            updatedQueue,
-                            Result.failure<AndroidResolvedStream>(IllegalStateException("Stale generation")),
-                        )
-                    }
-                    val upgradedQueue = updatedQueue.toMutableList().apply {
-                        if (updatedIndex in indices) set(updatedIndex, explicitMatch)
-                    }
-                    _state.update {
-                        if (it.generation == generation) {
-                            it.copy(activeTrack = explicitMatch, queue = upgradedQueue)
-                        } else {
-                            it
-                        }
-                    }
-                    val explicitRes = runSuspendCatching { gateway.resolveStream(explicitMatch) }
-                    Triple(explicitMatch, upgradedQueue, explicitRes)
-                } else if (!isActive || !generationCounter.isCurrent(generation)) {
-                    baseDeferred.cancel()
-                    Triple(
+            } else {
+                null
+            }
+            val explicitMatch = explicitDeferred?.await()?.takeIf { it.id != track.id }
+            if (explicitMatch != null) {
+                baseDeferred.cancel()
+                if (!isActive || !generationCounter.isCurrent(generation)) {
+                    return@coroutineScope Triple(
                         track,
-                        updatedQueue,
+                        queue,
                         Result.failure<AndroidResolvedStream>(IllegalStateException("Stale generation")),
                     )
-                } else {
-                    Triple(track, updatedQueue, baseDeferred.await())
                 }
+                val upgradedQueue = queue.toMutableList().apply {
+                    if (queueIndex in indices) set(queueIndex, explicitMatch)
+                }
+                _state.update {
+                    if (it.generation == generation) {
+                        it.copy(activeTrack = explicitMatch, queue = upgradedQueue)
+                    } else {
+                        it
+                    }
+                }
+                callbacks.onExplicitCounterpartMatched(
+                    generation = generation,
+                    originalTrack = track,
+                    explicitTrack = explicitMatch,
+                    upgradedQueue = upgradedQueue,
+                )
+                val explicitRes = streamDelegate.resolveBaseStream(media, explicitMatch, null)
+                Triple(explicitMatch, upgradedQueue, explicitRes)
+            } else if (!isActive || !generationCounter.isCurrent(generation)) {
+                baseDeferred.cancel()
+                Triple(
+                    track,
+                    queue,
+                    Result.failure<AndroidResolvedStream>(IllegalStateException("Stale generation")),
+                )
+            } else {
+                Triple(track, queue, baseDeferred.await())
             }
+        }
 
-            if (!isActive || !generationCounter.isCurrent(generation)) return@launch
+        if (!isActive || !isCurrentGenerationAndTrack(generation, effectiveTrack.id)) return@coroutineScope
 
-            streamResult
-                .onSuccess { resolved ->
-                    val swap = withContext(mainDispatcher) {
+        streamResult
+            .onSuccess { resolved ->
+                if (!isActive || !isCurrentGenerationAndTrack(generation, effectiveTrack.id)) return@onSuccess
+                onBeforeSwapSuccess?.invoke(effectiveTrack, resolved)
+                val targetPosMs = initialPositionMs.coerceAtLeast(0L)
+                val swap = withContext(mainDispatcher) {
+                    runSuspendCatching {
                         performAtomicStreamSwap(
-                            player = player,
+                            player = playerProvider(),
                             track = effectiveTrack,
                             stream = resolved,
-                            overridePositionMs = 0L,
+                            overridePositionMs = targetPosMs,
                             overridePlayIntent = true,
                             isStillCurrent = {
-                                isActive && PlaybackEligibility.canAcceptGenerationResult(
-                                    expectedGeneration = generation,
-                                    currentGeneration = generationCounter.current,
-                                    expectedTrackId = effectiveTrack.id,
-                                    activeTrackId = _state.value.activeTrack?.id,
-                                )
+                                isActive && isCurrentGenerationAndTrack(generation, effectiveTrack.id)
                             },
-                            onCommitted = { _, playIntent ->
+                            onCommitted = { pos, playIntent ->
                                 endedGuard.clear()
                                 _state.update {
                                     it.copy(
@@ -573,30 +903,44 @@ class PlaybackOrchestrationController(
                                         status = stringsProvider().playingTrackStatus(effectiveTrack.title),
                                     )
                                 }
+                                callbacks.onStreamSwapCommitted(
+                                    generation = generation,
+                                    track = effectiveTrack,
+                                    stream = resolved,
+                                    queue = effectiveQueue,
+                                    queueIndex = queueIndex,
+                                    positionMs = pos,
+                                    playIntent = playIntent,
+                                )
                             },
                         )
-                    }
-                    if (swap.applied && attemptHifiUpgrade) {
-                        launchQualityUpgrade(generation, effectiveTrack, resolved)
-                    }
-                }
-                .onFailure { err ->
-                    if (!isActive || !generationCounter.isCurrent(generation)) return@onFailure
-                    endedGuard.clear()
-                    val errStrings = stringsProvider()
-                    _state.update {
-                        it.copy(
-                            isPlaying = false,
-                            isBuffering = false,
-                            isUpgradingQuality = false,
-                            streamBadge = errStrings.streamBadgeError,
-                            status = errStrings.playFailedStatus(err.message.orEmpty()),
-                        )
+                    }.getOrElse {
+                        StreamSwapResult(applied = false, positionMs = 0L, playIntent = false)
                     }
                 }
-        }
-
-        return generation
+                if (!swap.applied) {
+                    callbacks.onStreamSwapSkipped(generation, effectiveTrack)
+                    return@onSuccess
+                }
+                if (attemptHifiUpgrade) {
+                    launchQualityUpgrade(generation, effectiveTrack, resolved)
+                }
+            }
+            .onFailure { err ->
+                if (!isActive || !isCurrentGenerationAndTrack(generation, effectiveTrack.id)) return@onFailure
+                endedGuard.clear()
+                val errStrings = stringsProvider()
+                _state.update {
+                    it.copy(
+                        isPlaying = false,
+                        isBuffering = false,
+                        isUpgradingQuality = false,
+                        streamBadge = errStrings.streamBadgeError,
+                        status = errStrings.playFailedStatus(err.message.orEmpty()),
+                    )
+                }
+                callbacks.onStreamPlaybackFailed(generation, effectiveTrack, err)
+            }
     }
 
     fun launchQualityUpgrade(
@@ -604,7 +948,7 @@ class PlaybackOrchestrationController(
         track: AndroidTrack,
         baseStream: AndroidResolvedStream,
     ) {
-        if (dev.sonata.android.data.isPersonalTrackId(track.id)) return
+        if (!callbacks.canAttemptQualityUpgrade(track, baseStream)) return
         upgradeJob?.cancel()
         _state.update {
             if (it.generation == generation && it.activeTrack?.id == track.id) {
@@ -613,49 +957,53 @@ class PlaybackOrchestrationController(
                 it
             }
         }
+        callbacks.onUpgradeStateChanged(generation, track, true)
         upgradeJob = scope.launch(ioDispatcher) {
             try {
-                val upgraded = runSuspendCatching {
-                    gateway.resolveHifiUpgrade(track, baseStream)
-                }.getOrNull() ?: return@launch
+                val media = mediaProvider() ?: return@launch
+                val upgraded = streamDelegate.resolveUpgradeStream(media, track, baseStream) ?: return@launch
 
-                if (!isActive || !PlaybackEligibility.canAcceptGenerationResult(
-                        expectedGeneration = generation,
-                        currentGeneration = generationCounter.current,
-                        expectedTrackId = track.id,
-                        activeTrackId = _state.value.activeTrack?.id,
-                    )
-                ) {
+                if (!isActive || !isCurrentGenerationAndTrack(generation, track.id)) {
                     return@launch
                 }
 
                 withContext(mainDispatcher) {
-                    performAtomicStreamSwap(
-                        player = player,
-                        track = track,
-                        stream = upgraded,
-                        isStillCurrent = {
-                            isActive && PlaybackEligibility.canAcceptGenerationResult(
-                                expectedGeneration = generation,
-                                currentGeneration = generationCounter.current,
-                                expectedTrackId = track.id,
-                                activeTrackId = _state.value.activeTrack?.id,
+                    val stillCurrent: () -> Boolean = {
+                        isActive && isCurrentGenerationAndTrack(generation, track.id)
+                    }
+                    val customSwapper = upgradeSwapper
+                    val swap = if (customSwapper != null) {
+                        customSwapper(track, upgraded, stillCurrent)
+                    } else {
+                        performAtomicStreamSwap(
+                            player = playerProvider(),
+                            track = track,
+                            stream = upgraded,
+                            isStillCurrent = stillCurrent,
+                            onCommitted = { _, _ -> },
+                        )
+                    }
+                    if (swap != null && swap.applied) {
+                        _state.update {
+                            it.copy(
+                                activeStream = upgraded,
+                                streamBadge = upgraded.badge,
+                                isPlaying = swap.playIntent,
                             )
-                        },
-                        onCommitted = { _, playIntent ->
-                            _state.update {
-                                it.copy(
-                                    activeStream = upgraded,
-                                    streamBadge = upgraded.badge,
-                                    isPlaying = playIntent,
-                                )
-                            }
-                        },
-                    )
+                        }
+                        callbacks.onUpgradeSwapCommitted(
+                            generation = generation,
+                            track = track,
+                            upgradedStream = upgraded,
+                            positionMs = swap.positionMs,
+                            playIntent = swap.playIntent,
+                        )
+                    }
                 }
             } finally {
-                if (generationCounter.isCurrent(generation) && _state.value.activeTrack?.id == track.id) {
+                if (isCurrentGenerationAndTrack(generation, track.id)) {
                     _state.update { it.copy(isUpgradingQuality = false) }
+                    callbacks.onUpgradeStateChanged(generation, track, false)
                 }
             }
         }
@@ -664,7 +1012,22 @@ class PlaybackOrchestrationController(
     fun onPlaybackError(reason: String = stringsProvider().streamBadgeError): Boolean {
         val snapshot = _state.value
         val active = snapshot.activeTrack ?: return false
-        val generation = snapshot.generation
+        return recoverActiveTrack(
+            track = active,
+            generation = snapshot.generation,
+            reason = reason,
+            fallbackIsPlaying = snapshot.isPlaying,
+        )
+    }
+
+    fun recoverActiveTrack(
+        track: AndroidTrack,
+        generation: Long,
+        reason: String = stringsProvider().streamBadgeError,
+        fallbackIsPlaying: Boolean = _state.value.isPlaying,
+        overridePositionMs: Long? = null,
+        overridePlayIntent: Boolean? = null,
+    ): Boolean {
         val attempt = recoveryBudget.consumeAttempt(generation)
         if (attempt == null) {
             endedGuard.clear()
@@ -680,56 +1043,77 @@ class PlaybackOrchestrationController(
                     it
                 }
             }
+            callbacks.onRecoveryFailed(
+                generation = generation,
+                track = track,
+                error = IllegalStateException(reason),
+                exhausted = true,
+            )
             return false
         }
 
-        val resumePositionMs = player.currentPositionMs.coerceAtLeast(0L)
-        val resumePlayIntent = player.isPlaying || player.playWhenReady || snapshot.isPlaying
+        val currentPlayer = playerProvider()
+        val resumePositionMs = (overridePositionMs ?: currentPlayer?.currentPositionMs ?: 0L).coerceAtLeast(0L)
+        val resumePlayIntent = overridePlayIntent
+            ?: ((currentPlayer?.let { it.isPlaying || it.playWhenReady } == true) || fallbackIsPlaying)
         recoveryJob?.cancel()
         upgradeJob?.cancel()
         recoveryJob = scope.launch(ioDispatcher) {
             val recStrings = stringsProvider()
             _state.update {
-                if (it.generation == generation && it.activeTrack?.id == active.id) {
+                if (it.generation == generation && it.activeTrack?.id == track.id) {
                     it.copy(isBuffering = true, status = recStrings.recoveringStreamStatus)
                 } else {
                     it
                 }
             }
-            runSuspendCatching { gateway.resolveRecovery(active) }
+            callbacks.onRecoveryAttemptStarted(generation, track, attempt)
+            val media = mediaProvider() ?: run {
+                if (isCurrentGenerationAndTrack(generation, track.id)) {
+                    _state.update { it.copy(isBuffering = false) }
+                    callbacks.onEngineUnavailable(generation, track)
+                }
+                return@launch
+            }
+            streamDelegate.resolveRecoveryStream(media, track)
                 .onSuccess { recovered ->
+                    if (!isActive || !isCurrentGenerationAndTrack(generation, track.id)) return@onSuccess
                     withContext(mainDispatcher) {
-                        performAtomicStreamSwap(
-                            player = player,
-                            track = active,
-                            stream = recovered,
-                            overridePositionMs = resumePositionMs,
-                            overridePlayIntent = resumePlayIntent,
-                            isStillCurrent = {
-                                isActive && PlaybackEligibility.canAcceptGenerationResult(
-                                    expectedGeneration = generation,
-                                    currentGeneration = generationCounter.current,
-                                    expectedTrackId = active.id,
-                                    activeTrackId = _state.value.activeTrack?.id,
-                                )
-                            },
-                            onCommitted = { _, playIntent ->
-                                endedGuard.clear()
-                                _state.update {
-                                    it.copy(
-                                        activeStream = recovered,
-                                        streamBadge = recovered.badge,
-                                        isPlaying = playIntent,
-                                        isBuffering = false,
-                                        status = stringsProvider().playingTrackStatus(active.title),
+                        runSuspendCatching {
+                            performAtomicStreamSwap(
+                                player = playerProvider(),
+                                track = track,
+                                stream = recovered,
+                                overridePositionMs = resumePositionMs,
+                                overridePlayIntent = resumePlayIntent,
+                                isStillCurrent = {
+                                    isActive && isCurrentGenerationAndTrack(generation, track.id)
+                                },
+                                onCommitted = { pos, playIntent ->
+                                    endedGuard.clear()
+                                    _state.update {
+                                        it.copy(
+                                            activeStream = recovered,
+                                            streamBadge = recovered.badge,
+                                            isPlaying = playIntent,
+                                            isBuffering = false,
+                                            status = stringsProvider().playingTrackStatus(track.title),
+                                        )
+                                    }
+                                    callbacks.onRecoverySwapCommitted(
+                                        generation = generation,
+                                        track = track,
+                                        recoveredStream = recovered,
+                                        positionMs = pos,
+                                        playIntent = playIntent,
                                     )
-                                }
-                            },
-                        )
+                                },
+                            )
+                        }
                     }
                 }
                 .onFailure { err ->
-                    if (!isActive || !generationCounter.isCurrent(generation)) return@onFailure
+                    if (!isActive || !isCurrentGenerationAndTrack(generation, track.id)) return@onFailure
                     endedGuard.clear()
                     _state.update {
                         it.copy(
@@ -738,6 +1122,12 @@ class PlaybackOrchestrationController(
                             status = stringsProvider().playbackErrorStatus(err.message.orEmpty()),
                         )
                     }
+                    callbacks.onRecoveryFailed(
+                        generation = generation,
+                        track = track,
+                        error = err,
+                        exhausted = false,
+                    )
                 }
         }
         return true
@@ -746,14 +1136,9 @@ class PlaybackOrchestrationController(
     fun fetchLyrics(track: AndroidTrack, generation: Long = generationCounter.current) {
         lyricsJob?.cancel()
         lyricsJob = scope.launch(ioDispatcher) {
-            val fetched = runSuspendCatching { gateway.fetchLyrics(track) }.getOrDefault(emptyList())
-            if (isActive && PlaybackEligibility.canAcceptGenerationResult(
-                    expectedGeneration = generation,
-                    currentGeneration = generationCounter.current,
-                    expectedTrackId = track.id,
-                    activeTrackId = _state.value.activeTrack?.id,
-                )
-            ) {
+            val media = mediaProvider() ?: return@launch
+            val fetched = runSuspendCatching { media.fetchLyrics(track) }.getOrDefault(emptyList())
+            if (isActive && isCurrentGenerationAndTrack(generation, track.id)) {
                 _state.update { it.copy(lyrics = fetched) }
             }
         }
@@ -762,7 +1147,8 @@ class PlaybackOrchestrationController(
     fun search(query: String) {
         searchJob?.cancel()
         searchJob = scope.launch(ioDispatcher) {
-            runSuspendCatching { gateway.searchSongs(query) }
+            val catalogAuth = catalogAuthProvider() ?: return@launch
+            runSuspendCatching { catalogAuth.searchSongs(query) }
                 .onSuccess { results ->
                     if (isActive) {
                         _state.update { it.copy(searchResults = results) }
@@ -812,7 +1198,7 @@ class PlaybackOrchestrationController(
             queueSize = snapshot.queue.size,
             queueIndex = snapshot.queueIndex,
             repeatMode = snapshot.repeatMode,
-            currentPositionMs = player.currentPositionMs,
+            currentPositionMs = playerProvider()?.currentPositionMs ?: 0L,
         )
         if (prevIdx == null) {
             return false
@@ -847,7 +1233,14 @@ class PlaybackOrchestrationController(
                 }
                 autoplayJob?.cancel()
                 autoplayJob = scope.launch(ioDispatcher) {
-                    val radio = runSuspendCatching { gateway.fetchRadioQueue(seed.id) }
+                    val catalogAuth = catalogAuthProvider() ?: run {
+                        if (isActive && generationCounter.isCurrent(gen)) {
+                            endedGuard.clear()
+                            _state.update { it.copy(isPlaying = false) }
+                        }
+                        return@launch
+                    }
+                    val radio = runSuspendCatching { catalogAuth.fetchRadioQueue(seed.id) }
                         .getOrDefault(emptyList())
                         .filter { cand -> snapshot.queue.none { it.id == cand.id } }
                     if (isActive && generationCounter.isCurrent(gen) && radio.isNotEmpty()) {

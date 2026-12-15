@@ -13,12 +13,10 @@ use super::types::{
 use super::{library, BackendEngine};
 use sonata_core::lyrics::LyricsState;
 use sonata_core::providers::ytmusic::YtMusicClient;
-use sonata_runtime::player::{PlaybackStreamSource, SessionCommand};
+use sonata_runtime::player::{PlaybackStreamSource, SessionCommand, TrackMediaLoader};
 use sonata_runtime::process::LinuxStreamResolver;
 use std::collections::HashSet;
 use std::sync::Arc;
-
-const MAX_NEGATIVE_MOTION_CACHE: usize = 256;
 
 pub(super) fn ytm_playlist_ids_match(a: &str, b: &str) -> bool {
     let norm_a = crate::settings::normalize_collection_id(a);
@@ -41,26 +39,27 @@ impl BackendEngine {
                 if req_id != self.auth_req_id {
                     return;
                 }
-                self.signing_in = false;
-                self.revisions.auth = self.revisions.auth.wrapping_add(1);
                 if let Some(err) = error {
-                    self.sign_in_error = Some(err.clone());
-                    self.signed_in_browser = None;
-                    if self.config.desktop_ytm_browser.as_deref() == Some(&browser_id) {
-                        self.config.desktop_ytm_browser = None;
-                        self.revisions.config = self.revisions.config.wrapping_add(1);
+                    self.published.auth.mutate(|a| {
+                        a.signing_in = false;
+                        a.sign_in_error = Some(err.clone());
+                        a.signed_in_browser = None;
+                    });
+                    if self.published.config.desktop_ytm_browser.as_deref() == Some(&browser_id) {
+                        self.published
+                            .config
+                            .mutate(|c| c.desktop_ytm_browser = None);
                         self.save_config_async();
                     }
-                    self.status_line = err;
+                    self.published.status.mutate(|st| st.status_line = err);
                     self.load_home_feed();
                     self.load_explore();
                     return;
                 }
 
-                self.sign_in_error = None;
                 self.cookies = cookies;
                 self.ytm = YtMusicClient::new(self.http.clone(), self.cookies.clone())
-                    .with_language(self.config.language.code());
+                    .with_language(self.published.config.language.code());
                 self.catalog.set_ytm(self.ytm.clone());
                 let prev_ext = self.resolver.extension_manager();
                 self.resolver = LinuxStreamResolver::with_profile(
@@ -69,11 +68,11 @@ impl BackendEngine {
                     self.cookies.clone(),
                     self.cache_db.clone(),
                     linux_core_paths(),
-                    linux_resolver_profile(&self.config),
+                    linux_resolver_profile(&self.published.config),
                 )
                 .with_catalog_session(Arc::clone(&self.catalog));
                 self.resolver
-                    .set_quality_tier(self.config.audio_quality)
+                    .set_quality_tier(self.published.config.audio_quality)
                     .await;
                 if let Some(ext) = prev_ext {
                     self.resolver.set_extension_manager(ext);
@@ -88,14 +87,12 @@ impl BackendEngine {
                     ))
                     .await;
 
-                self.config.desktop_ytm_browser = Some(browser_id.clone());
-                self.revisions.config = self.revisions.config.wrapping_add(1);
+                self.published
+                    .config
+                    .mutate(|c| c.desktop_ytm_browser = Some(browser_id.clone()));
                 self.save_config_async();
-                self.signed_in_browser = Some(browser_id);
                 self.ytm_profile = profile.clone();
-                self.user_profile = profile;
-                self.user_avatar_path = avatar_path;
-                self.provider_state = self
+                let next_provider_state = self
                     .catalog
                     .set_active_provider(
                         sonata_core::providers::CatalogProvider::YouTubeMusic,
@@ -105,15 +102,25 @@ impl BackendEngine {
                     .unwrap_or_else(|_| {
                         self.catalog.active_provider_state(self.ytm_profile.clone())
                     });
+                self.published.auth.mutate(|a| {
+                    a.signing_in = false;
+                    a.sign_in_error = None;
+                    a.signed_in_browser = Some(browser_id);
+                    a.user_profile = profile;
+                    a.user_avatar_path = avatar_path;
+                    a.provider_state = next_provider_state;
+                });
 
                 self.put_library_async("ytm", ytm_playlists.clone());
-                self.ytm_playlists = ytm_playlists;
-                self.revisions.playlists = self.revisions.playlists.wrapping_add(1);
+                self.published
+                    .playlists
+                    .mutate(|pl| pl.ytm_playlists = ytm_playlists);
                 let provider_name = self.catalog.active_provider().display_name();
-                self.status_line = sonata_runtime::i18n::fmt_signed_in_provider(
-                    self.config.language,
-                    provider_name,
-                );
+                let lang = self.published.config.language;
+                self.published.status.mutate(|st| {
+                    st.status_line =
+                        sonata_runtime::i18n::fmt_signed_in_provider(lang, provider_name);
+                });
                 self.load_home_feed();
                 self.load_explore();
                 self.load_radio_mixes();
@@ -130,41 +137,54 @@ impl BackendEngine {
                     return;
                 }
                 let active_provider = self.catalog.active_provider();
-                if let Some(p) = profile {
+                let active_signed_in = self.catalog.is_active_signed_in();
+                if let Some(ref p) = profile {
                     if active_provider == sonata_core::providers::CatalogProvider::YouTubeMusic {
                         self.ytm_profile = Some(p.clone());
                     }
-                    self.user_profile = Some(p);
-                } else if !self.catalog.is_active_signed_in() {
-                    self.user_profile = None;
-                    self.user_avatar_path = None;
                 }
-                if avatar_path.is_some() {
-                    self.user_avatar_path = avatar_path;
-                }
-                self.provider_state = self.catalog.active_provider_state(self.ytm_profile.clone());
-                self.revisions.auth = self.revisions.auth.wrapping_add(1);
-                if let Some(open_id) = self.playlist_id.as_deref() {
+                let next_provider_state =
+                    self.catalog.active_provider_state(self.ytm_profile.clone());
+                self.published.auth.mutate(|a| {
+                    if let Some(p) = profile {
+                        a.user_profile = Some(p);
+                    } else if !active_signed_in {
+                        a.user_profile = None;
+                        a.user_avatar_path = None;
+                    }
+                    if avatar_path.is_some() {
+                        a.user_avatar_path = avatar_path;
+                    }
+                    a.provider_state = next_provider_state;
+                });
+                if let Some(open_id) = self.published.detail.playlist_id.as_deref() {
                     if let Some(matched) = ytm_playlists
                         .iter()
                         .find(|p| ytm_playlist_ids_match(&p.id, open_id))
                     {
                         if let Some(ref thumb) = matched.thumbnail_url {
-                            if self.playlist_cover_url.as_ref() != Some(thumb) {
-                                self.playlist_cover_url = Some(thumb.clone());
-                                self.revisions.detail = self.revisions.detail.wrapping_add(1);
+                            if self.published.detail.playlist_cover_url.as_ref() != Some(thumb) {
+                                let next_thumb = thumb.clone();
+                                self.published
+                                    .detail
+                                    .mutate(|d| d.playlist_cover_url = Some(next_thumb));
                             }
                         }
                     }
                 }
                 self.put_library_async("ytm", ytm_playlists.clone());
-                self.ytm_playlists = ytm_playlists;
-                self.revisions.playlists = self.revisions.playlists.wrapping_add(1);
-                self.status_line = sonata_runtime::i18n::fmt_synced_provider_playlists(
-                    self.config.language,
-                    active_provider.display_name(),
-                    self.ytm_playlists.len(),
-                );
+                let count = ytm_playlists.len();
+                self.published
+                    .playlists
+                    .mutate(|pl| pl.ytm_playlists = ytm_playlists);
+                let lang = self.published.config.language;
+                self.published.status.mutate(|st| {
+                    st.status_line = sonata_runtime::i18n::fmt_synced_provider_playlists(
+                        lang,
+                        active_provider.display_name(),
+                        count,
+                    );
+                });
             }
             InternalEvent::LikeMutationFinished {
                 track,
@@ -178,27 +198,40 @@ impl BackendEngine {
                     self.apply_track_like_state(&track_id, !target_liked);
                     if !target_liked
                         && self
+                            .published
+                            .detail
                             .playlist_id
                             .as_deref()
                             .is_some_and(library::is_liked_songs_playlist_id)
                     {
                         if let Some((idx, mut restored)) = vllm_restore {
-                            if !self.playlist_tracks.iter().any(|t| t.id == restored.id) {
+                            if !self
+                                .published
+                                .detail
+                                .playlist_tracks
+                                .iter()
+                                .any(|t| t.id == restored.id)
+                            {
                                 restored.liked = true;
-                                let insert_at = idx.min(self.playlist_tracks.len());
-                                self.playlist_tracks.insert(insert_at, restored);
-                                self.revisions.detail = self.revisions.detail.wrapping_add(1);
+                                self.published.detail.mutate(|d| {
+                                    let insert_at = idx.min(d.playlist_tracks.len());
+                                    d.playlist_tracks.insert(insert_at, restored);
+                                });
                             }
                         }
                     }
-                    self.status_line = error;
+                    self.published.status.mutate(|st| st.status_line = error);
                 } else if target_liked {
-                    self.status_line =
-                        sonata_runtime::i18n::fmt_liked_track(self.config.language, &title);
+                    let lang = self.published.config.language;
+                    self.published.status.mutate(|st| {
+                        st.status_line = sonata_runtime::i18n::fmt_liked_track(lang, &title);
+                    });
                     self.trigger_auto_download_liked_track(track).await;
                 } else {
-                    self.status_line =
-                        sonata_runtime::i18n::fmt_removed_like(self.config.language, &title);
+                    let lang = self.published.config.language;
+                    self.published.status.mutate(|st| {
+                        st.status_line = sonata_runtime::i18n::fmt_removed_like(lang, &title);
+                    });
                     self.detach_liked_track_and_prune(track_id);
                 }
             }
@@ -215,18 +248,26 @@ impl BackendEngine {
                 if req_id != self.home_req_id {
                     return;
                 }
-                self.home_loading = false;
-                self.home_error = error;
-                if !chips.is_empty() && chip_selected.is_none() {
-                    self.home_chips = chips;
-                }
-                if !shelves.is_empty() {
+                let has_shelves = !shelves.is_empty();
+                if has_shelves {
                     self.sync_loaded_shelves_liked(&mut shelves);
-                    self.home_shelves = shelves;
-                    let s = sonata_runtime::i18n::strings(self.config.language);
-                    self.status_line = s.home_ready.to_string();
                 }
-                self.revisions.home = self.revisions.home.wrapping_add(1);
+                self.published.home.mutate(|h| {
+                    h.home_loading = false;
+                    h.home_error = error;
+                    if !chips.is_empty() && chip_selected.is_none() {
+                        h.home_chips = chips;
+                    }
+                    if has_shelves {
+                        h.home_shelves = shelves;
+                    }
+                });
+                if has_shelves {
+                    let s = sonata_runtime::i18n::strings(self.published.config.language);
+                    self.published
+                        .status
+                        .mutate(|st| st.status_line = s.home_ready.to_string());
+                }
             }
             InternalEvent::ExploreLoaded {
                 req_id,
@@ -236,11 +277,12 @@ impl BackendEngine {
                 if req_id != self.explore_req_id {
                     return;
                 }
-                self.explore_loading = false;
                 self.sync_loaded_shelves_liked(&mut shelves);
-                self.explore_shelves = shelves;
-                self.mood_tiles = mood_tiles;
-                self.revisions.explore = self.revisions.explore.wrapping_add(1);
+                self.published.explore.mutate(|ex| {
+                    ex.explore_loading = false;
+                    ex.explore_shelves = shelves;
+                    ex.mood_tiles = mood_tiles;
+                });
             }
             InternalEvent::MoodCategoryLoaded {
                 req_id,
@@ -250,13 +292,16 @@ impl BackendEngine {
                 if req_id != self.mood_req_id {
                     return;
                 }
-                self.mood_page_loading = false;
-                self.status_line =
-                    sonata_runtime::i18n::fmt_loaded_item(self.config.language, &title);
-                self.mood_page_title = title;
+                let lang = self.published.config.language;
+                self.published.status.mutate(|st| {
+                    st.status_line = sonata_runtime::i18n::fmt_loaded_item(lang, &title)
+                });
                 self.sync_loaded_shelves_liked(&mut shelves);
-                self.mood_page_shelves = shelves;
-                self.revisions.explore = self.revisions.explore.wrapping_add(1);
+                self.published.explore.mutate(|ex| {
+                    ex.mood_page_loading = false;
+                    ex.mood_page_title = title;
+                    ex.mood_page_shelves = shelves;
+                });
             }
             InternalEvent::LibraryExtrasLoaded {
                 req_id,
@@ -266,10 +311,11 @@ impl BackendEngine {
                 if req_id != self.auth_req_id {
                     return;
                 }
-                self.library_extras_loading = false;
-                self.library_albums = albums;
-                self.library_artists = artists;
-                self.revisions.playlists = self.revisions.playlists.wrapping_add(1);
+                self.published.playlists.mutate(|pl| {
+                    pl.library_extras_loading = false;
+                    pl.library_albums = albums;
+                    pl.library_artists = artists;
+                });
             }
             InternalEvent::RadioLoaded {
                 req_id,
@@ -278,39 +324,46 @@ impl BackendEngine {
                 if req_id != self.radio_req_id {
                     return;
                 }
-                self.radio_loading = false;
-                if !shelves.is_empty() {
+                let has_shelves = !shelves.is_empty();
+                if has_shelves {
                     self.sync_loaded_shelves_liked(&mut shelves);
-                    self.radio_shelves = shelves;
                 }
-                self.revisions.radio = self.revisions.radio.wrapping_add(1);
+                self.published.radio.mutate(|r| {
+                    r.radio_loading = false;
+                    if has_shelves {
+                        r.radio_shelves = shelves;
+                    }
+                });
             }
             InternalEvent::HistoryLoaded { req_id, mut tracks } => {
                 if req_id != self.auth_req_id {
                     return;
                 }
-                self.history_loading = false;
                 self.sync_loaded_tracks_liked(&mut tracks);
-                if !tracks.is_empty() {
-                    self.history_tracks = tracks.clone();
-                }
-                let mut seen = HashSet::new();
-                let mut merged = Vec::new();
-                for t in self.last_played_tracks.drain(..).chain(tracks) {
-                    if !t.id.is_empty() && seen.insert(t.id.clone()) {
-                        merged.push(t);
-                        if merged.len() >= 50 {
-                            break;
+                self.published.history.mutate(|h| {
+                    h.history_loading = false;
+                    if !tracks.is_empty() {
+                        h.history_tracks = tracks.clone();
+                    }
+                    let mut seen = HashSet::new();
+                    let mut merged = Vec::new();
+                    for t in h.last_played_tracks.drain(..).chain(tracks) {
+                        if !t.id.is_empty() && seen.insert(t.id.clone()) {
+                            merged.push(t);
+                            if merged.len() >= 50 {
+                                break;
+                            }
                         }
                     }
-                }
-                self.last_played_tracks = merged;
-                self.revisions.history = self.revisions.history.wrapping_add(1);
+                    h.last_played_tracks = merged;
+                });
             }
             InternalEvent::RadioQueueReady { tracks, label } => {
+                let lang = self.published.config.language;
                 if tracks.is_empty() {
-                    self.status_line =
-                        sonata_runtime::i18n::fmt_could_not_start(self.config.language, &label);
+                    self.published.status.mutate(|st| {
+                        st.status_line = sonata_runtime::i18n::fmt_could_not_start(lang, &label);
+                    });
                     return;
                 }
                 let _ = self
@@ -321,25 +374,30 @@ impl BackendEngine {
                         push_history: false,
                     })
                     .await;
-                self.status_line =
-                    sonata_runtime::i18n::fmt_playing_item(self.config.language, &label);
+                self.published.status.mutate(|st| {
+                    st.status_line = sonata_runtime::i18n::fmt_playing_item(lang, &label);
+                });
             }
             InternalEvent::AutoplayTracksReady { play_seq, tracks } => {
                 if play_seq != self.play_seq {
                     return;
                 }
-                let s = sonata_runtime::i18n::strings(self.config.language);
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
                 if tracks.is_empty() {
-                    self.playback.paused = true;
-                    self.playback.loading_track = false;
-                    self.playback.position_secs = 0.0;
-                    self.playback.stream_badge = s.badge_finished.to_string();
-                    self.status_line = s.queue_finished.to_string();
-                    self.mixing_state = None;
+                    self.playback_position_secs = 0.0;
+                    self.published.playback.mutate(|p| {
+                        p.paused = true;
+                        p.loading_track = false;
+                        p.stream_badge = s.badge_finished.to_string();
+                        p.mixing_state = None;
+                    });
+                    self.published
+                        .status
+                        .mutate(|st| st.status_line = s.queue_finished.to_string());
                     self.discord_rpc.try_clear_activity();
                     return;
                 }
-                let mut combined = self.playback.queue.clone();
+                let mut combined = self.published.queue.queue.clone();
                 let start_index = combined.len();
                 let mut seen: HashSet<String> = combined.iter().map(|t| t.id.clone()).collect();
                 for tr in tracks {
@@ -348,12 +406,16 @@ impl BackendEngine {
                     }
                 }
                 if start_index >= combined.len() {
-                    self.playback.paused = true;
-                    self.playback.loading_track = false;
-                    self.playback.position_secs = 0.0;
-                    self.playback.stream_badge = s.badge_finished.to_string();
-                    self.status_line = s.queue_finished.to_string();
-                    self.mixing_state = None;
+                    self.playback_position_secs = 0.0;
+                    self.published.playback.mutate(|p| {
+                        p.paused = true;
+                        p.loading_track = false;
+                        p.stream_badge = s.badge_finished.to_string();
+                        p.mixing_state = None;
+                    });
+                    self.published
+                        .status
+                        .mutate(|st| st.status_line = s.queue_finished.to_string());
                     self.discord_rpc.try_clear_activity();
                     return;
                 }
@@ -365,7 +427,9 @@ impl BackendEngine {
                         push_history: false,
                     })
                     .await;
-                self.status_line = s.playing_similar_tracks.to_string();
+                self.published
+                    .status
+                    .mutate(|st| st.status_line = s.playing_similar_tracks.to_string());
             }
             InternalEvent::AutoplayPrefetched { seed_key, tracks } => {
                 if self.prefetched_autoplay_seed.as_deref() == Some(seed_key.as_str()) {
@@ -376,9 +440,10 @@ impl BackendEngine {
                 if req_id != self.album_req_id {
                     return;
                 }
-                self.artist_loading = false;
-                self.album_loading = false;
-                self.revisions.detail = self.revisions.detail.wrapping_add(1);
+                self.published.detail.mutate(|d| {
+                    d.artist_loading = false;
+                    d.album_loading = false;
+                });
                 self.execute_search(&query);
             }
             InternalEvent::AlbumDetailLoaded {
@@ -389,24 +454,38 @@ impl BackendEngine {
                 if req_id != self.album_req_id {
                     return;
                 }
-                self.album_loading = false;
-                self.album_error = error;
-                if let Some(ref mut alb) = album {
+                let loaded_nav_and_status = if let Some(ref mut alb) = album {
                     self.sync_loaded_tracks_liked(&mut alb.tracks);
-                    self.active_nav = NavTarget::Album(alb.id.clone());
-                    self.status_line =
-                        sonata_runtime::i18n::fmt_loaded_item(self.config.language, &alb.title);
+                    Some((
+                        NavTarget::Album { id: alb.id.clone() },
+                        sonata_runtime::i18n::fmt_loaded_item(
+                            self.published.config.language,
+                            &alb.title,
+                        ),
+                    ))
+                } else {
+                    None
+                };
+                self.published.detail.mutate(|d| {
+                    d.album_loading = false;
+                    d.album_error = error;
+                    d.album_detail = album;
+                });
+                if let Some((nav, status_line)) = loaded_nav_and_status {
+                    self.published.status.mutate(|st| {
+                        st.active_nav = nav;
+                        st.status_line = status_line;
+                    });
                 }
-                self.album_detail = album;
-                self.revisions.detail = self.revisions.detail.wrapping_add(1);
             }
             InternalEvent::SearchSuggestionsLoaded {
                 req_id,
                 suggestions,
             } => {
                 if req_id == self.suggest_req_id {
-                    self.search_suggestions = suggestions;
-                    self.revisions.search = self.revisions.search.wrapping_add(1);
+                    self.published
+                        .search
+                        .mutate(|s| s.search_suggestions = suggestions);
                 }
             }
             InternalEvent::ArtistLoaded {
@@ -418,20 +497,23 @@ impl BackendEngine {
                 if req_id != self.artist_req_id {
                     return;
                 }
-                self.artist_loading = false;
-                self.artist_error = error;
-                self.artist_banner_url = banner_url;
                 if let Some(ref mut art) = artist {
                     self.sync_loaded_tracks_liked(&mut art.popular_tracks);
                 }
-                self.artist_page = artist;
-                self.revisions.detail = self.revisions.detail.wrapping_add(1);
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.status_line = self
-                    .artist_error
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
+                let next_status = error
                     .as_ref()
-                    .map(|error| format!("{}: {error}", s.artist_failed))
+                    .map(|err| format!("{}: {err}", s.artist_failed))
                     .unwrap_or_else(|| s.artist_ready.to_string());
+                self.published.detail.mutate(|d| {
+                    d.artist_loading = false;
+                    d.artist_error = error;
+                    d.artist_banner_url = banner_url;
+                    d.artist_page = artist;
+                });
+                self.published
+                    .status
+                    .mutate(|st| st.status_line = next_status);
             }
             InternalEvent::SearchLoaded {
                 req_id,
@@ -442,25 +524,29 @@ impl BackendEngine {
                 if req_id != self.search_req_id {
                     return;
                 }
-                self.search_loading = false;
                 if let Some(err) = error {
-                    self.revisions.search = self.revisions.search.wrapping_add(1);
-                    let s = sonata_runtime::i18n::strings(self.config.language);
-                    self.status_line = format!("{}: {err}", s.search_failed);
+                    self.published.search.mutate(|s| s.search_loading = false);
+                    let s = sonata_runtime::i18n::strings(self.published.config.language);
+                    self.published
+                        .status
+                        .mutate(|st| st.status_line = format!("{}: {err}", s.search_failed));
                     return;
                 }
                 let count = tracks.len();
                 self.sync_loaded_tracks_liked(&mut tracks);
                 self.sync_loaded_tracks_liked(&mut rich.songs);
                 self.sync_loaded_tracks_liked(&mut rich.videos);
-                self.search_results = tracks;
-                self.search_rich = rich;
-                self.revisions.search = self.revisions.search.wrapping_add(1);
-                self.status_line = sonata_runtime::i18n::fmt_found_provider_songs(
-                    self.config.language,
-                    self.catalog.active_provider().display_name(),
-                    count,
-                );
+                self.published.search.mutate(|s| {
+                    s.search_loading = false;
+                    s.search_results = tracks;
+                    s.search_rich = rich;
+                });
+                let lang = self.published.config.language;
+                let provider_name = self.catalog.active_provider().display_name();
+                self.published.status.mutate(|st| {
+                    st.status_line =
+                        sonata_runtime::i18n::fmt_found_provider_songs(lang, provider_name, count);
+                });
             }
             InternalEvent::CollectionLoaded {
                 req_id,
@@ -472,74 +558,99 @@ impl BackendEngine {
                 if req_id != self.playlist_req_id {
                     return;
                 }
-                self.playlist_loading = false;
-                self.playlist_id = Some(id.clone());
-                self.playlist_heading = heading;
                 let count = tracks.len();
-                if self
-                    .playlist_id
-                    .as_deref()
-                    .is_some_and(library::is_liked_songs_playlist_id)
-                {
-                    self.liked_track_ids = tracks.iter().map(|t| t.id.clone()).collect();
-                    self.revisions.liked = self.revisions.liked.wrapping_add(1);
+                let is_liked_songs = library::is_liked_songs_playlist_id(&id);
+                let mut liked_cover_update = None;
+                if is_liked_songs {
+                    let liked_ids: HashSet<String> = tracks.iter().map(|t| t.id.clone()).collect();
+                    self.published
+                        .liked
+                        .mutate(|l| l.liked_track_ids = liked_ids);
                     for t in &mut tracks {
                         t.liked = true;
                     }
                     if let Some(latest_thumb) = tracks.first().and_then(|t| t.thumbnail_url.clone())
                     {
-                        self.playlist_cover_url = Some(latest_thumb.clone());
-                        if let Some(pl) = self.ytm_playlists.iter_mut().find(|p| p.id == "VLLM") {
-                            pl.thumbnail_url = Some(latest_thumb);
-                            self.revisions.playlists = self.revisions.playlists.wrapping_add(1);
+                        liked_cover_update = Some(latest_thumb.clone());
+                        if self
+                            .published
+                            .playlists
+                            .ytm_playlists
+                            .iter()
+                            .any(|p| p.id == "VLLM")
+                        {
+                            self.published.playlists.mutate(|pl| {
+                                if let Some(item) =
+                                    pl.ytm_playlists.iter_mut().find(|p| p.id == "VLLM")
+                                {
+                                    item.thumbnail_url = Some(latest_thumb);
+                                }
+                            });
                         }
                     }
                 } else {
                     self.sync_loaded_tracks_liked(&mut tracks);
                 }
-                self.playlist_tracks = tracks.clone();
-                self.revisions.detail = self.revisions.detail.wrapping_add(1);
+                self.published.detail.mutate(|d| {
+                    d.playlist_loading = false;
+                    d.playlist_id = Some(id.clone());
+                    d.playlist_heading = heading;
+                    if let Some(thumb) = liked_cover_update {
+                        d.playlist_cover_url = Some(thumb);
+                    }
+                    d.playlist_tracks = tracks.clone();
+                });
                 let reconcile_source = tracks
                     .first()
                     .map(|t| t.source)
                     .unwrap_or(sonata_core::providers::ProviderSource::YouTubeMusic);
                 let reconcile_cover = self
+                    .published
+                    .detail
                     .playlist_cover_url
                     .clone()
                     .or_else(|| tracks.first().and_then(|t| t.thumbnail_url.clone()));
+                let reconcile_heading = self.published.detail.playlist_heading.clone();
                 self.reconcile_synced_collection_if_enabled(
                     &id,
-                    self.playlist_heading.clone(),
+                    reconcile_heading,
                     reconcile_source,
                     reconcile_cover,
                     tracks,
                 )
                 .await;
-                self.status_line = if silent_replace {
-                    sonata_runtime::i18n::fmt_synced_tracks(self.config.language, count)
-                } else {
-                    sonata_runtime::i18n::fmt_loaded_tracks(self.config.language, count)
-                };
+                let lang = self.published.config.language;
+                self.published.status.mutate(|st| {
+                    st.status_line = if silent_replace {
+                        sonata_runtime::i18n::fmt_synced_tracks(lang, count)
+                    } else {
+                        sonata_runtime::i18n::fmt_loaded_tracks(lang, count)
+                    };
+                });
             }
             InternalEvent::CollectionAppended { req_id, mut tracks } => {
                 if req_id != self.playlist_req_id || tracks.is_empty() {
                     return;
                 }
                 if self
+                    .published
+                    .detail
                     .playlist_id
                     .as_deref()
                     .is_some_and(library::is_liked_songs_playlist_id)
                 {
-                    for t in &mut tracks {
-                        t.liked = true;
-                        self.liked_track_ids.insert(t.id.clone());
-                    }
-                    self.revisions.liked = self.revisions.liked.wrapping_add(1);
+                    self.published.liked.mutate(|l| {
+                        for t in &mut tracks {
+                            t.liked = true;
+                            l.liked_track_ids.insert(t.id.clone());
+                        }
+                    });
                 } else {
                     self.sync_loaded_tracks_liked(&mut tracks);
                 }
-                self.playlist_tracks.extend(tracks);
-                self.revisions.detail = self.revisions.detail.wrapping_add(1);
+                self.published
+                    .detail
+                    .mutate(|d| d.playlist_tracks.extend(tracks));
             }
             InternalEvent::LyricsReady {
                 play_seq,
@@ -548,34 +659,20 @@ impl BackendEngine {
                 providers,
             } => {
                 if play_seq == self.play_seq {
-                    if let Some(track) = self.playback.current_track().filter(|t| t.id == track_id)
-                    {
-                        let ordered = sonata_runtime::player::order_lyrics_provider_results(
+                    if let Some(track) = self.current_track().filter(|t| t.id == track_id) {
+                        let resolved = TrackMediaLoader::resolve_lyrics_candidates(
                             providers,
-                            &self.config.lyrics_provider_order,
+                            &self.published.config.lyrics_provider_order,
+                            track.duration_secs,
                         );
-                        let valid_ordered: Vec<_> = ordered
-                            .into_iter()
-                            .filter(|cand| {
-                                if cand.sync_kind == sonata_core::lyrics::LyricsSyncKind::Plain {
-                                    return !cand.plain_lyrics.is_empty();
-                                }
-                                sonata_core::lyrics::has_advancing_timestamps(&cand.lines)
-                                    && sonata_core::lyrics::synced_lyrics_match_duration(
-                                        &cand.lines,
-                                        track.duration_secs,
-                                    )
-                            })
-                            .collect();
-
-                        if let Some(best) = valid_ordered.first() {
-                            self.active_lyrics_provider_id = Some(best.provider_id.clone());
-                            self.lyrics =
-                                sonata_runtime::player::lyrics_provider_result_to_state(best);
-                            self.lyrics_providers = valid_ordered;
-                            self.translated_lyrics = None;
-                            self.romanized_lyrics = None;
-                            self.revisions.lyrics = self.revisions.lyrics.wrapping_add(1);
+                        if resolved.active_provider_id.is_some() {
+                            self.published.lyrics.mutate(|l| {
+                                l.active_lyrics_provider_id = resolved.active_provider_id;
+                                l.lyrics = resolved.lyrics;
+                                l.lyrics_providers = resolved.providers;
+                                l.translated_lyrics = None;
+                                l.romanized_lyrics = None;
+                            });
                             self.refresh_lyrics_transforms();
                             return;
                         }
@@ -587,21 +684,23 @@ impl BackendEngine {
                                     track.duration_secs,
                                 )
                             {
-                                if matches!(self.lyrics, LyricsState::Loading) {
-                                    self.lyrics = LyricsState::NotFound;
-                                    self.lyrics_providers.clear();
-                                    self.active_lyrics_provider_id = None;
-                                    self.revisions.lyrics = self.revisions.lyrics.wrapping_add(1);
+                                if matches!(self.published.lyrics.lyrics, LyricsState::Loading) {
+                                    self.published.lyrics.mutate(|l| {
+                                        l.lyrics = LyricsState::NotFound;
+                                        l.lyrics_providers.clear();
+                                        l.active_lyrics_provider_id = None;
+                                    });
                                 }
                                 return;
                             }
                         }
-                        self.lyrics = lyrics;
-                        self.lyrics_providers.clear();
-                        self.active_lyrics_provider_id = None;
-                        self.translated_lyrics = None;
-                        self.romanized_lyrics = None;
-                        self.revisions.lyrics = self.revisions.lyrics.wrapping_add(1);
+                        self.published.lyrics.mutate(|l| {
+                            l.lyrics = lyrics;
+                            l.lyrics_providers.clear();
+                            l.active_lyrics_provider_id = None;
+                            l.translated_lyrics = None;
+                            l.romanized_lyrics = None;
+                        });
                         self.refresh_lyrics_transforms();
                     }
                 }
@@ -617,57 +716,72 @@ impl BackendEngine {
                 if req_id != self.auth_req_id {
                     return;
                 }
-                self.signing_in = false;
-                self.tidal_device_auth = None;
-                self.revisions.auth = self.revisions.auth.wrapping_add(1);
                 if let Some(err) = error {
-                    self.sign_in_error = Some(err.clone());
-                    self.status_line = err;
+                    self.published.auth.mutate(|a| {
+                        a.signing_in = false;
+                        a.tidal_device_auth = None;
+                        a.sign_in_error = Some(err.clone());
+                    });
+                    self.published.status.mutate(|st| st.status_line = err);
                     return;
                 }
-                self.sign_in_error = None;
-                self.user_profile = profile.clone();
-                self.user_avatar_path = avatar_path;
-                self.provider_state = self.catalog.active_provider_state(self.ytm_profile.clone());
+                let next_provider_state =
+                    self.catalog.active_provider_state(self.ytm_profile.clone());
+                self.published.auth.mutate(|a| {
+                    a.signing_in = false;
+                    a.tidal_device_auth = None;
+                    a.sign_in_error = None;
+                    a.user_profile = profile.clone();
+                    a.user_avatar_path = avatar_path;
+                    a.provider_state = next_provider_state;
+                });
                 self.clear_provider_catalog_state();
-                self.ytm_playlists = playlists;
-                self.revisions.playlists = self.revisions.playlists.wrapping_add(1);
+                self.published
+                    .playlists
+                    .mutate(|pl| pl.ytm_playlists = playlists);
                 let name = profile
                     .as_ref()
                     .map(|p| p.name.as_str())
                     .filter(|s| !s.is_empty())
                     .unwrap_or(provider.display_name());
-                self.status_line = format!("Signed in to {} ({name})", provider.display_name());
+                self.published.status.mutate(|st| {
+                    st.status_line = format!("Signed in to {} ({name})", provider.display_name());
+                });
                 self.load_home_feed();
                 self.load_explore();
                 self.load_radio_mixes();
                 self.load_library_extras();
                 self.load_listening_history();
             }
-            InternalEvent::TidalDeviceAuthStarted(res) => {
-                self.signing_in = false;
-                self.revisions.auth = self.revisions.auth.wrapping_add(1);
-                match res {
-                    Ok(session) => {
-                        self.sign_in_error = None;
-                        self.status_line = format!(
-                            "Tidal device code ready: {} ({})",
-                            session.user_code, session.verification_uri_complete
-                        );
-                        self.tidal_device_auth = Some(session);
-                    }
-                    Err(err) => {
-                        self.tidal_device_auth = None;
-                        self.sign_in_error = Some(err.clone());
-                        self.status_line = err;
-                    }
+            InternalEvent::TidalDeviceAuthStarted(res) => match res {
+                Ok(session) => {
+                    let status = format!(
+                        "Tidal device code ready: {} ({})",
+                        session.user_code, session.verification_uri_complete
+                    );
+                    self.published.auth.mutate(|a| {
+                        a.signing_in = false;
+                        a.sign_in_error = None;
+                        a.tidal_device_auth = Some(session);
+                    });
+                    self.published.status.mutate(|st| st.status_line = status);
                 }
-            }
+                Err(err) => {
+                    self.published.auth.mutate(|a| {
+                        a.signing_in = false;
+                        a.tidal_device_auth = None;
+                        a.sign_in_error = Some(err.clone());
+                    });
+                    self.published.status.mutate(|st| st.status_line = err);
+                }
+            },
             InternalEvent::TidalDeviceAuthPolled {
                 device_code,
                 result,
             } => {
                 if self
+                    .published
+                    .auth
                     .tidal_device_auth
                     .as_ref()
                     .is_none_or(|s| s.device_code != device_code)
@@ -678,67 +792,89 @@ impl BackendEngine {
                     Ok(sonata_core::providers::tidal::TidalDeviceAuthPollOutcome::Authorized(
                         profile,
                     )) => {
-                        self.tidal_device_auth = None;
-                        self.sign_in_error = None;
-                        self.user_profile = Some(profile.clone());
-                        self.user_avatar_path = None;
-                        self.provider_state =
+                        let next_provider_state =
                             self.catalog.active_provider_state(self.ytm_profile.clone());
-                        self.revisions.auth = self.revisions.auth.wrapping_add(1);
+                        let profile_name = profile.name.clone();
+                        self.published.auth.mutate(|a| {
+                            a.tidal_device_auth = None;
+                            a.sign_in_error = None;
+                            a.user_profile = Some(profile);
+                            a.user_avatar_path = None;
+                            a.provider_state = next_provider_state;
+                        });
                         self.clear_provider_catalog_state();
-                        self.status_line = format!("Signed in to Tidal ({})", profile.name);
+                        self.published.status.mutate(|st| {
+                            st.status_line = format!("Signed in to Tidal ({profile_name})");
+                        });
                         self.refresh_account();
                     }
                     Ok(sonata_core::providers::tidal::TidalDeviceAuthPollOutcome::Expired) => {
-                        self.tidal_device_auth = None;
-                        self.sign_in_error = Some("Tidal device code expired".to_string());
-                        self.revisions.auth = self.revisions.auth.wrapping_add(1);
+                        self.published.auth.mutate(|a| {
+                            a.tidal_device_auth = None;
+                            a.sign_in_error = Some("Tidal device code expired".to_string());
+                        });
                     }
                     Ok(
                         sonata_core::providers::tidal::TidalDeviceAuthPollOutcome::Pending
                         | sonata_core::providers::tidal::TidalDeviceAuthPollOutcome::SlowDown,
                     ) => {}
                     Err(err) => {
-                        self.sign_in_error = Some(err.clone());
-                        self.revisions.auth = self.revisions.auth.wrapping_add(1);
+                        self.published
+                            .auth
+                            .mutate(|a| a.sign_in_error = Some(err.clone()));
                     }
                 }
             }
             InternalEvent::RemotePlaylistDeleted { playlist_id, error } => {
                 if let Some(err) = error {
-                    self.status_line = format!("Delete playlist failed: {err}");
-                } else {
-                    let norm = crate::settings::normalize_collection_id(&playlist_id);
-                    self.ytm_playlists.retain(|p| {
+                    self.published.status.mutate(|st| {
+                        st.status_line = format!("Delete playlist failed: {err}");
+                    });
+                    return;
+                }
+                let norm = crate::settings::normalize_collection_id(&playlist_id);
+                let next_playlists = self.published.playlists.mutate(|pl| {
+                    pl.ytm_playlists.retain(|p| {
                         p.id != playlist_id
                             && crate::settings::normalize_collection_id(&p.id) != norm
                     });
-                    self.revisions.playlists = self.revisions.playlists.wrapping_add(1);
-                    self.put_library_async("ytm", self.ytm_playlists.clone());
-                    if let Some(db) = self.cache_db.clone() {
-                        let key_raw = format!("YTM:{playlist_id}");
-                        let key_vl = format!("YTM:VL{norm}");
-                        let key_norm = format!("YTM:{norm}");
-                        tokio::spawn(async move {
-                            let _ = tokio::task::spawn_blocking(move || {
-                                db.invalidate_playlist(Some(&key_raw));
-                                db.invalidate_playlist(Some(&key_vl));
-                                db.invalidate_playlist(Some(&key_norm));
-                            })
-                            .await;
-                        });
-                    }
-                    if self.playlist_id.as_deref().is_some_and(|open| {
+                    pl.ytm_playlists.clone()
+                });
+                self.put_library_async("ytm", next_playlists);
+                if let Some(db) = self.cache_db.clone() {
+                    let key_raw = format!("YTM:{playlist_id}");
+                    let key_vl = format!("YTM:VL{norm}");
+                    let key_norm = format!("YTM:{norm}");
+                    tokio::spawn(async move {
+                        let _ = tokio::task::spawn_blocking(move || {
+                            db.invalidate_playlist(Some(&key_raw));
+                            db.invalidate_playlist(Some(&key_vl));
+                            db.invalidate_playlist(Some(&key_norm));
+                        })
+                        .await;
+                    });
+                }
+                if self
+                    .published
+                    .detail
+                    .playlist_id
+                    .as_deref()
+                    .is_some_and(|open| {
                         open == playlist_id
                             || crate::settings::normalize_collection_id(open) == norm
-                    }) {
-                        self.active_nav = NavTarget::Library;
-                        self.playlist_id = None;
-                        self.playlist_tracks.clear();
-                        self.revisions.detail = self.revisions.detail.wrapping_add(1);
-                    }
-                    self.status_line = "Playlist deleted".to_string();
+                    })
+                {
+                    self.published
+                        .status
+                        .mutate(|st| st.active_nav = NavTarget::Library);
+                    self.published.detail.mutate(|d| {
+                        d.playlist_id = None;
+                        d.playlist_tracks.clear();
+                    });
                 }
+                self.published
+                    .status
+                    .mutate(|st| st.status_line = "Playlist deleted".to_string());
             }
             InternalEvent::ArtistFollowUpdated {
                 channel_id,
@@ -746,32 +882,47 @@ impl BackendEngine {
                 error,
             } => {
                 if let Some(err) = error {
-                    if let Some(artist) = self.artist_page.as_mut() {
-                        if artist.channel_id.as_deref() == Some(channel_id.as_str())
-                            || artist.id == channel_id
-                        {
-                            artist.is_subscribed = !subscribed;
-                            self.revisions.detail = self.revisions.detail.wrapping_add(1);
-                        }
+                    let matches_artist =
+                        self.published
+                            .detail
+                            .artist_page
+                            .as_ref()
+                            .is_some_and(|artist| {
+                                artist.channel_id.as_deref() == Some(channel_id.as_str())
+                                    || artist.id == channel_id
+                            });
+                    if matches_artist {
+                        self.published.detail.mutate(|d| {
+                            if let Some(artist) = d.artist_page.as_mut() {
+                                artist.is_subscribed = !subscribed;
+                            }
+                        });
                     }
-                    self.status_line = format!("Artist follow update failed: {err}");
+                    self.published.status.mutate(|st| {
+                        st.status_line = format!("Artist follow update failed: {err}");
+                    });
                 } else {
-                    self.status_line = if subscribed {
-                        "Following artist".to_string()
-                    } else {
-                        "Unfollowed artist".to_string()
-                    };
+                    self.published.status.mutate(|st| {
+                        st.status_line = if subscribed {
+                            "Following artist".to_string()
+                        } else {
+                            "Unfollowed artist".to_string()
+                        };
+                    });
                     self.load_library_extras();
                 }
             }
             InternalEvent::LossyDownloadsUpgraded(report) => {
-                self.upgrading_downloads = false;
-                self.revisions.downloads = self.revisions.downloads.wrapping_add(1);
+                self.published
+                    .downloads
+                    .mutate(|d| d.upgrading_downloads = false);
                 self.refresh_downloads();
-                self.status_line = format!(
-                    "Downloads upgraded: {} FLAC upgraded ({} checked, {} unavailable, {} failed)",
-                    report.upgraded, report.checked, report.unavailable, report.failed
-                );
+                self.published.status.mutate(|st| {
+                    st.status_line = format!(
+                        "Downloads upgraded: {} FLAC upgraded ({} checked, {} unavailable, {} failed)",
+                        report.upgraded, report.checked, report.unavailable, report.failed
+                    );
+                });
             }
             InternalEvent::LyricsTranslated {
                 play_seq,
@@ -780,15 +931,13 @@ impl BackendEngine {
                 lines,
             } => {
                 if play_seq == self.play_seq
-                    && self.config.lyrics_translate
-                    && self.config.language.code() == target_lang
-                    && self
-                        .playback
-                        .current_track()
-                        .is_some_and(|t| t.id == track_id)
+                    && self.published.config.lyrics_translate
+                    && self.published.config.language.code() == target_lang
+                    && self.current_track().is_some_and(|t| t.id == track_id)
                 {
-                    self.translated_lyrics = lines;
-                    self.revisions.lyrics = self.revisions.lyrics.wrapping_add(1);
+                    self.published
+                        .lyrics
+                        .mutate(|l| l.translated_lyrics = lines);
                 }
             }
             InternalEvent::LyricsRomanized {
@@ -797,14 +946,10 @@ impl BackendEngine {
                 lines,
             } => {
                 if play_seq == self.play_seq
-                    && self.config.lyrics_romanize
-                    && self
-                        .playback
-                        .current_track()
-                        .is_some_and(|t| t.id == track_id)
+                    && self.published.config.lyrics_romanize
+                    && self.current_track().is_some_and(|t| t.id == track_id)
                 {
-                    self.romanized_lyrics = lines;
-                    self.revisions.lyrics = self.revisions.lyrics.wrapping_add(1);
+                    self.published.lyrics.mutate(|l| l.romanized_lyrics = lines);
                 }
             }
             InternalEvent::MusicVideoCandidateReady {
@@ -813,12 +958,10 @@ impl BackendEngine {
                 candidate,
             } => {
                 if play_seq == self.play_seq
-                    && self
-                        .playback
-                        .current_track()
-                        .is_some_and(|t| t.id == track_id)
+                    && self.current_track().is_some_and(|t| t.id == track_id)
                 {
                     self.music_video_candidate = candidate;
+                    self.sync_music_video_slice();
                 }
             }
             InternalEvent::MusicVideoStreamsReady {
@@ -828,14 +971,11 @@ impl BackendEngine {
                 result,
             } => {
                 if play_seq != self.play_seq
-                    || self
-                        .playback
-                        .current_track()
-                        .is_none_or(|t| t.id != track_id)
+                    || self.current_track().is_none_or(|t| t.id != track_id)
                 {
                     return;
                 }
-                self.video_loading = false;
+                self.published.playback.mutate(|p| p.video_loading = false);
                 self.handle_music_video_streams_ready(video_id, result)
                     .await;
             }
@@ -847,7 +987,7 @@ impl BackendEngine {
                 ambient_rgb,
             } => {
                 if play_seq == self.play_seq
-                    && self.playback.current_track().is_some_and(|track| {
+                    && self.current_track().is_some_and(|track| {
                         track.id == track_id
                             && (track.thumbnail_url.as_deref() == Some(url.as_str())
                                 || track
@@ -858,8 +998,10 @@ impl BackendEngine {
                                     == Some(url.as_str()))
                     })
                 {
-                    self.art_path = art_path;
-                    self.ambient_rgb = ambient_rgb;
+                    self.published.playback.mutate(|p| {
+                        p.art_path = art_path;
+                        p.ambient_rgb = ambient_rgb;
+                    });
                 }
                 crate::trim_allocator_heap();
             }
@@ -873,14 +1015,13 @@ impl BackendEngine {
                 if play_seq != self.play_seq {
                     return;
                 }
-                if let Some(track) = self
-                    .playback
-                    .queue
-                    .iter_mut()
-                    .find(|track| track.id == track_id)
-                {
-                    track.thumbnail_url = Some(url.clone());
-                    self.revisions.queue = self.revisions.queue.wrapping_add(1);
+                if self.published.queue.queue.iter().any(|t| t.id == track_id) {
+                    let next_url = url.clone();
+                    self.published.queue.mutate(|q| {
+                        if let Some(track) = q.queue.iter_mut().find(|t| t.id == track_id) {
+                            track.thumbnail_url = Some(next_url);
+                        }
+                    });
                 }
                 let _ = self
                     .session
@@ -890,12 +1031,13 @@ impl BackendEngine {
                     })
                     .await;
                 if self
-                    .playback
                     .current_track()
                     .is_some_and(|track| track.id == track_id)
                 {
-                    self.art_path = art_path;
-                    self.ambient_rgb = ambient_rgb;
+                    self.published.playback.mutate(|p| {
+                        p.art_path = art_path;
+                        p.ambient_rgb = ambient_rgb;
+                    });
                     self.sync_discord_rpc();
                 }
                 crate::trim_allocator_heap();
@@ -907,35 +1049,32 @@ impl BackendEngine {
             } => {
                 if play_seq == self.play_seq
                     && self
-                        .playback
                         .current_track()
                         .is_some_and(|track| track.id == track_id)
                     && tokio::fs::metadata(&path)
                         .await
                         .is_ok_and(|meta| meta.is_file())
                 {
-                    self.missing_motion_covers.remove(&track_id);
-                    self.motion_cover_path = Some(path);
+                    self.media_loader.mark_motion_cover_ready(&track_id);
+                    self.published
+                        .playback
+                        .mutate(|p| p.motion_cover_path = Some(path));
                 }
             }
             InternalEvent::AnimatedArtworkMissing { play_seq, track_id } => {
-                if !track_id.is_empty() {
-                    if self.missing_motion_covers.len() >= MAX_NEGATIVE_MOTION_CACHE {
-                        self.missing_motion_covers.clear();
-                    }
-                    self.missing_motion_covers
-                        .insert(track_id, std::time::Instant::now());
-                }
-                if play_seq == self.play_seq {
-                    self.motion_cover_attempted_play_seq = Some(play_seq);
-                }
+                self.media_loader
+                    .mark_motion_cover_missing(play_seq, self.play_seq, track_id);
             }
             InternalEvent::PlaylistCreated(pl) => {
-                self.ytm_playlists.push(pl.clone());
-                self.revisions.playlists = self.revisions.playlists.wrapping_add(1);
-                self.put_library_async("ytm", self.ytm_playlists.clone());
-                self.status_line =
-                    sonata_runtime::i18n::fmt_created_playlist(self.config.language, &pl.name);
+                let next_playlists = self.published.playlists.mutate(|list| {
+                    list.ytm_playlists.push(pl.clone());
+                    list.ytm_playlists.clone()
+                });
+                self.put_library_async("ytm", next_playlists);
+                let lang = self.published.config.language;
+                self.published.status.mutate(|st| {
+                    st.status_line = sonata_runtime::i18n::fmt_created_playlist(lang, &pl.name);
+                });
             }
             InternalEvent::PlaylistUpdated {
                 playlist_id,
@@ -943,32 +1082,41 @@ impl BackendEngine {
                 cover_updated,
             } => {
                 if let Some(ref new_title) = title {
-                    for pl in &mut self.ytm_playlists {
-                        if ytm_playlist_ids_match(&pl.id, &playlist_id) {
-                            pl.name = new_title.clone();
+                    let next_playlists = self.published.playlists.mutate(|list| {
+                        for pl in &mut list.ytm_playlists {
+                            if ytm_playlist_ids_match(&pl.id, &playlist_id) {
+                                pl.name = new_title.clone();
+                            }
                         }
-                    }
-                    self.revisions.playlists = self.revisions.playlists.wrapping_add(1);
+                        list.ytm_playlists.clone()
+                    });
                     if self
+                        .published
+                        .detail
                         .playlist_id
                         .as_deref()
                         .is_some_and(|id| ytm_playlist_ids_match(id, &playlist_id))
                     {
-                        self.playlist_heading = new_title.clone();
-                        self.revisions.detail = self.revisions.detail.wrapping_add(1);
+                        self.published
+                            .detail
+                            .mutate(|d| d.playlist_heading = new_title.clone());
                     }
-                    self.put_library_async("ytm", self.ytm_playlists.clone());
+                    self.put_library_async("ytm", next_playlists);
                 }
-                self.status_line = sonata_runtime::i18n::fmt_playlist_updated_provider(
-                    self.config.language,
-                    self.catalog.active_provider().display_name(),
-                    cover_updated,
-                );
-                if let Some(id) = self.playlist_id.clone() {
-                    let heading = self.playlist_heading.clone();
-                    let subtitle = self.playlist_subtitle.clone();
-                    let cover = self.playlist_cover_url.clone();
-                    let editable = self.playlist_editable;
+                let lang = self.published.config.language;
+                let provider_name = self.catalog.active_provider().display_name();
+                self.published.status.mutate(|st| {
+                    st.status_line = sonata_runtime::i18n::fmt_playlist_updated_provider(
+                        lang,
+                        provider_name,
+                        cover_updated,
+                    );
+                });
+                if let Some(id) = self.published.detail.playlist_id.clone() {
+                    let heading = self.published.detail.playlist_heading.clone();
+                    let subtitle = self.published.detail.playlist_subtitle.clone();
+                    let cover = self.published.detail.playlist_cover_url.clone();
+                    let editable = self.published.detail.playlist_editable;
                     self.open_collection(id, heading, subtitle, cover, editable, true)
                         .await;
                 }
@@ -984,14 +1132,17 @@ impl BackendEngine {
                 error,
             } => {
                 if self
+                    .published
+                    .detail
                     .playlist_id
                     .as_deref()
                     .is_some_and(|open| ytm_playlist_ids_match(open, &playlist_id))
                 {
-                    self.playlist_tracks = previous_tracks;
-                    self.revisions.detail = self.revisions.detail.wrapping_add(1);
+                    self.published
+                        .detail
+                        .mutate(|d| d.playlist_tracks = previous_tracks);
                 }
-                self.status_line = error;
+                self.published.status.mutate(|st| st.status_line = error);
             }
             InternalEvent::PlaylistTrackRemoveFailed {
                 playlist_id,
@@ -999,30 +1150,38 @@ impl BackendEngine {
                 track,
                 error,
             } => {
-                if self.playlist_id.as_deref() == Some(playlist_id.as_str())
-                    && !self.playlist_tracks.iter().any(|t| {
+                if self.published.detail.playlist_id.as_deref() == Some(playlist_id.as_str())
+                    && !self.published.detail.playlist_tracks.iter().any(|t| {
                         t.id == track.id
                             && (t.set_video_id.is_none() || t.set_video_id == track.set_video_id)
                     })
                 {
-                    let insert_at = index.min(self.playlist_tracks.len());
-                    self.playlist_tracks.insert(insert_at, track);
-                    self.revisions.detail = self.revisions.detail.wrapping_add(1);
+                    self.published.detail.mutate(|d| {
+                        let insert_at = index.min(d.playlist_tracks.len());
+                        d.playlist_tracks.insert(insert_at, track);
+                    });
                 }
-                self.status_line = error;
+                self.published.status.mutate(|st| st.status_line = error);
             }
             InternalEvent::AlbumSaveFailed {
                 album_id,
                 revert_saved,
                 error,
             } => {
-                if let Some(ref mut album) = self.album_detail {
-                    if album.id == album_id {
-                        album.saved = revert_saved;
-                        self.revisions.detail = self.revisions.detail.wrapping_add(1);
-                    }
+                if self
+                    .published
+                    .detail
+                    .album_detail
+                    .as_ref()
+                    .is_some_and(|a| a.id == album_id)
+                {
+                    self.published.detail.mutate(|d| {
+                        if let Some(ref mut album) = d.album_detail {
+                            album.saved = revert_saved;
+                        }
+                    });
                 }
-                self.status_line = error;
+                self.published.status.mutate(|st| st.status_line = error);
             }
             InternalEvent::PlaylistSaveFailed {
                 playlist_id,
@@ -1031,37 +1190,45 @@ impl BackendEngine {
                 error,
             } => {
                 let norm_target = crate::settings::normalize_collection_id(&playlist_id);
-                if revert_save {
-                    if !self
-                        .ytm_playlists
-                        .iter()
-                        .any(|p| crate::settings::normalize_collection_id(&p.id) == norm_target)
-                    {
-                        if let Some(prev) = previous_entry {
-                            self.ytm_playlists.push(prev);
+                let next_playlists = self.published.playlists.mutate(|list| {
+                    if revert_save {
+                        if !list
+                            .ytm_playlists
+                            .iter()
+                            .any(|p| crate::settings::normalize_collection_id(&p.id) == norm_target)
+                        {
+                            if let Some(prev) = previous_entry {
+                                list.ytm_playlists.push(prev);
+                            }
                         }
+                    } else {
+                        list.ytm_playlists.retain(|p| {
+                            p.is_owned
+                                || crate::settings::normalize_collection_id(&p.id) != norm_target
+                        });
                     }
-                } else {
-                    self.ytm_playlists.retain(|p| {
-                        p.is_owned || crate::settings::normalize_collection_id(&p.id) != norm_target
-                    });
-                }
-                self.revisions.playlists = self.revisions.playlists.wrapping_add(1);
-                self.put_library_async("ytm", self.ytm_playlists.clone());
-                self.status_line = error;
+                    list.ytm_playlists.clone()
+                });
+                self.put_library_async("ytm", next_playlists);
+                self.published.status.mutate(|st| st.status_line = error);
             }
             InternalEvent::UpdateChecked(info) => {
-                self.checking_updates = false;
-                if info.update_available {
-                    self.status_line = sonata_runtime::i18n::fmt_update_available_ver(
-                        self.config.language,
-                        &info.latest_version,
-                    );
-                }
-                self.update_info = Some(info);
+                let lang = self.published.config.language;
+                self.published.status.mutate(|st| {
+                    st.checking_updates = false;
+                    if info.update_available {
+                        st.status_line = sonata_runtime::i18n::fmt_update_available_ver(
+                            lang,
+                            &info.latest_version,
+                        );
+                    }
+                    st.update_info = Some(info);
+                });
             }
             InternalEvent::UpdateCheckFailed(err) => {
-                self.checking_updates = false;
+                self.published
+                    .status
+                    .mutate(|st| st.checking_updates = false);
                 tracing::warn!(error = %err, "desktop update check failed");
             }
             InternalEvent::DownloadsLoaded {
@@ -1070,27 +1237,39 @@ impl BackendEngine {
                 synced_collection_ids,
                 total_bytes,
             } => {
-                self.downloaded_track_ids = tracks.iter().map(|t| t.track_id.clone()).collect();
-                self.downloaded_tracks = tracks;
-                self.downloaded_collections = collections;
-                self.synced_collection_ids = synced_collection_ids;
-                self.downloads_total_bytes = total_bytes;
-                self.revisions.downloads = self.revisions.downloads.wrapping_add(1);
-                if self.playlist_id.as_deref() == Some("SONATA:DOWNLOADS") {
-                    self.playlist_tracks = self
-                        .downloaded_tracks
-                        .iter()
-                        .map(|d| d.to_track())
-                        .collect();
-                    self.revisions.detail = self.revisions.detail.wrapping_add(1);
+                let ids: HashSet<String> = tracks.iter().map(|t| t.track_id.clone()).collect();
+                let open_dl_tracks =
+                    if self.published.detail.playlist_id.as_deref() == Some("SONATA:DOWNLOADS") {
+                        Some(tracks.iter().map(|d| d.to_track()).collect::<Vec<_>>())
+                    } else {
+                        None
+                    };
+                self.published.downloads.mutate(|d| {
+                    d.downloaded_track_ids = ids;
+                    d.downloaded_tracks = tracks;
+                    d.downloaded_collections = collections;
+                    d.synced_collection_ids = synced_collection_ids;
+                    d.downloads_total_bytes = total_bytes;
+                });
+                if let Some(dl_tracks) = open_dl_tracks {
+                    self.published
+                        .detail
+                        .mutate(|d| d.playlist_tracks = dl_tracks);
                 }
             }
             InternalEvent::PlaylistTrackAddedToSynced { playlist_id, track } => {
                 let norm_id =
                     sonata_runtime::downloads::normalize_collection_ownership_id(&playlist_id)
                         .to_string();
-                if self.synced_collection_ids.contains(&norm_id) {
+                if self
+                    .published
+                    .downloads
+                    .synced_collection_ids
+                    .contains(&norm_id)
+                {
                     let title = self
+                        .published
+                        .playlists
                         .ytm_playlists
                         .iter()
                         .find(|p| {
@@ -1099,12 +1278,14 @@ impl BackendEngine {
                         })
                         .map(|p| p.name.clone())
                         .or_else(|| {
-                            self.personal_playlists
+                            self.published
+                                .playlists
+                                .personal_playlists
                                 .iter()
                                 .find(|p| p.id == norm_id)
                                 .map(|p| p.name.clone())
                         })
-                        .unwrap_or_else(|| self.playlist_heading.clone());
+                        .unwrap_or_else(|| self.published.detail.playlist_heading.clone());
                     let source = track.source;
                     let art = track.thumbnail_url.clone();
                     self.enqueue_synced_collection_tracks(norm_id, title, source, art, vec![track])
@@ -1118,7 +1299,12 @@ impl BackendEngine {
                 let norm_id =
                     sonata_runtime::downloads::normalize_collection_ownership_id(&playlist_id)
                         .to_string();
-                if self.synced_collection_ids.contains(&norm_id) {
+                if self
+                    .published
+                    .downloads
+                    .synced_collection_ids
+                    .contains(&norm_id)
+                {
                     if let Some(owners) = self.in_flight_collection_owners.get_mut(&track_id) {
                         owners.retain(|c| {
                             sonata_runtime::downloads::normalize_collection_ownership_id(
@@ -1163,15 +1349,21 @@ impl BackendEngine {
                 result,
                 refresh_after,
             } => {
-                self.downloading_track_ids.remove(&track_id);
+                self.published
+                    .downloads
+                    .mutate(|d| d.downloading_track_ids.remove(&track_id));
                 let extra_owners = self.in_flight_collection_owners.remove(&track_id);
+                let lang = self.published.config.language;
                 match result {
                     Ok(()) => {
-                        self.downloaded_track_ids.insert(track_id.clone());
+                        self.published
+                            .downloads
+                            .mutate(|d| d.downloaded_track_ids.insert(track_id.clone()));
                         if let (Some(owners), Some(store)) =
                             (extra_owners, self.download_store.clone())
                         {
-                            let active_synced = self.synced_collection_ids.clone();
+                            let active_synced =
+                                self.published.downloads.synced_collection_ids.clone();
                             let int_tx = self.int_tx.clone();
                             tokio::spawn(async move {
                                 let mut attached = false;
@@ -1206,23 +1398,21 @@ impl BackendEngine {
                                 }
                             });
                         }
-                        self.status_line = sonata_runtime::i18n::fmt_downloaded_track(
-                            self.config.language,
-                            &title,
-                        );
+                        self.published.status.mutate(|st| {
+                            st.status_line =
+                                sonata_runtime::i18n::fmt_downloaded_track(lang, &title);
+                        });
                         if refresh_after {
                             self.refresh_downloads();
                         }
                     }
                     Err(err) => {
-                        self.status_line = sonata_runtime::i18n::fmt_download_failed(
-                            self.config.language,
-                            &title,
-                            &err,
-                        );
+                        self.published.status.mutate(|st| {
+                            st.status_line =
+                                sonata_runtime::i18n::fmt_download_failed(lang, &title, &err);
+                        });
                     }
                 }
-                self.revisions.downloads = self.revisions.downloads.wrapping_add(1);
             }
             InternalEvent::CollectionDownloadFinished {
                 collection_id,
@@ -1234,41 +1424,47 @@ impl BackendEngine {
                     self.collection_download_tasks.remove(&cid);
                 }
                 self.refresh_downloads();
-                self.status_line = sonata_runtime::i18n::fmt_downloaded_collection(
-                    self.config.language,
-                    saved,
-                    &title,
-                    errors,
-                );
+                let lang = self.published.config.language;
+                self.published.status.mutate(|st| {
+                    st.status_line = sonata_runtime::i18n::fmt_downloaded_collection(
+                        lang, saved, &title, errors,
+                    );
+                });
             }
             InternalEvent::ServerTested { server_id, result } => {
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                if let Some(sid) = server_id {
-                    let badge = match &result {
-                        Ok(msg) => msg.clone(),
-                        Err(err) => format!("{}: {err}", s.error_label),
-                    };
-                    self.server_statuses.insert(sid, badge);
-                }
-                match &result {
-                    Ok(msg) => self.status_line = format!("{}: {msg}", s.server_ok),
-                    Err(err) => {
-                        self.status_line = format!("{}: {err}", s.server_connection_failed);
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
+                let next_status = match &result {
+                    Ok(msg) => format!("{}: {msg}", s.server_ok),
+                    Err(err) => format!("{}: {err}", s.server_connection_failed),
+                };
+                self.published.servers.mutate(|sv| {
+                    if let Some(sid) = server_id {
+                        let badge = match &result {
+                            Ok(msg) => msg.clone(),
+                            Err(err) => format!("{}: {err}", s.error_label),
+                        };
+                        sv.server_statuses.insert(sid, badge);
                     }
-                }
-                self.server_test_result = Some(result);
-                self.revisions.servers = self.revisions.servers.wrapping_add(1);
+                    sv.server_test_result = Some(result);
+                });
+                self.published
+                    .status
+                    .mutate(|st| st.status_line = next_status);
             }
             InternalEvent::ServerSaved { profile, message } => {
                 let active_id = profile.id.clone();
                 if let Some(mount) = profile.local_mount_path.as_ref() {
                     let _ = self.win_tx.send(UiWindowCmd::AllowAssetDir(mount.clone()));
                 }
-                upsert_server_profile(&mut self.server_profiles, profile);
+                let save_list = self.published.servers.mutate(|sv| {
+                    upsert_server_profile(&mut sv.server_profiles, profile);
+                    sv.active_server_id = Some(active_id.clone());
+                    sv.server_test_result = Some(Ok(message.clone()));
+                    sv.server_profiles.clone()
+                });
                 let save_paths = self.paths.clone();
-                let save_list = self.server_profiles.clone();
                 let int_tx = self.int_tx.clone();
-                let lang = self.config.language;
+                let lang = self.published.config.language;
                 tokio::spawn(async move {
                     let save_res = tokio::task::spawn_blocking(move || {
                         sonata_core::providers::servers::save_server_profiles(
@@ -1288,78 +1484,94 @@ impl BackendEngine {
                         });
                     }
                 });
-                self.active_server_id = Some(active_id.clone());
-                self.server_test_result = Some(Ok(message.clone()));
-                self.revisions.servers = self.revisions.servers.wrapping_add(1);
-                self.status_line = message;
+                self.published.status.mutate(|st| st.status_line = message);
                 self.probe_server_health(active_id.clone());
                 self.load_server_browse(active_id, None, None);
             }
             InternalEvent::ServerHealthProbed { server_id, report } => {
-                let badge = format_server_health_badge_for(&report, self.config.language);
-                self.server_statuses.insert(server_id.clone(), badge);
-                self.server_health.insert(server_id, report);
-                self.revisions.servers = self.revisions.servers.wrapping_add(1);
+                let badge = format_server_health_badge_for(&report, self.published.config.language);
+                self.published.servers.mutate(|sv| {
+                    sv.server_statuses.insert(server_id.clone(), badge);
+                    sv.server_health.insert(server_id, report);
+                });
             }
             InternalEvent::ServerSpeedTestFinished { server_id, report } => {
-                self.server_speed_testing.remove(&server_id);
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                let badge = format_server_speed_badge_for(&report, self.config.language);
-                self.server_statuses
-                    .insert(server_id.clone(), badge.clone());
-                self.status_line = format!("{}: {badge}", s.speed_test);
-                self.server_speed_tests.insert(server_id, report);
-                self.revisions.servers = self.revisions.servers.wrapping_add(1);
+                let lang = self.published.config.language;
+                let s = sonata_runtime::i18n::strings(lang);
+                let badge = format_server_speed_badge_for(&report, lang);
+                self.published.servers.mutate(|sv| {
+                    sv.server_speed_testing.remove(&server_id);
+                    sv.server_statuses.insert(server_id.clone(), badge.clone());
+                    sv.server_speed_tests.insert(server_id, report);
+                });
+                self.published
+                    .status
+                    .mutate(|st| st.status_line = format!("{}: {badge}", s.speed_test));
             }
             InternalEvent::LocalMusicScanned { req_id, scan } => {
-                if req_id != self.local_scan_req_id || !self.config.local_music_enabled {
+                if req_id != self.local_scan_req_id || !self.published.config.local_music_enabled {
                     return;
                 }
-                self.local_scanning = false;
                 let track_count = scan.tracks.len();
                 let album_count = scan.albums.len();
-                self.local_scan = scan;
-                self.revisions.local = self.revisions.local.wrapping_add(1);
-                self.status_line = sonata_runtime::i18n::fmt_local_scan_summary(
-                    self.config.language,
-                    track_count,
-                    album_count,
-                );
+                self.published.local.mutate(|l| {
+                    l.local_scanning = false;
+                    l.local_scan = scan;
+                });
+                let lang = self.published.config.language;
+                self.published.status.mutate(|st| {
+                    st.status_line = sonata_runtime::i18n::fmt_local_scan_summary(
+                        lang,
+                        track_count,
+                        album_count,
+                    );
+                });
             }
             InternalEvent::PersonalPlaylistsLoaded(playlists) => {
-                let open_pl = self.playlist_id.clone();
-                sync_personal_playlists_state(
-                    &mut self.personal_playlists,
-                    open_pl.as_deref(),
-                    &mut self.playlist_heading,
-                    &mut self.playlist_cover_url,
-                    &mut self.playlist_tracks,
-                    playlists,
-                );
-                self.revisions.playlists = self.revisions.playlists.wrapping_add(1);
+                let open_pl = self.published.detail.playlist_id.clone();
+                let mut next_heading = self.published.detail.playlist_heading.clone();
+                let mut next_cover = self.published.detail.playlist_cover_url.clone();
+                let mut next_tracks = self.published.detail.playlist_tracks.clone();
+                self.published.playlists.mutate(|pl| {
+                    sync_personal_playlists_state(
+                        &mut pl.personal_playlists,
+                        open_pl.as_deref(),
+                        &mut next_heading,
+                        &mut next_cover,
+                        &mut next_tracks,
+                        playlists,
+                    );
+                });
                 if open_pl.is_some() {
-                    self.revisions.detail = self.revisions.detail.wrapping_add(1);
+                    self.published.detail.mutate(|d| {
+                        d.playlist_heading = next_heading;
+                        d.playlist_cover_url = next_cover;
+                        d.playlist_tracks = next_tracks;
+                    });
                 }
             }
             InternalEvent::StatsDbOpened(db_opt) => {
                 self.stats_db = db_opt;
                 if self.stats_db.is_some() {
-                    self.refresh_listening_stats(self.stats_window);
+                    self.refresh_listening_stats(self.published.stats.stats_window);
                 } else {
-                    self.stats_loading = false;
-                    self.revisions.stats = self.revisions.stats.wrapping_add(1);
+                    self.published.stats.mutate(|st| st.stats_loading = false);
                 }
             }
             InternalEvent::StatsLoaded { window, summary } => {
-                if window == self.stats_window {
-                    self.stats_summary = summary;
-                    self.stats_loading = false;
-                    self.revisions.stats = self.revisions.stats.wrapping_add(1);
+                if window == self.published.stats.stats_window {
+                    self.published.stats.mutate(|st| {
+                        st.stats_summary = summary;
+                        st.stats_loading = false;
+                    });
                 }
             }
             InternalEvent::ScrobbleError(err) => {
                 self.scrobble_last_error = err;
-                self.revisions.stats = self.revisions.stats.wrapping_add(1);
+                let next_scrobble = self.scrobble_ui_status();
+                self.published
+                    .stats
+                    .mutate(|st| st.scrobble_status = next_scrobble);
             }
             InternalEvent::ServerBrowseLoaded {
                 req_id,
@@ -1375,47 +1587,64 @@ impl BackendEngine {
                 if req_id != self.server_req_id {
                     return;
                 }
-                self.server_loading = false;
-                self.active_server_id = Some(server_id.clone());
-                self.server_current_folder = folder_path;
-                self.revisions.servers = self.revisions.servers.wrapping_add(1);
-                let s = sonata_runtime::i18n::strings(self.config.language);
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
                 if let Some(err) = error {
-                    self.server_statuses
-                        .insert(server_id, format!("{}: {err}", s.error_label));
-                    self.status_line = format!("{}: {err}", s.server_error);
+                    self.published.servers.mutate(|sv| {
+                        sv.server_loading = false;
+                        sv.active_server_id = Some(server_id.clone());
+                        sv.server_current_folder = folder_path;
+                        sv.server_statuses
+                            .insert(server_id, format!("{}: {err}", s.error_label));
+                    });
+                    self.published
+                        .status
+                        .mutate(|st| st.status_line = format!("{}: {err}", s.server_error));
                     return;
                 }
-                self.server_statuses
-                    .insert(server_id, s.connected_label.to_string());
-                self.server_libraries = libraries;
-                self.server_artists = artists;
-                self.server_albums = albums;
-                self.server_playlists = playlists;
-                self.server_tracks = tracks;
+                self.published.servers.mutate(|sv| {
+                    sv.server_loading = false;
+                    sv.active_server_id = Some(server_id.clone());
+                    sv.server_current_folder = folder_path;
+                    sv.server_statuses
+                        .insert(server_id, s.connected_label.to_string());
+                    sv.server_libraries = libraries;
+                    sv.server_artists = artists;
+                    sv.server_albums = albums;
+                    sv.server_playlists = playlists;
+                    sv.server_tracks = tracks;
+                });
             }
             InternalEvent::AutomixModelsDownloadFinished(res) => {
                 self.automix_downloading = false;
-                let s = sonata_runtime::i18n::strings(self.config.language);
+                let lang = self.published.config.language;
+                let s = sonata_runtime::i18n::strings(lang);
                 match res {
                     Ok(_) => {
                         self.automix_error = None;
-                        self.status_line = s.automix_models_downloaded_notice.to_string();
+                        self.published.status.mutate(|st| {
+                            st.status_line = s.automix_models_downloaded_notice.to_string();
+                        });
                     }
                     Err(err) => {
-                        let localized = sonata_runtime::i18n::localize_automix_error(
-                            self.config.language,
-                            &err,
-                        );
+                        let localized = sonata_runtime::i18n::localize_automix_error(lang, &err);
                         self.automix_error = Some(localized.clone());
-                        self.status_line =
-                            format!("{}: {localized}", s.automix_models_download_failed);
+                        self.published.status.mutate(|st| {
+                            st.status_line =
+                                format!("{}: {localized}", s.automix_models_download_failed);
+                        });
                     }
                 }
-                self.revisions.connect = self.revisions.connect.wrapping_add(1);
+                let status = self.automix_service.models_status();
+                let err = self.automix_error.clone();
+                self.published.connect.mutate(|c| {
+                    c.automix_models_ready = status.ready;
+                    c.automix_models_downloading = false;
+                    c.automix_models_total_bytes = status.total_bytes;
+                    c.automix_models_error = err;
+                });
             }
             InternalEvent::StatusMessage(msg) => {
-                self.status_line = msg;
+                self.published.status.mutate(|st| st.status_line = msg);
             }
         }
     }

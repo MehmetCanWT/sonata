@@ -411,11 +411,8 @@ class PersonalModeAndSourcesTest {
     }
 
     @Test
-    fun `personal playlists isolate local and server FLAC tracks from YTM playlists`() = runTest {
-        val gateway = FakeSonataEngineGateway()
-        val created = gateway.createPersonalPlaylist("Lossless Favorites")
-        assertTrue(created.id.startsWith("personal:"))
-        assertEquals("Lossless Favorites", created.name)
+    fun `personal playlists isolate local and server FLAC tracks from YTM playlists`() {
+        val personalPlaylistId = "personal:lossless-favorites"
 
         val localFlac = AndroidTrack(
             id = "local:42",
@@ -451,99 +448,35 @@ class PersonalModeAndSourcesTest {
             isExplicit = false,
         )
 
-        val updated = gateway.addTrackToPersonalPlaylist(created.id, localFlac)
-        assertEquals(1, updated.tracks.size)
-        val afterSecond = gateway.addTrackToPersonalPlaylist(created.id, smbTrack)
-        assertEquals(2, afterSecond.tracks.size)
-        val renamed = gateway.renamePersonalPlaylist(created.id, "Personal HiFi")
-        assertEquals("Personal HiFi", renamed.name)
-
-        val listed = gateway.listPersonalPlaylists()
-        assertEquals(1, listed.size)
-        assertEquals("Personal HiFi", listed.first().name)
-
         // Personal/FLAC/local/server tracks must ONLY see personal: playlists (never YTM PL... playlists)
         val allPlaylists = listOf(
             AndroidPlaylist(id = "PL_ytm_1", name = "YTM Mix", thumbnailUrl = null, isOwned = true),
-            AndroidPlaylist(id = created.id, name = "Personal HiFi", thumbnailUrl = null, isOwned = true),
+            AndroidPlaylist(id = personalPlaylistId, name = "Personal HiFi", thumbnailUrl = null, isOwned = true),
             AndroidPlaylist(id = SonataViewModel.DOWNLOADS_PLAYLIST_ID, name = "Downloads", thumbnailUrl = null, isOwned = true),
         )
         val personalTargetsOnly = filterEditablePlaylistsForTargets(
             playlists = allPlaylists,
             targets = listOf(localFlac, smbTrack),
         )
-        assertEquals(listOf(created.id), personalTargetsOnly.map { it.id })
+        assertEquals(listOf(personalPlaylistId), personalTargetsOnly.map { it.id })
 
         // Mixed queue containing a personal track also restricts to personal playlists only
         val mixedTargets = filterEditablePlaylistsForTargets(
             playlists = allPlaylists,
             targets = listOf(ytmTrack, smbTrack),
         )
-        assertEquals(listOf(created.id), mixedTargets.map { it.id })
+        assertEquals(listOf(personalPlaylistId), mixedTargets.map { it.id })
 
         // Pure YTM track can target both YTM and personal playlists
         val ytmOnlyTargets = filterEditablePlaylistsForTargets(
             playlists = allPlaylists,
             targets = listOf(ytmTrack),
         )
-        assertEquals(listOf("PL_ytm_1", created.id), ytmOnlyTargets.map { it.id })
-
-        // Verify zero YTM playlist mutations occurred during personal playlist flow
-        assertTrue(gateway.ytmPlaylistCreatesLog.isEmpty())
-        assertTrue(gateway.ytmPlaylistAddsLog.isEmpty())
-
-        val afterRemove = gateway.removeTrackFromPersonalPlaylist(created.id, localFlac.id)
-        assertEquals(listOf(smbTrack.id), afterRemove.tracks.map { it.id })
-        gateway.deletePersonalPlaylist(created.id)
-        assertTrue(gateway.listPersonalPlaylists().isEmpty())
+        assertEquals(listOf("PL_ytm_1", personalPlaylistId), ytmOnlyTargets.map { it.id })
     }
 
     @Test
-    fun `server health probe, SMB fields, and speed test Mbps report accurately`() = runTest {
-        val gateway = FakeSonataEngineGateway()
-        val smbProfile = AndroidServerProfile(
-            id = "srv-smb-1",
-            name = "Home NAS",
-            kind = AndroidServerKind.SMB,
-            baseUrl = "smb://192.168.1.50",
-            enabled = true,
-            username = "nasuser",
-            password = "secret",
-            apiKey = null,
-            accessToken = null,
-            userId = null,
-            bearerToken = null,
-            libraryIds = emptyList(),
-            share = "music",
-            domain = "WORKGROUP",
-            localMountPath = null,
-        )
-        gateway.fakeServers.add(smbProfile)
-
-        gateway.serverHealthHandler = { srvId ->
-            assertEquals("srv-smb-1", srvId)
-            AndroidServerHealthReport(alive = true, latencyMs = 14uL, message = "Reachable")
-        }
-        gateway.serverSpeedTestHandler = { srvId ->
-            assertEquals("srv-smb-1", srvId)
-            AndroidServerSpeedTestReport(
-                alive = true,
-                latencyMs = 14uL,
-                downloadMbps = 184.5,
-                bytesTested = 2_097_152uL,
-                sampleNote = "FLAC sample",
-            )
-        }
-
-        val health = gateway.probeServerHealth(smbProfile.id)
-        assertTrue(health.alive)
-        assertEquals(14uL, health.latencyMs)
-
-        val speed = gateway.runServerSpeedTest(smbProfile.id)
-        assertTrue(speed.alive)
-        assertEquals(184.5, speed.downloadMbps ?: 0.0, 0.01)
-        assertEquals(2_097_152uL, speed.bytesTested)
-
+    fun `local and SMB pipeline source labels report accurately`() {
         assertEquals("Local Music", PlaybackService.resolvePipelineSourceLabel("local:42", "content://media/external/audio/media/42"))
         assertEquals("SMB", PlaybackService.resolvePipelineSourceLabel("smb:srv-smb-1:/a.flac", "https://127.0.0.1:8080/a.flac"))
     }
@@ -665,13 +598,13 @@ class PersonalModeAndSourcesTest {
             ),
         )
 
-        val gateway = FakeSonataEngineGateway()
+        val gateway = FakePersonalStatsGateway()
         gateway.attributePersonalTrackHandler = { tr -> "matched_${tr.id}" }
         val matchId = gateway.attributePersonalTrackToYtm(
             AndroidTrack("local:123", "Song", "Artist", "Album", 180uL, null, false, null, false),
         )
         assertEquals("matched_local:123", matchId)
-        assertEquals(listOf("local:123"), gateway.ytmAttributionLog.map { it.id })
+        assertEquals(listOf("matched_local:123"), gateway.ytmAttributionLog)
     }
 
     @Test

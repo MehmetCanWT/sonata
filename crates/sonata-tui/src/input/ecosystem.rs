@@ -264,45 +264,7 @@ pub(super) fn handle_listening_stats_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('r') => app.refresh_listening_stats(app.stats_window),
         KeyCode::Enter if st.tab == 0 && row_len > 0 => {
             let idx = st.selected.min(row_len - 1);
-            if let Some(stat) = app.stats_summary.top_tracks.get(idx) {
-                let source = match stat.source_tag.trim().to_ascii_uppercase().as_str() {
-                    "SPF" => sonata_core::providers::ProviderSource::Spotify,
-                    "DZR" => sonata_core::providers::ProviderSource::Deezer,
-                    "TDL" => sonata_core::providers::ProviderSource::Tidal,
-                    "QBZ" => sonata_core::providers::ProviderSource::Qobuz,
-                    "EXT" => sonata_core::providers::ProviderSource::Extension,
-                    _ => sonata_core::providers::ProviderSource::YouTubeMusic,
-                };
-                let tr = sonata_core::providers::Track {
-                    id: stat.track_id.clone(),
-                    title: stat.title.clone(),
-                    artist: stat.artist.clone(),
-                    album: stat.album.clone(),
-                    duration_secs: None,
-                    thumbnail_url: None,
-                    source,
-                    audio_badge: (!stat.source_tag.is_empty()).then(|| stat.source_tag.clone()),
-                    set_video_id: None,
-                    liked: false,
-                    album_id: None,
-                    is_explicit: false,
-                };
-                if crate::app::can_play_tui_track(
-                    &tr,
-                    app.config.personal_only_mode,
-                    app.downloaded_track_ids.contains(&tr.id),
-                ) {
-                    app.modal = ActiveModal::None;
-                    app.enqueue_session_cmd(sonata_runtime::player::SessionCommand::PlayQueue {
-                        tracks: vec![tr],
-                        start_index: 0,
-                        push_history: false,
-                    });
-                } else {
-                    let s = sonata_runtime::i18n::strings(app.config.language);
-                    app.status_line = s.personal_only_streaming_disabled.to_string();
-                }
-            }
+            app.play_listening_stat_track(idx);
         }
         _ => {}
     }

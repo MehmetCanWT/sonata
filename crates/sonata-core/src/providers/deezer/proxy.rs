@@ -18,6 +18,8 @@ use tokio::sync::RwLock;
 const MAX_PROXY_ENTRIES: usize = 64;
 const ENTRY_TTL: Duration = Duration::from_secs(2 * 60 * 60);
 const MAX_REQUEST_HEADER_BYTES: usize = 16 * 1024;
+const MAX_UPSTREAM_CONNECT_RETRIES: usize = 2;
+const MAX_UPSTREAM_MIDSTREAM_RESUMES: usize = 3;
 
 #[derive(Clone)]
 struct ProxyStreamEntry {
@@ -31,6 +33,7 @@ struct ProxyStreamEntry {
 
 pub struct DeezerDecryptProxy {
     port: u16,
+    streaming_http: Client,
     entries: Arc<RwLock<HashMap<String, ProxyStreamEntry>>>,
 }
 
@@ -66,13 +69,18 @@ impl DeezerDecryptProxy {
                 });
             }
         });
-        Ok(Self { port, entries })
+        let streaming_http = crate::providers::build_streaming_http_client();
+        Ok(Self {
+            port,
+            streaming_http,
+            entries,
+        })
     }
 
     /// Registers a Deezer upstream audio URL and returns its authenticated loopback stream URL.
     pub async fn register_stream(
         &self,
-        http: Client,
+        _http: Client,
         upstream_url: String,
         bf_key: Option<[u8; 16]>,
         content_type: &'static str,
@@ -81,7 +89,7 @@ impl DeezerDecryptProxy {
     ) -> Result<String> {
         let token = generate_random_token()?;
         let entry = ProxyStreamEntry {
-            http,
+            http: self.streaming_http.clone(),
             upstream_url,
             bf: bf_key.map(|k| Arc::new(Blowfish::new(&k))),
             content_type,
@@ -276,18 +284,16 @@ async fn handle_connection(
         }
     });
 
-    let mut upstream_req = entry.http.get(&entry.upstream_url);
-    if aligned_start > 0 || aligned_end_opt.is_some() {
-        let range_val = match aligned_end_opt {
-            Some(end) => format!("bytes={aligned_start}-{end}"),
-            None => format!("bytes={aligned_start}-"),
-        };
-        upstream_req = upstream_req.header(reqwest::header::RANGE, range_val);
-    }
-
-    let mut upstream_resp = match upstream_req.send().await {
-        Ok(r) if r.status().is_success() => r,
-        _ => {
+    let mut upstream_resp = match fetch_upstream_range(
+        &entry.http,
+        &entry.upstream_url,
+        aligned_start,
+        aligned_end_opt,
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(_) => {
             write_simple_response(&mut socket, "502 Bad Gateway").await?;
             return Ok(());
         }
@@ -341,45 +347,88 @@ async fn handle_connection(
     resp_headers.push_str("Connection: close\r\n\r\n");
     socket.write_all(resp_headers.as_bytes()).await?;
 
-    // Stream and decrypt 2048-byte stripes on the fly.
+    // Stream and decrypt 2048-byte stripes on the fly, seamlessly resuming upstream if the CDN
+    // drops an idle connection mid-track (e.g. while paused or seeking).
     let mut stream_offset = if upstream_is_partial {
         aligned_start
     } else {
         0
     };
     let mut stripe_buf = Vec::with_capacity(DEEZER_STRIPE_BYTES);
+    let mut resumes_used = 0usize;
 
-    while let Some(net_chunk) = upstream_resp.chunk().await? {
-        let mut cursor = &net_chunk[..];
-        while !cursor.is_empty() {
-            let need = DEEZER_STRIPE_BYTES - stripe_buf.len();
-            let take = need.min(cursor.len());
-            stripe_buf.extend_from_slice(&cursor[..take]);
-            cursor = &cursor[take..];
+    loop {
+        let mut upstream_errored = false;
+        loop {
+            match upstream_resp.chunk().await {
+                Ok(Some(net_chunk)) => {
+                    let mut cursor = &net_chunk[..];
+                    while !cursor.is_empty() {
+                        let need = DEEZER_STRIPE_BYTES - stripe_buf.len();
+                        let take = need.min(cursor.len());
+                        stripe_buf.extend_from_slice(&cursor[..take]);
+                        cursor = &cursor[take..];
 
-            if stripe_buf.len() == DEEZER_STRIPE_BYTES {
-                let chunk_index = stream_offset / stripe;
-                if let Some(bf) = &entry.bf {
-                    decrypt_deezer_stripe_in_place(bf, chunk_index, &mut stripe_buf);
+                        if stripe_buf.len() == DEEZER_STRIPE_BYTES {
+                            let chunk_index = stream_offset / stripe;
+                            if let Some(bf) = &entry.bf {
+                                decrypt_deezer_stripe_in_place(bf, chunk_index, &mut stripe_buf);
+                            }
+                            if !write_overlapping_slice(
+                                &mut socket,
+                                &stripe_buf,
+                                stream_offset,
+                                req_start,
+                                effective_end,
+                            )
+                            .await?
+                            {
+                                return Ok(());
+                            }
+                            stream_offset += stripe;
+                            stripe_buf.clear();
+                            if effective_end.is_some_and(|end| stream_offset > end) {
+                                return Ok(());
+                            }
+                        }
+                    }
                 }
-                if !write_overlapping_slice(
-                    &mut socket,
-                    &stripe_buf,
-                    stream_offset,
-                    req_start,
-                    effective_end,
-                )
-                .await?
-                {
-                    return Ok(());
-                }
-                stream_offset += stripe;
-                stripe_buf.clear();
-                if effective_end.is_some_and(|end| stream_offset > end) {
-                    return Ok(());
+                Ok(None) => break,
+                Err(_) => {
+                    upstream_errored = true;
+                    break;
                 }
             }
         }
+
+        let delivered_end = stream_offset + stripe_buf.len() as u64;
+        let expected_end_exclusive = effective_end.map(|e| e + 1);
+        let truncated = expected_end_exclusive.is_some_and(|exp| delivered_end < exp);
+        if (upstream_errored || truncated) && resumes_used < MAX_UPSTREAM_MIDSTREAM_RESUMES {
+            // Re-fetch starting from the current stripe boundary so CBC decryption stays exact.
+            stripe_buf.clear();
+            let resume_start = (stream_offset / stripe) * stripe;
+            let resume_end = effective_end.map(|end| {
+                let next_boundary = ((end / stripe) + 1) * stripe - 1;
+                match total_len {
+                    Some(total) if total > 0 => next_boundary.min(total - 1),
+                    _ => next_boundary,
+                }
+            });
+            resumes_used += 1;
+            if let Ok(next_resp) =
+                fetch_upstream_range(&entry.http, &entry.upstream_url, resume_start, resume_end)
+                    .await
+            {
+                let next_partial = next_resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+                if next_partial || resume_start == 0 {
+                    stream_offset = if next_partial { resume_start } else { 0 };
+                    upstream_resp = next_resp;
+                    continue;
+                }
+            }
+        }
+        break;
     }
 
     // Trailing partial stripe (< 2048 bytes) is never Blowfish-encrypted in Deezer's BF_CBC_STRIPE.
@@ -395,6 +444,42 @@ async fn handle_connection(
     }
 
     Ok(())
+}
+
+async fn fetch_upstream_range(
+    http: &Client,
+    upstream_url: &str,
+    aligned_start: u64,
+    aligned_end_opt: Option<u64>,
+) -> Result<reqwest::Response> {
+    let mut last_err = anyhow!("Upstream fetch failed");
+    for attempt in 0..=MAX_UPSTREAM_CONNECT_RETRIES {
+        let mut req = http.get(upstream_url);
+        if aligned_start > 0 || aligned_end_opt.is_some() {
+            let range_val = match aligned_end_opt {
+                Some(end) => format!("bytes={aligned_start}-{end}"),
+                None => format!("bytes={aligned_start}-"),
+            };
+            req = req.header(reqwest::header::RANGE, range_val);
+        }
+        match req.send().await {
+            Ok(resp) if resp.status().is_success() => return Ok(resp),
+            Ok(resp) => {
+                let status = resp.status();
+                last_err = anyhow!("Upstream returned HTTP {status}");
+                if !status.is_server_error() && status != reqwest::StatusCode::TOO_MANY_REQUESTS {
+                    break;
+                }
+            }
+            Err(err) => {
+                last_err = anyhow!("Upstream transport error: {err}");
+            }
+        }
+        if attempt < MAX_UPSTREAM_CONNECT_RETRIES {
+            tokio::time::sleep(Duration::from_millis(150 * (attempt as u64 + 1))).await;
+        }
+    }
+    Err(last_err)
 }
 
 async fn write_overlapping_slice(
@@ -429,6 +514,7 @@ async fn write_overlapping_slice(
 async fn probe_upstream_total_len(http: &Client, url: &str) -> Result<u64> {
     let resp = http
         .get(url)
+        .timeout(Duration::from_secs(10))
         .header(reqwest::header::RANGE, "bytes=0-0")
         .send()
         .await?;

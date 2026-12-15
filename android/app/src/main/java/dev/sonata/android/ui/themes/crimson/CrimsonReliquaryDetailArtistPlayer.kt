@@ -589,7 +589,6 @@ internal fun CrimsonDetailScreen(
                     if (effectiveReordering) {
                         val rowKey = stableTrackKeys[idx]
                         ReorderableDetailTrackRow(
-                            stableKey = rowKey,
                             track = track,
                             isCurrent = track.id == activeTrackId,
                             isDragging = reorderState.isItemDragging(rowKey),

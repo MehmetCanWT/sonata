@@ -602,6 +602,7 @@ pub fn is_dac_busy_or_exclusive_error(error: &str) -> bool {
         "exclusive mode",
         "could not open/initialize audio device",
         "failed to initialize audio",
+        "audio: no audio",
         "hog mode",
     ]
     .iter()
@@ -1040,16 +1041,12 @@ pub fn build_mpv_spawn_args(cfg: &MpvSpawnConfig<'_>, sock_path: &Path) -> Vec<S
         "--aid=auto".to_string(),
         "--mute=no".to_string(),
         "--cache=yes".to_string(),
-        "--cache-secs=20".to_string(),
-        if cfg.video_mode {
-            "--demuxer-max-bytes=32M"
-        } else {
-            "--demuxer-max-bytes=16M"
-        }
-        .to_string(),
-        "--demuxer-max-back-bytes=8M".to_string(),
-        "--network-timeout=8".to_string(),
+        "--cache-secs=120".to_string(),
+        "--demuxer-max-bytes=64M".to_string(),
+        "--demuxer-max-back-bytes=32M".to_string(),
+        "--network-timeout=15".to_string(),
         "--force-seekable=yes".to_string(),
+        "--hr-seek=yes".to_string(),
         "--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=2".to_string(),
         format!("--volume={}", cfg.volume),
         format!("--speed={clamped_speed:.2}"),
@@ -1583,11 +1580,7 @@ impl MpvController {
                             message = trimmed,
                             "mpv reported a diagnostic"
                         );
-                        let lower = trimmed.to_ascii_lowercase();
-                        if is_dac_busy_or_exclusive_error(trimmed)
-                            || lower.contains("could not open/initialize audio device")
-                            || lower.contains("audio: no audio")
-                        {
+                        if is_dac_busy_or_exclusive_error(trimmed) {
                             let _ = stderr_event_tx
                                 .try_send(MpvEvent::AudioOutputBusy(trimmed.to_string()));
                         }
@@ -2119,7 +2112,7 @@ impl MpvController {
                 handle.abort();
             }
         }
-        let tracked_pid = self.child_pid.swap(0, Ordering::AcqRel);
+        let mut tracked_pid = self.child_pid.swap(0, Ordering::AcqRel);
         let child = match tokio::time::timeout(Duration::from_millis(200), self.child.lock()).await
         {
             Ok(mut guard) => guard.take(),
@@ -2127,6 +2120,7 @@ impl MpvController {
                 if tracked_pid != 0 {
                     crate::config::kill_pid_now(tracked_pid);
                     crate::config::unregister_managed_child_pid(tracked_pid);
+                    tracked_pid = 0;
                 }
                 None
             }
@@ -2613,9 +2607,10 @@ mod tests {
         assert!(audio_args.contains(&"--msg-level=all=error".to_string()));
         assert!(audio_args.contains(&"--no-video".to_string()));
         assert!(audio_args.contains(&"--audio-display=no".to_string()));
-        assert!(audio_args.contains(&"--cache-secs=20".to_string()));
-        assert!(audio_args.contains(&"--demuxer-max-bytes=16M".to_string()));
-        assert!(audio_args.contains(&"--demuxer-max-back-bytes=8M".to_string()));
+        assert!(audio_args.contains(&"--cache-secs=120".to_string()));
+        assert!(audio_args.contains(&"--demuxer-max-bytes=64M".to_string()));
+        assert!(audio_args.contains(&"--demuxer-max-back-bytes=32M".to_string()));
+        assert!(audio_args.contains(&"--hr-seek=yes".to_string()));
         assert!(audio_args.contains(&"--speed=1.50".to_string()));
         assert!(audio_args.contains(&format!("--af={SKIP_SILENCE_AF_FILTER}")));
 
@@ -2631,8 +2626,8 @@ mod tests {
         );
         assert!(video_args.contains(&"--vid=auto".to_string()));
         assert!(!video_args.contains(&"--no-video".to_string()));
-        assert!(video_args.contains(&"--demuxer-max-bytes=32M".to_string()));
-        assert!(video_args.contains(&"--demuxer-max-back-bytes=8M".to_string()));
+        assert!(video_args.contains(&"--demuxer-max-bytes=64M".to_string()));
+        assert!(video_args.contains(&"--demuxer-max-back-bytes=32M".to_string()));
         assert!(!video_args.iter().any(|arg| arg.starts_with("--af=")));
         assert!(video_args.contains(&"--gapless-audio=yes".to_string()));
 

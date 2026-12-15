@@ -17,6 +17,8 @@ import dev.sonata.android.connect.WearSyncError
 import dev.sonata.android.connect.WearSyncException
 import dev.sonata.android.connect.WearSyncServerStatus
 import dev.sonata.android.data.AppLanguage
+import dev.sonata.android.playback.AudioPipelineCoordinator
+import dev.sonata.android.playback.QueueCallbacks
 import dev.sonata.android.ui.i18n.WearStrings
 import dev.sonata.android.ui.i18n.resolveWearStrings
 import dev.sonata.android.ui.wear.computeWearProgressFraction
@@ -380,22 +382,26 @@ class WearSupportTest {
 
     @Test
     fun playbackQueueBridge_externalSeekAndLikeResetCleanly() {
-        PlaybackQueueBridge.reset()
-        assertFalse(PlaybackQueueBridge.hasActiveCallbacks())
+        val coordinator = AudioPipelineCoordinator()
+        assertFalse(coordinator.hasActiveQueueCallbacks())
 
         var seekedPos = -1L
         var likedFlag: Boolean? = null
-        PlaybackQueueBridge.onExternalSeek = { pos -> seekedPos = pos }
-        PlaybackQueueBridge.onSetCurrentTrackLiked = { liked -> likedFlag = liked }
-        assertTrue(PlaybackQueueBridge.hasActiveCallbacks())
+        coordinator.setQueueCallbacks(
+            QueueCallbacks(
+                onExternalSeek = { pos -> seekedPos = pos },
+                onSetCurrentTrackLiked = { liked -> likedFlag = liked },
+            ),
+        )
+        assertTrue(coordinator.hasActiveQueueCallbacks())
 
-        PlaybackQueueBridge.onExternalSeek(85_000L)
-        PlaybackQueueBridge.onSetCurrentTrackLiked(true)
+        coordinator.queueCallbacks.onExternalSeek(85_000L)
+        coordinator.queueCallbacks.onSetCurrentTrackLiked(true)
         assertEquals(85_000L, seekedPos)
         assertEquals(true, likedFlag)
 
-        PlaybackQueueBridge.reset()
-        assertFalse(PlaybackQueueBridge.hasActiveCallbacks())
+        coordinator.clearQueueCallbacks()
+        assertFalse(coordinator.hasActiveQueueCallbacks())
     }
 
     @Test

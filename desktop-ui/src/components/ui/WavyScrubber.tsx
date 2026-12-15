@@ -31,7 +31,7 @@ export function WavyScrubber({
 }: WavyScrubberProps) {
   const safeMax = max > 0 ? max : 100;
   const clampedValue = Math.max(0, Math.min(safeMax, value));
-  const pct = safeMax > 0 ? (clampedValue / safeMax) * 100 : 0;
+  const pct = (clampedValue / safeMax) * 100;
 
   return (
     <SliderPrimitive.Root

@@ -63,17 +63,24 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.sonata.android.data.AppLanguage
-import dev.sonata.android.data.SonataEngineGateway
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.components.DragHandleSide
 import dev.sonata.android.ui.components.ReorderableColumn
+import dev.sonata.android.viewmodel.ExtensionSessionCoordinator
+import dev.sonata.android.viewmodel.asDisplayString
+import dev.sonata.android.viewmodel.settingDisplayValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
+import uniffi.sonata_android.AndroidExtensionCatalogEntry
+import uniffi.sonata_android.AndroidExtensionRoleKind
+import uniffi.sonata_android.AndroidExtensionRoles
+import uniffi.sonata_android.AndroidExtensionSettingEntry
+import uniffi.sonata_android.AndroidExtensionSettingValue
+import uniffi.sonata_android.AndroidInstalledExtension
 import java.util.Locale
 
 internal data class ExtStrings(
@@ -312,232 +319,10 @@ internal fun extensionsStrings(lang: AppLanguage): ExtStrings {
     }
 }
 
-private data class ExtLogItem(
-    val timestampMs: Long,
-    val level: String,
-    val extId: String,
-    val message: String,
-)
-
-private fun parseLogsJson(raw: String): List<ExtLogItem> = runCatching {
-    val arr = JSONArray(raw)
-    List(arr.length()) { idx ->
-        val obj = arr.optJSONObject(idx) ?: JSONObject()
-        ExtLogItem(
-            timestampMs = obj.optLong("timestampMs", 0L),
-            level = obj.optString("level", "INFO"),
-            extId = obj.optString("extId", ""),
-            message = obj.optString("message", ""),
-        )
-    }
-}.getOrDefault(emptyList())
-
-private data class ExtRegistryItem(val url: String)
-
-private data class ExtCatalogItem(
-    val id: String,
-    val displayName: String,
-    val version: String,
-    val description: String,
-    val sha256: String,
-    val tags: List<String>,
-)
-
-private data class ExtQualityOption(val id: String, val label: String, val description: String)
-
-private data class ExtSettingField(
-    val key: String,
-    val label: String,
-    val type: String,
-    val secret: Boolean,
-    val action: String?,
-    val options: List<String>,
-    val defaultValue: String,
-)
-
-private data class ExtInstalledItem(
-    val id: String,
-    val registryEntryId: String?,
-    val sha256: String,
-    val displayName: String,
-    val version: String,
-    val enabled: Boolean,
-    val types: Set<String>,
-    val searchEnabled: Boolean,
-    val urlHandlerEnabled: Boolean,
-    val roleMetadata: Boolean,
-    val roleDownload: Boolean,
-    val roleLyrics: Boolean,
-    val roleEnrichment: Boolean,
-    val roleUrlHandler: Boolean,
-    val selectedQuality: String?,
-    val qualityOptions: List<ExtQualityOption>,
-    val settingsFields: List<ExtSettingField>,
-    val settingsValues: Map<String, String>,
-    val populatedSecretKeys: Set<String>,
-    val requiresSignedSession: Boolean = false,
-    val sessionAuthenticated: Boolean = false,
-) {
-    fun supportsMetadata(): Boolean =
-        "metadata_provider" in types || "metadata" in types || searchEnabled
-
-    fun supportsStream(): Boolean =
-        "download_provider" in types || "download" in types
-
-    fun supportsLyrics(): Boolean =
-        "lyrics_provider" in types || "lyrics" in types
-}
-
-private data class ExtSnapshotModel(
-    val registries: List<ExtRegistryItem> = emptyList(),
-    val installed: List<ExtInstalledItem> = emptyList(),
-    val streamPriority: List<String> = emptyList(),
-    val allowLocalNetwork: Boolean = false,
-)
-
-private fun parseSnapshotJson(raw: String): ExtSnapshotModel {
-    val root = runCatching { JSONObject(raw) }.getOrNull() ?: return ExtSnapshotModel()
-    val regsArr = root.optJSONArray("registries") ?: JSONArray()
-    val regs = buildList {
-        for (i in 0 until regsArr.length()) {
-            val url = regsArr.optJSONObject(i)?.optString("url").orEmpty()
-            if (url.isNotBlank()) add(ExtRegistryItem(url))
-        }
-    }
-    val priorityArr = root.optJSONArray("streamPriority") ?: JSONArray()
-    val streamPriority = buildList {
-        for (i in 0 until priorityArr.length()) {
-            val id = priorityArr.optString(i)
-            if (id.isNotBlank()) add(id)
-        }
-    }
-    val instArr = root.optJSONArray("installed") ?: JSONArray()
-    val installed = buildList {
-        for (i in 0 until instArr.length()) {
-            val obj = instArr.optJSONObject(i) ?: continue
-            val manifest = obj.optJSONObject("manifest") ?: JSONObject()
-            val typesArr = manifest.optJSONArray("type") ?: JSONArray()
-            val types = buildSet {
-                for (t in 0 until typesArr.length()) add(typesArr.optString(t))
-            }
-            val roles = obj.optJSONObject("roles") ?: JSONObject()
-            val qArr = manifest.optJSONArray("qualityOptions") ?: JSONArray()
-            val qualities = buildList {
-                for (q in 0 until qArr.length()) {
-                    val qo = qArr.optJSONObject(q) ?: continue
-                    add(
-                        ExtQualityOption(
-                            id = qo.optString("id"),
-                            label = qo.optString("label", qo.optString("id")),
-                            description = qo.optString("description"),
-                        ),
-                    )
-                }
-            }
-            val sArr = manifest.optJSONArray("settings") ?: JSONArray()
-            val fields = buildList {
-                for (s in 0 until sArr.length()) {
-                    val so = sArr.optJSONObject(s) ?: continue
-                    val optsArr = so.optJSONArray("options") ?: JSONArray()
-                    val opts = buildList {
-                        for (o in 0 until optsArr.length()) {
-                            val ov = optsArr.optString(o)
-                            if (ov.isNotBlank()) add(ov)
-                        }
-                    }
-                    add(
-                        ExtSettingField(
-                            key = so.optString("key"),
-                            label = so.optString("label", so.optString("key")),
-                            type = so.optString("type", "string"),
-                            secret = so.optBoolean("secret", false),
-                            action = so.optString("action").takeIf { it.isNotBlank() },
-                            options = opts,
-                            defaultValue = so.opt("default")?.toString().orEmpty(),
-                        ),
-                    )
-                }
-            }
-            val sObj = obj.optJSONObject("settings") ?: JSONObject()
-            val values = buildMap {
-                val keys = sObj.keys()
-                while (keys.hasNext()) {
-                    val k = keys.next()
-                    put(k, sObj.opt(k)?.toString().orEmpty())
-                }
-            }
-            val secArr = obj.optJSONArray("populatedSecretKeys") ?: JSONArray()
-            val secrets = buildSet {
-                for (k in 0 until secArr.length()) add(secArr.optString(k))
-            }
-            add(
-                ExtInstalledItem(
-                    id = obj.optString("id"),
-                    registryEntryId = obj.optString("registryEntryId").takeIf { it.isNotBlank() },
-                    sha256 = obj.optString("sha256"),
-                    displayName = manifest.optString("displayName").ifBlank { obj.optString("id") },
-                    version = manifest.optString("version"),
-                    enabled = obj.optBoolean("enabled", true),
-                    types = types,
-                    searchEnabled = manifest.optJSONObject("searchBehavior")?.optBoolean("enabled", false) == true,
-                    urlHandlerEnabled = manifest.optJSONObject("urlHandler")?.optBoolean("enabled", false) == true,
-                    roleMetadata = roles.optBoolean("metadata", false),
-                    roleDownload = roles.optBoolean("download", false),
-                    roleLyrics = roles.optBoolean("lyrics", false),
-                    roleEnrichment = roles.optBoolean("enrichment", false),
-                    roleUrlHandler = roles.optBoolean("urlHandler", false),
-                    selectedQuality = obj.optString("selectedQuality").takeIf { it.isNotBlank() },
-                    qualityOptions = qualities,
-                    settingsFields = fields,
-                    settingsValues = values,
-                    populatedSecretKeys = secrets,
-                    requiresSignedSession = obj.optBoolean("requiresSignedSession", false),
-                    sessionAuthenticated = obj.optBoolean("sessionAuthenticated", false),
-                ),
-            )
-        }
-    }
-    return ExtSnapshotModel(
-        registries = regs,
-        installed = installed,
-        streamPriority = streamPriority,
-        allowLocalNetwork = root.optBoolean("allowLocalNetwork", false),
-    )
-}
-
-private fun parseCatalogJson(raw: String): List<ExtCatalogItem> {
-    val root = runCatching { JSONObject(raw) }.getOrNull() ?: return emptyList()
-    val arr = root.optJSONArray("extensions") ?: return emptyList()
-    return buildList {
-        for (i in 0 until arr.length()) {
-            val obj = arr.optJSONObject(i) ?: continue
-            val tagsArr = obj.optJSONArray("tags") ?: JSONArray()
-            val tags = buildList {
-                for (t in 0 until tagsArr.length()) {
-                    val v = tagsArr.optString(t)
-                    if (v.isNotBlank()) add(v)
-                }
-            }
-            add(
-                ExtCatalogItem(
-                    id = obj.optString("id"),
-                    displayName = obj.optString("display_name")
-                        .ifBlank { obj.optString("name") }
-                        .ifBlank { obj.optString("id") },
-                    version = obj.optString("version"),
-                    description = obj.optString("description"),
-                    sha256 = obj.optString("sha256"),
-                    tags = tags,
-                ),
-            )
-        }
-    }
-}
-
 private fun findInstalledMatch(
-    installed: List<ExtInstalledItem>,
-    entry: ExtCatalogItem,
-): ExtInstalledItem? = installed.firstOrNull { inst ->
+    installed: List<AndroidInstalledExtension>,
+    entry: AndroidExtensionCatalogEntry,
+): AndroidInstalledExtension? = installed.firstOrNull { inst ->
     inst.id.equals(entry.id, ignoreCase = true) ||
         inst.registryEntryId?.equals(entry.id, ignoreCase = true) == true ||
         (entry.sha256.isNotBlank() && inst.sha256.equals(entry.sha256, ignoreCase = true)) ||
@@ -546,7 +331,7 @@ private fun findInstalledMatch(
 
 @Composable
 internal fun ExtensionsCategoryContent(
-    gateway: SonataEngineGateway?,
+    coordinator: ExtensionSessionCoordinator?,
     appLanguage: AppLanguage,
     cardBg: Color,
     dividerColor: Color,
@@ -555,17 +340,18 @@ internal fun ExtensionsCategoryContent(
     onVerificationRequested: (String, String) -> Unit,
     onDraggingChanged: (Boolean) -> Unit = {},
 ) {
-    if (gateway == null) return
+    if (coordinator == null) return
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val t = remember(appLanguage) { extensionsStrings(appLanguage) }
 
-    var snapshot by remember { mutableStateOf(ExtSnapshotModel()) }
+    val snapshot by coordinator.snapshot.collectAsStateWithLifecycle()
+    val logs by coordinator.logs.collectAsStateWithLifecycle()
+    val displayLogs = remember(logs) { logs.asReversed() }
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Installed, 1 = Catalog, 2 = Priority, 3 = Logs
-    var logs by remember { mutableStateOf<List<ExtLogItem>>(emptyList()) }
     var registryUrlInput by remember { mutableStateOf("") }
     var selectedRegistryUrl by remember { mutableStateOf<String?>(null) }
-    var catalog by remember { mutableStateOf<List<ExtCatalogItem>>(emptyList()) }
+    var catalog by remember { mutableStateOf<List<AndroidExtensionCatalogEntry>>(emptyList()) }
     var catalogFilter by remember { mutableStateOf("") }
     var statusMsg by remember { mutableStateOf<String?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -576,14 +362,12 @@ internal fun ExtensionsCategoryContent(
         onDispose { onDraggingChanged(false) }
     }
     suspend fun reload() {
-        runCatching { gateway.extensionsSnapshotJson() }
-            .onSuccess { snapshot = parseSnapshotJson(it) }
+        coordinator.refreshSnapshot()
             .onFailure { errorMsg = it.message }
     }
 
     suspend fun reloadLogs() {
-        runCatching { gateway.extensionsLogsJson() }
-            .onSuccess { logs = parseLogsJson(it).asReversed() }
+        coordinator.refreshLogs()
             .onFailure { errorMsg = it.message }
     }
 
@@ -593,9 +377,10 @@ internal fun ExtensionsCategoryContent(
         }
     }
 
-    LaunchedEffect(gateway) {
+    LaunchedEffect(coordinator) {
         reload()
-        if (snapshot.installed.isEmpty() && snapshot.registries.isNotEmpty()) {
+        val snap = coordinator.snapshot.value
+        if (snap.installed.isEmpty() && snap.registries.isNotEmpty()) {
             activeTab = 1
         }
         while (kotlinx.coroutines.currentCoroutineContext().isActive) {
@@ -616,9 +401,8 @@ internal fun ExtensionsCategoryContent(
                 val bytes = withContext(Dispatchers.IO) {
                     context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                 } ?: error(t.unableToReadPackageError)
-                gateway.extensionsInstallFromBytesJson(bytes)
+                coordinator.installFromBytes(bytes).getOrThrow()
             }.onSuccess {
-                reload()
                 activeTab = 0
                 statusMsg = t.packageInstalledStatus
             }.onFailure {
@@ -739,20 +523,17 @@ internal fun ExtensionsCategoryContent(
                             dividerColor = dividerColor,
                             primaryText = primaryText,
                             secondaryText = secondaryText,
-                            onUpdate = { enabled, rolesJson, quality, settingsJson ->
+                            onUpdate = { enabled, roles, quality, settings ->
                                 scope.launch {
                                     busy = true
                                     errorMsg = null
-                                    runCatching {
-                                        gateway.extensionsUpdateConfigJson(
-                                            ext.id,
-                                            enabled,
-                                            rolesJson,
-                                            quality,
-                                            settingsJson,
-                                        )
-                                    }.onSuccess { reload() }
-                                        .onFailure { errorMsg = it.message }
+                                    coordinator.updateConfig(
+                                        extId = ext.id,
+                                        enabled = enabled,
+                                        roles = roles,
+                                        selectedQuality = quality,
+                                        settings = settings,
+                                    ).onFailure { errorMsg = it.message }
                                     busy = false
                                 }
                             },
@@ -760,8 +541,8 @@ internal fun ExtensionsCategoryContent(
                                 scope.launch {
                                     busy = true
                                     errorMsg = null
-                                    runCatching { gateway.extensionsRunActionJson(ext.id, action) }
-                                        .onSuccess { statusMsg = "${ext.displayName}: $it" }
+                                    coordinator.runAction(ext.id, action)
+                                        .onSuccess { statusMsg = "${ext.displayName}: ${it.summary}" }
                                         .onFailure { errorMsg = it.message }
                                     busy = false
                                 }
@@ -769,11 +550,7 @@ internal fun ExtensionsCategoryContent(
                             onUninstall = {
                                 scope.launch {
                                     busy = true
-                                    runCatching { gateway.extensionsUninstallJson(ext.id) }
-                                        .onSuccess {
-                                            dev.sonata.android.ui.components.ExtensionWebSession.clear(ext.id)
-                                            snapshot = parseSnapshotJson(it)
-                                        }
+                                    coordinator.uninstall(ext.id)
                                         .onFailure { errorMsg = it.message }
                                     busy = false
                                 }
@@ -782,14 +559,12 @@ internal fun ExtensionsCategoryContent(
                                 scope.launch {
                                     busy = true
                                     errorMsg = null
-                                    runCatching { gateway.extensionsStartVerificationJson(ext.id) }
-                                        .onSuccess { raw ->
-                                            val obj = runCatching { JSONObject(raw) }.getOrNull()
-                                            val url = obj?.optString("authUrl").orEmpty()
+                                    coordinator.startVerification(ext.id)
+                                        .onSuccess { pending ->
+                                            val url = pending?.authUrl.orEmpty()
                                             if (url.isNotBlank()) {
                                                 onVerificationRequested(ext.id, url)
                                             } else {
-                                                reload()
                                                 statusMsg = "${ext.displayName}: ${t.verifiedSession}"
                                             }
                                         }
@@ -801,10 +576,8 @@ internal fun ExtensionsCategoryContent(
                                 scope.launch {
                                     busy = true
                                     errorMsg = null
-                                    runCatching { gateway.extensionsClearSessionJson(ext.id) }
+                                    coordinator.clearSession(ext.id)
                                         .onSuccess {
-                                            dev.sonata.android.ui.components.ExtensionWebSession.clear(ext.id)
-                                            snapshot = parseSnapshotJson(it)
                                             statusMsg = "${ext.displayName}: ${t.resetSession}"
                                         }
                                         .onFailure { errorMsg = it.message }
@@ -853,12 +626,11 @@ internal fun ExtensionsCategoryContent(
                                     busy = true
                                     errorMsg = null
                                     statusMsg = null
-                                    runCatching { gateway.extensionsAddRegistryJson(url, null) }
-                                        .onSuccess { raw ->
-                                            catalog = parseCatalogJson(raw)
+                                    coordinator.addRegistry(url, null)
+                                        .onSuccess { fetched ->
+                                            catalog = fetched.extensions
                                             selectedRegistryUrl = url
                                             registryUrlInput = ""
-                                            reload()
                                             statusMsg = t.extensionsReadyStatus(catalog.size)
                                         }
                                         .onFailure { errorMsg = it.message }
@@ -893,8 +665,7 @@ internal fun ExtensionsCategoryContent(
                             checked = snapshot.allowLocalNetwork,
                             onCheckedChange = { allow ->
                                 scope.launch {
-                                    runCatching { gateway.extensionsSetAllowLocalNetworkJson(allow) }
-                                        .onSuccess { snapshot = parseSnapshotJson(it) }
+                                    coordinator.setAllowLocalNetwork(allow)
                                         .onFailure { errorMsg = it.message }
                                 }
                             },
@@ -938,9 +709,9 @@ internal fun ExtensionsCategoryContent(
                                         scope.launch {
                                             busy = true
                                             errorMsg = null
-                                            runCatching { gateway.extensionsFetchRegistryJson(reg.url) }
-                                                .onSuccess {
-                                                    catalog = parseCatalogJson(it)
+                                            coordinator.fetchRegistry(reg.url)
+                                                .onSuccess { fetched ->
+                                                    catalog = fetched.extensions
                                                     selectedRegistryUrl = reg.url
                                                 }
                                                 .onFailure { errorMsg = it.message }
@@ -952,9 +723,8 @@ internal fun ExtensionsCategoryContent(
                                     enabled = !busy,
                                     onClick = {
                                         scope.launch {
-                                            runCatching { gateway.extensionsRemoveRegistryJson(reg.url) }
+                                            coordinator.removeRegistry(reg.url)
                                                 .onSuccess {
-                                                    snapshot = parseSnapshotJson(it)
                                                     if (selectedRegistryUrl == reg.url) {
                                                         selectedRegistryUrl = null
                                                         catalog = emptyList()
@@ -1098,12 +868,11 @@ internal fun ExtensionsCategoryContent(
                                                 busy = true
                                                 errorMsg = null
                                                 statusMsg = null
-                                                runCatching {
-                                                    gateway.extensionsInstallFromRegistryJson(regUrl, entry.id)
-                                                }.onSuccess {
-                                                    reload()
-                                                    statusMsg = "${entry.displayName} v${entry.version} ${t.installed.lowercase()}"
-                                                }.onFailure { errorMsg = it.message }
+                                                coordinator.installFromRegistry(regUrl, entry.id)
+                                                    .onSuccess {
+                                                        statusMsg = "${entry.displayName} v${entry.version} ${t.installed.lowercase()}"
+                                                    }
+                                                    .onFailure { errorMsg = it.message }
                                                 busy = false
                                             }
                                         },
@@ -1165,8 +934,7 @@ internal fun ExtensionsCategoryContent(
                         },
                         onReorderCommit = { orderedIds ->
                             scope.launch {
-                                runCatching { gateway.extensionsSetPriorityJson("stream", orderedIds) }
-                                    .onSuccess { snapshot = parseSnapshotJson(it) }
+                                coordinator.setPriority(AndroidExtensionRoleKind.STREAM, orderedIds)
                                     .onFailure { errorMsg = it.message }
                             }
                         },
@@ -1200,9 +968,9 @@ internal fun ExtensionsCategoryContent(
                         }
                         OutlinedButton(
                             onClick = {
-                                val text = logs.asReversed().joinToString("\n") { entry ->
+                                val text = logs.joinToString("\n") { entry ->
                                     val timeStr = java.text.SimpleDateFormat("HH:mm:ss", Locale.US)
-                                        .format(java.util.Date(entry.timestampMs))
+                                        .format(java.util.Date(entry.timestampMs.toLong()))
                                     "$timeStr [${entry.level}] [${entry.extId}] ${entry.message}"
                                 }
                                 val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
@@ -1210,7 +978,7 @@ internal fun ExtensionsCategoryContent(
                                 cm?.setPrimaryClip(android.content.ClipData.newPlainText("Sonata Extension Logs", text))
                                 statusMsg = t.copiedLogsStatus
                             },
-                            enabled = logs.isNotEmpty(),
+                            enabled = displayLogs.isNotEmpty(),
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(10.dp),
                         ) {
@@ -1219,11 +987,11 @@ internal fun ExtensionsCategoryContent(
                         OutlinedButton(
                             onClick = {
                                 scope.launch {
-                                    runCatching { gateway.extensionsClearLogs() }
-                                    logs = emptyList()
+                                    coordinator.clearLogs()
+                                        .onFailure { errorMsg = it.message }
                                 }
                             },
-                            enabled = logs.isNotEmpty(),
+                            enabled = displayLogs.isNotEmpty(),
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(10.dp),
                         ) {
@@ -1231,7 +999,7 @@ internal fun ExtensionsCategoryContent(
                         }
                     }
 
-                    if (logs.isEmpty()) {
+                    if (displayLogs.isEmpty()) {
                         Text(
                             text = t.emptyLogs,
                             style = MaterialTheme.typography.bodySmall,
@@ -1249,14 +1017,14 @@ internal fun ExtensionsCategoryContent(
                                 .padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            logs.take(120).forEach { entry ->
+                            displayLogs.take(120).forEach { entry ->
                                 val lvlColor = when (entry.level.uppercase(Locale.ROOT)) {
                                     "ERROR" -> Color(0xFFF87171)
                                     "WARN" -> Color(0xFFFBBF24)
                                     "DEBUG" -> secondaryText.copy(alpha = 0.7f)
                                     else -> primaryText.copy(alpha = 0.9f)
                                 }
-                                val ts = if (entry.timestampMs > 0L) fmt.format(java.util.Date(entry.timestampMs)) else "--:--:--"
+                                val ts = if (entry.timestampMs > 0uL) fmt.format(java.util.Date(entry.timestampMs.toLong())) else "--:--:--"
                                 Text(
                                     text = "$ts [${entry.level}] [${entry.extId}] ${entry.message}",
                                     style = MaterialTheme.typography.labelSmall.copy(
@@ -1275,7 +1043,7 @@ internal fun ExtensionsCategoryContent(
 
 @Composable
 private fun DraggableStreamPriorityList(
-    items: List<ExtInstalledItem>,
+    items: List<AndroidInstalledExtension>,
     strings: ExtStrings,
     dividerColor: Color,
     primaryText: Color,
@@ -1333,7 +1101,7 @@ private fun DraggableStreamPriorityList(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = if (item.enabled && item.roleDownload) strings.statusActive else strings.statusDisabled,
+                    text = if (item.enabled && item.roles.download) strings.statusActive else strings.statusDisabled,
                     style = MaterialTheme.typography.labelSmall,
                     color = secondaryText,
                     maxLines = 1,
@@ -1359,13 +1127,13 @@ private fun DraggableStreamPriorityList(
 
 @Composable
 private fun ModernInstalledExtensionCard(
-    ext: ExtInstalledItem,
+    ext: AndroidInstalledExtension,
     strings: ExtStrings,
     busy: Boolean,
     dividerColor: Color,
     primaryText: Color,
     secondaryText: Color,
-    onUpdate: (Boolean, String, String?, String) -> Unit,
+    onUpdate: (Boolean, AndroidExtensionRoles, String?, List<AndroidExtensionSettingEntry>) -> Unit,
     onRunAction: (String) -> Unit,
     onUninstall: () -> Unit,
     onVerifySession: () -> Unit,
@@ -1374,20 +1142,6 @@ private fun ModernInstalledExtensionCard(
     var expanded by remember(ext.id) { mutableStateOf(false) }
     var overflowExpanded by remember(ext.id) { mutableStateOf(false) }
     var qualityDropdownOpen by remember(ext.id) { mutableStateOf(false) }
-
-    fun rolesJson(
-        metadata: Boolean = ext.roleMetadata,
-        download: Boolean = ext.roleDownload,
-        lyrics: Boolean = ext.roleLyrics,
-        enrichment: Boolean = ext.roleEnrichment,
-        urlHandler: Boolean = ext.roleUrlHandler,
-    ): String = JSONObject().apply {
-        put("metadata", metadata)
-        put("download", download)
-        put("lyrics", lyrics)
-        put("enrichment", enrichment)
-        put("urlHandler", urlHandler)
-    }.toString()
 
     Column(
         modifier = Modifier
@@ -1461,7 +1215,7 @@ private fun ModernInstalledExtensionCard(
             Switch(
                 checked = ext.enabled,
                 enabled = !busy,
-                onCheckedChange = { onUpdate(it, rolesJson(), ext.selectedQuality, "{}") },
+                onCheckedChange = { onUpdate(it, ext.roles, ext.selectedQuality, emptyList()) },
             )
 
             Box {
@@ -1566,7 +1320,7 @@ private fun ModernInstalledExtensionCard(
                                         },
                                         onClick = {
                                             qualityDropdownOpen = false
-                                            onUpdate(ext.enabled, rolesJson(), opt.id, "{}")
+                                            onUpdate(ext.enabled, ext.roles, opt.id, emptyList())
                                         },
                                     )
                                 }
@@ -1576,47 +1330,48 @@ private fun ModernInstalledExtensionCard(
                     HorizontalDivider(color = dividerColor)
                 }
 
-                if (ext.supportsMetadata()) {
-                    RoleToggleRow(strings.roleMetadata, ext.roleMetadata, ext.enabled && !busy, primaryText) {
-                        onUpdate(ext.enabled, rolesJson(metadata = it), ext.selectedQuality, "{}")
+                if (ext.supportsMetadata) {
+                    RoleToggleRow(strings.roleMetadata, ext.roles.metadata, ext.enabled && !busy, primaryText) {
+                        onUpdate(ext.enabled, ext.roles.copy(metadata = it), ext.selectedQuality, emptyList())
                     }
                 }
-                if (ext.supportsStream()) {
-                    RoleToggleRow(strings.roleStream, ext.roleDownload, ext.enabled && !busy, primaryText) {
-                        onUpdate(ext.enabled, rolesJson(download = it), ext.selectedQuality, "{}")
+                if (ext.supportsDownload) {
+                    RoleToggleRow(strings.roleStream, ext.roles.download, ext.enabled && !busy, primaryText) {
+                        onUpdate(ext.enabled, ext.roles.copy(download = it), ext.selectedQuality, emptyList())
                     }
                 }
-                if (ext.supportsLyrics()) {
-                    RoleToggleRow(strings.roleLyrics, ext.roleLyrics, ext.enabled && !busy, primaryText) {
-                        onUpdate(ext.enabled, rolesJson(lyrics = it), ext.selectedQuality, "{}")
+                if (ext.supportsLyrics) {
+                    RoleToggleRow(strings.roleLyrics, ext.roles.lyrics, ext.enabled && !busy, primaryText) {
+                        onUpdate(ext.enabled, ext.roles.copy(lyrics = it), ext.selectedQuality, emptyList())
                     }
                 }
-                if (ext.supportsMetadata() || ext.supportsStream()) {
-                    RoleToggleRow(strings.roleEnrichment, ext.roleEnrichment, ext.enabled && !busy, primaryText) {
-                        onUpdate(ext.enabled, rolesJson(enrichment = it), ext.selectedQuality, "{}")
+                if (ext.supportsMetadata || ext.supportsDownload) {
+                    RoleToggleRow(strings.roleEnrichment, ext.roles.enrichment, ext.enabled && !busy, primaryText) {
+                        onUpdate(ext.enabled, ext.roles.copy(enrichment = it), ext.selectedQuality, emptyList())
                     }
                 }
                 if (ext.urlHandlerEnabled) {
-                    RoleToggleRow(strings.roleUrlHandler, ext.roleUrlHandler, ext.enabled && !busy, primaryText) {
-                        onUpdate(ext.enabled, rolesJson(urlHandler = it), ext.selectedQuality, "{}")
+                    RoleToggleRow(strings.roleUrlHandler, ext.roles.urlHandler, ext.enabled && !busy, primaryText) {
+                        onUpdate(ext.enabled, ext.roles.copy(urlHandler = it), ext.selectedQuality, emptyList())
                     }
                 }
 
                 if (ext.settingsFields.isNotEmpty()) {
                     HorizontalDivider(color = dividerColor)
                     ext.settingsFields.forEach { field ->
-                        if (field.type == "button" && field.action != null) {
+                        if (field.fieldType == "button" && field.action != null) {
                             OutlinedButton(
                                 enabled = !busy,
                                 modifier = Modifier.fillMaxWidth(),
-                                onClick = { onRunAction(field.action) },
+                                onClick = { onRunAction(field.action!!) },
                             ) {
                                 Text(field.label)
                             }
-                        } else if (field.type == "select" && field.options.isNotEmpty()) {
+                        } else if (field.fieldType == "select" && field.options.isNotEmpty()) {
                             var selectOpen by remember(ext.id, field.key) { mutableStateOf(false) }
-                            val currentVal = ext.settingsValues[field.key]?.ifBlank { null }
-                                ?: field.defaultValue.ifBlank { field.options.first() }
+                            val currentVal = ext.settingDisplayValue(field.key)?.ifBlank { null }
+                                ?: field.defaultValue?.asDisplayString()?.ifBlank { null }
+                                ?: field.options.first()
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(field.label, style = MaterialTheme.typography.labelMedium, color = secondaryText)
                                 Box {
@@ -1642,8 +1397,13 @@ private fun ModernInstalledExtensionCard(
                                                 text = { Text(opt) },
                                                 onClick = {
                                                     selectOpen = false
-                                                    val patch = JSONObject().apply { put(field.key, opt) }.toString()
-                                                    onUpdate(ext.enabled, rolesJson(), ext.selectedQuality, patch)
+                                                    val patch = listOf(
+                                                        AndroidExtensionSettingEntry(
+                                                            key = field.key,
+                                                            value = AndroidExtensionSettingValue.String(opt),
+                                                        ),
+                                                    )
+                                                    onUpdate(ext.enabled, ext.roles, ext.selectedQuality, patch)
                                                 },
                                             )
                                         }
@@ -1652,7 +1412,10 @@ private fun ModernInstalledExtensionCard(
                             }
                         } else {
                             var draft by remember(ext.id, field.key) {
-                                mutableStateOf(ext.settingsValues[field.key] ?: field.defaultValue)
+                                mutableStateOf(
+                                    ext.settingDisplayValue(field.key)
+                                        ?: field.defaultValue?.asDisplayString().orEmpty(),
+                                )
                             }
                             val savedSecret = field.secret && field.key in ext.populatedSecretKeys
                             Row(
@@ -1674,8 +1437,13 @@ private fun ModernInstalledExtensionCard(
                                 TextButton(
                                     enabled = !busy,
                                     onClick = {
-                                        val patch = JSONObject().apply { put(field.key, draft) }.toString()
-                                        onUpdate(ext.enabled, rolesJson(), ext.selectedQuality, patch)
+                                        val patch = listOf(
+                                            AndroidExtensionSettingEntry(
+                                                key = field.key,
+                                                value = AndroidExtensionSettingValue.String(draft),
+                                            ),
+                                        )
+                                        onUpdate(ext.enabled, ext.roles, ext.selectedQuality, patch)
                                     },
                                 ) { Text(strings.save) }
                             }

@@ -357,11 +357,7 @@ fn detect_picker() -> Picker {
     let has_kitty = std::env::var_os("KITTY_WINDOW_ID").is_some_and(|v| !v.is_empty());
     let has_ghostty = std::env::var_os("GHOSTTY_RESOURCES_DIR").is_some_and(|v| !v.is_empty());
     let in_tmux = is_inside_tmux();
-    let tmux_passthrough = if in_tmux {
-        tmux_allows_passthrough()
-    } else {
-        false
-    };
+    let tmux_passthrough = in_tmux && tmux_allows_passthrough();
     let resolved = resolve_picker_protocol(
         picker.protocol_type(),
         &term,
@@ -689,7 +685,6 @@ async fn main() -> Result<()> {
                         if !draw_frame(&mut term_guard, &mut app) {
                             break;
                         }
-                        app.sync_kitty_artwork();
                         if playback_dirty {
                             app.export_now_playing();
                         }
@@ -700,7 +695,6 @@ async fn main() -> Result<()> {
                         if !draw_frame(&mut term_guard, &mut app) {
                             break;
                         }
-                        app.sync_kitty_artwork();
                         app.export_now_playing();
                     }
                 }
@@ -716,7 +710,6 @@ async fn main() -> Result<()> {
                         if !draw_frame(&mut term_guard, &mut app) {
                             break;
                         }
-                        app.sync_kitty_artwork();
                         app.export_now_playing();
                     }
                 }
@@ -727,7 +720,6 @@ async fn main() -> Result<()> {
                     if !draw_frame(&mut term_guard, &mut app) {
                         break;
                     }
-                    app.sync_kitty_artwork();
                     app.export_now_playing();
                 }
                 Ok(()) = app::recv_connect_pair_change(&mut app.connect_pair_rx) => {
@@ -735,7 +727,6 @@ async fn main() -> Result<()> {
                     if !draw_frame(&mut term_guard, &mut app) {
                         break;
                     }
-                    app.sync_kitty_artwork();
                 }
                 ev = term_rx.recv() => {
                     let Some(ev) = ev else {
@@ -768,7 +759,6 @@ async fn main() -> Result<()> {
                     if !draw_frame(&mut term_guard, &mut app) {
                         break;
                     }
-                    app.sync_kitty_artwork();
                     app.export_now_playing();
                 }
                 Some(sev) = session_rx.recv() => {
@@ -781,7 +771,6 @@ async fn main() -> Result<()> {
                     if !draw_frame(&mut term_guard, &mut app) {
                         break;
                     }
-                    app.sync_kitty_artwork();
                     app.export_now_playing();
                 }
                 Some(aev) = app_rx.recv() => {
@@ -798,7 +787,6 @@ async fn main() -> Result<()> {
                     if !draw_frame(&mut term_guard, &mut app) {
                         break;
                     }
-                    app.sync_kitty_artwork();
                     app.export_now_playing();
                 }
                 else => break,

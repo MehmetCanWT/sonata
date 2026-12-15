@@ -1,12 +1,12 @@
 //! Context-aware, category-tabbed settings modal schema, entry builder, and renderer.
 //!
 //! 1. **Row & Category Registry (`SettingsRow`, `SettingsCategory`)**: Typed setting rows organized
-//!    into 5 clean categories (`Platform`, `Audio`, `Appearance`, `Storage`, `System`) plus `All`.
+//!    into 5 categories (`Platform`, `Audio`, `Appearance`, `Storage`, `System`) plus `All`.
 //! 2. **Context-Aware Builder (`build_settings_entries`)**: Hides obsolete or irrelevant rows
 //!    (e.g. YouTube-only FLAC upgrade/JioSaavn/browser rows on lossless platforms, Hyprland opacity
 //!    outside Hyprland, and disabled feature sub-rows).
-//! 3. **Polished Renderer (`render_settings`)**: Draws clickable category tabs, row counter,
-//!    subtle right-edge scroll indicator, crisp toggles, and localized descriptions/hints.
+//! 3. **Renderer (`render_settings`)**: Draws clickable category tabs, row counter,
+//!    right-edge scroll indicator, toggles, and localized descriptions/hints.
 
 use super::audio::audio_device_display_name;
 use super::sized_popup;
@@ -46,7 +46,7 @@ impl SettingsCategory {
     }
 }
 
-/// Typed identifiers for every row rendered in the simplified TUI settings modal.
+/// Typed identifiers for every row rendered in the TUI settings modal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SettingsRow {
     StreamingPlatform,
@@ -111,7 +111,7 @@ pub(crate) fn settings_label_width(row_width: u16) -> u16 {
 pub(crate) enum SettingValueKind {
     Toggle(bool, &'static str, &'static str),
     Text(String),
-    OpacityBar(f32, bool),
+    OpacityBar(f32),
     ThemeSwatch(String),
     UpdateBadge(String, bool),
 }
@@ -275,7 +275,6 @@ pub(crate) fn build_settings_entries(app: &App) -> Vec<SettingEntry> {
 
     let mut all = Vec::with_capacity(42);
 
-    // ── Platform & Sources ──────────────────────────────────────────────────
     all.push(SettingEntry {
         row: SettingsRow::StreamingPlatform,
         category: SettingsCategory::Platform,
@@ -355,7 +354,6 @@ pub(crate) fn build_settings_entries(app: &App) -> Vec<SettingEntry> {
         });
     }
 
-    // ── Audio & Playback ────────────────────────────────────────────────────
     all.push(SettingEntry {
         row: SettingsRow::AudioQuality,
         category: SettingsCategory::Audio,
@@ -534,7 +532,6 @@ pub(crate) fn build_settings_entries(app: &App) -> Vec<SettingEntry> {
         adjustable: true,
     });
 
-    // ── Appearance & Lyrics ─────────────────────────────────────────────────
     all.push(SettingEntry {
         row: SettingsRow::Language,
         category: SettingsCategory::Appearance,
@@ -603,12 +600,11 @@ pub(crate) fn build_settings_entries(app: &App) -> Vec<SettingEntry> {
             section: None,
             label: s.tui_hypr_opacity,
             description: s.tui_hypr_opacity_desc,
-            value: SettingValueKind::OpacityBar(opacity, on_hyprland),
-            adjustable: on_hyprland,
+            value: SettingValueKind::OpacityBar(opacity),
+            adjustable: true,
         });
     }
 
-    // ── Storage & Downloads ─────────────────────────────────────────────────
     all.push(SettingEntry {
         row: SettingsRow::CacheLimit,
         category: SettingsCategory::Storage,
@@ -701,7 +697,6 @@ pub(crate) fn build_settings_entries(app: &App) -> Vec<SettingEntry> {
         adjustable: true,
     });
 
-    // ── Connections & System ────────────────────────────────────────────────
     all.push(SettingEntry {
         row: SettingsRow::DiscordRpc,
         category: SettingsCategory::System,
@@ -875,7 +870,6 @@ pub(super) fn render_settings(frame: &mut Frame<'_>, area: Rect, app: &mut App, 
         return;
     }
 
-    // ── Category Tab Bar ────────────────────────────────────────────────────
     let tab_labels = [
         s.tui_settings_tab_all,
         s.tui_settings_tab_platform,
@@ -1119,25 +1113,18 @@ pub(super) fn render_settings(frame: &mut Frame<'_>, area: Rect, app: &mut App, 
                             row_style.fg(app.theme.accent).add_modifier(Modifier::BOLD),
                         ));
                     }
-                    SettingValueKind::OpacityBar(val, unlocked) => {
-                        if *unlocked {
-                            let pct = (val * 100.0).round() as u32;
-                            let steps = ((val - 0.5).clamp(0.0, 0.5) / 0.5 * 8.0).round() as usize;
-                            let fill = "━".repeat(steps.min(8));
-                            let rest = "─".repeat(8usize.saturating_sub(steps.min(8)));
-                            val_spans.push(Span::styled(fill, row_style.fg(app.theme.accent)));
-                            val_spans.push(Span::styled("●", row_style.fg(app.theme.highlight_fg)));
-                            val_spans.push(Span::styled(rest, row_style.fg(app.theme.border)));
-                            val_spans.push(Span::styled(
-                                format!(" {pct}%"),
-                                row_style.fg(app.theme.fg).add_modifier(Modifier::BOLD),
-                            ));
-                        } else {
-                            val_spans.push(Span::styled(
-                                s.tui_opacity_locked,
-                                row_style.fg(app.theme.muted),
-                            ));
-                        }
+                    SettingValueKind::OpacityBar(val) => {
+                        let pct = (val * 100.0).round() as u32;
+                        let steps = ((val - 0.5).clamp(0.0, 0.5) / 0.5 * 8.0).round() as usize;
+                        let fill = "━".repeat(steps.min(8));
+                        let rest = "─".repeat(8usize.saturating_sub(steps.min(8)));
+                        val_spans.push(Span::styled(fill, row_style.fg(app.theme.accent)));
+                        val_spans.push(Span::styled("●", row_style.fg(app.theme.highlight_fg)));
+                        val_spans.push(Span::styled(rest, row_style.fg(app.theme.border)));
+                        val_spans.push(Span::styled(
+                            format!(" {pct}%"),
+                            row_style.fg(app.theme.fg).add_modifier(Modifier::BOLD),
+                        ));
                     }
                     SettingValueKind::UpdateBadge(text, is_new) => {
                         let color = if *is_new {

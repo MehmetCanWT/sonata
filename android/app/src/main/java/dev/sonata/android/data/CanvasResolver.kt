@@ -31,7 +31,7 @@ internal fun AndroidMotionMedia.toCanvasMedia(): CanvasMedia = CanvasMedia(
  * Android platform cache and lookup coordinator for animated album artwork.
  *
  * Remote discovery (Apple Music AMP/HTML, Tidal, Community Canvas) is owned exclusively by
- * `sonata-core::motion::resolve_motion_media` via [SonataEngineGateway]. This object keeps only
+ * `sonata-core::motion::resolve_motion_media` via [MediaStreamGateway]. This object keeps only
  * the bounded in-memory LRU cache (including negative-cache upgrade semantics) and locale metadata.
  */
 object CanvasResolver {
@@ -70,7 +70,7 @@ object CanvasResolver {
     }
 
     @Volatile
-    private var attachedGateway: SonataEngineGateway? = null
+    private var attachedGateway: MediaStreamGateway? = null
 
     private val storefront: String by lazy {
         Locale.getDefault().country
@@ -86,11 +86,11 @@ object CanvasResolver {
             ?: "US"
     }
 
-    fun attachGateway(gateway: SonataEngineGateway) {
+    fun attachGateway(gateway: MediaStreamGateway) {
         attachedGateway = gateway
     }
 
-    fun detachGateway(gateway: SonataEngineGateway? = null) {
+    fun detachGateway(gateway: MediaStreamGateway? = null) {
         if (gateway == null || attachedGateway === gateway) {
             attachedGateway = null
         }
@@ -117,7 +117,7 @@ object CanvasResolver {
         title: String,
         artist: String,
         album: String? = null,
-        gateway: SonataEngineGateway? = null,
+        gateway: MediaStreamGateway? = null,
     ): CanvasMedia? {
         val trimmedTitle = title.trim()
         val trimmedArtist = artist.trim()

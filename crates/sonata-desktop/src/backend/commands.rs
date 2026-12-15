@@ -5,22 +5,15 @@
 //! 2. **Validation & Sync Helpers**: `filter_playable_tracks_for_mode*`, `apply_lyrics_offset_update`,
 //!    `validate_save_queue_as_playlist`, `format_dedup_status`, and `sync_personal_playlists_state`.
 
-use super::audio_dsp::{
-    delete_custom_eq_preset_state, save_custom_eq_preset_state, set_device_auto_eq_enabled_state,
-    set_device_eq_profile_state,
-};
-use super::playback;
 use super::types::{can_play_track_in_mode, BackendCmd, InternalEvent, NavTarget, UiWindowCmd};
 use super::BackendEngine;
-use sonata_core::cache::{
-    clamp_lyric_offset_ms, enforce_media_cache_limit_async, lyric_offset_storage_key, CacheDb,
-};
+use sonata_core::cache::enforce_media_cache_limit_async;
 use sonata_core::playlists::{PersonalPlaylist, PERSONAL_PLAYLIST_ID_PREFIX};
 use sonata_core::providers::local::LocalScanResult;
 use sonata_core::providers::{ProviderSource, Track};
 use sonata_core::redaction::sensitive_text;
 use sonata_runtime::config::{sanitize_audio_device, sanitize_crossfade_secs, AppConfig};
-use sonata_runtime::player::SessionCommand;
+use sonata_runtime::player::{ListenTelemetryController, LyricsOffsetAction, SessionCommand};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -83,49 +76,7 @@ pub(crate) fn filter_playable_tracks_for_mode_for(
     Ok((filtered, remapped))
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum LyricsOffsetAction {
-    Set(i32),
-    Step { current_ms: i32, delta_ms: i32 },
-}
-
-pub(crate) fn apply_lyrics_offset_update(
-    cache_db: Option<&CacheDb>,
-    track_id: Option<&str>,
-    video_mode: bool,
-    action: LyricsOffsetAction,
-    status_line: &mut String,
-    lang: sonata_runtime::i18n::AppLanguage,
-) -> i32 {
-    let Some(track_id) = track_id.map(str::trim).filter(|id| !id.is_empty()) else {
-        return 0;
-    };
-    let next_raw = match action {
-        LyricsOffsetAction::Set(offset_ms) => offset_ms,
-        LyricsOffsetAction::Step {
-            current_ms,
-            delta_ms,
-        } => current_ms.saturating_add(delta_ms),
-    };
-    let clamped = clamp_lyric_offset_ms(next_raw);
-    if let Some(db) = cache_db {
-        let key = lyric_offset_storage_key(track_id, video_mode);
-        db.set_lyric_offset_ms(&key, clamped);
-    }
-    let s = sonata_runtime::i18n::strings(lang);
-    *status_line = if clamped == 0 {
-        s.lyrics_offset_reset.to_string()
-    } else if clamped % 100 == 0 {
-        format!(
-            "{}: {:+.1}s",
-            s.lyrics_offset_updated,
-            clamped as f64 / 1000.0
-        )
-    } else {
-        format!("{}: {:+}ms", s.lyrics_offset_updated, clamped)
-    };
-    clamped
-}
+// LyricsOffsetAction and lyrics offset persistence are owned by `sonata_runtime::player::TrackMediaLoader`.
 
 pub(crate) fn validate_save_queue_as_playlist(
     queue: &[Track],
@@ -180,111 +131,106 @@ pub(crate) fn sync_personal_playlists_state(
 }
 
 impl BackendEngine {
-    async fn update_lyrics_offset(&mut self, action: LyricsOffsetAction) {
-        let Some(track_id) = self
-            .playback
-            .current_track()
-            .map(|t| t.id.clone())
-            .filter(|id| !id.trim().is_empty())
-        else {
-            if self.lyrics_offset_ms != 0 {
-                self.lyrics_offset_ms = 0;
-                self.revisions.lyrics = self.revisions.lyrics.wrapping_add(1);
+    fn update_lyrics_offset(&mut self, action: LyricsOffsetAction) {
+        let track_id = self.current_track().map(|t| t.id.clone());
+        let video_mode = self.published.playback.video_mode;
+        let lang = self.published.config.language;
+        let cache_db = self.cache_db.clone();
+        let Some(update) = self.media_loader.update_lyrics_offset(
+            cache_db,
+            track_id.as_deref(),
+            video_mode,
+            action,
+            lang,
+        ) else {
+            if self.published.lyrics.lyrics_offset_ms != 0 {
+                self.published.lyrics.mutate(|l| l.lyrics_offset_ms = 0);
             }
             return;
         };
-        let video_mode = self.video_mode;
-        let lang = self.config.language;
-        let cache_db = self.cache_db.clone();
-        let res = tokio::task::spawn_blocking(move || {
-            let mut next_status = String::new();
-            let clamped = apply_lyrics_offset_update(
-                cache_db.as_ref(),
-                Some(&track_id),
-                video_mode,
-                action,
-                &mut next_status,
-                lang,
-            );
-            (clamped, next_status)
-        })
-        .await;
-        if let Ok((clamped, next_status)) = res {
-            self.lyrics_offset_ms = clamped;
-            self.revisions.lyrics = self.revisions.lyrics.wrapping_add(1);
-            self.status_line = next_status;
-            self.last_lyrics_export_key = None;
-            self.export_now_playing();
-        }
+        self.published
+            .lyrics
+            .mutate(|l| l.lyrics_offset_ms = update.offset_ms);
+        self.published
+            .status
+            .mutate(|st| st.status_line = update.status_line);
+        self.listen_telemetry.invalidate_lyrics_export();
+        self.export_now_playing();
     }
 
     pub(super) async fn handle_command(&mut self, cmd: BackendCmd) {
         match cmd {
-            BackendCmd::Navigate(target) => {
-                self.active_nav = target.clone();
+            BackendCmd::Navigate { target } => {
+                self.published
+                    .status
+                    .mutate(|st| st.active_nav = target.clone());
                 match target {
                     NavTarget::Home
-                        if !self.config.personal_only_mode
-                            && self.home_shelves.is_empty()
-                            && !self.home_loading =>
+                        if !self.published.config.personal_only_mode
+                            && self.published.home.home_shelves.is_empty()
+                            && !self.published.home.home_loading =>
                     {
                         self.load_home_feed();
                     }
                     NavTarget::Explore
-                        if !self.config.personal_only_mode
-                            && self.explore_shelves.is_empty()
-                            && !self.explore_loading =>
+                        if !self.published.config.personal_only_mode
+                            && self.published.explore.explore_shelves.is_empty()
+                            && !self.published.explore.explore_loading =>
                     {
                         self.load_explore();
                     }
                     NavTarget::Library => {
-                        if !self.config.personal_only_mode
-                            && self.library_albums.is_empty()
-                            && !self.library_extras_loading
+                        if !self.published.config.personal_only_mode
+                            && self.published.playlists.library_albums.is_empty()
+                            && !self.published.playlists.library_extras_loading
                         {
                             self.load_library_extras();
                         }
-                        if self.config.local_music_enabled
-                            && self.local_scan.tracks.is_empty()
-                            && !self.local_scanning
+                        if self.published.config.local_music_enabled
+                            && self.published.local.local_scan.tracks.is_empty()
+                            && !self.published.local.local_scanning
                         {
                             self.scan_local_music();
                         }
-                        if self.active_server_id.is_some()
-                            && self.server_libraries.is_empty()
-                            && self.server_playlists.is_empty()
-                            && self.server_albums.is_empty()
-                            && !self.server_loading
+                        if self.published.servers.active_server_id.is_some()
+                            && self.published.servers.server_libraries.is_empty()
+                            && self.published.servers.server_playlists.is_empty()
+                            && self.published.servers.server_albums.is_empty()
+                            && !self.published.servers.server_loading
                         {
-                            if let Some(sid) = self.active_server_id.clone() {
+                            if let Some(sid) = self.published.servers.active_server_id.clone() {
                                 self.load_server_browse(sid, None, None);
                             }
                         }
                     }
                     NavTarget::History
-                        if !self.config.personal_only_mode && self.history_tracks.is_empty() =>
+                        if !self.published.config.personal_only_mode
+                            && self.published.history.history_tracks.is_empty() =>
                     {
                         self.load_listening_history();
                     }
                     NavTarget::Stats => {
-                        self.refresh_listening_stats(self.stats_window);
+                        self.refresh_listening_stats(self.published.stats.stats_window);
                     }
                     NavTarget::Radio
-                        if !self.config.personal_only_mode
-                            && self.radio_shelves.is_empty()
-                            && !self.radio_loading =>
+                        if !self.published.config.personal_only_mode
+                            && self.published.radio.radio_shelves.is_empty()
+                            && !self.published.radio.radio_loading =>
                     {
                         self.load_radio_mixes();
                     }
-                    NavTarget::Playlist(pl_id) => {
+                    NavTarget::Playlist { id: pl_id } => {
                         if pl_id.starts_with(PERSONAL_PLAYLIST_ID_PREFIX) {
                             if let Some(pl) = self
+                                .published
+                                .playlists
                                 .personal_playlists
                                 .iter()
                                 .find(|p| p.id == pl_id)
                                 .cloned()
                             {
-                                let s = sonata_runtime::i18n::strings(self.config.language);
+                                let s =
+                                    sonata_runtime::i18n::strings(self.published.config.language);
                                 let thumb = pl.tracks.iter().find_map(|t| t.thumbnail_url.clone());
                                 self.open_collection(
                                     pl.id,
@@ -296,25 +242,24 @@ impl BackendEngine {
                                 )
                                 .await;
                             }
-                        } else if let Some(pl) =
-                            self.ytm_playlists.iter().find(|p| p.id == pl_id).cloned()
+                        } else if let Some(pl) = self
+                            .published
+                            .playlists
+                            .ytm_playlists
+                            .iter()
+                            .find(|p| p.id == pl_id)
+                            .cloned()
                         {
-                            let s = sonata_runtime::i18n::strings(self.config.language);
-                            let provider_label = match pl.source {
-                                ProviderSource::Deezer => "Deezer",
-                                ProviderSource::Tidal => "Tidal",
-                                ProviderSource::Qobuz => "Qobuz",
-                                ProviderSource::Spotify => "Spotify",
-                                _ => "YouTube Music",
-                            };
-                            let subtitle = if pl.source == ProviderSource::YouTubeMusic {
-                                if pl.id == "VLLM" || pl.id == "LM" {
-                                    s.ytm_liked_subtitle.to_string()
-                                } else {
-                                    s.ytm_playlist_subtitle.to_string()
+                            let s = sonata_runtime::i18n::strings(self.published.config.language);
+                            let subtitle = match pl.source {
+                                ProviderSource::YouTubeMusic => {
+                                    if sonata_core::providers::is_liked_songs_playlist_id(&pl.id) {
+                                        s.ytm_liked_subtitle.to_string()
+                                    } else {
+                                        s.ytm_playlist_subtitle.to_string()
+                                    }
                                 }
-                            } else {
-                                provider_label.to_string()
+                                other => other.display_name().to_string(),
                             };
                             self.open_collection(
                                 pl.id,
@@ -327,14 +272,14 @@ impl BackendEngine {
                             .await;
                         }
                     }
-                    NavTarget::Artist(id) => {
+                    NavTarget::Artist { id } => {
                         if let Some(name) = id.strip_prefix("name:") {
                             self.open_artist_by_name(name.to_string());
                         } else {
                             self.open_artist(id);
                         }
                     }
-                    NavTarget::Album(id) => {
+                    NavTarget::Album { id } => {
                         self.open_album(Some(id), String::new(), String::new(), None)
                             .await;
                     }
@@ -358,8 +303,8 @@ impl BackendEngine {
                 self.open_collection(id, title, subtitle, thumbnail_url, editable, false)
                     .await;
             }
-            BackendCmd::OpenArtist(id) => self.open_artist(id),
-            BackendCmd::OpenArtistByName(name) => self.open_artist_by_name(name),
+            BackendCmd::OpenArtist { id } => self.open_artist(id),
+            BackendCmd::OpenArtistByName { name } => self.open_artist_by_name(name),
             BackendCmd::OpenAlbum {
                 album_id,
                 title,
@@ -374,29 +319,31 @@ impl BackendEngine {
                 browse_id,
                 params,
             } => self.open_mood_category(title, browse_id, params),
-            BackendCmd::OpenMoodByTitle(title) => self.open_mood_by_title(title),
-            BackendCmd::OpenShelfDetail(shelf) => {
-                self.active_nav = NavTarget::ShelfDetail {
-                    title: shelf.title.clone(),
-                };
-                self.shelf_detail = Some(shelf);
-                self.revisions.explore = self.revisions.explore.wrapping_add(1);
+            BackendCmd::OpenMoodByTitle { title } => self.open_mood_by_title(title),
+            BackendCmd::OpenShelfDetail { shelf } => {
+                let title = shelf.title.clone();
+                self.published
+                    .status
+                    .mutate(|st| st.active_nav = NavTarget::ShelfDetail { title });
+                self.published
+                    .explore
+                    .mutate(|ex| ex.shelf_detail = Some(shelf));
             }
-            BackendCmd::SelectHomeChip(chip) => {
+            BackendCmd::SelectHomeChip { chip } => {
                 self.load_home_with_chip(chip);
             }
             BackendCmd::RefreshActivePlaylist => {
-                if let Some(id) = self.playlist_id.clone() {
-                    let heading = self.playlist_heading.clone();
-                    let subtitle = self.playlist_subtitle.clone();
-                    let cover = self.playlist_cover_url.clone();
-                    let editable = self.playlist_editable;
+                if let Some(id) = self.published.detail.playlist_id.clone() {
+                    let heading = self.published.detail.playlist_heading.clone();
+                    let subtitle = self.published.detail.playlist_subtitle.clone();
+                    let cover = self.published.detail.playlist_cover_url.clone();
+                    let editable = self.published.detail.playlist_editable;
                     self.open_collection(id, heading, subtitle, cover, editable, true)
                         .await;
                 }
             }
             BackendCmd::RefreshHome => {
-                self.load_home_with_chip(self.active_home_chip.clone());
+                self.load_home_with_chip(self.published.home.active_home_chip.clone());
                 self.load_listening_history();
             }
             BackendCmd::RefreshExplore => {
@@ -409,14 +356,15 @@ impl BackendEngine {
                 self.refresh_account();
                 self.load_library_extras();
                 self.refresh_downloads();
-                if let Some(sid) = self.active_server_id.clone() {
-                    self.load_server_browse(sid, None, self.server_current_folder.clone());
+                if let Some(sid) = self.published.servers.active_server_id.clone() {
+                    let folder = self.published.servers.server_current_folder.clone();
+                    self.load_server_browse(sid, None, folder);
                 }
             }
             BackendCmd::RefreshHistory => {
                 self.load_listening_history();
             }
-            BackendCmd::StartTrackRadio(track) => {
+            BackendCmd::StartTrackRadio { track } => {
                 self.start_track_radio(track);
             }
             BackendCmd::StartQuickRadio => {
@@ -425,22 +373,24 @@ impl BackendEngine {
             BackendCmd::RefreshAccount => {
                 self.refresh_account();
             }
-            BackendCmd::SignInWithBrowser(browser_id) => {
+            BackendCmd::SignInWithBrowser { browser_id } => {
                 self.start_sign_in(browser_id);
             }
             BackendCmd::ClearSignInError => {
-                self.sign_in_error = None;
+                if self.published.auth.sign_in_error.is_some() {
+                    self.published.auth.mutate(|a| a.sign_in_error = None);
+                }
             }
             BackendCmd::SignOut => {
                 self.sign_out().await;
             }
-            BackendCmd::SetActiveProvider(provider) => {
+            BackendCmd::SetActiveProvider { provider } => {
                 self.set_active_provider(provider).await;
             }
-            BackendCmd::SignOutProvider(provider) => {
+            BackendCmd::SignOutProvider { provider } => {
                 self.sign_out_provider(provider).await;
             }
-            BackendCmd::SignInDeezerArl(arl) => {
+            BackendCmd::SignInDeezerArl { arl } => {
                 self.sign_in_deezer_arl(arl);
             }
             BackendCmd::SignInQobuzCredentials {
@@ -449,35 +399,36 @@ impl BackendEngine {
             } => {
                 self.sign_in_qobuz_credentials(email_or_username, password);
             }
-            BackendCmd::SignInQobuzToken(token) => {
+            BackendCmd::SignInQobuzToken { token } => {
                 self.sign_in_qobuz_token(token);
             }
             BackendCmd::StartTidalDeviceAuth => {
                 self.start_tidal_device_auth();
             }
-            BackendCmd::PollTidalDeviceAuth(device_code) => {
+            BackendCmd::PollTidalDeviceAuth { device_code } => {
                 self.poll_tidal_device_auth(device_code);
             }
             BackendCmd::CancelTidalDeviceAuth => {
-                self.tidal_device_auth = None;
-                self.revisions.auth = self.revisions.auth.wrapping_add(1);
+                self.published.auth.mutate(|a| a.tidal_device_auth = None);
             }
-            BackendCmd::SetAudioQuality(tier) => {
-                self.config.audio_quality = tier;
-                self.revisions.config = self.revisions.config.wrapping_add(1);
+            BackendCmd::SetAudioQuality { tier } => {
+                self.published.config.mutate(|c| c.audio_quality = tier);
                 self.save_config_async();
                 self.resolver.set_quality_tier(tier).await;
-                self.status_line = format!("Audio quality: {}", tier.display_label());
+                self.published.status.mutate(|st| {
+                    st.status_line = format!("Audio quality: {}", tier.display_label())
+                });
             }
-            BackendCmd::SelectLyricsProvider(provider_id) => {
+            BackendCmd::SelectLyricsProvider { provider_id } => {
                 self.select_lyrics_provider(&provider_id);
             }
-            BackendCmd::SetLyricsProviderOrder(order) => {
+            BackendCmd::SetLyricsProviderOrder { order } => {
                 self.set_lyrics_provider_order(order);
             }
-            BackendCmd::SetAutoUpgradeDownloadsToFlac(enabled) => {
-                self.config.auto_upgrade_downloads_to_flac = enabled;
-                self.revisions.config = self.revisions.config.wrapping_add(1);
+            BackendCmd::SetAutoUpgradeDownloadsToFlac { enabled } => {
+                self.published
+                    .config
+                    .mutate(|c| c.auto_upgrade_downloads_to_flac = enabled);
                 self.save_config_async();
                 if enabled {
                     self.upgrade_lossy_downloads().await;
@@ -486,16 +437,20 @@ impl BackendEngine {
             BackendCmd::UpgradeLossyDownloads => {
                 self.upgrade_lossy_downloads().await;
             }
-            BackendCmd::SetSmartSyncIntervalHours(hours) => {
+            BackendCmd::SetSmartSyncIntervalHours { hours } => {
                 let snapped = sonata_runtime::config::sanitize_smart_sync_interval_hours(hours);
-                self.config.smart_sync_interval_hours = snapped;
-                self.revisions.config = self.revisions.config.wrapping_add(1);
+                self.published
+                    .config
+                    .mutate(|c| c.smart_sync_interval_hours = snapped);
                 self.save_config_async();
-                self.status_line = format!("Smart offline sync interval: {snapped}h");
+                self.published.status.mutate(|st| {
+                    st.status_line = format!("Smart offline sync interval: {snapped}h");
+                });
             }
-            BackendCmd::SetActiveUserCounterEnabled(enabled) => {
-                self.config.active_user_counter_enabled = enabled;
-                self.revisions.config = self.revisions.config.wrapping_add(1);
+            BackendCmd::SetActiveUserCounterEnabled { enabled } => {
+                self.published
+                    .config
+                    .mutate(|c| c.active_user_counter_enabled = enabled);
                 self.save_config_async();
                 if enabled {
                     sonata_runtime::active_users::spawn_heartbeat(
@@ -507,7 +462,7 @@ impl BackendEngine {
                     );
                 }
             }
-            BackendCmd::DeleteRemotePlaylist(playlist_id) => {
+            BackendCmd::DeleteRemotePlaylist { playlist_id } => {
                 self.delete_remote_playlist(playlist_id);
             }
             BackendCmd::ToggleFollowArtist {
@@ -516,11 +471,11 @@ impl BackendEngine {
             } => {
                 self.toggle_follow_artist(channel_id, subscribe);
             }
-            BackendCmd::FetchSearchSuggestions(q) => {
-                self.fetch_search_suggestions(&q);
+            BackendCmd::FetchSearchSuggestions { query } => {
+                self.fetch_search_suggestions(&query);
             }
-            BackendCmd::Search(q) => {
-                self.execute_search(&q);
+            BackendCmd::Search { query } => {
+                self.execute_search(&query);
             }
             BackendCmd::PlayTracks {
                 tracks,
@@ -533,28 +488,29 @@ impl BackendEngine {
                 let (mut tracks, remapped_start) = match filter_playable_tracks_for_mode_for(
                     tracks,
                     start_index,
-                    self.config.personal_only_mode,
-                    &self.downloaded_track_ids,
-                    self.config.language,
+                    self.published.config.personal_only_mode,
+                    &self.published.downloads.downloaded_track_ids,
+                    self.published.config.language,
                 ) {
                     Ok(res) => res,
                     Err(msg) => {
-                        self.status_line = msg.to_string();
+                        self.published
+                            .status
+                            .mutate(|st| st.status_line = msg.to_string());
                         return;
                     }
                 };
                 for t in &mut tracks {
                     self.hydrate_self_hosted_track_art(t);
                 }
-                self.active_queue_playlist_id = match self.active_nav {
-                    NavTarget::Playlist(ref pid) => Some(pid.clone()),
-                    NavTarget::Album(ref aid) => Some(aid.clone()),
+                self.active_queue_playlist_id = match self.published.status.active_nav {
+                    NavTarget::Playlist { ref id } => Some(id.clone()),
+                    NavTarget::Album { ref id } => Some(id.clone()),
                     _ => None,
                 };
                 let idx = if shuffle {
-                    self.playback.shuffle = true;
-                    self.config.shuffle = true;
-                    self.revisions.config = self.revisions.config.wrapping_add(1);
+                    self.published.playback.mutate(|p| p.shuffle = true);
+                    self.published.config.mutate(|c| c.shuffle = true);
                     self.save_config_async();
                     let _ = self.session.send(SessionCommand::SetShuffle(true)).await;
                     let nanos = std::time::SystemTime::now()
@@ -574,16 +530,21 @@ impl BackendEngine {
                     })
                     .await;
             }
-            BackendCmd::PlayQueueIndex(idx) => {
-                if self.config.personal_only_mode {
-                    if let Some(tr) = self.playback.queue.get(idx) {
+            BackendCmd::PlayQueueIndex { index } => {
+                if self.published.config.personal_only_mode {
+                    if let Some(tr) = self.published.queue.queue.get(index) {
                         if !can_play_track_in_mode(
                             tr,
                             true,
-                            self.downloaded_track_ids.contains(&tr.id),
+                            self.published
+                                .downloads
+                                .downloaded_track_ids
+                                .contains(&tr.id),
                         ) {
-                            let s = sonata_runtime::i18n::strings(self.config.language);
-                            self.status_line = s.personal_only_streaming_disabled.to_string();
+                            let s = sonata_runtime::i18n::strings(self.published.config.language);
+                            self.published.status.mutate(|st| {
+                                st.status_line = s.personal_only_streaming_disabled.to_string();
+                            });
                             return;
                         }
                     }
@@ -591,19 +552,24 @@ impl BackendEngine {
                 let _ = self
                     .session
                     .send(SessionCommand::PlayIndex {
-                        index: idx,
+                        index,
                         push_history: true,
                     })
                     .await;
             }
-            BackendCmd::PlayTrackNext(track) => {
+            BackendCmd::PlayTrackNext { track } => {
                 if !can_play_track_in_mode(
                     &track,
-                    self.config.personal_only_mode,
-                    self.downloaded_track_ids.contains(&track.id),
+                    self.published.config.personal_only_mode,
+                    self.published
+                        .downloads
+                        .downloaded_track_ids
+                        .contains(&track.id),
                 ) {
-                    let s = sonata_runtime::i18n::strings(self.config.language);
-                    self.status_line = s.personal_only_streaming_disabled.to_string();
+                    let s = sonata_runtime::i18n::strings(self.published.config.language);
+                    self.published.status.mutate(|st| {
+                        st.status_line = s.personal_only_streaming_disabled.to_string();
+                    });
                     return;
                 }
                 let mut track = track;
@@ -613,14 +579,19 @@ impl BackendEngine {
                     .send(SessionCommand::PlayTrackNext(track))
                     .await;
             }
-            BackendCmd::AddTrackToQueue(track) => {
+            BackendCmd::AddTrackToQueue { track } => {
                 if !can_play_track_in_mode(
                     &track,
-                    self.config.personal_only_mode,
-                    self.downloaded_track_ids.contains(&track.id),
+                    self.published.config.personal_only_mode,
+                    self.published
+                        .downloads
+                        .downloaded_track_ids
+                        .contains(&track.id),
                 ) {
-                    let s = sonata_runtime::i18n::strings(self.config.language);
-                    self.status_line = s.personal_only_streaming_disabled.to_string();
+                    let s = sonata_runtime::i18n::strings(self.published.config.language);
+                    self.published.status.mutate(|st| {
+                        st.status_line = s.personal_only_streaming_disabled.to_string();
+                    });
                     return;
                 }
                 let mut track = track;
@@ -630,10 +601,10 @@ impl BackendEngine {
                     .send(SessionCommand::AddTrackToQueue(track))
                     .await;
             }
-            BackendCmd::RemoveFromQueue(idx) => {
+            BackendCmd::RemoveFromQueue { index } => {
                 let _ = self
                     .session
-                    .send(SessionCommand::RemoveFromQueue(idx))
+                    .send(SessionCommand::RemoveFromQueue(index))
                     .await;
             }
             BackendCmd::MoveQueueItem { from, to } => {
@@ -651,7 +622,7 @@ impl BackendEngine {
             BackendCmd::TogglePause => {
                 let _ = self.session.send(SessionCommand::TogglePause).await;
             }
-            BackendCmd::SetPaused(paused) => {
+            BackendCmd::SetPaused { paused } => {
                 let _ = self.session.send(SessionCommand::SetPaused(paused)).await;
             }
             BackendCmd::Stop => {
@@ -668,119 +639,132 @@ impl BackendEngine {
                     })
                     .await;
             }
-            BackendCmd::SeekAbsolute(secs) => {
+            BackendCmd::SeekAbsolute { secs } => {
                 let _ = self.session.send(SessionCommand::SeekAbsolute(secs)).await;
             }
-            BackendCmd::SeekRelative(delta) => {
-                let _ = self.session.send(SessionCommand::SeekRelative(delta)).await;
+            BackendCmd::SeekRelative { secs } => {
+                let _ = self.session.send(SessionCommand::SeekRelative(secs)).await;
             }
-            BackendCmd::SetVolume(vol) => {
-                let clamped = vol.min(100);
-                self.muted = false;
-                self.playback.volume = clamped;
-                self.config.volume = clamped;
+            BackendCmd::SetVolume { volume } => {
+                let clamped = volume.min(100);
+                self.published.playback.mutate(|p| {
+                    p.muted = false;
+                    p.volume = clamped;
+                });
+                self.published.config.mutate(|c| c.volume = clamped);
                 self.config_dirty = true;
-                self.revisions.config = self.revisions.config.wrapping_add(1);
                 let _ = self.session.send(SessionCommand::SetVolume(clamped)).await;
             }
             BackendCmd::ToggleMute => {
-                self.muted = !self.muted;
-                let _ = self
-                    .session
-                    .send(SessionCommand::SetMuted(self.muted))
-                    .await;
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.status_line = if self.muted {
-                    s.audio_muted.to_string()
-                } else {
-                    format!("{}: {}%", s.volume_label, self.config.volume)
-                };
+                let muted = self.published.playback.mutate(|p| {
+                    p.muted = !p.muted;
+                    p.muted
+                });
+                let _ = self.session.send(SessionCommand::SetMuted(muted)).await;
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
+                let vol = self.published.config.volume;
+                self.published.status.mutate(|st| {
+                    st.status_line = if muted {
+                        s.audio_muted.to_string()
+                    } else {
+                        format!("{}: {}%", s.volume_label, vol)
+                    };
+                });
             }
             BackendCmd::ToggleShuffle => {
-                self.playback.shuffle = !self.playback.shuffle;
-                self.config.shuffle = self.playback.shuffle;
-                self.revisions.config = self.revisions.config.wrapping_add(1);
+                let next_shuffle = self.published.playback.mutate(|p| {
+                    p.shuffle = !p.shuffle;
+                    p.shuffle
+                });
+                self.published.config.mutate(|c| c.shuffle = next_shuffle);
                 self.save_config_async();
                 let _ = self
                     .session
-                    .send(SessionCommand::SetShuffle(self.playback.shuffle))
+                    .send(SessionCommand::SetShuffle(next_shuffle))
                     .await;
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.status_line = format!(
-                    "{}: {}",
-                    s.shuffle,
-                    if self.playback.shuffle {
-                        s.on_label
-                    } else {
-                        s.off
-                    }
-                );
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
+                self.published.status.mutate(|st| {
+                    st.status_line = format!(
+                        "{}: {}",
+                        s.shuffle,
+                        if next_shuffle { s.on_label } else { s.off }
+                    );
+                });
             }
-            BackendCmd::SetShuffle(on) => {
-                self.playback.shuffle = on;
-                self.config.shuffle = on;
-                self.revisions.config = self.revisions.config.wrapping_add(1);
+            BackendCmd::SetShuffle { shuffle } => {
+                self.published.playback.mutate(|p| p.shuffle = shuffle);
+                self.published.config.mutate(|c| c.shuffle = shuffle);
                 self.save_config_async();
-                let _ = self.session.send(SessionCommand::SetShuffle(on)).await;
+                let _ = self.session.send(SessionCommand::SetShuffle(shuffle)).await;
             }
             BackendCmd::CycleRepeat => {
-                let next = self.playback.repeat.next();
-                self.playback.repeat = next;
-                self.config.repeat_mode = next;
-                self.revisions.config = self.revisions.config.wrapping_add(1);
+                let next = self.published.playback.mutate(|p| {
+                    let next = p.repeat.next();
+                    p.repeat = next;
+                    next
+                });
+                self.published.config.mutate(|c| c.repeat_mode = next);
                 self.save_config_async();
                 let _ = self.session.send(SessionCommand::SetRepeat(next)).await;
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.status_line = format!(
-                    "{}: {}",
-                    s.repeat,
-                    sonata_runtime::i18n::repeat_mode_label(self.config.language, next)
-                );
+                let lang = self.published.config.language;
+                let s = sonata_runtime::i18n::strings(lang);
+                self.published.status.mutate(|st| {
+                    st.status_line = format!(
+                        "{}: {}",
+                        s.repeat,
+                        sonata_runtime::i18n::repeat_mode_label(lang, next)
+                    );
+                });
             }
-            BackendCmd::SetRepeat(mode) => {
-                self.playback.repeat = mode;
-                self.config.repeat_mode = mode;
-                self.revisions.config = self.revisions.config.wrapping_add(1);
+            BackendCmd::SetRepeat { mode } => {
+                self.published.playback.mutate(|p| p.repeat = mode);
+                self.published.config.mutate(|c| c.repeat_mode = mode);
                 self.save_config_async();
                 let _ = self.session.send(SessionCommand::SetRepeat(mode)).await;
             }
             BackendCmd::ToggleAutoplay => {
-                self.config.autoplay = !self.config.autoplay;
-                self.revisions.config = self.revisions.config.wrapping_add(1);
+                let autoplay = self.published.config.mutate(|c| {
+                    c.autoplay = !c.autoplay;
+                    c.autoplay
+                });
                 self.save_config_async();
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.status_line = if self.config.autoplay {
-                    s.autoplay_on.to_string()
-                } else {
-                    s.autoplay_off.to_string()
-                };
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
+                self.published.status.mutate(|st| {
+                    st.status_line = if autoplay {
+                        s.autoplay_on.to_string()
+                    } else {
+                        s.autoplay_off.to_string()
+                    };
+                });
             }
             BackendCmd::ToggleHiFi => {
-                self.config.hifi_substitution = !self.config.hifi_substitution;
-                self.revisions.config = self.revisions.config.wrapping_add(1);
+                let hifi = self.published.config.mutate(|c| {
+                    c.hifi_substitution = !c.hifi_substitution;
+                    c.hifi_substitution
+                });
                 self.save_config_async();
                 let _ = self
                     .session
                     .send(SessionCommand::UpdatePolicy {
                         policy: self.session_policy(),
-                        trigger_upgrade: self.config.hifi_substitution,
+                        trigger_upgrade: hifi,
                     })
                     .await;
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.status_line = format!(
-                    "{}: {}",
-                    s.hifi_upgrade,
-                    if self.config.hifi_substitution {
-                        s.enabled
-                    } else {
-                        s.disabled
-                    }
-                );
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
+                self.published.status.mutate(|st| {
+                    st.status_line = format!(
+                        "{}: {}",
+                        s.hifi_upgrade,
+                        if hifi { s.enabled } else { s.disabled }
+                    );
+                });
             }
             BackendCmd::ToggleJioSaavn => {
-                self.config.jiosaavn_enabled = !self.config.jiosaavn_enabled;
-                self.revisions.config = self.revisions.config.wrapping_add(1);
-                let effective = self.config.effective_jiosaavn_enabled();
+                let jio = self.published.config.mutate(|c| {
+                    c.jiosaavn_enabled = !c.jiosaavn_enabled;
+                    c.jiosaavn_enabled
+                });
+                let effective = self.published.config.effective_jiosaavn_enabled();
                 self.resolver
                     .update_profile(|profile| profile.jiosaavn_enabled = effective);
                 self.save_config_async();
@@ -791,23 +775,28 @@ impl BackendEngine {
                         trigger_upgrade: effective,
                     })
                     .await;
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.status_line = format!(
-                    "{}: {}",
-                    s.jiosaavn_module,
-                    if self.config.personal_only_mode && self.config.jiosaavn_enabled {
-                        s.saved_on_paused_personal
-                    } else if self.config.jiosaavn_enabled {
-                        s.enabled
-                    } else {
-                        s.disabled
-                    }
-                );
+                let personal_only = self.published.config.personal_only_mode;
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
+                self.published.status.mutate(|st| {
+                    st.status_line = format!(
+                        "{}: {}",
+                        s.jiosaavn_module,
+                        if personal_only && jio {
+                            s.saved_on_paused_personal
+                        } else if jio {
+                            s.enabled
+                        } else {
+                            s.disabled
+                        }
+                    );
+                });
             }
             BackendCmd::TogglePersonalOnlyMode => {
-                self.config.personal_only_mode = !self.config.personal_only_mode;
-                self.revisions.config = self.revisions.config.wrapping_add(1);
-                let effective_jio = self.config.effective_jiosaavn_enabled();
+                let personal_only = self.published.config.mutate(|c| {
+                    c.personal_only_mode = !c.personal_only_mode;
+                    c.personal_only_mode
+                });
+                let effective_jio = self.published.config.effective_jiosaavn_enabled();
                 self.resolver
                     .update_profile(|profile| profile.jiosaavn_enabled = effective_jio);
                 self.save_config_async();
@@ -818,32 +807,43 @@ impl BackendEngine {
                         trigger_upgrade: false,
                     })
                     .await;
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                if self.config.personal_only_mode {
-                    self.motion_cover_path = None;
-                    self.home_loading = false;
-                    self.explore_loading = false;
-                    self.radio_loading = false;
-                    self.library_extras_loading = false;
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
+                if personal_only {
+                    self.published
+                        .playback
+                        .mutate(|p| p.motion_cover_path = None);
+                    self.published.home.mutate(|h| h.home_loading = false);
+                    self.published
+                        .explore
+                        .mutate(|ex| ex.explore_loading = false);
+                    self.published.radio.mutate(|r| r.radio_loading = false);
+                    self.published
+                        .playlists
+                        .mutate(|pl| pl.library_extras_loading = false);
                     self.prefetched_autoplay_seed = None;
                     self.prefetched_autoplay_tracks.clear();
-                    self.revisions.home = self.revisions.home.wrapping_add(1);
-                    self.revisions.explore = self.revisions.explore.wrapping_add(1);
-                    self.revisions.radio = self.revisions.radio.wrapping_add(1);
-                    if let Some(cur) = self.playback.current_track() {
+                    if let Some(cur) = self.current_track() {
                         if !can_play_track_in_mode(
                             cur,
                             true,
-                            self.downloaded_track_ids.contains(&cur.id),
+                            self.published
+                                .downloads
+                                .downloaded_track_ids
+                                .contains(&cur.id),
                         ) {
                             let _ = self.session.send(SessionCommand::Stop).await;
                         }
                     }
-                    self.status_line = s.personal_only_enabled_preserved.to_string();
+                    self.published.status.mutate(|st| {
+                        st.status_line = s.personal_only_enabled_preserved.to_string();
+                    });
                 } else {
-                    self.status_line = s.streaming_restored.to_string();
+                    self.published
+                        .status
+                        .mutate(|st| st.status_line = s.streaming_restored.to_string());
                     if !self.ytm.is_authenticated() {
-                        if let Some(browser_id) = self.config.desktop_ytm_browser.clone() {
+                        if let Some(browser_id) = self.published.config.desktop_ytm_browser.clone()
+                        {
                             self.start_sign_in(browser_id);
                         } else {
                             self.load_home_feed();
@@ -859,18 +859,21 @@ impl BackendEngine {
                     }
                 }
             }
-            BackendCmd::SetAutoDownloadLiked(enabled) => {
-                if self.config.auto_download_liked != enabled {
-                    self.config.auto_download_liked = enabled;
-                    self.revisions.config = self.revisions.config.wrapping_add(1);
+            BackendCmd::SetAutoDownloadLiked { enabled } => {
+                if self.published.config.auto_download_liked != enabled {
+                    self.published
+                        .config
+                        .mutate(|c| c.auto_download_liked = enabled);
                     self.save_config_async();
                 }
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.status_line = format!(
-                    "{}: {}",
-                    s.auto_download_liked,
-                    if enabled { s.enabled } else { s.disabled }
-                );
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
+                self.published.status.mutate(|st| {
+                    st.status_line = format!(
+                        "{}: {}",
+                        s.auto_download_liked,
+                        if enabled { s.enabled } else { s.disabled }
+                    );
+                });
                 if enabled {
                     self.trigger_auto_download_liked_sync().await;
                 } else {
@@ -880,44 +883,52 @@ impl BackendEngine {
                     {
                         handle.abort();
                     }
-                    self.synced_collection_ids
-                        .remove(sonata_runtime::downloads::LIKED_MUSIC_COLLECTION_ID);
-                    self.revisions.downloads = self.revisions.downloads.wrapping_add(1);
+                    self.published.downloads.mutate(|d| {
+                        d.synced_collection_ids
+                            .remove(sonata_runtime::downloads::LIKED_MUSIC_COLLECTION_ID);
+                    });
                 }
             }
             BackendCmd::ToggleLocalMusicEnabled => {
-                self.config.local_music_enabled = !self.config.local_music_enabled;
-                self.revisions.config = self.revisions.config.wrapping_add(1);
+                let enabled = self.published.config.mutate(|c| {
+                    c.local_music_enabled = !c.local_music_enabled;
+                    c.local_music_enabled
+                });
                 self.save_config_async();
-                if self.config.local_music_enabled {
+                if enabled {
                     self.scan_local_music();
                 } else {
                     self.local_scan_req_id = self.local_scan_req_id.wrapping_add(1);
-                    self.local_scanning = false;
-                    self.local_scan = LocalScanResult::default();
-                    self.revisions.local = self.revisions.local.wrapping_add(1);
-                    let s = sonata_runtime::i18n::strings(self.config.language);
-                    self.status_line = s.local_music_disabled.to_string();
+                    self.published.local.mutate(|l| {
+                        l.local_scanning = false;
+                        l.local_scan = LocalScanResult::default();
+                    });
+                    let s = sonata_runtime::i18n::strings(self.published.config.language);
+                    self.published
+                        .status
+                        .mutate(|st| st.status_line = s.local_music_disabled.to_string());
                 }
             }
-            BackendCmd::AddLocalMusicDir(dir) => {
-                let trimmed = dir.to_string_lossy().trim().to_string();
+            BackendCmd::AddLocalMusicDir { path } => {
+                let trimmed = path.to_string_lossy().trim().to_string();
                 if !trimmed.is_empty() {
-                    let path = PathBuf::from(trimmed);
-                    if !self.config.local_music_dirs.contains(&path) {
-                        self.config.local_music_dirs.push(path.clone());
-                        self.revisions.config = self.revisions.config.wrapping_add(1);
+                    let dir = PathBuf::from(trimmed);
+                    if !self.published.config.local_music_dirs.contains(&dir) {
+                        self.published
+                            .config
+                            .mutate(|c| c.local_music_dirs.push(dir.clone()));
                         self.save_config_async();
                     }
-                    let _ = self.win_tx.send(UiWindowCmd::AllowAssetDir(path));
+                    let _ = self.win_tx.send(UiWindowCmd::AllowAssetDir(dir));
                     self.scan_local_music();
                 }
             }
-            BackendCmd::RemoveLocalMusicDir(dir) => {
-                self.config.local_music_dirs.retain(|d| d != &dir);
-                self.revisions.config = self.revisions.config.wrapping_add(1);
+            BackendCmd::RemoveLocalMusicDir { path } => {
+                self.published
+                    .config
+                    .mutate(|c| c.local_music_dirs.retain(|d| d != &path));
                 self.save_config_async();
-                if self.config.local_music_enabled {
+                if self.published.config.local_music_enabled {
                     self.scan_local_music();
                 }
             }
@@ -925,31 +936,32 @@ impl BackendEngine {
                 self.scan_local_music();
             }
             BackendCmd::ToggleAttributePersonalToYtm => {
-                self.config.scrobble_servers_to_ytm = !self.config.scrobble_servers_to_ytm;
-                self.revisions.config = self.revisions.config.wrapping_add(1);
+                let scrobble = self.published.config.mutate(|c| {
+                    c.scrobble_servers_to_ytm = !c.scrobble_servers_to_ytm;
+                    c.scrobble_servers_to_ytm
+                });
                 self.save_config_async();
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.status_line = format!(
-                    "{}: {}",
-                    s.attribute_personal_to_ytm,
-                    if self.config.scrobble_servers_to_ytm {
-                        s.enabled
-                    } else {
-                        s.disabled
-                    }
-                );
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
+                self.published.status.mutate(|st| {
+                    st.status_line = format!(
+                        "{}: {}",
+                        s.attribute_personal_to_ytm,
+                        if scrobble { s.enabled } else { s.disabled }
+                    );
+                });
             }
-            BackendCmd::StepCacheLimit(forward) => {
-                self.config.cache_limit_gb =
-                    AppConfig::step_cache_limit_gb(self.config.cache_limit_gb, forward);
-                self.revisions.config = self.revisions.config.wrapping_add(1);
+            BackendCmd::StepCacheLimit { up } => {
+                let gb = self.published.config.mutate(|c| {
+                    c.cache_limit_gb = AppConfig::step_cache_limit_gb(c.cache_limit_gb, up);
+                    c.cache_limit_gb
+                });
                 self.save_config_async();
-                let limit_bytes = self.config.cache_limit_bytes();
+                let limit_bytes = self.published.config.cache_limit_bytes();
                 self.cache_limit_bytes.store(limit_bytes, Ordering::Relaxed);
                 self.resolver
                     .update_profile(|profile| profile.cache_limit_bytes = limit_bytes);
                 if let Some(cache) = self.cache_db.clone() {
-                    let enabled = self.config.cache_limit_gb > 0;
+                    let enabled = gb > 0;
                     tokio::task::spawn_blocking(move || {
                         cache.set_enabled(enabled);
                     });
@@ -965,83 +977,86 @@ impl BackendEngine {
                 tokio::spawn(async move {
                     enforce_media_cache_limit_async(paths, limit_bytes).await;
                 });
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.status_line = if self.config.cache_limit_gb == 0 {
-                    s.cache_disabled_cleanup.to_string()
-                } else {
-                    format!(
-                        "{}: {}",
-                        s.cache_limit,
-                        AppConfig::cache_limit_label_for(
-                            self.config.language,
-                            self.config.cache_limit_gb
+                let lang = self.published.config.language;
+                let s = sonata_runtime::i18n::strings(lang);
+                self.published.status.mutate(|st| {
+                    st.status_line = if gb == 0 {
+                        s.cache_disabled_cleanup.to_string()
+                    } else {
+                        format!(
+                            "{}: {}",
+                            s.cache_limit,
+                            AppConfig::cache_limit_label_for(lang, gb)
                         )
-                    )
-                };
+                    };
+                });
             }
             BackendCmd::ToggleMotionCovers => {
-                self.config.motion_covers = !self.config.motion_covers;
-                self.revisions.config = self.revisions.config.wrapping_add(1);
+                let motion = self.published.config.mutate(|c| {
+                    c.motion_covers = !c.motion_covers;
+                    c.motion_covers
+                });
                 self.save_config_async();
-                if !self.config.motion_covers {
-                    self.motion_cover_path = None;
+                if !motion {
+                    self.published
+                        .playback
+                        .mutate(|p| p.motion_cover_path = None);
                 } else {
-                    self.missing_motion_covers.clear();
-                    self.motion_cover_attempted_play_seq = None;
+                    self.media_loader.clear_motion_cover_negative_cache();
                     self.start_cover_enrichment();
                 }
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.status_line = format!(
-                    "{}: {}",
-                    s.motion_covers,
-                    if self.config.motion_covers {
-                        s.enabled
-                    } else {
-                        s.disabled
-                    }
-                );
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
+                self.published.status.mutate(|st| {
+                    st.status_line = format!(
+                        "{}: {}",
+                        s.motion_covers,
+                        if motion { s.enabled } else { s.disabled }
+                    );
+                });
             }
             BackendCmd::ToggleReduceMotion => {
-                self.config.reduce_motion = !self.config.reduce_motion;
-                self.revisions.config = self.revisions.config.wrapping_add(1);
+                let reduce = self.published.config.mutate(|c| {
+                    c.reduce_motion = !c.reduce_motion;
+                    c.reduce_motion
+                });
                 self.save_config_async();
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.status_line = format!(
-                    "{}: {}",
-                    s.reduce_motion,
-                    if self.config.reduce_motion {
-                        s.enabled
-                    } else {
-                        s.disabled
-                    }
-                );
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
+                self.published.status.mutate(|st| {
+                    st.status_line = format!(
+                        "{}: {}",
+                        s.reduce_motion,
+                        if reduce { s.enabled } else { s.disabled }
+                    );
+                });
             }
-            BackendCmd::SetLanguage(lang) => {
-                if self.config.language != lang {
-                    self.config.language = lang;
-                    self.revisions.config = self.revisions.config.wrapping_add(1);
+            BackendCmd::SetLanguage { language } => {
+                if self.published.config.language != language {
+                    self.published.config.mutate(|c| c.language = language);
                     self.save_config_async();
-                    self.ytm.set_language(lang.code()).await;
+                    self.catalog.set_language(language.code()).await;
                     if let Some(db) = self.cache_db.clone() {
                         tokio::task::spawn_blocking(move || {
                             db.invalidate_playlist(None);
                         });
                     }
-                    if self.config.lyrics_translate {
-                        self.translated_lyrics = None;
-                        self.revisions.lyrics = self.revisions.lyrics.wrapping_add(1);
+                    if self.published.config.lyrics_translate {
+                        self.published.lyrics.mutate(|l| l.translated_lyrics = None);
                         self.refresh_lyrics_transforms();
                     }
+                    self.published.status.touch();
                     self.load_home_feed();
                     self.load_explore();
                     self.load_radio_mixes();
                 }
             }
-            BackendCmd::SetPlaybackSpeed(speed) => {
+            BackendCmd::SetPlaybackSpeed { speed } => {
                 let sanitized = sonata_runtime::config::sanitize_playback_speed(speed);
-                self.playback_speed = sanitized;
-                self.config.playback_speed = sanitized;
-                self.revisions.config = self.revisions.config.wrapping_add(1);
+                self.published
+                    .playback
+                    .mutate(|p| p.playback_speed = sanitized);
+                self.published
+                    .config
+                    .mutate(|c| c.playback_speed = sanitized);
                 self.refresh_bit_transparent_dsp();
                 self.save_config_async();
                 let _ = self
@@ -1049,31 +1064,36 @@ impl BackendEngine {
                     .send(SessionCommand::SetPlaybackSpeed(sanitized))
                     .await;
                 self.sync_discord_rpc();
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.status_line = format!("{}: {sanitized:.2}x", s.playback_speed);
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
+                self.published.status.mutate(|st| {
+                    st.status_line = format!("{}: {sanitized:.2}x", s.playback_speed);
+                });
             }
             BackendCmd::ToggleSkipSilence => {
-                self.config.skip_silence = !self.config.skip_silence;
-                self.revisions.config = self.revisions.config.wrapping_add(1);
-                self.skip_silence = self.config.skip_silence && !self.video_mode;
+                let skip_cfg = self.published.config.mutate(|c| {
+                    c.skip_silence = !c.skip_silence;
+                    c.skip_silence
+                });
+                let video_mode = self.published.playback.video_mode;
+                self.published
+                    .playback
+                    .mutate(|p| p.skip_silence = skip_cfg && !video_mode);
                 self.refresh_bit_transparent_dsp();
                 self.save_config_async();
                 let _ = self
                     .session
-                    .send(SessionCommand::SetSkipSilence(self.config.skip_silence))
+                    .send(SessionCommand::SetSkipSilence(skip_cfg))
                     .await;
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.status_line = format!(
-                    "{}: {}",
-                    s.skip_silence,
-                    if self.config.skip_silence {
-                        s.enabled
-                    } else {
-                        s.disabled
-                    }
-                );
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
+                self.published.status.mutate(|st| {
+                    st.status_line = format!(
+                        "{}: {}",
+                        s.skip_silence,
+                        if skip_cfg { s.enabled } else { s.disabled }
+                    );
+                });
             }
-            BackendCmd::SetSleepTimer(seconds) => {
+            BackendCmd::SetSleepTimer { seconds } => {
                 let clamped = seconds.filter(|&s| s > 0).map(|s| s.min(86_400));
                 self.sleep_timer_deadline =
                     clamped.and_then(|secs| Instant::now().checked_add(Duration::from_secs(secs)));
@@ -1081,75 +1101,74 @@ impl BackendEngine {
                     .session
                     .send(SessionCommand::SetSleepTimer(clamped))
                     .await;
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.status_line = match clamped {
-                    Some(secs) if secs > 0 => {
-                        sonata_runtime::i18n::fmt_sleep_timer_set(self.config.language, secs / 60)
-                    }
-                    _ => s.sleep_timer_off.to_string(),
-                };
+                let lang = self.published.config.language;
+                let s = sonata_runtime::i18n::strings(lang);
+                self.published.status.mutate(|st| {
+                    st.status_line = match clamped {
+                        Some(secs) if secs > 0 => {
+                            sonata_runtime::i18n::fmt_sleep_timer_set(lang, secs / 60)
+                        }
+                        _ => s.sleep_timer_off.to_string(),
+                    };
+                });
             }
             BackendCmd::ToggleLyricsTranslate => {
-                self.config.lyrics_translate = !self.config.lyrics_translate;
-                self.revisions.config = self.revisions.config.wrapping_add(1);
+                let translate = self.published.config.mutate(|c| {
+                    c.lyrics_translate = !c.lyrics_translate;
+                    c.lyrics_translate
+                });
                 self.save_config_async();
-                if !self.config.lyrics_translate {
-                    self.translated_lyrics = None;
-                    self.revisions.lyrics = self.revisions.lyrics.wrapping_add(1);
+                if !translate {
+                    self.published.lyrics.mutate(|l| l.translated_lyrics = None);
                 } else {
                     self.refresh_lyrics_transforms();
                 }
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.status_line = format!(
-                    "{}: {}",
-                    s.translate_lyrics,
-                    if self.config.lyrics_translate {
-                        s.enabled
-                    } else {
-                        s.disabled
-                    }
-                );
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
+                self.published.status.mutate(|st| {
+                    st.status_line = format!(
+                        "{}: {}",
+                        s.translate_lyrics,
+                        if translate { s.enabled } else { s.disabled }
+                    );
+                });
             }
             BackendCmd::ToggleLyricsRomanize => {
-                self.config.lyrics_romanize = !self.config.lyrics_romanize;
-                self.revisions.config = self.revisions.config.wrapping_add(1);
+                let romanize = self.published.config.mutate(|c| {
+                    c.lyrics_romanize = !c.lyrics_romanize;
+                    c.lyrics_romanize
+                });
                 self.save_config_async();
-                if !self.config.lyrics_romanize {
-                    self.romanized_lyrics = None;
-                    self.revisions.lyrics = self.revisions.lyrics.wrapping_add(1);
+                if !romanize {
+                    self.published.lyrics.mutate(|l| l.romanized_lyrics = None);
                 } else {
                     self.refresh_lyrics_transforms();
                 }
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.status_line = format!(
-                    "{}: {}",
-                    s.romanize_lyrics,
-                    if self.config.lyrics_romanize {
-                        s.enabled
-                    } else {
-                        s.disabled
-                    }
-                );
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
+                self.published.status.mutate(|st| {
+                    st.status_line = format!(
+                        "{}: {}",
+                        s.romanize_lyrics,
+                        if romanize { s.enabled } else { s.disabled }
+                    );
+                });
             }
             BackendCmd::SetLyricsOffset { offset_ms } => {
-                self.update_lyrics_offset(LyricsOffsetAction::Set(offset_ms))
-                    .await;
+                self.update_lyrics_offset(LyricsOffsetAction::Set(offset_ms));
             }
             BackendCmd::StepLyricsOffset { delta_ms } => {
-                let current_ms = self.lyrics_offset_ms;
+                let current_ms = self.published.lyrics.lyrics_offset_ms;
                 self.update_lyrics_offset(LyricsOffsetAction::Step {
                     current_ms,
                     delta_ms,
-                })
-                .await;
+                });
             }
-            BackendCmd::SetVideoMode(enabled) => {
+            BackendCmd::SetVideoMode { enabled } => {
                 self.set_video_mode_enabled(enabled).await;
             }
-            BackendCmd::SetVideoQuality(quality) => {
+            BackendCmd::SetVideoQuality { quality } => {
                 self.apply_video_quality(quality).await;
             }
-            BackendCmd::ToggleLike(track) => {
+            BackendCmd::ToggleLike { track } => {
                 self.toggle_like_track(track);
             }
             BackendCmd::ToggleSaveAlbum => {
@@ -1163,13 +1182,13 @@ impl BackendEngine {
             } => {
                 self.toggle_save_playlist(id, title, thumbnail_url, save);
             }
-            BackendCmd::CreateYtmPlaylist(title) => {
-                self.create_ytm_playlist(&title);
+            BackendCmd::CreateYtmPlaylist { name } => {
+                self.create_ytm_playlist(&name);
             }
-            BackendCmd::CreatePersonalPlaylist(title) => {
-                self.create_personal_playlist(&title);
+            BackendCmd::CreatePersonalPlaylist { name } => {
+                self.create_personal_playlist(&name);
             }
-            BackendCmd::SaveQueueAsPersonalPlaylist(name) => {
+            BackendCmd::SaveQueueAsPersonalPlaylist { name } => {
                 self.save_queue_as_personal_playlist(&name);
             }
             BackendCmd::ImportPersonalPlaylist {
@@ -1178,8 +1197,8 @@ impl BackendEngine {
             } => {
                 self.import_personal_playlist(content, fallback_name);
             }
-            BackendCmd::DeduplicatePersonalPlaylist(playlist_id) => {
-                self.deduplicate_personal_playlist(&playlist_id);
+            BackendCmd::DeduplicatePersonalPlaylist { id } => {
+                self.deduplicate_personal_playlist(&id);
             }
             BackendCmd::ExportPlaylist {
                 name,
@@ -1188,8 +1207,8 @@ impl BackendEngine {
             } => {
                 self.export_playlist(name, tracks, format);
             }
-            BackendCmd::DeletePersonalPlaylist(playlist_id) => {
-                self.delete_personal_playlist(&playlist_id);
+            BackendCmd::DeletePersonalPlaylist { id } => {
+                self.delete_personal_playlist(&id);
             }
             BackendCmd::EditPlaylist {
                 playlist_id,
@@ -1232,12 +1251,14 @@ impl BackendEngine {
             BackendCmd::AddTrackToPersonalPlaylist { track, playlist_id } => {
                 self.add_track_to_personal_playlist(track, playlist_id);
             }
-            BackendCmd::RemoveTrackFromPlaylist(idx) => {
-                self.remove_track_from_playlist(idx);
+            BackendCmd::RemoveTrackFromPlaylist { index } => {
+                self.remove_track_from_playlist(index);
             }
             BackendCmd::ClickLinkSpotify => {
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.spotify_notice = Some(s.spotify_preview_notice.to_string());
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
+                self.published
+                    .status
+                    .mutate(|st| st.spotify_notice = Some(s.spotify_preview_notice.to_string()));
             }
             BackendCmd::CheckForUpdates => {
                 self.spawn_update_check();
@@ -1245,10 +1266,31 @@ impl BackendEngine {
             BackendCmd::RefreshDownloads => {
                 self.refresh_downloads();
             }
-            BackendCmd::DownloadTrack { track, collection } => {
+            BackendCmd::DownloadTrack {
+                track,
+                collection_id,
+                collection_title,
+            } => {
+                let collection = collection_id.and_then(|cid| {
+                    let trimmed = cid.trim().to_string();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(sonata_runtime::downloads::DownloadCollectionRef {
+                            collection_id: trimmed,
+                            title: collection_title
+                                .map(|t| t.trim().to_string())
+                                .filter(|t| !t.is_empty())
+                                .unwrap_or_else(|| track.album.clone()),
+                            source: track.source,
+                            artwork_url: track.thumbnail_url.clone(),
+                            position: 0,
+                        })
+                    }
+                });
                 self.download_track(track, collection).await;
             }
-            BackendCmd::RemoveDownloadedTrack(track_id) => {
+            BackendCmd::RemoveDownloadedTrack { track_id } => {
                 self.remove_downloaded_track(track_id);
             }
             BackendCmd::DownloadCollection {
@@ -1261,38 +1303,40 @@ impl BackendEngine {
                 self.download_collection(collection_id, title, source, artwork_url, tracks)
                     .await;
             }
-            BackendCmd::RemoveDownloadedCollection(collection_id) => {
+            BackendCmd::RemoveDownloadedCollection { collection_id } => {
                 self.remove_downloaded_collection(collection_id);
             }
-            BackendCmd::SetDownloadsDir(dir) => {
-                self.set_downloads_dir(dir).await;
+            BackendCmd::SetDownloadsDir { path } => {
+                self.set_downloads_dir(path).await;
             }
-            BackendCmd::StepDownloadsLimit(forward) => {
-                self.step_downloads_limit(forward);
+            BackendCmd::StepDownloadsLimit { up } => {
+                self.step_downloads_limit(up);
             }
             BackendCmd::ClearAllDownloads => {
                 self.clear_all_downloads();
             }
             BackendCmd::ToggleDiscordRpc => {
-                self.config.discord_rpc_enabled = !self.config.discord_rpc_enabled;
-                self.revisions.config = self.revisions.config.wrapping_add(1);
+                let enabled = self.published.config.mutate(|c| {
+                    c.discord_rpc_enabled = !c.discord_rpc_enabled;
+                    c.discord_rpc_enabled
+                });
                 self.save_config_async();
                 self.discord_rpc
-                    .try_update_config(playback::discord_config_from(&self.config));
+                    .try_update_config(ListenTelemetryController::discord_config_from(
+                        &self.published.config,
+                    ));
                 self.sync_discord_rpc();
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.status_line = format!(
-                    "{}: {}",
-                    s.discord_rpc,
-                    if self.config.discord_rpc_enabled {
-                        s.enabled
-                    } else {
-                        s.disabled
-                    }
-                );
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
+                self.published.status.mutate(|st| {
+                    st.status_line = format!(
+                        "{}: {}",
+                        s.discord_rpc,
+                        if enabled { s.enabled } else { s.disabled }
+                    );
+                });
             }
             BackendCmd::RefreshServers => {
-                if let Some(sid) = self.active_server_id.clone() {
+                if let Some(sid) = self.published.servers.active_server_id.clone() {
                     self.load_server_browse(sid, None, None);
                 }
                 self.probe_all_server_health();
@@ -1353,17 +1397,17 @@ impl BackendEngine {
                     allow_insecure_lan_http,
                 );
             }
-            BackendCmd::ProbeServerHealth(server_id) => {
-                self.probe_server_health(server_id);
+            BackendCmd::ProbeServerHealth { id } => {
+                self.probe_server_health(id);
             }
-            BackendCmd::RunServerSpeedTest(server_id) => {
-                self.run_server_speed_test(server_id);
+            BackendCmd::RunServerSpeedTest { id } => {
+                self.run_server_speed_test(id);
             }
-            BackendCmd::ToggleServerEnabled(server_id) => {
-                self.toggle_server_enabled(server_id);
+            BackendCmd::ToggleServerEnabled { id } => {
+                self.toggle_server_enabled(id);
             }
-            BackendCmd::RemoveServerProfile(server_id) => {
-                self.remove_server_profile(server_id);
+            BackendCmd::RemoveServerProfile { id } => {
+                self.remove_server_profile(id);
             }
             BackendCmd::SelectServer {
                 server_id,
@@ -1372,7 +1416,7 @@ impl BackendEngine {
             } => {
                 self.load_server_browse(server_id, library_id, folder_path);
             }
-            BackendCmd::SetWindowAddress(addr) => {
+            BackendCmd::SetWindowAddress { addr } => {
                 self.hyprland_window = addr;
                 self.sync_hyprland_opacity(None);
             }
@@ -1381,14 +1425,15 @@ impl BackendEngine {
                 self.window_visible = vis;
                 if became_visible {
                     self.resume_deferred_media();
-                    let _ = self
-                        .progress_tx
-                        .send((self.interpolated_position(), self.playback.duration_secs));
+                    let _ = self.progress_tx.send((
+                        self.interpolated_position(),
+                        self.published.playback.duration_secs,
+                    ));
                 } else if !vis {
                     crate::trim_allocator_heap();
                 }
             }
-            BackendCmd::SetUiCompact(compact) => {
+            BackendCmd::SetUiCompact { compact } => {
                 let expanded = !compact && self.ui_compact;
                 self.ui_compact = compact;
                 if expanded && self.window_visible {
@@ -1396,65 +1441,71 @@ impl BackendEngine {
                 }
             }
             BackendCmd::ToggleGapless => {
-                self.config.gapless_enabled = !self.config.gapless_enabled;
-                self.revisions.config = self.revisions.config.wrapping_add(1);
+                let gapless = self.published.config.mutate(|c| {
+                    c.gapless_enabled = !c.gapless_enabled;
+                    c.gapless_enabled
+                });
                 self.save_config_async();
-                let _ = self
-                    .session
-                    .send(SessionCommand::SetGapless(self.config.gapless_enabled))
-                    .await;
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.status_line = format!(
-                    "{}: {}",
-                    s.gapless_playback,
-                    if self.config.gapless_enabled {
-                        s.enabled
-                    } else {
-                        s.disabled
-                    }
-                );
+                let _ = self.session.send(SessionCommand::SetGapless(gapless)).await;
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
+                self.published.status.mutate(|st| {
+                    st.status_line = format!(
+                        "{}: {}",
+                        s.gapless_playback,
+                        if gapless { s.enabled } else { s.disabled }
+                    );
+                });
             }
-            BackendCmd::SetCrossfade(secs) => {
+            BackendCmd::SetCrossfade { secs } => {
                 let clamped = sanitize_crossfade_secs(secs);
-                self.config.crossfade_secs = clamped;
-                self.revisions.config = self.revisions.config.wrapping_add(1);
+                self.published.config.mutate(|c| c.crossfade_secs = clamped);
                 self.refresh_bit_transparent_dsp();
                 self.save_config_async();
                 let _ = self
                     .session
                     .send(SessionCommand::SetCrossfade(clamped))
                     .await;
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.status_line = if clamped == 0 {
-                    format!("{}: {}", s.crossfade, s.off)
-                } else {
-                    format!("{}: {clamped}s", s.crossfade)
-                };
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
+                self.published.status.mutate(|st| {
+                    st.status_line = if clamped == 0 {
+                        format!("{}: {}", s.crossfade, s.off)
+                    } else {
+                        format!("{}: {clamped}s", s.crossfade)
+                    };
+                });
             }
             BackendCmd::ToggleAutomix => {
-                self.config.automix_enabled = !self.config.automix_enabled;
-                self.revisions.config = self.revisions.config.wrapping_add(1);
+                let automix = self.published.config.mutate(|c| {
+                    c.automix_enabled = !c.automix_enabled;
+                    c.automix_enabled
+                });
                 self.save_config_async();
-                let _ = self
-                    .session
-                    .send(SessionCommand::SetAutomix(self.config.automix_enabled))
-                    .await;
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.status_line = if self.config.automix_enabled {
-                    s.automix_enabled_notice.to_string()
-                } else {
-                    s.automix_disabled_notice.to_string()
-                };
+                let _ = self.session.send(SessionCommand::SetAutomix(automix)).await;
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
+                self.published.status.mutate(|st| {
+                    st.status_line = if automix {
+                        s.automix_enabled_notice.to_string()
+                    } else {
+                        s.automix_disabled_notice.to_string()
+                    };
+                });
             }
             BackendCmd::DownloadAutomixModels => {
-                let s = sonata_runtime::i18n::strings(self.config.language);
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
                 if self.automix_downloading {
-                    self.status_line = s.automix_models_downloading_notice.to_string();
+                    self.published.status.mutate(|st| {
+                        st.status_line = s.automix_models_downloading_notice.to_string();
+                    });
                 } else {
                     self.automix_downloading = true;
                     self.automix_error = None;
-                    self.revisions.connect = self.revisions.connect.wrapping_add(1);
-                    self.status_line = s.automix_models_downloading_notice.to_string();
+                    self.published.connect.mutate(|c| {
+                        c.automix_models_downloading = true;
+                        c.automix_models_error = None;
+                    });
+                    self.published.status.mutate(|st| {
+                        st.status_line = s.automix_models_downloading_notice.to_string();
+                    });
                     let service = self.automix_service.clone();
                     let int_tx = self.int_tx.clone();
                     tokio::spawn(async move {
@@ -1464,18 +1515,28 @@ impl BackendEngine {
                 }
             }
             BackendCmd::DeleteAutomixModels => {
-                let s = sonata_runtime::i18n::strings(self.config.language);
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
                 match self.automix_service.delete_models() {
                     Ok(_) => {
                         self.automix_error = None;
-                        self.status_line = s.automix_models_deleted_notice.to_string();
+                        self.published.status.mutate(|st| {
+                            st.status_line = s.automix_models_deleted_notice.to_string();
+                        });
                     }
                     Err(err) => {
                         self.automix_error = Some(err.clone());
-                        self.status_line = format!("{}: {err}", s.automix_models_delete_failed);
+                        self.published.status.mutate(|st| {
+                            st.status_line = format!("{}: {err}", s.automix_models_delete_failed);
+                        });
                     }
                 }
-                self.revisions.connect = self.revisions.connect.wrapping_add(1);
+                let status = self.automix_service.models_status();
+                let err = self.automix_error.clone();
+                self.published.connect.mutate(|c| {
+                    c.automix_models_ready = status.ready;
+                    c.automix_models_total_bytes = status.total_bytes;
+                    c.automix_models_error = err;
+                });
             }
             BackendCmd::SetEqualizer {
                 enabled,
@@ -1490,40 +1551,37 @@ impl BackendEngine {
                     .await;
             }
             BackendCmd::SaveCustomEqPreset { name, bands_db } => {
-                let lang = self.config.language;
-                if save_custom_eq_preset_state(
-                    &mut self.config,
-                    &mut self.status_line,
-                    lang,
-                    &name,
-                    bands_db,
-                ) {
-                    self.revisions.config = self.revisions.config.wrapping_add(1);
+                let mut next_cfg = (*self.published.config).clone();
+                let res = self
+                    .audio_dsp
+                    .save_custom_eq_preset(&mut next_cfg, &name, bands_db);
+                if res.ok {
+                    self.published.config.set(next_cfg);
                     self.save_config_async();
                 }
+                self.published
+                    .status
+                    .mutate(|st| st.status_line = res.status_line);
             }
             BackendCmd::DeleteCustomEqPreset { name } => {
-                let lang = self.config.language;
-                if delete_custom_eq_preset_state(
-                    &mut self.config,
-                    &mut self.status_line,
-                    lang,
-                    &name,
-                ) {
-                    self.revisions.config = self.revisions.config.wrapping_add(1);
+                let mut next_cfg = (*self.published.config).clone();
+                let res = self.audio_dsp.delete_custom_eq_preset(&mut next_cfg, &name);
+                if res.ok {
+                    self.published.config.set(next_cfg);
                     self.save_config_async();
                 }
+                self.published
+                    .status
+                    .mutate(|st| st.status_line = res.status_line);
             }
             BackendCmd::SetDeviceAutoEqEnabled { enabled } => {
-                let lang = self.config.language;
-                set_device_auto_eq_enabled_state(
-                    &mut self.config,
-                    &mut self.last_auto_eq_device,
-                    &mut self.status_line,
-                    lang,
-                    enabled,
-                );
-                self.revisions.config = self.revisions.config.wrapping_add(1);
+                let outcome = self
+                    .published
+                    .config
+                    .mutate(|c| self.audio_dsp.set_device_auto_eq_enabled(c, enabled));
+                if let Some(status) = outcome.status_line {
+                    self.published.status.mutate(|st| st.status_line = status);
+                }
                 self.save_config_async();
                 if enabled {
                     let active_device = self.effective_active_audio_device();
@@ -1531,30 +1589,30 @@ impl BackendEngine {
                 }
             }
             BackendCmd::SetDeviceEqProfile { device, preset } => {
-                let lang = self.config.language;
-                let is_binding = preset
-                    .as_deref()
-                    .map(str::trim)
-                    .is_some_and(|p| !p.is_empty());
-                if set_device_eq_profile_state(
-                    &mut self.config,
-                    &mut self.status_line,
-                    lang,
+                let devices = self.published.audio.audio_devices.clone();
+                let mut next_cfg = (*self.published.config).clone();
+                let res = self.audio_dsp.set_device_eq_profile(
+                    &mut next_cfg,
+                    &devices,
                     &device,
                     preset.as_deref(),
-                ) {
-                    self.revisions.config = self.revisions.config.wrapping_add(1);
+                );
+                self.published
+                    .status
+                    .mutate(|st| st.status_line = res.status_line);
+                if res.changed {
+                    self.published.config.set(next_cfg);
                     self.save_config_async();
-                    if is_binding && self.config.device_auto_eq_enabled {
+                    if res.should_apply_auto_eq {
                         let active_device = self.effective_active_audio_device();
                         if sanitize_audio_device(&device) == active_device {
-                            self.last_auto_eq_device = None;
+                            self.audio_dsp.clear_last_auto_eq_device();
                             self.maybe_apply_auto_eq_for_device(&active_device).await;
                         }
                     }
                 }
             }
-            BackendCmd::SetNormalizationMode(mode) => {
+            BackendCmd::SetNormalizationMode { mode } => {
                 self.apply_normalization_command(mode).await;
             }
             BackendCmd::SetAudioDevice { device } => {
@@ -1604,20 +1662,26 @@ impl BackendEngine {
                         .unwrap_or_else(|e| {
                             Err(sonata_core::error::CoreError::internal(e.to_string()))
                         });
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
                 match save_res {
                     Ok(()) => {
-                        let s = sonata_runtime::i18n::strings(self.config.language);
                         self.scrobble_last_error = None;
-                        self.status_line = s.scrobble_saved.to_string();
+                        self.published
+                            .status
+                            .mutate(|st| st.status_line = s.scrobble_saved.to_string());
                     }
                     Err(err) => {
-                        let s = sonata_runtime::i18n::strings(self.config.language);
                         let safe = sensitive_text(&err.to_string());
                         self.scrobble_last_error = Some(safe.clone());
-                        self.status_line = format!("{}: {safe}", s.scrobble_save_failed);
+                        self.published.status.mutate(|st| {
+                            st.status_line = format!("{}: {safe}", s.scrobble_save_failed);
+                        });
                     }
                 }
-                self.revisions.stats = self.revisions.stats.wrapping_add(1);
+                let next_scrobble = self.scrobble_ui_status();
+                self.published
+                    .stats
+                    .mutate(|st| st.scrobble_status = next_scrobble);
             }
             BackendCmd::ClearScrobbleBackend {
                 lastfm,
@@ -1637,119 +1701,161 @@ impl BackendEngine {
                         .unwrap_or_else(|e| {
                             Err(sonata_core::error::CoreError::internal(e.to_string()))
                         });
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
                 match save_res {
                     Ok(()) => {
-                        let s = sonata_runtime::i18n::strings(self.config.language);
                         self.scrobble_last_error = None;
-                        self.status_line = s.scrobble_cleared.to_string();
+                        self.published
+                            .status
+                            .mutate(|st| st.status_line = s.scrobble_cleared.to_string());
                     }
                     Err(err) => {
-                        let s = sonata_runtime::i18n::strings(self.config.language);
                         let safe = sensitive_text(&err.to_string());
                         self.scrobble_last_error = Some(safe.clone());
-                        self.status_line = format!("{}: {safe}", s.scrobble_save_failed);
+                        self.published.status.mutate(|st| {
+                            st.status_line = format!("{}: {safe}", s.scrobble_save_failed);
+                        });
                     }
                 }
-                self.revisions.stats = self.revisions.stats.wrapping_add(1);
+                let next_scrobble = self.scrobble_ui_status();
+                self.published
+                    .stats
+                    .mutate(|st| st.scrobble_status = next_scrobble);
             }
-            BackendCmd::LoadListeningStats(window) => {
+            BackendCmd::LoadListeningStats { window } => {
                 self.refresh_listening_stats(window);
             }
             BackendCmd::ToggleConnect => {
-                self.config.connect_enabled = !self.config.connect_enabled;
-                self.revisions.config = self.revisions.config.wrapping_add(1);
+                let connect_enabled = self.published.config.mutate(|c| {
+                    c.connect_enabled = !c.connect_enabled;
+                    c.connect_enabled
+                });
                 self.save_config_async();
                 self.sync_connect_server().await;
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.status_line = format!(
-                    "{}: {}",
-                    s.sonata_connect,
-                    if self.config.connect_enabled {
-                        s.enabled
-                    } else {
-                        s.disabled
-                    }
-                );
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
+                self.published.status.mutate(|st| {
+                    st.status_line = format!(
+                        "{}: {}",
+                        s.sonata_connect,
+                        if connect_enabled {
+                            s.enabled
+                        } else {
+                            s.disabled
+                        }
+                    );
+                });
             }
-            BackendCmd::SetConnectDeviceName(name) => {
+            BackendCmd::SetConnectDeviceName { name } => {
                 let trimmed = name.trim();
-                self.config.connect_device_name = if trimmed.is_empty() {
-                    sonata_runtime::config::DEFAULT_CONNECT_DEVICE_NAME.to_string()
-                } else {
-                    trimmed.to_string()
-                };
-                self.revisions.config = self.revisions.config.wrapping_add(1);
+                self.published.config.mutate(|c| {
+                    c.connect_device_name = if trimmed.is_empty() {
+                        sonata_runtime::config::DEFAULT_CONNECT_DEVICE_NAME.to_string()
+                    } else {
+                        trimmed.to_string()
+                    };
+                });
                 self.save_config_async();
                 if let Some(ref handle) = self.connect_handle {
-                    handle.set_device_name(self.config.effective_connect_device_name().to_string());
+                    handle.set_device_name(
+                        self.published
+                            .config
+                            .effective_connect_device_name()
+                            .to_string(),
+                    );
                     self.publish_connect_snapshot();
-                } else if self.config.connect_enabled {
+                } else if self.published.config.connect_enabled {
                     self.sync_connect_server().await;
                 }
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                self.status_line = format!(
-                    "{}: {}",
-                    s.connect_device_updated,
-                    self.config.effective_connect_device_name()
-                );
+                let s = sonata_runtime::i18n::strings(self.published.config.language);
+                let effective_name = self
+                    .published
+                    .config
+                    .effective_connect_device_name()
+                    .to_string();
+                self.published.status.mutate(|st| {
+                    st.status_line = format!("{}: {effective_name}", s.connect_device_updated);
+                });
             }
             BackendCmd::RegenerateConnectPin => {
                 if let Some(ref handle) = self.connect_handle {
                     let next_pin = handle.regenerate_pin();
-                    self.connect_pin = Some(next_pin);
-                    self.revisions.connect = self.revisions.connect.wrapping_add(1);
-                    let s = sonata_runtime::i18n::strings(self.config.language);
-                    self.status_line = s.connect_pin_refreshed.to_string();
+                    self.published
+                        .connect
+                        .mutate(|c| c.connect_pin = Some(next_pin));
+                    let s = sonata_runtime::i18n::strings(self.published.config.language);
+                    self.published
+                        .status
+                        .mutate(|st| st.status_line = s.connect_pin_refreshed.to_string());
                 }
             }
-            BackendCmd::UnpairConnectDevice(device_id) => {
+            BackendCmd::UnpairConnectDevice { device_id } => {
                 if let Some(ref handle) = self.connect_handle {
-                    let s = sonata_runtime::i18n::strings(self.config.language);
+                    let s = sonata_runtime::i18n::strings(self.published.config.language);
                     match handle.unpair_device_async(&device_id).await {
                         Ok(removed) => {
-                            self.connect_paired_devices = handle.paired_devices();
+                            let paired = handle.paired_devices();
+                            self.published
+                                .connect
+                                .mutate(|c| c.connect_paired_devices = paired);
                             if removed {
-                                self.status_line = s.connect_device_unpaired.to_string();
+                                self.published.status.mutate(|st| {
+                                    st.status_line = s.connect_device_unpaired.to_string();
+                                });
                             }
                         }
                         Err(err) => {
                             let safe = sensitive_text(&err.to_string());
-                            self.connect_error = Some(safe.clone());
-                            self.status_line = format!("{}: {safe}", s.connect_unpair_failed);
+                            self.published
+                                .connect
+                                .mutate(|c| c.connect_error = Some(safe.clone()));
+                            self.published.status.mutate(|st| {
+                                st.status_line = format!("{}: {safe}", s.connect_unpair_failed);
+                            });
                         }
                     }
-                    self.revisions.connect = self.revisions.connect.wrapping_add(1);
                 }
             }
-            BackendCmd::ApproveConnectPair(request_id) => {
+            BackendCmd::ApproveConnectPair { request_id } => {
                 if let Some(ref handle) = self.connect_handle {
-                    let s = sonata_runtime::i18n::strings(self.config.language);
+                    let s = sonata_runtime::i18n::strings(self.published.config.language);
                     match handle.approve_pair_request_async(&request_id).await {
                         Ok(approved) => {
-                            self.connect_paired_devices = handle.paired_devices();
-                            self.connect_pending_pair =
-                                handle.pending_pair_requests().into_iter().next();
+                            let paired = handle.paired_devices();
+                            let pending = handle.pending_pair_requests().into_iter().next();
+                            self.published.connect.mutate(|c| {
+                                c.connect_paired_devices = paired;
+                                c.connect_pending_pair = pending;
+                            });
                             if approved {
-                                self.status_line = s.connect_pair_approved.to_string();
+                                self.published.status.mutate(|st| {
+                                    st.status_line = s.connect_pair_approved.to_string();
+                                });
                             }
                         }
                         Err(err) => {
                             let safe = sensitive_text(&err.to_string());
-                            self.connect_error = Some(safe.clone());
-                            self.status_line = format!("{}: {safe}", s.connect_pair_failed);
+                            self.published
+                                .connect
+                                .mutate(|c| c.connect_error = Some(safe.clone()));
+                            self.published.status.mutate(|st| {
+                                st.status_line = format!("{}: {safe}", s.connect_pair_failed);
+                            });
                         }
                     }
-                    self.revisions.connect = self.revisions.connect.wrapping_add(1);
                 }
             }
-            BackendCmd::RejectConnectPair(request_id) => {
+            BackendCmd::RejectConnectPair { request_id } => {
                 if let Some(ref handle) = self.connect_handle {
-                    let s = sonata_runtime::i18n::strings(self.config.language);
+                    let s = sonata_runtime::i18n::strings(self.published.config.language);
                     if handle.reject_pair_request(&request_id) {
-                        self.status_line = s.connect_pair_rejected.to_string();
+                        self.published.status.mutate(|st| {
+                            st.status_line = s.connect_pair_rejected.to_string();
+                        });
                     }
-                    self.connect_pending_pair = handle.pending_pair_requests().into_iter().next();
-                    self.revisions.connect = self.revisions.connect.wrapping_add(1);
+                    let pending = handle.pending_pair_requests().into_iter().next();
+                    self.published
+                        .connect
+                        .mutate(|c| c.connect_pending_pair = pending);
                 }
             }
             BackendCmd::Shutdown(_) => {}

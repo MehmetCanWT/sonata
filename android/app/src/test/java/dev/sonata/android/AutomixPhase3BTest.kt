@@ -3,6 +3,7 @@ package dev.sonata.android
 import androidx.media3.common.MediaItem
 import dev.sonata.android.data.AppLanguage
 import dev.sonata.android.playback.AndroidAutomixEngine
+import dev.sonata.android.playback.AudioPipelineCoordinator
 import dev.sonata.android.ui.i18n.resolveSonataStrings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -88,55 +89,51 @@ class AutomixPhase3BTest {
 
     @Test
     fun stageCrossfadeNextPreservesAndSanitizesLoopMixMetadata() {
+        val coordinator = AudioPipelineCoordinator()
         val mediaItem = MediaItem.Builder().setMediaId("test-track-2").build()
-        try {
-            PlaybackAudioBridge.stageCrossfadeNext(
-                trackId = "test-track-2",
-                mediaItem = mediaItem,
-                bypassed = false,
-                outCueMs = 164_000L,
-                inCueMs = 4_000L,
-                overlapMs = 8_000L,
-                tempoRatio = 1.03f,
-                beatAligned = true,
-                kind = AndroidAutomixEngine.KIND_LOOP_MIX,
-                outgoingTitle = "Test Track One",
-                incomingTitle = "Test Track Two",
-                outBpm = 120f,
-                inBpm = 124f,
-                tempoRampStartRatio = 1.15f,
-                loopBars = 4,
-                loopStartMs = 164_000L,
-                loopEndMs = 172_000L,
-            )
+        coordinator.stageCrossfadeNext(
+            trackId = "test-track-2",
+            mediaItem = mediaItem,
+            bypassed = false,
+            outCueMs = 164_000L,
+            inCueMs = 4_000L,
+            overlapMs = 8_000L,
+            tempoRatio = 1.03f,
+            beatAligned = true,
+            kind = AndroidAutomixEngine.KIND_LOOP_MIX,
+            outgoingTitle = "Test Track One",
+            incomingTitle = "Test Track Two",
+            outBpm = 120f,
+            inBpm = 124f,
+            tempoRampStartRatio = 1.15f,
+            loopBars = 4,
+            loopStartMs = 164_000L,
+            loopEndMs = 172_000L,
+        )
 
-            val staged = PlaybackAudioBridge.currentStagedCrossfadeNext()
-            assertEquals("test-track-2", staged?.trackId)
-            assertEquals(AndroidAutomixEngine.KIND_LOOP_MIX, staged?.kind)
-            assertEquals("Test Track One", staged?.outgoingTitle)
-            assertEquals("Test Track Two", staged?.incomingTitle)
-            assertEquals(120f, staged?.outBpm)
-            assertEquals(124f, staged?.inBpm)
-            assertEquals(1.08f, staged?.tempoRampStartRatio ?: 0f, 1e-5f)
-            assertEquals(4, staged?.loopBars)
-            assertEquals(164_000L, staged?.loopStartMs)
-            assertEquals(172_000L, staged?.loopEndMs)
+        val staged = coordinator.currentStagedCrossfadeNext()
+        assertEquals("test-track-2", staged?.trackId)
+        assertEquals(AndroidAutomixEngine.KIND_LOOP_MIX, staged?.kind)
+        assertEquals("Test Track One", staged?.outgoingTitle)
+        assertEquals("Test Track Two", staged?.incomingTitle)
+        assertEquals(120f, staged?.outBpm)
+        assertEquals(124f, staged?.inBpm)
+        assertEquals(1.08f, staged?.tempoRampStartRatio ?: 0f, 1e-5f)
+        assertEquals(4, staged?.loopBars)
+        assertEquals(164_000L, staged?.loopStartMs)
+        assertEquals(172_000L, staged?.loopEndMs)
 
-            // Invalid loop bounds (end <= start) must be discarded.
-            PlaybackAudioBridge.stageCrossfadeNext(
-                trackId = "test-track-2",
-                mediaItem = mediaItem,
-                bypassed = false,
-                loopStartMs = 170_000L,
-                loopEndMs = 160_000L,
-            )
-            val sanitized = PlaybackAudioBridge.currentStagedCrossfadeNext()
-            assertNull(sanitized?.loopStartMs)
-            assertNull(sanitized?.loopEndMs)
-        } finally {
-            PlaybackAudioBridge.stageCrossfadeNext(null, null, false)
-            PlaybackAudioBridge.clearMixingState()
-        }
+        // Invalid loop bounds (end <= start) must be discarded.
+        coordinator.stageCrossfadeNext(
+            trackId = "test-track-2",
+            mediaItem = mediaItem,
+            bypassed = false,
+            loopStartMs = 170_000L,
+            loopEndMs = 160_000L,
+        )
+        val sanitized = coordinator.currentStagedCrossfadeNext()
+        assertNull(sanitized?.loopStartMs)
+        assertNull(sanitized?.loopEndMs)
     }
 
     @Test

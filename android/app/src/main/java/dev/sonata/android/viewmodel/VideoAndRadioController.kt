@@ -6,19 +6,20 @@ package dev.sonata.android.viewmodel
 
 import androidx.media3.common.MediaItem
 import androidx.media3.session.MediaController
-import dev.sonata.android.PlaybackAudioBridge
 import dev.sonata.android.PlaybackClockState
 import dev.sonata.android.ServerSourceSummary
 import dev.sonata.android.SonataViewModel
 import dev.sonata.android.data.DownloadedTrackRecord
 import dev.sonata.android.data.LocalAudioTrack
+import dev.sonata.android.data.CatalogAuthGateway
+import dev.sonata.android.data.MediaStreamGateway
 import dev.sonata.android.data.SonataDownloadManager
-import dev.sonata.android.data.SonataEngineGateway
 import dev.sonata.android.data.SonataPreferences
 import dev.sonata.android.data.VideoQualityPreference
 import dev.sonata.android.data.isPersonalTrackId
 import dev.sonata.android.data.runSuspendCatching
 import dev.sonata.android.isSelfHostedId
+import dev.sonata.android.playback.AudioPipelineCoordinator
 import dev.sonata.android.playback.PlaybackGenerationCounter
 import dev.sonata.android.playback.mapMusicToVideoMs
 import dev.sonata.android.playback.mapVideoToMusicMs
@@ -44,52 +45,73 @@ import uniffi.sonata_android.AndroidTrack
 import uniffi.sonata_android.AndroidVideoQualityStream
 
 internal class VideoAndRadioController(
-    private val scope: CoroutineScope,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
-    private val preferences: SonataPreferences,
-    private val downloadManager: SonataDownloadManager,
-    private val playbackGeneration: PlaybackGenerationCounter,
-    private val playbackClock: PlaybackClockState,
-    private val engineProvider: suspend () -> SonataEngineGateway?,
-    private val engineUnavailableMessage: () -> String,
-    private val stringsProvider: () -> SonataStrings,
-    private val statusEmitter: (String) -> Unit,
-    private val playbackStateProvider: () -> PlaybackUiState,
-    private val controllerProvider: () -> MediaController?,
-    private val downloadsProvider: () -> List<DownloadedTrackRecord>,
-    private val downloadedRecordToTrack: (DownloadedTrackRecord) -> AndroidTrack,
-    private val localTracksProvider: () -> List<LocalAudioTrack>,
-    private val personalPlaylistsProvider: () -> List<AndroidPersonalPlaylist>,
-    private val serverSnapshotsProvider: () -> Map<String, ServerSourceSummary>,
-    private val dislikedTrackIdsProvider: () -> Set<String>,
-    private val likedTrackIdsProvider: () -> Set<String>,
-    private val lastPlayedProvider: () -> List<AndroidTrack>,
-    private val shelvesProvider: () -> List<AndroidHomeShelf>,
-    private val exploreShelvesProvider: () -> List<AndroidHomeShelf>,
-    private val radioMixShelvesProvider: () -> List<AndroidHomeShelf>,
-    private val buildPreferredArtists: () -> List<String>,
-    private val selectDistinctArtistIds: (List<AndroidTrack>, Int) -> List<String>,
-    private val isGenerationActive: (Long, String) -> Boolean,
-    private val applyAudioSettings: (dev.sonata.android.data.SonataSettingsState) -> Unit,
-    private val stageCrossfadeNextIfEligible: () -> Unit,
-    private val cancelCrossfadeJobsAndAudio: () -> Unit,
-    private val cancelUpgradeJob: () -> Unit,
-    private val clearUpgradingQualityFlag: () -> Unit,
-    private val updateStreamBadge: (String) -> Unit,
-    private val setBaseStreamBadge: (String, String) -> Unit,
-    private val resolveDisplayBadgeForTrack: (String, String) -> String,
-    private val getCachedStream: (String) -> AndroidResolvedStream?,
-    private val putCachedStream: (String, AndroidResolvedStream) -> Unit,
-    private val buildMediaItem: (AndroidTrack, AndroidResolvedStream) -> MediaItem,
-    private val buildOfflineMediaItem: (AndroidTrack, String) -> MediaItem,
-    private val resolveReplayGainForOfflineUri: (AndroidTrack, String, Long) -> Unit,
-    private val launchBackgroundQualityUpgrade: (Long, SonataEngineGateway, AndroidTrack, AndroidResolvedStream) -> Unit,
-    private val ensureCanvasIfMissing: (AndroidTrack, Long) -> Unit,
-    private val onPlayTrack: (AndroidTrack, List<AndroidTrack>) -> Unit,
-    private val supportsMusicVideoProvider: () -> Boolean = { true },
-) {
-    internal val _videoState = MutableStateFlow(VideoModeUiState())
+    private val env: CoreControllerEnv,
+    private val slices: SharedStateSlices,
+    private val downloadsPort: DownloadsPort,
+    private val playbackActionsPort: PlaybackActionsPort,
+    private val streamCachePort: StreamCachePort,
+    private val audioCoordinator: AudioPipelineCoordinator = AudioPipelineCoordinator.shared,
+) : VideoModePort {
+    private val scope get() = env.scope
+    private val ioDispatcher get() = env.ioDispatcher
+    private val mainDispatcher get() = env.mainDispatcher
+    private val preferences get() = env.preferences
+    private val downloadManager get() = downloadsPort
+    private val playbackGeneration get() = playbackActionsPort.playbackGeneration
+    private val playbackClock get() = playbackActionsPort.playbackClock
+    private suspend fun catalogAuthProvider(): CatalogAuthGateway? = env.engineAccess.requireCatalogAuthOrNull()
+    private suspend fun mediaProvider(): MediaStreamGateway? = env.engineAccess.requireMediaStreamOrNull()
+    private fun engineUnavailableMessage(): String = env.engineAccess.engineUnavailableMessage()
+    private fun stringsProvider(): SonataStrings = env.stringsProvider()
+    private fun statusEmitter(message: String) = env.emitStatus(message)
+    private fun playbackStateProvider(): PlaybackUiState = slices.playbackState.value
+    private fun controllerProvider(): MediaController? = playbackActionsPort.mediaController()
+    private fun downloadsProvider(): List<DownloadedTrackRecord> = slices.downloads.value
+    private fun downloadedRecordToTrack(record: DownloadedTrackRecord): AndroidTrack = downloadsPort.downloadedRecordToTrack(record)
+    private fun localTracksProvider(): List<LocalAudioTrack> = slices.serversState.value.localMusicLibrary.tracks
+    private fun personalPlaylistsProvider(): List<AndroidPersonalPlaylist> = slices.libraryState.value.personalPlaylists
+    private fun serverSnapshotsProvider(): Map<String, ServerSourceSummary> = slices.serversState.value.serverSourceSnapshots
+    private fun dislikedTrackIdsProvider(): Set<String> = slices.libraryState.value.dislikedTrackIds
+    private fun likedTrackIdsProvider(): Set<String> = slices.libraryState.value.likedTrackIds
+    private fun lastPlayedProvider(): List<AndroidTrack> = slices.lastPlayedTracks.value
+    private fun shelvesProvider(): List<AndroidHomeShelf> = slices.homeExploreState.value.shelves
+    private fun exploreShelvesProvider(): List<AndroidHomeShelf> = slices.homeExploreState.value.exploreShelves
+    private fun radioMixShelvesProvider(): List<AndroidHomeShelf> = slices.homeExploreState.value.radioMixShelves
+    private fun buildPreferredArtists(): List<String> = playbackActionsPort.buildPreferredArtists()
+    private fun selectDistinctArtistIds(tracks: List<AndroidTrack>, maxCount: Int): List<String> =
+        playbackActionsPort.selectDistinctArtistIds(tracks, maxCount)
+    private fun isGenerationActive(generation: Long, trackId: String): Boolean =
+        playbackActionsPort.isGenerationActive(generation, trackId)
+    private fun applyAudioSettings(state: dev.sonata.android.data.SonataSettingsState) =
+        playbackActionsPort.applyAudioSettings(state)
+    private fun stageCrossfadeNextIfEligible() = playbackActionsPort.stageCrossfadeNextIfEligible()
+    private fun cancelCrossfadeJobsAndAudio() = playbackActionsPort.cancelCrossfadeJobsAndAudio()
+    private fun cancelUpgradeJob() = playbackActionsPort.cancelQualityUpgrade()
+    private fun clearUpgradingQualityFlag() = playbackActionsPort.clearUpgradingQualityFlag()
+    private fun updateStreamBadge(badge: String) = playbackActionsPort.updateStreamBadge(badge)
+    private fun setBaseStreamBadge(trackId: String, badge: String) = playbackActionsPort.setBaseStreamBadge(trackId, badge)
+    private fun resolveDisplayBadgeForTrack(trackId: String, initialBadge: String): String =
+        playbackActionsPort.resolveDisplayBadgeForTrack(trackId, initialBadge)
+    private fun getCachedStream(trackId: String): AndroidResolvedStream? = streamCachePort.getCachedStream(trackId)
+    private fun putCachedStream(trackId: String, stream: AndroidResolvedStream) = streamCachePort.putCachedStream(trackId, stream)
+    private fun buildMediaItem(track: AndroidTrack, stream: AndroidResolvedStream): MediaItem =
+        playbackActionsPort.buildMediaItem(track, stream)
+    private fun buildOfflineMediaItem(track: AndroidTrack, localUri: String): MediaItem =
+        playbackActionsPort.buildOfflineMediaItem(track, localUri)
+    private fun resolveReplayGainForOfflineUri(track: AndroidTrack, uriString: String, generation: Long) =
+        playbackActionsPort.resolveReplayGainForOfflineUri(track, uriString, generation)
+    private fun launchBackgroundQualityUpgrade(
+        generation: Long,
+        track: AndroidTrack,
+        stream: AndroidResolvedStream,
+    ) = playbackActionsPort.launchBackgroundQualityUpgrade(generation, track, stream)
+    private fun ensureCanvasIfMissing(track: AndroidTrack, generation: Long) =
+        playbackActionsPort.ensureCanvasIfMissing(track, generation)
+    private fun onPlayTrack(track: AndroidTrack, queue: List<AndroidTrack>) =
+        playbackActionsPort.playTrack(track, queue)
+    private fun supportsMusicVideoProvider(): Boolean = slices.authState.value.capabilities.supportsMusicVideo
+
+    private val _videoState = MutableStateFlow(VideoModeUiState())
     val videoState: StateFlow<VideoModeUiState> = _videoState.asStateFlow()
 
     internal val musicVideoCandidateCache = TimedBoundedCache<String, CandidateEntry>(
@@ -103,17 +125,22 @@ internal class VideoAndRadioController(
 
     internal data class CandidateEntry(val candidate: AndroidMusicVideoCandidate?)
 
-    internal var musicVideoProbeJob: Job? = null
-    internal var videoSwitchJob: Job? = null
+    private var musicVideoProbeJob: Job? = null
+    private var videoSwitchJob: Job? = null
 
-    fun getCachedVideoCandidate(trackId: String): AndroidMusicVideoCandidate? =
+    override fun cancelPendingVideoSwitch() {
+        videoSwitchJob?.cancel()
+        videoSwitchJob = null
+    }
+
+    override fun getCachedVideoCandidate(trackId: String): AndroidMusicVideoCandidate? =
         musicVideoCandidateCache.get(trackId)?.candidate
 
-    fun putCachedVideoCandidate(trackId: String, candidate: AndroidMusicVideoCandidate?) {
+    override fun putCachedVideoCandidate(trackId: String, candidate: AndroidMusicVideoCandidate?) {
         musicVideoCandidateCache.put(trackId, CandidateEntry(candidate))
     }
 
-    fun clearVideoState() {
+    override fun clearVideoState() {
         musicVideoProbeJob?.cancel()
         videoSwitchJob?.cancel()
         _videoState.update { state ->
@@ -130,7 +157,7 @@ internal class VideoAndRadioController(
         }
     }
 
-    fun clearVideoCandidateOnPersonalOnly() {
+    override fun clearVideoCandidateOnPersonalOnly() {
         musicVideoProbeJob?.cancel()
         _videoState.update { it.copy(musicVideoCandidate = null, videoFullscreen = false) }
     }
@@ -141,9 +168,9 @@ internal class VideoAndRadioController(
         }
     }
 
-    fun probeMusicVideoForTrack(
+    override fun probeMusicVideoForTrack(
         track: AndroidTrack,
-        generation: Long = playbackGeneration.current,
+        generation: Long,
     ) {
         musicVideoProbeJob?.cancel()
         val trackId = track.id.trim()
@@ -187,8 +214,8 @@ internal class VideoAndRadioController(
             return
         }
         musicVideoProbeJob = scope.launch(ioDispatcher) {
-            val engine = engineProvider() ?: return@launch
-            val fetched = runSuspendCatching { engine.resolveMusicVideoCandidate(track) }.getOrNull()
+            val media = mediaProvider() ?: return@launch
+            val fetched = runSuspendCatching { media.resolveMusicVideoCandidate(track) }.getOrNull()
             val candidate = fetched?.let { cand ->
                 if (cand.syncSegments.isEmpty() && offlineVideo?.syncSegments?.isNotEmpty() == true) {
                     cand.copy(syncSegments = offlineVideo.syncSegments)
@@ -208,10 +235,10 @@ internal class VideoAndRadioController(
         }
     }
 
-    suspend fun resolveOrFetchMusicVideo(videoId: String): AndroidResolvedMusicVideo? {
+    override suspend fun resolveOrFetchMusicVideo(videoId: String): AndroidResolvedMusicVideo? {
         resolvedMusicVideoCache.get(videoId)?.let { return it }
-        val engine = engineProvider() ?: return null
-        val fetched = runSuspendCatching { engine.resolveMusicVideoStreams(videoId) }.getOrNull()
+        val media = mediaProvider() ?: return null
+        val fetched = runSuspendCatching { media.resolveMusicVideoStreams(videoId) }.getOrNull()
             ?: return null
         if (fetched.qualities.isNotEmpty()) {
             resolvedMusicVideoCache.put(videoId, fetched)
@@ -219,7 +246,7 @@ internal class VideoAndRadioController(
         return fetched
     }
 
-    fun startDirectVideoMode(
+    override fun startDirectVideoMode(
         track: AndroidTrack,
         generation: Long,
         onFallbackToAudio: () -> Unit,
@@ -228,7 +255,7 @@ internal class VideoAndRadioController(
         videoSwitchJob?.cancel()
         cancelUpgradeJob()
         cancelCrossfadeJobsAndAudio()
-        PlaybackAudioBridge.applyCrossfade(false, preferences.state.value.crossfadeSeconds)
+        audioCoordinator.applyCrossfade(false, preferences.state.value.crossfadeSeconds)
 
         val offlineVideo = downloadManager.localVideoFor(track.id)
         val initialCandidate = AndroidMusicVideoCandidate(
@@ -254,7 +281,7 @@ internal class VideoAndRadioController(
                 val offlineItem = buildOfflineMediaItem(track, offlineVideo.videoUri)
                 val startedOffline = withContext(mainDispatcher) {
                     if (!isGenerationActive(generation, track.id)) false
-                    else PlaybackAudioBridge.playVideoStream(
+                    else audioCoordinator.playVideoStream(
                         videoUrl = offlineVideo.videoUri,
                         audioUrl = offlineVideo.audioUri,
                         mediaItem = offlineItem,
@@ -308,7 +335,7 @@ internal class VideoAndRadioController(
                     _videoState.update {
                         it.copy(videoLoading = false, videoModeEnabled = false, videoFullscreen = false)
                     }
-                    PlaybackAudioBridge.setVideoModePlayback(false)
+                    audioCoordinator.setVideoModePlayback(false)
                     applyAudioSettings(preferences.state.value)
                     onFallbackToAudio()
                 }
@@ -323,7 +350,7 @@ internal class VideoAndRadioController(
             val badgeLabel = "${selected.qualityLabel} · ${resolved.audioBadge}".trim(' ', '·')
             val started = withContext(mainDispatcher) {
                 if (!isGenerationActive(generation, track.id)) false
-                else PlaybackAudioBridge.playVideoStream(
+                else audioCoordinator.playVideoStream(
                     videoUrl = selected.videoUrl,
                     audioUrl = audioForVideo,
                     mediaItem = mediaItem,
@@ -336,7 +363,7 @@ internal class VideoAndRadioController(
                 _videoState.update {
                     it.copy(videoLoading = false, videoModeEnabled = false, videoFullscreen = false)
                 }
-                PlaybackAudioBridge.setVideoModePlayback(false)
+                audioCoordinator.setVideoModePlayback(false)
                 applyAudioSettings(preferences.state.value)
                 onFallbackToAudio()
                 return@launch
@@ -363,7 +390,7 @@ internal class VideoAndRadioController(
         videoSwitchJob?.cancel()
         cancelUpgradeJob()
         cancelCrossfadeJobsAndAudio()
-        PlaybackAudioBridge.applyCrossfade(false, preferences.state.value.crossfadeSeconds)
+        audioCoordinator.applyCrossfade(false, preferences.state.value.crossfadeSeconds)
         videoSwitchJob = scope.launch(ioDispatcher) {
             if (isGenerationActive(generation, track.id)) {
                 _videoState.update { it.copy(videoLoading = true) }
@@ -383,7 +410,7 @@ internal class VideoAndRadioController(
                 val offlineItem = buildOfflineMediaItem(track, offlineVideo.videoUri)
                 val startedOffline = withContext(mainDispatcher) {
                     if (!isGenerationActive(generation, track.id)) false
-                    else PlaybackAudioBridge.playVideoStream(
+                    else audioCoordinator.playVideoStream(
                         videoUrl = offlineVideo.videoUri,
                         audioUrl = offlineVideo.audioUri,
                         mediaItem = offlineItem,
@@ -453,7 +480,7 @@ internal class VideoAndRadioController(
             val badgeLabel = "${selected.qualityLabel} · ${resolved.audioBadge}".trim(' ', '·')
             val started = withContext(mainDispatcher) {
                 if (!isGenerationActive(generation, track.id)) false
-                else PlaybackAudioBridge.playVideoStream(
+                else audioCoordinator.playVideoStream(
                     videoUrl = selected.videoUrl,
                     audioUrl = audioForVideo,
                     mediaItem = mediaItem,
@@ -465,7 +492,7 @@ internal class VideoAndRadioController(
                 if (isGenerationActive(generation, track.id)) {
                     _videoState.update { it.copy(videoLoading = false) }
                     statusEmitter(stringsProvider().videoUnavailableStatus)
-                    PlaybackAudioBridge.setVideoModePlayback(false)
+                    audioCoordinator.setVideoModePlayback(false)
                     applyAudioSettings(preferences.state.value)
                     stageCrossfadeNextIfEligible()
                 }
@@ -493,7 +520,7 @@ internal class VideoAndRadioController(
                 it.copy(videoLoading = false, videoModeEnabled = false, videoFullscreen = false)
             }
             statusEmitter(stringsProvider().videoUnavailableStatus)
-            PlaybackAudioBridge.setVideoModePlayback(false)
+            audioCoordinator.setVideoModePlayback(false)
             applyAudioSettings(preferences.state.value)
             stageCrossfadeNextIfEligible()
         }
@@ -525,7 +552,7 @@ internal class VideoAndRadioController(
                 val offlineItem = buildOfflineMediaItem(track, offlineVideo.videoUri)
                 val switchedOffline = withContext(mainDispatcher) {
                     if (isGenerationActive(generation, track.id)) {
-                        PlaybackAudioBridge.playVideoStream(
+                        audioCoordinator.playVideoStream(
                             videoUrl = offlineVideo.videoUri,
                             audioUrl = offlineVideo.audioUri,
                             mediaItem = offlineItem,
@@ -574,7 +601,7 @@ internal class VideoAndRadioController(
             val badgeLabel = "${selected.qualityLabel} · ${resolved.audioBadge}".trim(' ', '·')
             withContext(mainDispatcher) {
                 if (isGenerationActive(generation, track.id)) {
-                    PlaybackAudioBridge.playVideoStream(
+                    audioCoordinator.playVideoStream(
                         videoUrl = selected.videoUrl,
                         audioUrl = audioForVideo,
                         mediaItem = mediaItem,
@@ -609,7 +636,7 @@ internal class VideoAndRadioController(
             it.copy(videoModeEnabled = false, videoFullscreen = false, videoLoading = track != null)
         }
         if (track == null) {
-            PlaybackAudioBridge.setVideoModePlayback(false)
+            audioCoordinator.setVideoModePlayback(false)
             applyAudioSettings(preferences.state.value)
             return
         }
@@ -633,7 +660,7 @@ internal class VideoAndRadioController(
                 setBaseStreamBadge(track.id, offlineBadge)
                 val offlineItem = buildOfflineMediaItem(track, offlineUri)
                 withContext(mainDispatcher) {
-                    PlaybackAudioBridge.setVideoModePlayback(false)
+                    audioCoordinator.setVideoModePlayback(false)
                     applyAudioSettings(preferences.state.value)
                     if (isGenerationActive(generation, track.id)) {
                         controllerProvider()?.apply {
@@ -653,9 +680,9 @@ internal class VideoAndRadioController(
                 }
                 return@launch
             }
-            val engine = engineProvider()
+            val media = mediaProvider()
             val stream = getCachedStream(track.id)
-                ?: engine?.let { eng ->
+                ?: media?.let { eng ->
                     runSuspendCatching {
                         if (track.id.startsWith("jiosaavn:")) {
                             val js = eng.resolveJiosaavnById(track.id) ?: error(stringsProvider().jioSaavnStreamUnavailable)
@@ -666,19 +693,19 @@ internal class VideoAndRadioController(
                     }.onSuccess { putCachedStream(track.id, it) }.getOrNull()
                 }
             if (!isActive || !isGenerationActive(generation, track.id) || stream == null) {
-                PlaybackAudioBridge.setVideoModePlayback(false)
+                audioCoordinator.setVideoModePlayback(false)
                 if (isActive && isGenerationActive(generation, track.id)) {
                     applyAudioSettings(preferences.state.value)
                     stageCrossfadeNextIfEligible()
                 }
                 _videoState.update { it.copy(videoLoading = false) }
-                if (engine == null) statusEmitter(engineUnavailableMessage())
+                if (media == null) statusEmitter(engineUnavailableMessage())
                 return@launch
             }
             setBaseStreamBadge(track.id, stream.badge)
             val mediaItem = buildMediaItem(track, stream)
             withContext(mainDispatcher) {
-                PlaybackAudioBridge.setVideoModePlayback(false)
+                audioCoordinator.setVideoModePlayback(false)
                 applyAudioSettings(preferences.state.value)
                 if (isGenerationActive(generation, track.id)) {
                     controllerProvider()?.apply {
@@ -695,8 +722,8 @@ internal class VideoAndRadioController(
                 updateStreamBadge(displayAudioBadge)
                 statusEmitter(stringsProvider().playingTrackStatus(track.title))
             }
-            if (engine != null) {
-                launchBackgroundQualityUpgrade(generation, engine, track, stream)
+            if (media != null) {
+                launchBackgroundQualityUpgrade(generation, track, stream)
             }
         }
     }
@@ -731,7 +758,7 @@ internal class VideoAndRadioController(
                 else statusEmitter(s.radioUnavailable)
                 return@launch
             }
-            val engine = engineProvider() ?: run {
+            val engine = catalogAuthProvider() ?: run {
                 statusEmitter(engineUnavailableMessage())
                 return@launch
             }
@@ -800,7 +827,7 @@ internal class VideoAndRadioController(
                 else statusEmitter(s.radioUnavailable)
                 return@launch
             }
-            val engine = engineProvider() ?: run {
+            val engine = catalogAuthProvider() ?: run {
                 statusEmitter(engineUnavailableMessage())
                 return@launch
             }
@@ -870,7 +897,7 @@ internal class VideoAndRadioController(
                 else statusEmitter(s.radioUnavailable)
                 return@launch
             }
-            val engine = engineProvider() ?: run {
+            val engine = catalogAuthProvider() ?: run {
                 statusEmitter(engineUnavailableMessage())
                 return@launch
             }

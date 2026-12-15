@@ -3,7 +3,7 @@
 //! 1. **Navigation Entries**: Draws search, queue, downloads, listening stats, local albums/folders, and personal/remote playlists.
 //! 2. **Source & Health Badges**: Shows provider icons and live reachability status for configured self-hosted servers.
 
-use crate::app::{App, FocusPane, SidebarEntry, TuiLibrarySource};
+use crate::app::{App, FocusPane, SidebarEntry};
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -141,19 +141,7 @@ pub(crate) fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             tab_spans.push(Span::styled(" ", Style::default().fg(app.theme.muted)));
             tab_x = tab_x.saturating_add(1);
         }
-        let label = match src {
-            TuiLibrarySource::YouTube => match app.catalog.active_provider() {
-                sonata_core::providers::CatalogProvider::YouTubeMusic => s.youtube,
-                sonata_core::providers::CatalogProvider::Deezer => "Deezer",
-                sonata_core::providers::CatalogProvider::Tidal => "Tidal",
-                sonata_core::providers::CatalogProvider::Qobuz => "Qobuz",
-            },
-            TuiLibrarySource::Local => s.local,
-            TuiLibrarySource::Jellyfin => s.jellyfin,
-            TuiLibrarySource::Subsonic => s.subsonic,
-            TuiLibrarySource::Smb => s.smb,
-            TuiLibrarySource::WebDav => s.webdav,
-        };
+        let label = app.library_source_label(*src);
         let active = *src == app.active_source;
         let span = Span::styled(
             format!("[{label}]"),
