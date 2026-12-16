@@ -75,6 +75,8 @@ import dev.sonata.android.data.CuratedGoogleFont
 import dev.sonata.android.data.InstalledLyricFont
 import dev.sonata.android.data.LyricFontCategory
 import dev.sonata.android.data.LyricFontRepository
+import dev.sonata.android.data.rememberInstalledFont
+import dev.sonata.android.data.rememberLyricFontRepository
 import dev.sonata.android.data.LyricFontSource
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.i18n.LocalSonataStrings
@@ -108,7 +110,7 @@ fun LyricFontPickerSheet(
     val tokens = LocalLunariaColors.current
     val strings = LocalSonataStrings.current
     val fpStrings = strings.fontPicker
-    val repo = remember(context) { LyricFontRepository.getInstance(context) }
+    val repo = rememberLyricFontRepository() ?: return
     val installedFonts by repo.installedFonts.collectAsState()
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
@@ -541,9 +543,7 @@ fun LyricFontPickerSheet(
                         FontSectionLabel(text = fpStrings.sectionInstalled, tokens = tokens)
                     }
                     items(filteredInstalled, key = { "installed_${it.id}" }) { installed ->
-                        val resolvedFamily = remember(installed.id, installed.installedAtMs) {
-                            repo.resolveFontFamily(installed.id)
-                        }
+                        val resolvedFamily = rememberInstalledFont(repo, installed).family
                         val sourceBadge = when (installed.source) {
                             LyricFontSource.LOCAL_IMPORT -> fpStrings.imported
                             LyricFontSource.GOOGLE_FONTS -> fpStrings.downloaded

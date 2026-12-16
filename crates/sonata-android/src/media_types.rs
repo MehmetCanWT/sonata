@@ -483,6 +483,7 @@ pub struct AndroidMoodCategory {
     pub browse_id: String,
     pub params: String,
     pub accent_color: u32, // 0xFF000000 | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
+    pub thumbnail_url: Option<String>,
 }
 
 impl From<MoodCategoryTile> for AndroidMoodCategory {
@@ -493,6 +494,7 @@ impl From<MoodCategoryTile> for AndroidMoodCategory {
             browse_id: t.browse_id,
             params: t.params,
             accent_color: 0xFF00_0000 | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32),
+            thumbnail_url: t.thumbnail_url,
         }
     }
 }

@@ -109,14 +109,25 @@ impl QobuzClient {
             .ok_or_else(|| CoreError::auth_required("Sign in to Qobuz first").into())
     }
 
+    pub(crate) async fn language_header(&self) -> String {
+        let lang = self.language.read().await.clone();
+        match lang.as_str() {
+            "tr" => "tr-TR,tr;q=0.9,en;q=0.5".to_string(),
+            "ru" => "ru-RU,ru;q=0.9,en;q=0.5".to_string(),
+            _ => "en-US,en;q=0.9".to_string(),
+        }
+    }
+
     pub(crate) async fn get_json(&self, path: &str, query: &[(&str, String)]) -> Result<Value> {
         let session = self.require_session().await?;
         let url = format!("{QOBUZ_API_BASE}/{path}");
+        let accept_lang = self.language_header().await;
         let resp = self
             .http
             .get(&url)
             .header("X-App-Id", &session.app_id)
             .header("X-User-Auth-Token", &session.user_auth_token)
+            .header("Accept-Language", accept_lang)
             .query(query)
             .send()
             .await
@@ -144,11 +155,13 @@ impl QobuzClient {
         full_query.push(("request_sig", sig));
 
         let url = format!("{QOBUZ_API_BASE}/{path}");
+        let accept_lang = self.language_header().await;
         let resp = self
             .http
             .get(&url)
             .header("X-App-Id", &session.app_id)
             .header("X-User-Auth-Token", &session.user_auth_token)
+            .header("Accept-Language", accept_lang)
             .query(&full_query)
             .send()
             .await
@@ -159,11 +172,13 @@ impl QobuzClient {
     pub(crate) async fn post_form(&self, path: &str, form: &[(&str, String)]) -> Result<Value> {
         let session = self.require_session().await?;
         let url = format!("{QOBUZ_API_BASE}/{path}");
+        let accept_lang = self.language_header().await;
         let resp = self
             .http
             .post(&url)
             .header("X-App-Id", &session.app_id)
             .header("X-User-Auth-Token", &session.user_auth_token)
+            .header("Accept-Language", accept_lang)
             .form(form)
             .send()
             .await

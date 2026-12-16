@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-16
+
+### Android
+- Added personalized mixes, localized artwork and listening history. Updated provider sign-in, playlist membership checks and track like controls.
+- Added an iTunes artwork fallback for missing covers while preserving animated artwork priority.
+- Android now resolves custom lyric fonts off the main thread. Basic Home uses artwork colors for the cover glow. Animated cards pause during scrolling and resume when the list settles. The Mix grid prepares upcoming cover rows before they enter the viewport.
+- Updated ONNX Runtime Android to 1.21.1 for 16 KB JNI library alignment.
+- Android Home now prioritizes song, artist and popularity charts across Basic, Crimson Reliquary and Material 3. Ranked tracks and covers show their position. Provider headers and Deezer count labels follow the selected language. Deezer Home also includes the artist chart when available.
+
 ## [1.2.1] - 2026-12-16
 
 ### Fixed & Changed

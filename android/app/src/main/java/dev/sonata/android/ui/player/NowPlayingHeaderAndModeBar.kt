@@ -58,9 +58,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
+import dev.sonata.android.CapsulePillShape
 import dev.sonata.android.LocalNowPlayingExtras
 import dev.sonata.android.PlaybackClockState
 import dev.sonata.android.R
+import dev.sonata.android.adaptiveLiquidGlass
 import dev.sonata.android.viewmodel.PlaybackUiState
 import dev.sonata.android.SquirclePillShape
 import dev.sonata.android.playback.AudioPipelineCoordinator
@@ -74,6 +76,7 @@ import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.i18n.ecosystemStrings
 import dev.sonata.android.ui.lyrics.effectiveLyricsPositionMs
 import dev.sonata.android.ui.lyrics.resolveActiveLyricIndex
+import dev.sonata.android.ui.nowPlayingAccent
 import dev.sonata.android.ui.sonataThemeAccent
 import kotlinx.coroutines.delay
 import uniffi.sonata_android.AndroidLyricLine
@@ -117,9 +120,12 @@ internal fun NowPlayingTopHandleAndModeBar(
         Spacer(Modifier.height(4.dp))
         Row(
             modifier = Modifier
-                .clip(CircleShape)
-                .background(ConnectPillGreen.copy(alpha = 0.20f))
-                .border(0.75.dp, ConnectPillGreen.copy(alpha = 0.55f), CircleShape)
+                .adaptiveLiquidGlass(
+                    shape = CapsulePillShape,
+                    surfaceTint = ConnectPillGreen.copy(alpha = 0.22f),
+                    fallbackColor = ConnectPillGreen.copy(alpha = 0.20f),
+                )
+                .clip(CapsulePillShape)
                 .clickable(onClick = onOpenConnectDevices)
                 .padding(horizontal = 12.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -193,13 +199,15 @@ internal fun NowPlayingActionRowBlock(
             )
         }
 
-        val themeAccent = sonataThemeAccent()
+        val themeAccent = nowPlayingAccent()
         if (showQueue) {
             Row(
                 modifier = Modifier
-                    .clip(SquirclePillShape())
-                    .background(Color.White.copy(alpha = 0.14f))
-                    .border(0.75.dp, Color.White.copy(alpha = 0.20f), SquirclePillShape())
+                    .adaptiveLiquidGlass(
+                        shape = CapsulePillShape,
+                        fallbackColor = Color.White.copy(alpha = 0.14f),
+                    )
+                    .clip(CapsulePillShape)
                     .padding(horizontal = 6.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,

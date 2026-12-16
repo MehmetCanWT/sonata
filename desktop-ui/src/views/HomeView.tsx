@@ -5,7 +5,7 @@ import { HorizontalScroller } from "@/components/HorizontalScroller";
 import { MediaCard } from "@/components/MediaCard";
 import { TrackContextMenu } from "@/components/TrackContextMenu";
 import { Button } from "@/components/ui/button";
-import { getStrings } from "@/i18n";
+import { getStrings, localizeShelfTitle } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { useSonataStore } from "@/store/useSonataStore";
 
@@ -110,7 +110,7 @@ export function HomeView() {
                 onClick={() => void dispatch({ type: "OpenShelfDetail", shelf })}
                 className="group inline-flex items-center gap-1 text-[20px] font-bold tracking-tight text-[var(--md-on-surface)]"
               >
-                <span>{shelf.title}</span>
+                <span>{localizeShelfTitle(shelf.title, language)}</span>
                 <ChevronRight className="h-4 w-4 text-[var(--md-outline)] transition-transform group-hover:translate-x-0.5" />
               </button>
             </div>

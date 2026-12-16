@@ -5,7 +5,7 @@ import { HorizontalScroller } from "@/components/HorizontalScroller";
 import { MediaCard } from "@/components/MediaCard";
 import { TrackRow } from "@/components/TrackRow";
 import { Button } from "@/components/ui/button";
-import { getStrings } from "@/i18n";
+import { getStrings, localizeShelfTitle } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { useSonataStore } from "@/store/useSonataStore";
 
@@ -49,7 +49,9 @@ export function ExploreView({ mode }: ExploreViewProps) {
         ) : (
           moodPageShelves.map((shelf) => (
             <section key={shelf.title} className="sonata-shelf space-y-3">
-              <h2 className="text-lg font-semibold text-[var(--ink-primary)]">{shelf.title}</h2>
+              <h2 className="text-lg font-semibold text-[var(--ink-primary)]">
+                {localizeShelfTitle(shelf.title, language)}
+              </h2>
               {shelf.tracks.length > 0 ? (
                 <div>
                   {shelf.tracks.map((tr, idx) => (
@@ -81,7 +83,9 @@ export function ExploreView({ mode }: ExploreViewProps) {
     const shelf = shelfDetail;
     return (
       <div className="sonata-scroll h-full overflow-y-auto px-5 @md:px-8 pt-5 pb-36 flex flex-col gap-6">
-        <h1 className="text-3xl font-bold tracking-tight">{shelf.title}</h1>
+        <h1 className="text-3xl font-bold tracking-tight">
+          {localizeShelfTitle(shelf.title, language)}
+        </h1>
         {shelf.tracks.length > 0 ? (
           <div>
             {shelf.tracks.map((tr, idx) => (
@@ -160,7 +164,7 @@ export function ExploreView({ mode }: ExploreViewProps) {
             onClick={() => void dispatch({ type: "OpenShelfDetail", shelf: featuredTrackShelf })}
             className="inline-flex items-center gap-1 text-[20px] font-bold tracking-tight text-[var(--md-on-surface)]"
           >
-            <span>{featuredTrackShelf.title}</span>
+            <span>{localizeShelfTitle(featuredTrackShelf.title, language)}</span>
             <ChevronRight className="h-4 w-4 text-[var(--md-outline)]" />
           </button>
           <div className="grid grid-cols-1 @xl:grid-cols-2 gap-6 items-stretch">
@@ -168,7 +172,7 @@ export function ExploreView({ mode }: ExploreViewProps) {
               <div className="flex min-w-0 flex-1 flex-col justify-between p-5">
                 <div>
                   <h3 className="line-clamp-2 text-2xl font-extrabold tracking-tight text-[var(--md-on-surface)]">
-                    {featuredTrackShelf.title}
+                    {localizeShelfTitle(featuredTrackShelf.title, language)}
                   </h3>
                   <p className="mt-1.5 text-xs text-[var(--md-on-surface-variant)]">
                     {featuredTrackShelf.tracks.length} {t.tracks}
@@ -243,7 +247,7 @@ export function ExploreView({ mode }: ExploreViewProps) {
             onClick={() => void dispatch({ type: "OpenShelfDetail", shelf })}
             className="inline-flex items-center gap-1 text-[20px] font-bold tracking-tight text-[var(--md-on-surface)]"
           >
-            <span>{shelf.title}</span>
+            <span>{localizeShelfTitle(shelf.title, language)}</span>
             <ChevronRight className="h-4 w-4 text-[var(--md-outline)]" />
           </button>
           {shelf.tracks.length > 0 ? (

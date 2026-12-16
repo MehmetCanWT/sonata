@@ -6,7 +6,8 @@ use super::{
     tidal_image_url, TidalClient,
 };
 use crate::providers::catalog::{
-    ExploreFeed, HomeCard, HomeCardKind, HomeShelf, MoodCategoryTile, MoodChip,
+    fill_mood_thumbnails_from_shelves, ExploreFeed, HomeCard, HomeCardKind, HomeShelf,
+    MoodCategoryTile, MoodChip,
 };
 use crate::providers::{
     parse_tidal_track_id, Track, TIDAL_ARTIST_PREFIX, TIDAL_ARTIST_RADIO_PREFIX,
@@ -28,35 +29,78 @@ const MOOD_ACCENTS: [(u8, u8, u8); 8] = [
 ];
 
 impl TidalClient {
-    /// Fetches Tidal personalized Home shelves (`/v1/pages/home`).
+    /// Fetches Tidal personalized Home shelves (`/v1/pages/home`) enriched with chart shelves
+    /// from `/v1/pages/explore` when Home does not already expose Top Tracks / Top Artists.
     pub async fn fetch_home_feed(&self) -> Result<Vec<HomeShelf>> {
-        let data = self
-            .get_json("pages/home", &[("deviceType", "PHONE".to_string())])
-            .await?;
-        let mut shelves = parse_tidal_page_shelves(&data);
-        if shelves.is_empty() {
-            if let Ok(explore) = self
-                .get_json("pages/explore", &[("deviceType", "PHONE".to_string())])
-                .await
-            {
-                shelves = parse_tidal_page_shelves(&explore);
+        let phone_q = [("deviceType", "PHONE".to_string())];
+        let (home_res, explore_res) = tokio::join!(
+            self.get_json("pages/home", &phone_q),
+            tokio::time::timeout(
+                std::time::Duration::from_secs(4),
+                self.get_json("pages/explore", &phone_q),
+            ),
+        );
+        let mut shelves = match home_res {
+            Ok(data) => parse_tidal_page_shelves(&data),
+            Err(err) => {
+                if let Ok(Ok(explore)) = explore_res {
+                    return Ok(parse_tidal_page_shelves(&explore));
+                }
+                return Err(err);
+            }
+        };
+        if let Ok(Ok(explore)) = explore_res {
+            let explore_shelves = parse_tidal_page_shelves(&explore);
+            if shelves.is_empty() {
+                shelves = explore_shelves;
+            } else {
+                let mut seen_titles: HashSet<String> = shelves
+                    .iter()
+                    .map(|s| s.title.trim().to_ascii_lowercase())
+                    .collect();
+                for shelf in explore_shelves {
+                    let lower = shelf.title.trim().to_ascii_lowercase();
+                    let is_chart = lower.contains("top ")
+                        || lower.contains("popular")
+                        || lower.contains("chart")
+                        || lower.contains("trending");
+                    if is_chart && seen_titles.insert(lower) {
+                        shelves.push(shelf);
+                    }
+                }
             }
         }
         Ok(shelves)
     }
 
-    /// Fetches Tidal Explore shelves plus Mood/Genre category tiles.
+    /// Fetches Tidal Explore shelves (plus personalized mixes/stations from Home) and Mood/Genre tiles.
     pub async fn fetch_explore_feed(&self) -> Result<ExploreFeed> {
         let _ = self.ensure_valid_session(false).await?;
         let phone_q = [("deviceType", "PHONE".to_string())];
-        let (explore_res, genres_res, moods_res) = tokio::join!(
+        let (explore_res, home_res, genres_res, moods_res) = tokio::join!(
             self.get_json("pages/explore", &phone_q),
+            tokio::time::timeout(
+                std::time::Duration::from_secs(4),
+                self.get_json("pages/home", &phone_q),
+            ),
             self.get_json("pages/genres", &phone_q),
             self.get_json("pages/moods", &phone_q),
         );
-        let shelves = explore_res
+        let mut shelves = explore_res
             .map(|v| parse_tidal_page_shelves(&v))
             .unwrap_or_default();
+        if let Ok(Ok(home_val)) = home_res {
+            let mut seen_titles: HashSet<String> = shelves
+                .iter()
+                .map(|s| s.title.trim().to_ascii_lowercase())
+                .collect();
+            for shelf in parse_tidal_page_shelves(&home_val) {
+                let key = shelf.title.trim().to_ascii_lowercase();
+                if seen_titles.insert(key) {
+                    shelves.push(shelf);
+                }
+            }
+        }
         let mut moods = Vec::new();
         if let Ok(v) = moods_res {
             moods.extend(parse_tidal_category_tiles(&v, 0));
@@ -67,6 +111,7 @@ impl TidalClient {
         }
         let mut seen = HashSet::new();
         moods.retain(|m| seen.insert(m.browse_id.clone()));
+        fill_mood_thumbnails_from_shelves(&mut moods, &shelves);
         Ok(ExploreFeed { shelves, moods })
     }
 
@@ -110,33 +155,45 @@ impl TidalClient {
         Ok(parse_tidal_page_shelves(&data))
     }
 
-    /// Fetches Tidal My Mixes & editorial radio shelves for the Radio tab.
+    /// Fetches Tidal My Mixes plus mix/radio/station shelves from Home & Explore for the Radio tab.
     pub async fn fetch_radio_mixes(&self) -> Result<Vec<HomeShelf>> {
         let _ = self.ensure_valid_session(false).await?;
+        let phone_q = [("deviceType", "PHONE".to_string())];
+        let (mixes_res, home_res, explore_res) = tokio::join!(
+            self.get_json("pages/my_collection_my_mixes", &phone_q),
+            tokio::time::timeout(
+                std::time::Duration::from_secs(4),
+                self.get_json("pages/home", &phone_q),
+            ),
+            tokio::time::timeout(
+                std::time::Duration::from_secs(4),
+                self.get_json("pages/explore", &phone_q),
+            ),
+        );
         let mut shelves = Vec::new();
-        if let Ok(data) = self
-            .get_json(
-                "pages/my_collection_my_mixes",
-                &[("deviceType", "PHONE".to_string())],
-            )
-            .await
-        {
-            shelves.extend(parse_tidal_page_shelves(&data));
+        let mut seen_titles: HashSet<String> = HashSet::new();
+        if let Ok(data) = mixes_res {
+            for shelf in parse_tidal_page_shelves(&data) {
+                let key = shelf.title.trim().to_ascii_lowercase();
+                if seen_titles.insert(key) {
+                    shelves.push(shelf);
+                }
+            }
         }
-        if shelves.is_empty() {
-            if let Ok(home) = self
-                .get_json("pages/home", &[("deviceType", "PHONE".to_string())])
-                .await
-            {
-                let home_shelves = parse_tidal_page_shelves(&home);
-                for shelf in home_shelves {
+        for page_res in [home_res, explore_res] {
+            if let Ok(Ok(page)) = page_res {
+                for shelf in parse_tidal_page_shelves(&page) {
+                    let lower = shelf.title.trim().to_ascii_lowercase();
                     let has_mix = shelf
                         .cards
                         .iter()
                         .any(|c| c.id.starts_with(TIDAL_MIX_PREFIX))
-                        || shelf.title.to_ascii_lowercase().contains("mix")
-                        || shelf.title.to_ascii_lowercase().contains("radio");
-                    if has_mix {
+                        || lower.contains("mix")
+                        || lower.contains("radio")
+                        || lower.contains("station")
+                        || lower.contains("for you")
+                        || lower.contains("discovery");
+                    if has_mix && seen_titles.insert(lower) {
                         shelves.push(shelf);
                     }
                 }
@@ -518,13 +575,37 @@ pub(crate) fn parse_tidal_category_tiles(
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
                 if let (Some(title), Some(api_path)) = (title, api_path) {
+                    let lower_path = api_path.to_ascii_lowercase();
+                    let lower_title = title.to_ascii_lowercase();
+                    if lower_path.contains("podcast") || lower_title.contains("podcast") {
+                        continue;
+                    }
                     let browse_id = format_tidal_genre_id(api_path);
                     let accent = MOOD_ACCENTS[(color_offset + tiles.len()) % MOOD_ACCENTS.len()];
+                    let raw_img = item
+                        .get("image")
+                        .or_else(|| item.get("squareImage"))
+                        .or_else(|| item.get("icon"))
+                        .and_then(Value::as_str)
+                        .or_else(|| item.pointer("/images/MEDIUM/url").and_then(Value::as_str))
+                        .or_else(|| item.pointer("/images/LARGE/url").and_then(Value::as_str));
+                    let thumbnail_url = raw_img.and_then(|s| {
+                        let trimmed = s.trim();
+                        if trimmed.is_empty() {
+                            None
+                        } else if trimmed.starts_with("http://") || trimmed.starts_with("https://")
+                        {
+                            Some(trimmed.to_string())
+                        } else {
+                            tidal_image_url(Some(trimmed), "640x640")
+                        }
+                    });
                     tiles.push(MoodCategoryTile {
                         title: title.to_string(),
                         browse_id: browse_id.clone(),
                         params: browse_id,
                         accent_rgb: accent,
+                        thumbnail_url,
                     });
                 }
             }

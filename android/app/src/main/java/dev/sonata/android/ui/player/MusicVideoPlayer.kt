@@ -90,8 +90,11 @@ import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.ThinSlider
 import dev.sonata.android.ui.artworkAt
 import dev.sonata.android.ui.i18n.LocalSonataStrings
+import dev.sonata.android.ui.contrastingForegroundFor
 import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.sonataThemeAccent
+import dev.sonata.android.CapsulePillShape
+import dev.sonata.android.adaptiveLiquidGlass
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import kotlinx.coroutines.delay
 import uniffi.sonata_android.AndroidTrack
@@ -109,13 +112,15 @@ internal fun MusicVideoModePill(
     val tokens = LocalLunariaColors.current
     val pillShape = RoundedCornerShape(percent = 50)
     val activeBg = if (tokens.isBasic) Color.White else sonataThemeAccent()
-    val activeFg = if (tokens.isBasic) Color.Black else Color.Black
+    val activeFg = contrastingForegroundFor(activeBg)
 
     Row(
         modifier = modifier
-            .clip(pillShape)
-            .background(Color.Black.copy(alpha = 0.42f))
-            .border(0.75.dp, Color.White.copy(alpha = 0.20f), pillShape)
+            .adaptiveLiquidGlass(
+                shape = CapsulePillShape,
+                fallbackColor = Color.Black.copy(alpha = 0.42f),
+            )
+            .clip(CapsulePillShape)
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,

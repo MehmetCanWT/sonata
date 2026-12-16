@@ -353,24 +353,56 @@ impl DeezerClient {
         if track_ids.is_empty() {
             return Ok(());
         }
-        let songs: Vec<Value> = track_ids
+        let songs: Vec<(String, Value)> = track_ids
             .iter()
-            .filter_map(|id| parse_deezer_track_id(id))
-            .map(|raw| json!([raw, 0]))
+            .filter_map(|id| {
+                parse_deezer_track_id(id).map(|raw| (raw.to_string(), json!([raw, 0])))
+            })
             .collect();
         if songs.len() != track_ids.len() {
             return Err(anyhow!("One or more track IDs do not belong to Deezer"));
         }
-        self.gw_call(
-            "playlist.addSongs",
-            json!({
-                "playlist_id": raw_pid,
-                "songs": songs,
-                "offset": -1,
-            }),
-        )
-        .await?;
-        Ok(())
+        let existing_ids: HashSet<String> = self
+            .gw_call(
+                "playlist.getSongs",
+                json!({
+                    "playlist_id": raw_pid,
+                    "nb": 500,
+                    "start": 0,
+                }),
+            )
+            .await
+            .ok()
+            .map(|data| {
+                parse_deezer_gw_track_list(&data)
+                    .into_iter()
+                    .filter_map(|t| parse_deezer_track_id(&t.id).map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut seen = existing_ids;
+        let new_songs: Vec<Value> = songs
+            .into_iter()
+            .filter_map(|(raw_id, entry)| seen.insert(raw_id).then_some(entry))
+            .collect();
+        if new_songs.is_empty() {
+            return Ok(());
+        }
+        match self
+            .gw_call(
+                "playlist.addSongs",
+                json!({
+                    "playlist_id": raw_pid,
+                    "songs": new_songs,
+                    "offset": -1,
+                }),
+            )
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(err) if err.to_string().contains("ERROR_DATA_EXISTS") => Ok(()),
+            Err(err) => Err(err),
+        }
     }
 
     /// Removes a track from a Deezer playlist.

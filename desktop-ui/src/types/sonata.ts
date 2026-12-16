@@ -150,6 +150,7 @@ interface MoodCategoryTile {
   browse_id: string;
   params: string;
   color?: string | null;
+  thumbnail_url?: string | null;
 }
 
 interface AlbumDetail {

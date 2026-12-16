@@ -69,6 +69,7 @@ import dev.sonata.android.ui.ReplayCreditCard
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import dev.sonata.android.ui.artworkAt
+import dev.sonata.android.ui.contrastingForegroundFor
 import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.rememberLayoutBoundsHolder
 import dev.sonata.android.data.AppLanguage
@@ -609,7 +610,7 @@ internal fun LibraryTabContent(
                             text = label,
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                             color = if (selected) {
-                                if (tokens.isBasic && tokens.isDark) Color.Black else Color.White
+                                contrastingForegroundFor(accent)
                             } else {
                                 tokens.onSurfacePrimary
                             },
@@ -639,6 +640,7 @@ internal fun LibraryTabContent(
                             detail = activeTrackTitle ?: strings.playSongsToBuildHistory,
                             artworkUrl = replayArt.artworkAt(CARD_ART_PX),
                             backgroundDrawableRes = R.drawable.bg_experience_picks,
+                            motionRawRes = R.raw.replay_motion_picks,
                             holder = holderName,
                             cardIndex = 0,
                             onClick = null,
@@ -653,6 +655,7 @@ internal fun LibraryTabContent(
                             artworkUrl = latestDownloadCoverUrl?.artworkAt(CARD_ART_PX)
                                 ?: replayArt.artworkAt(CARD_ART_PX),
                             backgroundDrawableRes = R.drawable.bg_experience_offline,
+                            motionRawRes = R.raw.replay_motion_offline,
                             holder = holderName,
                             cardIndex = 1,
                             onClick = null,
@@ -919,9 +922,13 @@ internal fun LibraryTabContent(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = tokens.onSurfaceSecondary,
                             )
+                            val localPermAccent = sonataThemeAccent()
                             Button(
                                 onClick = onRequestLocalPermission,
-                                colors = ButtonDefaults.buttonColors(containerColor = sonataThemeAccent()),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = localPermAccent,
+                                    contentColor = contrastingForegroundFor(localPermAccent),
+                                ),
                             ) {
                                 Text(srcStrings.grantPermission)
                             }
@@ -930,12 +937,15 @@ internal fun LibraryTabContent(
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
                                 text = srcStrings.localTracksCount(localLib.tracks.size),
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = tokens.onSurfacePrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
                             androidx.compose.material3.TextButton(onClick = onRescanLocalMusic) {
                                 Text(srcStrings.rescanLocalMusic, color = sonataThemeAccent())
@@ -1448,8 +1458,13 @@ internal fun PlaylistGridCard(
             }
         }
         Spacer(Modifier.height(8.dp))
+        val displayPlaylistName = dev.sonata.android.ui.i18n.localizePlaylistName(
+            playlist.id,
+            playlist.name,
+            dev.sonata.android.ui.i18n.LocalSonataStrings.current,
+        )
         Text(
-            text = playlist.name,
+            text = displayPlaylistName,
             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
             color = LocalLunariaColors.current.onSurfacePrimary,
             maxLines = 2,

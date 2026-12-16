@@ -75,6 +75,7 @@ import dev.sonata.android.ui.ROW_ART_PX
 import dev.sonata.android.ui.SearchField
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.artworkAt
+import dev.sonata.android.ui.effectiveArtworkAt
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.i18n.ServerStrings
 import dev.sonata.android.ui.i18n.SourcesStrings
@@ -1301,7 +1302,7 @@ private fun ServerAlbumGridTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val cover = remember(card.thumbnailUrl) { card.thumbnailUrl.artworkAt(CARD_ART_PX) }
+    val cover = remember(card.id, card.thumbnailUrl) { card.effectiveArtworkAt(CARD_ART_PX) }
     val req = rememberArtworkRequest(cover, 360, 360)
     Column(
         modifier = modifier
@@ -1360,7 +1361,7 @@ private fun ServerCardRow(
     secondaryText: Color,
     onClick: () -> Unit,
 ) {
-    val thumb = remember(card.thumbnailUrl) { card.thumbnailUrl.artworkAt(ROW_ART_PX) }
+    val thumb = remember(card.id, card.thumbnailUrl) { card.effectiveArtworkAt(ROW_ART_PX) }
     val req = rememberArtworkRequest(thumb, ROW_ART_PX, ROW_ART_PX)
     Row(
         modifier = Modifier
@@ -1432,7 +1433,7 @@ private fun ServerTrackRow(
     accent: Color,
     onClick: () -> Unit,
 ) {
-    val thumb = remember(track.thumbnailUrl) { track.thumbnailUrl.artworkAt(ROW_ART_PX) }
+    val thumb = remember(track.id, track.thumbnailUrl) { track.effectiveArtworkAt(ROW_ART_PX) }
     val req = rememberArtworkRequest(thumb, ROW_ART_PX, ROW_ART_PX)
     val tag = remember(track.id) {
         when {

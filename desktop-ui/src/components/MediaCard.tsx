@@ -20,7 +20,7 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
-import { getStrings } from "@/i18n";
+import { getStrings, localizeCardSubtitle } from "@/i18n";
 import { cn } from "@/lib/utils";
 import {
   isTrackDownloadedInStore,
@@ -197,7 +197,7 @@ export const MediaCard = memo(function MediaCard({
                 isArtist && "text-center",
               )}
             >
-              {card.subtitle}
+              {localizeCardSubtitle(card.subtitle, kind, language)}
             </div>
           )}
         </button>

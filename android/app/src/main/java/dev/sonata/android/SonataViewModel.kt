@@ -86,6 +86,7 @@ import dev.sonata.android.viewmodel.LibraryUiState
 import dev.sonata.android.viewmodel.LyricsUiState
 import dev.sonata.android.viewmodel.NavigationUiPort
 import dev.sonata.android.viewmodel.PendingExtensionVerificationUi
+import dev.sonata.android.viewmodel.PersonalMixesUiState
 import dev.sonata.android.viewmodel.PlaybackActionsPort
 import dev.sonata.android.viewmodel.PlaybackQueueController
 import dev.sonata.android.viewmodel.PlaybackUiState
@@ -107,6 +108,7 @@ import dev.sonata.android.viewmodel.WebViewJsCipherSolver
 import dev.sonata.android.ui.components.ExtensionVerificationBrowser
 import dev.sonata.android.ui.components.ExtensionWebSession
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import android.os.SystemClock
 import androidx.compose.runtime.snapshotFlow
@@ -147,13 +149,14 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     @Volatile private var attachedSyncGateways: SmartSyncGateways? = null
     @Volatile private var lastAutoEqDeviceId: String? = null
 
-    internal val prefs: SharedPreferences by lazy {
+    private val sharedPrefs = lazy {
         getApplication<Application>().getSharedPreferences("sonata_prefs", Context.MODE_PRIVATE)
     }
-    internal val historyPrefs: SharedPreferences by lazy {
+    internal val prefs: SharedPreferences by sharedPrefs
+    private val historyPrefs = lazy {
         getApplication<Application>().getSharedPreferences(LAST_PLAYED_PREFS_NAME, Context.MODE_PRIVATE)
     }
-    internal val localPlaylistsPrefs: SharedPreferences by lazy {
+    private val localPlaylistsPrefs = lazy {
         getApplication<Application>().getSharedPreferences(LOCAL_PLAYLISTS_PREFS_NAME, Context.MODE_PRIVATE)
     }
 
@@ -168,9 +171,9 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
 
     private val storageAndHistory by lazy {
         PlaylistStorageAndHistory(
-            prefs = prefs,
-            historyPrefs = historyPrefs,
-            localPlaylistsPrefs = localPlaylistsPrefs,
+            prefsDelegate = sharedPrefs,
+            historyPrefsDelegate = historyPrefs,
+            localPlaylistsPrefsDelegate = localPlaylistsPrefs,
         )
     }
 
@@ -299,7 +302,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             application = application,
             env = controllerEnv,
             slices = sharedSlices,
-            prefs = prefs,
+            prefsDelegate = sharedPrefs,
             playbackActionsPort = lazyPlaybackActionsPort,
             libraryActionsPort = lazyLibraryActionsPort,
             navigationPort = navigationPort,
@@ -354,7 +357,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             application = application,
             env = controllerEnv,
             slices = sharedSlices,
-            prefs = prefs,
+            prefsDelegate = sharedPrefs,
             downloadsPort = lazyDownloadsPort,
             scrobbleAndStatsTracker = scrobbleAndStatsTracker,
             sourcesPort = lazySourcesPort,
@@ -439,6 +442,8 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     val authState: StateFlow<AuthUiState> get() = authEngineController.authState
     val ecosystemState: StateFlow<EcosystemStatsUiState> get() = ecosystemController.ecosystemState
     val updateState: StateFlow<UpdateUiState> get() = ecosystemController.updateState
+    private val _personalMixesState = MutableStateFlow(PersonalMixesUiState())
+    val personalMixesState: StateFlow<PersonalMixesUiState> = _personalMixesState.asStateFlow()
 
     val playbackClock: PlaybackClockState get() = playbackController.playbackClock
     val downloadManager: SonataDownloadManager get() = downloadsController.downloadManager
@@ -537,6 +542,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         observePreferences(supports120Hz)
         observeOutputDeviceAutoEq()
         observeWidgetPlaybackState()
+        observeArtworkFallbackHints()
         playbackController.startObservers()
         ecosystemController.startObservers()
         startColdLaunchBootstrap(application, supports120Hz)
@@ -563,7 +569,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                     title = track?.title.orEmpty(),
                     artist = track?.artist.orEmpty(),
                     album = track?.album.orEmpty(),
-                    artworkUrl = track?.thumbnailUrl,
+                    artworkUrl = track?.let { dev.sonata.android.data.SonataThumbnailInterceptor.effectiveCoverUrl(it) },
                     isPlaying = state.isPlaying,
                     hasNext = state.hasNext,
                     hasPrevious = state.hasPreviousInQueue,
@@ -596,6 +602,73 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             }.distinctUntilChanged().collect { timeline ->
                 if (timeline != null) SonataWidgetUpdater.onLyricsChanged(getApplication(), timeline)
             }
+        }
+    }
+
+    private fun observeArtworkFallbackHints() {
+        viewModelScope.launch(Dispatchers.Default) {
+            playbackState
+                .map { st -> listOfNotNull(st.activeTrack) + st.queue.take(60) }
+                .distinctUntilChanged()
+                .collect { tracks -> dev.sonata.android.data.SonataThumbnailInterceptor.registerTrackHints(tracks) }
+        }
+        viewModelScope.launch(Dispatchers.Default) {
+            libraryState
+                .map { it.lastPlayedTracks }
+                .distinctUntilChanged()
+                .collect { tracks -> dev.sonata.android.data.SonataThumbnailInterceptor.registerTrackHints(tracks) }
+        }
+        viewModelScope.launch(Dispatchers.Default) {
+            collectionDetailState
+                .map { it.collectionTracks }
+                .distinctUntilChanged()
+                .collect { tracks -> dev.sonata.android.data.SonataThumbnailInterceptor.registerTrackHints(tracks) }
+        }
+        viewModelScope.launch(Dispatchers.Default) {
+            personalMixesState
+                .map { it.mixes }
+                .distinctUntilChanged()
+                .collect { mixes ->
+                    mixes.forEach { mix ->
+                        dev.sonata.android.data.SonataThumbnailInterceptor.registerTrackHints(
+                            mix.tracks.map { it.track },
+                        )
+                    }
+                }
+        }
+        viewModelScope.launch(Dispatchers.Default) {
+            homeExploreState
+                .map { st ->
+                    val tracks = st.tracks + st.shelves.flatMap { it.tracks } +
+                        st.exploreShelves.flatMap { it.tracks } +
+                        st.moodCategoryShelves.flatMap { it.tracks } +
+                        st.radioMixShelves.flatMap { it.tracks }
+                    val cards = st.shelves.flatMap { it.cards } +
+                        st.exploreShelves.flatMap { it.cards } +
+                        st.moodCategoryShelves.flatMap { it.cards } +
+                        st.radioMixShelves.flatMap { it.cards }
+                    tracks to cards
+                }
+                .distinctUntilChanged()
+                .collect { (tracks, cards) ->
+                    dev.sonata.android.data.SonataThumbnailInterceptor.registerTrackHints(tracks)
+                    dev.sonata.android.data.SonataThumbnailInterceptor.registerCardHints(cards)
+                }
+        }
+        viewModelScope.launch(Dispatchers.Default) {
+            libraryState
+                .map { it.savedAlbums + it.followedArtists + it.recentArtistCards }
+                .distinctUntilChanged()
+                .collect { cards -> dev.sonata.android.data.SonataThumbnailInterceptor.registerCardHints(cards) }
+        }
+        viewModelScope.launch(Dispatchers.Default) {
+            searchState
+                .map { it.tracks to it.catalogCards }
+                .distinctUntilChanged()
+                .collect { (tracks, cards) ->
+                    dev.sonata.android.data.SonataThumbnailInterceptor.registerTrackHints(tracks)
+                    dev.sonata.android.data.SonataThumbnailInterceptor.registerCardHints(cards)
+                }
         }
     }
 
@@ -757,7 +830,12 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             viewModelScope.launch(Dispatchers.IO) {
                 val engine = authEngineController.requireCatalogAuthOrNull() ?: return@launch
                 runSuspendCatching { engine.setLanguage(effectiveLang) }
-                loadHome(forceRefresh = true)
+                searchExploreController.refreshHomeAndExploreRateLimited(
+                    forceManual = true,
+                    showBlockingSpinner = false,
+                    forceBypassCooldown = true,
+                )
+                searchExploreController.refreshRadioRateLimited(forceManual = true)
             }
         }
     }
@@ -930,7 +1008,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         playbackController.hideLyricsOnTabSwitch()
         when (tab) {
             AndroidTab.Home, AndroidTab.Explore -> searchExploreController.refreshHomeAndExploreRateLimited(forceManual = false)
-            AndroidTab.Radio -> searchExploreController.refreshRadioRateLimited(forceManual = false)
+            AndroidTab.Radio -> loadPersonalMixes(forceRefresh = false)
             else -> Unit
         }
     }
@@ -1124,6 +1202,281 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     fun downloadCollectionById(browseId: String) = libraryController.downloadCollectionById(browseId)
     fun playNext(track: AndroidTrack) = libraryController.playNext(track)
     fun addToQueue(track: AndroidTrack) = libraryController.addToQueue(track)
+
+    @Volatile
+    private var cachedMixDiscoveryTracks: List<AndroidTrack> = emptyList()
+    @Volatile
+    private var cachedMixDiscoveryKey: String = ""
+
+    private suspend fun collectPersonalMixCandidatePool(
+        refreshRecommendations: Boolean = false,
+    ): Pair<List<AndroidTrack>, List<String>> {
+        val home = searchExploreController.homeExploreState.value
+        val lib = libraryController.libraryState.value
+        val liked = libraryController.currentLikedTracksSnapshot()
+        val combined = ArrayList<AndroidTrack>()
+        combined.addAll(lib.lastPlayedTracks)
+        combined.addAll(liked)
+        combined.addAll(home.tracks)
+        for (shelf in home.shelves + home.exploreShelves + home.radioMixShelves) {
+            combined.addAll(shelf.tracks)
+            for (card in shelf.cards) {
+                card.track?.let { combined.add(it) }
+            }
+        }
+
+        // Enrich with fresh unheard recommendations from the active streaming platform's
+        // radio/related-track engine (cached per session so Mix opens remain instantaneous).
+        val provider = authEngineController.authState.value.activeProvider
+        val catalogEngine = if (!preferences.state.value.personalOnlyMode) {
+            authEngineController.requireCatalogAuthOrNull()
+        } else {
+            null
+        }
+        val seedCandidates = (lib.lastPlayedTracks + liked)
+            .filter { it.id.isNotBlank() && !isPersonalTrackId(it.id) }
+            .distinctBy { it.artist.trim().lowercase(java.util.Locale.ROOT).ifBlank { it.id } }
+            .take(4)
+        val cacheKey = "${provider.name}:${seedCandidates.joinToString(",") { it.id }}"
+        val recommendedTracks = if (catalogEngine != null && seedCandidates.isNotEmpty()) {
+            if (!refreshRecommendations && cachedMixDiscoveryKey == cacheKey && cachedMixDiscoveryTracks.isNotEmpty()) {
+                cachedMixDiscoveryTracks
+            } else {
+                val fetched = kotlinx.coroutines.coroutineScope {
+                    seedCandidates.map { seed ->
+                        async(Dispatchers.IO) {
+                            kotlinx.coroutines.withTimeoutOrNull(4_500L) {
+                                runSuspendCatching { catalogEngine.fetchRadioQueue(seed.id) }.getOrNull()
+                            }.orEmpty()
+                        }
+                    }.flatMap { it.await() }
+                }
+                val cleanRecs = fetched
+                    .filter { it.id.isNotBlank() && it.title.isNotBlank() }
+                    .distinctBy { it.id }
+                if (cleanRecs.isNotEmpty()) {
+                    cachedMixDiscoveryTracks = cleanRecs
+                    cachedMixDiscoveryKey = cacheKey
+                }
+                cleanRecs.ifEmpty { cachedMixDiscoveryTracks }
+            }
+        } else {
+            emptyList()
+        }
+        combined.addAll(recommendedTracks)
+
+        val deduped = combined.filter { it.id.isNotBlank() && it.title.isNotBlank() }.distinctBy { it.id }
+        val likedIds = (lib.likedTrackIds + liked.map { it.id }).distinct()
+        return deduped to likedIds
+    }
+
+    private val syncedMixSignatures = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    private fun activeMixScopePrefix(): String {
+        val personalOnly = preferences.state.value.personalOnlyMode
+        val auth = authEngineController.authState.value
+        return if (personalOnly || !auth.signedIn) "personal" else auth.activeProvider.name
+    }
+
+    private fun mixSaveStorageKey(mixId: String): String = "${activeMixScopePrefix()}:$mixId"
+
+    private fun resolvedSavedMixIdsForActiveScope(): Set<String> {
+        val prefix = "${activeMixScopePrefix()}:"
+        return preferences.state.value.savedMixPlaylists
+            .asSequence()
+            .filter { (k, v) -> k.startsWith(prefix) && v.isNotBlank() }
+            .map { (k, _) -> k.removePrefix(prefix) }
+            .toSet()
+    }
+
+    private fun mixTracksSignature(mix: uniffi.sonata_android.AndroidPersonalMix): String =
+        "${mix.seed}:${mix.tracks.joinToString(",") { it.track.id }}"
+
+    private fun syncSavedMixesInBackground(mixes: List<uniffi.sonata_android.AndroidPersonalMix>) {
+        if (mixes.isEmpty()) return
+        val savedMap = preferences.state.value.savedMixPlaylists
+        if (savedMap.isEmpty()) return
+        val mixStrings = dev.sonata.android.ui.i18n.mixUiStrings(preferences.state.value.appLanguage)
+        viewModelScope.launch(Dispatchers.IO) {
+            mixes.forEach { mix ->
+                val storageKey = mixSaveStorageKey(mix.id)
+                val playlistId = savedMap[storageKey]?.takeIf { it.isNotBlank() } ?: return@forEach
+                val sig = mixTracksSignature(mix)
+                if (syncedMixSignatures[storageKey] == sig) return@forEach
+                val tracks = mix.tracks.map { it.track }
+                if (tracks.isEmpty()) return@forEach
+                val localizedTitle = dev.sonata.android.ui.i18n.localizePersonalMixTitle(mix, mixStrings)
+                val stillExists = libraryController.syncSavedMixPlaylist(
+                    playlistId = playlistId,
+                    title = localizedTitle,
+                    description = mix.subtitle,
+                    tracks = tracks,
+                )
+                if (stillExists) {
+                    syncedMixSignatures[storageKey] = sig
+                } else {
+                    preferences.update { prefs ->
+                        prefs.copy(savedMixPlaylists = prefs.savedMixPlaylists - storageKey)
+                    }
+                    syncedMixSignatures.remove(storageKey)
+                    _personalMixesState.update { state ->
+                        state.copy(savedMixIds = resolvedSavedMixIdsForActiveScope())
+                    }
+                }
+            }
+        }
+    }
+
+    fun loadPersonalMixes(forceRefresh: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val engine = authEngineController.requirePersonalStatsOrNull() ?: return@launch
+            _personalMixesState.update {
+                it.copy(
+                    loading = it.mixes.isEmpty() || forceRefresh,
+                    savedMixIds = resolvedSavedMixIdsForActiveScope(),
+                )
+            }
+            val (candidates, likedIds) = collectPersonalMixCandidatePool(refreshRecommendations = forceRefresh)
+            val hour = java.util.Calendar.getInstance()
+                .get(java.util.Calendar.HOUR_OF_DAY)
+                .coerceIn(0, 23)
+                .toUByte()
+            val mixes = runSuspendCatching {
+                engine.getPersonalMixes(candidates, likedIds, hour, forceRefresh)
+            }.getOrElse { _personalMixesState.value.mixes }
+            val exclusions = runSuspendCatching { engine.listMixExclusions() }
+                .getOrElse { _personalMixesState.value.exclusions }
+            val paused = runSuspendCatching { engine.isMixHistoryPaused() }
+                .getOrElse { _personalMixesState.value.historyPaused }
+            _personalMixesState.update {
+                it.copy(
+                    mixes = mixes,
+                    loading = false,
+                    exclusions = exclusions,
+                    historyPaused = paused,
+                    savedMixIds = resolvedSavedMixIdsForActiveScope(),
+                )
+            }
+            syncSavedMixesInBackground(mixes)
+        }
+    }
+
+    fun refreshPersonalMix(mixId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val engine = authEngineController.requirePersonalStatsOrNull() ?: return@launch
+            _personalMixesState.update { it.copy(refreshingMixId = mixId) }
+            val (candidates, likedIds) = collectPersonalMixCandidatePool(
+                refreshRecommendations = mixId == "discovery" || cachedMixDiscoveryTracks.isEmpty(),
+            )
+            val hour = java.util.Calendar.getInstance()
+                .get(java.util.Calendar.HOUR_OF_DAY)
+                .coerceIn(0, 23)
+                .toUByte()
+            val updated = runSuspendCatching {
+                engine.refreshPersonalMix(mixId, candidates, likedIds, hour)
+            }.getOrNull()
+            _personalMixesState.update { state ->
+                val nextMixes = if (updated != null) {
+                    state.mixes.map { if (it.id == mixId) updated else it }
+                } else {
+                    state.mixes
+                }
+                state.copy(
+                    mixes = nextMixes,
+                    refreshingMixId = null,
+                    savedMixIds = resolvedSavedMixIdsForActiveScope(),
+                )
+            }
+            if (updated != null) {
+                syncSavedMixesInBackground(listOf(updated))
+            }
+        }
+    }
+
+    fun excludeFromMixes(scope: String, key: String, displayLabel: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val engine = authEngineController.requirePersonalStatsOrNull() ?: return@launch
+            runSuspendCatching { engine.excludeFromMixes(scope, key, displayLabel) }
+            loadPersonalMixes(forceRefresh = true)
+        }
+    }
+
+    fun removeMixExclusion(scope: String, key: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val engine = authEngineController.requirePersonalStatsOrNull() ?: return@launch
+            runSuspendCatching { engine.removeMixExclusion(scope, key) }
+            loadPersonalMixes(forceRefresh = true)
+        }
+    }
+
+    fun setMixHistoryPaused(paused: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val engine = authEngineController.requirePersonalStatsOrNull() ?: return@launch
+            runSuspendCatching { engine.setMixHistoryPaused(paused) }
+            _personalMixesState.update { it.copy(historyPaused = paused) }
+        }
+    }
+
+    fun clearMixHistory() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val engine = authEngineController.requirePersonalStatsOrNull() ?: return@launch
+            runSuspendCatching { engine.clearMixHistory() }
+            val msg = dev.sonata.android.ui.i18n.mixUiStrings(preferences.state.value.appLanguage).resetHistoryDone
+            _statusMessage.value = msg
+            loadPersonalMixes(forceRefresh = true)
+        }
+    }
+
+    fun enqueuePersonalMix(mix: uniffi.sonata_android.AndroidPersonalMix) {
+        val tracks = mix.tracks.map { it.track }
+        if (tracks.isEmpty()) return
+        val mixStrings = dev.sonata.android.ui.i18n.mixUiStrings(preferences.state.value.appLanguage)
+        val title = dev.sonata.android.ui.i18n.localizePersonalMixTitle(mix, mixStrings)
+        libraryController.addTracksToQueue(tracks, mixStrings.queuedMixStatus(title, tracks.size))
+    }
+
+    fun playPersonalMixNow(mix: uniffi.sonata_android.AndroidPersonalMix) {
+        val tracks = mix.tracks.map { it.track }
+        if (tracks.isEmpty()) return
+        playTrack(tracks.first(), tracks)
+    }
+
+    fun savePersonalMixToLibrary(mix: uniffi.sonata_android.AndroidPersonalMix) {
+        val tracks = mix.tracks.map { it.track }
+        if (tracks.isEmpty()) return
+        val currentState = _personalMixesState.value
+        val storageKey = mixSaveStorageKey(mix.id)
+        val existingPlaylistId = preferences.state.value.savedMixPlaylists[storageKey]?.takeIf { it.isNotBlank() }
+        // Prevent double-tap or duplicate playlist creation when already saved/in-flight.
+        if (currentState.savingMixId == mix.id || (existingPlaylistId != null && mix.id in currentState.savedMixIds)) {
+            if (existingPlaylistId != null) {
+                syncSavedMixesInBackground(listOf(mix))
+            }
+            return
+        }
+        val mixStrings = dev.sonata.android.ui.i18n.mixUiStrings(preferences.state.value.appLanguage)
+        val localizedTitle = dev.sonata.android.ui.i18n.localizePersonalMixTitle(mix, mixStrings)
+        _personalMixesState.update { it.copy(savingMixId = mix.id) }
+        libraryController.saveMixToLibrary(
+            title = localizedTitle,
+            description = mix.subtitle,
+            tracks = tracks,
+            existingPlaylistId = existingPlaylistId,
+        ) { ok, _, savedPlaylistId ->
+            if (ok && !savedPlaylistId.isNullOrBlank()) {
+                preferences.update { prefs ->
+                    prefs.copy(savedMixPlaylists = prefs.savedMixPlaylists + (storageKey to savedPlaylistId))
+                }
+                syncedMixSignatures[storageKey] = mixTracksSignature(mix)
+            }
+            _personalMixesState.update { state ->
+                state.copy(
+                    savingMixId = if (state.savingMixId == mix.id) null else state.savingMixId,
+                    savedMixIds = if (ok) resolvedSavedMixIdsForActiveScope() + mix.id else resolvedSavedMixIdsForActiveScope(),
+                )
+            }
+        }
+    }
     fun toggleShuffleAndPlay(tracks: List<AndroidTrack>) = libraryController.toggleShuffleAndPlay(tracks)
     fun isCollectionPinned(browseId: String?): Boolean = libraryController.isCollectionPinned(browseId)
     fun isPlaylistSavedToLibrary(browseId: String?): Boolean = libraryController.isPlaylistSavedToLibrary(browseId)
@@ -1425,7 +1778,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
 
         internal fun isExcludedShelfTitle(title: String): Boolean {
             val lower = title.trim().lowercase()
-            return "forgotten favorite" in lower || "unutulan favori" in lower
+            return "forgotten favorite" in lower || "unutulan favori" in lower || "забытое любимое" in lower
         }
 
         internal fun normalizeAndMergeHomeShelves(rawShelves: List<AndroidHomeShelf>): List<AndroidHomeShelf> {

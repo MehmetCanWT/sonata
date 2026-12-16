@@ -23,7 +23,7 @@ use sonata_core::redaction::sensitive_text;
 use sonata_core::scrobble::{
     should_scrobble, ScrobbleClient, ScrobbleConfig, ScrobbleTrack, ScrobbleTracker,
 };
-use sonata_core::stats::{StatsDb, StatsSummary, StatsWindow};
+use sonata_core::stats::{PlayOutcome, StatsDb, StatsSummary, StatsWindow};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -98,7 +98,8 @@ impl ActiveListenSession {
         }
         let played_secs = self.accumulated_secs.round() as u64;
         let duration_secs = self.track.duration_secs.unwrap_or(0);
-        if !should_scrobble(self.track.duration_secs, played_secs) {
+        let outcome = PlayOutcome::classify(duration_secs, played_secs);
+        if outcome == PlayOutcome::Browsed {
             return None;
         }
         self.stats_recorded = true;
@@ -172,6 +173,7 @@ fn spawn_record_finalized_listen_for_catalog<F>(
     F: FnOnce(StatsWindow, StatsSummary) + Send + 'static,
 {
     if !personal_only_mode
+        && should_scrobble(finalized.track.duration_secs, finalized.played_secs)
         && !finalized.track.id.is_empty()
         && !is_personal_track_id(&finalized.track.id)
         && !finalized.track.is_local()

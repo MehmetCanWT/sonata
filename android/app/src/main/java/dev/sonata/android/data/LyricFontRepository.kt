@@ -7,7 +7,8 @@ import android.provider.OpenableColumns
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -160,6 +161,13 @@ class LyricFontRepository internal constructor(
         typefaceCache[cleanId] = typeface
         return typeface
     }
+
+    internal suspend fun loadFont(id: String, includeTypeface: Boolean): ResolvedLyricFont =
+        withContext(Dispatchers.IO) {
+            mutationMutex.withLock {
+                ResolvedLyricFont(resolveFontFamily(id), if (includeTypeface) resolveTypeface(id) else null)
+            }
+        }
 
     /**
      * Downloads a curated or user-queried Google Font family directly via HTTPS (`fonts.googleapis.com`
@@ -714,16 +722,41 @@ class LyricFontRepository internal constructor(
     }
 }
 
+@Composable
+internal fun rememberLyricFontRepository(): LyricFontRepository? {
+    val context = LocalContext.current.applicationContext
+    return produceState<LyricFontRepository?>(null, context) {
+        value = withContext(Dispatchers.IO) { LyricFontRepository.getInstance(context) }
+    }.value
+}
+
+internal data class ResolvedLyricFont(val family: FontFamily, val typeface: Typeface? = null)
+
+private val systemFont = ResolvedLyricFont(FontFamily.Default)
+private val sonataFont = ResolvedLyricFont(SonataAppFontFamily)
+
 /**
  * Remembers and reacts to installed custom/downloaded fonts to return the active Compose [FontFamily]
  * for [fontId].
  */
 @Composable
-fun rememberResolvedLyricFontFamily(fontId: String): FontFamily {
-    val context = LocalContext.current
-    val repo = remember(context) { LyricFontRepository.getInstance(context) }
-    val installedFonts by repo.installedFonts.collectAsState()
-    return remember(fontId, installedFonts) {
-        repo.resolveFontFamily(fontId)
-    }
+internal fun rememberResolvedLyricFont(fontId: String): ResolvedLyricFont {
+    val id = fontId.trim()
+    if (id.isEmpty() || id == LyricFontRepository.FONT_ID_SYSTEM) return systemFont
+    if (id == LyricFontRepository.FONT_ID_SONATA_SANS) return sonataFont
+    val repo = rememberLyricFontRepository() ?: return systemFont
+    val installed by repo.installedFonts.collectAsState()
+    val entry = installed.firstOrNull { it.id == id } ?: return systemFont
+    return rememberInstalledFont(repo, entry, includeTypeface = true)
+}
+
+@Composable
+internal fun rememberInstalledFont(
+    repo: LyricFontRepository,
+    entry: InstalledLyricFont,
+    includeTypeface: Boolean = false,
+): ResolvedLyricFont = key(repo, entry, includeTypeface) {
+    produceState(systemFont) {
+        value = repo.loadFont(entry.id, includeTypeface)
+    }.value
 }

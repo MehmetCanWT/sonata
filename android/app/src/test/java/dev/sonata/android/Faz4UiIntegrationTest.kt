@@ -187,7 +187,7 @@ class Faz4UiIntegrationTest {
             application = Application(),
             env = env,
             slices = noopProxy(SharedStateSlices::class.java),
-            prefs = prefs,
+            prefsDelegate = lazyOf(prefs),
             playbackActionsPort = noopProxy(PlaybackActionsPort::class.java),
             libraryActionsPort = noopProxy(LibraryActionsPort::class.java),
             navigationPort = noopProxy(NavigationUiPort::class.java),

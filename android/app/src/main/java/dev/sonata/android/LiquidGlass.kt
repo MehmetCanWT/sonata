@@ -59,6 +59,9 @@ val LocalReduceDynamicBlur = staticCompositionLocalOf { false }
 /** Whether tab bar and pill spring animations are snapped immediately. */
 val LocalReduceAnimation = staticCompositionLocalOf { false }
 
+/** Whether animated cover artwork / station / experience loops are enabled. */
+val LocalAnimatedArtwork = staticCompositionLocalOf { true }
+
 /** The backdrop content (app UI) that a Liquid Glass surface samples from. */
 val LocalAppBackdrop = staticCompositionLocalOf<Backdrop> { error("No AppBackdrop provided") }
 
@@ -67,6 +70,56 @@ val LocalAppBackdrop = staticCompositionLocalOf<Backdrop> { error("No AppBackdro
  * the glass surface directly above it.
  */
 internal val LocalGlassExport = compositionLocalOf<LayerBackdrop?> { null }
+
+/**
+ * Optional override forcing dark-surface Liquid Glass ink/tint inside dark-canvas screens
+ * (such as Now Playing) even when the app theme is Light Mode.
+ */
+internal val LocalGlassDarkSurface = compositionLocalOf<Boolean?> { null }
+
+/** Resolves whether a glass menu or control sits on a dark glass surface. */
+@Composable
+fun isGlassDarkSurface(forceDark: Boolean = false): Boolean =
+    forceDark || (LocalGlassDarkSurface.current ?: LocalLunariaColors.current.isDark)
+
+/**
+ * Adaptive high-contrast surface tint for Liquid Glass floating menus/sheets.
+ * Preserves the exact refractive lens + vibrancy pipeline of the Home bottom bar while
+ * guaranteeing WCAG-legible text even over pure white or pure black artwork behind the glass.
+ */
+@Composable
+fun glassMenuSurfaceTint(forceDark: Boolean = false): Color {
+    val tokens = LocalLunariaColors.current
+    val dark = isGlassDarkSurface(forceDark)
+    return if (dark) {
+        when (tokens.designTheme) {
+            dev.sonata.android.data.DesignTheme.CRIMSON_RELIQUARY -> Color(0xFF1A0D12).copy(alpha = 0.68f)
+            dev.sonata.android.data.DesignTheme.MATERIAL_3 -> MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.68f)
+            dev.sonata.android.data.DesignTheme.BASIC -> Color(0xFF0C0C10).copy(alpha = 0.64f)
+        }
+    } else {
+        when (tokens.designTheme) {
+            dev.sonata.android.data.DesignTheme.CRIMSON_RELIQUARY -> Color(0xFFFAF2F0).copy(alpha = 0.78f)
+            dev.sonata.android.data.DesignTheme.MATERIAL_3 -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.80f)
+            dev.sonata.android.data.DesignTheme.BASIC -> Color(0xFFF6F6FA).copy(alpha = 0.76f)
+        }
+    }
+}
+
+/** Crisp primary ink color for text and icons rendered on Liquid Glass menus/sheets. */
+@Composable
+fun glassMenuPrimaryInk(forceDark: Boolean = false): Color =
+    if (isGlassDarkSurface(forceDark)) Color.White else Color(0xFF101014)
+
+/** High-contrast secondary/subtitle ink color for Liquid Glass menus/sheets (never washes out). */
+@Composable
+fun glassMenuSecondaryInk(forceDark: Boolean = false): Color =
+    if (isGlassDarkSurface(forceDark)) Color.White.copy(alpha = 0.78f) else Color(0xFF101014).copy(alpha = 0.72f)
+
+/** Subtle crisp hairline divider color inside Liquid Glass menus/sheets. */
+@Composable
+fun glassMenuDividerColor(forceDark: Boolean = false): Color =
+    if (isGlassDarkSurface(forceDark)) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.10f)
 
 /** Standard spring used by glass navigation transitions. */
 internal val GlassSpring = spring<Float>(dampingRatio = 0.72f, stiffness = 320f)

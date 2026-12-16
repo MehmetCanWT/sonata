@@ -422,8 +422,13 @@ internal fun Material3LibraryScreen(
                                 }
                             }
                             Spacer(Modifier.height(8.dp))
+                            val displayName = dev.sonata.android.ui.i18n.localizePlaylistName(
+                                playlist.id,
+                                playlist.name,
+                                strings,
+                            )
                             Text(
-                                text = playlist.name,
+                                text = displayName,
                                 style = MaterialTheme.typography.titleSmall,
                                 color = scheme.onSurface,
                                 maxLines = 1,

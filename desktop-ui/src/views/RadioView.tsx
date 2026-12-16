@@ -4,7 +4,7 @@ import { HorizontalScroller } from "@/components/HorizontalScroller";
 import { MediaCard } from "@/components/MediaCard";
 import { TrackRow } from "@/components/TrackRow";
 import { Button } from "@/components/ui/button";
-import { getStrings } from "@/i18n";
+import { getStrings, localizeShelfTitle } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { useSonataStore } from "@/store/useSonataStore";
 
@@ -53,7 +53,9 @@ export function RadioView() {
       ) : (
         radioShelves.map((shelf) => (
           <section key={shelf.title} className="space-y-3">
-            <h2 className="text-lg font-semibold text-[var(--ink-primary)]">{shelf.title}</h2>
+            <h2 className="text-lg font-semibold text-[var(--ink-primary)]">
+              {localizeShelfTitle(shelf.title, language)}
+            </h2>
             {shelf.tracks.length > 0 ? (
               <div>
                 {shelf.tracks.slice(0, 12).map((tr, idx) => (

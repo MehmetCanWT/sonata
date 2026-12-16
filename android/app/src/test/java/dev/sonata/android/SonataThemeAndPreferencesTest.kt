@@ -20,6 +20,8 @@ import dev.sonata.android.ui.theme.BasicPalette
 import dev.sonata.android.ui.theme.SonataAppFontFamily
 import dev.sonata.android.ui.theme.lunariaColorScheme
 import dev.sonata.android.ui.theme.lunariaTokens
+import dev.sonata.android.ui.components.ScrollActivityTracker
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import java.nio.file.Files
 import androidx.compose.ui.text.font.FontFamily
@@ -535,6 +537,21 @@ class SonataThemeAndPreferencesTest {
     }
 
     @Test
+    fun motionWaitsForBothCarouselAndPageScrollToStop() = runBlocking {
+        val scrolling = ScrollActivityTracker.isScrolling
+        assertFalse(scrolling.first())
+        ScrollActivityTracker.setScrolling(true)
+        try {
+            ScrollActivityTracker.setScrolling(true)
+            ScrollActivityTracker.setScrolling(false)
+            assertTrue(scrolling.first())
+        } finally {
+            ScrollActivityTracker.setScrolling(false)
+        }
+        assertFalse(scrolling.first())
+    }
+
+    @Test
     fun lyricFontRepositoryCatalogCss2ParserAndLocalStorageLifecycleWork() = runBlocking {
         val catalog = LyricFontRepository.CURATED_GOOGLE_FONTS
         assertTrue(catalog.size >= 24)
@@ -606,6 +623,9 @@ class SonataThemeAndPreferencesTest {
             // Deletion removes both file and metadata
             assertTrue(reloaded.deleteFont(imported.id))
             assertTrue(reloaded.getInstalledFonts().isEmpty())
+            val fallback = reloaded.loadFont(imported.id, includeTypeface = true)
+            assertEquals(FontFamily.Default, fallback.family)
+            assertEquals(null, fallback.typeface)
             assertFalse(java.io.File(tempDir, imported.regularFileName).exists())
         } finally {
             tempDir.deleteRecursively()

@@ -60,6 +60,7 @@ import dev.sonata.android.ui.PAGE_GUTTER
 import dev.sonata.android.ui.ROW_ART_PX
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.artworkAt
+import dev.sonata.android.ui.contrastingForegroundFor
 import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.screens.settings.smartSyncStatusLabel
 import dev.sonata.android.ui.theme.LocalLunariaColors
@@ -173,22 +174,24 @@ fun DownloadsManagerSheet(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
+                                val playAllBg = themeTokens.petalLavender
+                                val playAllFg = contrastingForegroundFor(playAllBg)
                                 Row(
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(40.dp)
                                         .clip(pillShape)
-                                        .background(themeTokens.petalLavender)
+                                        .background(playAllBg)
                                         .clickable(onClick = onPlayAllOffline),
                                     horizontalArrangement = Arrangement.Center,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Icon(SonataIcons.Play, null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                    Icon(SonataIcons.Play, null, tint = playAllFg, modifier = Modifier.size(15.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text(
                                         text = dev.sonata.android.ui.i18n.LocalSonataStrings.current.playAll,
                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = Color.White,
+                                        color = playAllFg,
                                     )
                                 }
                                 Box(
@@ -481,6 +484,13 @@ fun DownloadsManagerSheet(
                             )
                         }
 
+                        dev.sonata.android.ui.TrackRowLikeButton(
+                            trackId = rec.videoId,
+                            likedTint = dev.sonata.android.ui.sonataThemeAccent(),
+                            unlikedTint = themeTokens.onSurfacePrimary.copy(alpha = 0.70f),
+                            buttonSize = 32.dp,
+                            iconSize = 16.dp,
+                        )
                         Box(
                             modifier = Modifier
                                 .size(32.dp)

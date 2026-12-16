@@ -638,14 +638,14 @@ internal fun ExtensionsCategoryContent(
                                 }
                             },
                         ) {
-                            Text(t.addRegistry)
+                            Text(t.addRegistry, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         OutlinedButton(
                             enabled = !busy,
                             modifier = Modifier.weight(1f),
                             onClick = { filePicker.launch(arrayOf("*/*")) },
                         ) {
-                            Text(t.installPackage)
+                            Text(t.installPackage, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
 
@@ -810,6 +810,9 @@ internal fun ExtensionsCategoryContent(
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = FontWeight.SemiBold,
                                             color = primaryText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
                                         )
                                         Box(
                                             modifier = Modifier

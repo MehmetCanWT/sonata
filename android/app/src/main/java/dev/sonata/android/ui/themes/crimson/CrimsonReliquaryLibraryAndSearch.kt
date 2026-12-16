@@ -526,8 +526,13 @@ internal fun CrimsonLibraryScreen(
                                 }
                             }
                             Spacer(Modifier.height(6.dp))
+                            val displayName = dev.sonata.android.ui.i18n.localizePlaylistName(
+                                playlist.id,
+                                playlist.name,
+                                strings,
+                            )
                             Text(
-                                text = playlist.name,
+                                text = displayName,
                                 style = MaterialTheme.typography.titleSmall,
                                 color = tokens.onSurfacePrimary,
                                 maxLines = 1,

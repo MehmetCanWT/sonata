@@ -499,3 +499,51 @@ fn deezer_quality_tiers_and_hires_metadata_work() {
     assert!(parsed_sess.can_stream_lossless);
     assert!(parsed_sess.can_stream_hq);
 }
+
+#[test]
+fn deezer_regional_chart_playlist_and_chart_artist_album_extraction_work() {
+    use super::feeds::{
+        deezer_regional_chart_playlist_id, extract_chart_album_cards, extract_chart_artist_seeds,
+    };
+
+    assert_eq!(deezer_regional_chart_playlist_id("TR", "en"), "1116189071");
+    assert_eq!(deezer_regional_chart_playlist_id("US", "tr"), "1313621735");
+    assert_eq!(deezer_regional_chart_playlist_id("", "tr"), "1116189071");
+    assert_eq!(deezer_regional_chart_playlist_id("ZZ", "en"), "3155776842");
+
+    let playlist_tracks = json!({
+        "data": [
+            {
+                "id": 1,
+                "title": "Song 1",
+                "artist": { "id": 10, "name": "Artist One" },
+                "album": { "id": 100, "title": "Album One", "cover_big": "https://cdn/100.jpg" }
+            },
+            {
+                "id": 2,
+                "title": "Song 2",
+                "artist": { "id": 20, "name": "Artist Two" },
+                "album": { "id": 200, "title": "Album Two", "cover_big": "https://cdn/200.jpg" }
+            },
+            {
+                "id": 3,
+                "title": "Song 3",
+                "artist": { "id": 20, "name": "Artist Two" },
+                "album": { "id": 200, "title": "Album Two", "cover_big": "https://cdn/200.jpg" }
+            }
+        ]
+    });
+
+    let seeds = extract_chart_artist_seeds(&playlist_tracks, "/data", 5);
+    assert_eq!(seeds.len(), 2);
+    // Artist Two appears twice at ranks #2 and #3 (49 + 48 = 97) > Artist One at rank #1 (50).
+    assert_eq!(seeds[0].0, "20");
+    assert_eq!(seeds[0].1, "Artist Two");
+    assert_eq!(seeds[1].0, "10");
+
+    let albums = extract_chart_album_cards(&playlist_tracks, "/data", 5);
+    assert_eq!(albums.len(), 2);
+    assert_eq!(albums[0].id, "deezer:album:100");
+    assert_eq!(albums[0].title, "Album One");
+    assert_eq!(albums[1].id, "deezer:album:200");
+}

@@ -161,6 +161,7 @@ pub(crate) struct UiMoodCategoryTileDto {
     pub browse_id: String,
     pub params: String,
     pub color: Option<String>,
+    pub thumbnail_url: Option<String>,
 }
 
 impl From<&MoodCategoryTile> for UiMoodCategoryTileDto {
@@ -171,6 +172,7 @@ impl From<&MoodCategoryTile> for UiMoodCategoryTileDto {
             browse_id: t.browse_id.clone(),
             params: t.params.clone(),
             color: Some(format!("#{r:02x}{g:02x}{b:02x}")),
+            thumbnail_url: t.thumbnail_url.clone(),
         }
     }
 }

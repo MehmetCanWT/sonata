@@ -10,15 +10,142 @@
 use crate::auth::ensure_private_dir;
 use crate::error::CoreError;
 use crate::paths::CorePaths;
-use rusqlite::{params, Connection};
+use crate::playlists::normalize_title_for_dedup;
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const STATS_SCHEMA_VERSION: i64 = 1;
+const STATS_SCHEMA_VERSION: i64 = 2;
 const TOP_LIMIT: usize = 20;
+const SESSION_GAP_SECS: u64 = 20 * 60;
+
+/// Implicit feedback outcome for a single recorded track playback event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlayOutcome {
+    Completed,
+    Partial,
+    EarlySkip,
+    Browsed,
+}
+
+impl PlayOutcome {
+    /// Classifies a playback event using real active listen time (`played_secs`) and track duration.
+    /// Seek-safe: `<3s` is treated as neutral `Browsed` (accidental tap or fast browse).
+    pub fn classify(duration_secs: u64, played_secs: u64) -> Self {
+        if played_secs < 3 {
+            return Self::Browsed;
+        }
+        if duration_secs > 0 {
+            let ratio = played_secs as f64 / duration_secs as f64;
+            if ratio >= 0.80 {
+                return Self::Completed;
+            }
+            if played_secs >= 40 || ratio >= 0.45 {
+                return Self::Partial;
+            }
+            if played_secs < 20 || ratio < 0.25 {
+                return Self::EarlySkip;
+            }
+            Self::Partial
+        } else if played_secs >= 120 {
+            Self::Completed
+        } else if played_secs >= 40 {
+            Self::Partial
+        } else if played_secs < 20 {
+            Self::EarlySkip
+        } else {
+            Self::Partial
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Partial => "partial",
+            Self::EarlySkip => "early_skip",
+            Self::Browsed => "browsed",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "completed" => Self::Completed,
+            "partial" => Self::Partial,
+            "early_skip" => Self::EarlySkip,
+            "browsed" => Self::Browsed,
+            _ => Self::Completed,
+        }
+    }
+}
+
+/// Source-independent normalized key (`"<normalized_title>|<normalized_artist>"`) for mix stats.
+pub fn canonical_track_key(title: &str, artist: &str) -> String {
+    let t = normalize_title_for_dedup(title);
+    let a = normalize_artist_key(artist);
+    if t.is_empty() && a.is_empty() {
+        String::new()
+    } else {
+        format!("{t}|{a}")
+    }
+}
+
+/// Normalized primary artist key used for deduplication, exclusions, and MMR spacing.
+pub fn normalize_artist_key(artist: &str) -> String {
+    let primary = artist
+        .split([',', '&'])
+        .next()
+        .unwrap_or(artist)
+        .split(" feat.")
+        .next()
+        .unwrap_or(artist)
+        .split(" ft.")
+        .next()
+        .unwrap_or(artist);
+    normalize_title_for_dedup(primary)
+}
+
+/// Raw listening event row consumed by the personalized mixes engine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayEventRecord {
+    pub track_id: String,
+    pub canonical_key: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub source_tag: String,
+    pub duration_secs: u64,
+    pub played_secs: u64,
+    pub played_at_unix: u64,
+    pub outcome: PlayOutcome,
+    pub local_hour: Option<u8>,
+    pub session_id: u64,
+    pub manual_select: bool,
+}
+
+/// User-controlled exclusion ("Don't recommend again") scoped to a track or artist.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MixExclusion {
+    pub scope: String,
+    pub key: String,
+    pub display_label: String,
+    pub created_at_unix: u64,
+}
+
+/// Persisted deterministic mix snapshot row in `stats.db`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredMixSnapshot {
+    pub mix_id: String,
+    pub config_version: u32,
+    pub seed: u64,
+    pub generated_at_unix: u64,
+    pub title: String,
+    pub subtitle: String,
+    pub tracks_json: String,
+}
 
 /// Time range filter for [`StatsDb::query_summary`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -152,10 +279,11 @@ impl StatsDb {
              CREATE INDEX IF NOT EXISTS play_events_played_at_idx ON play_events(played_at_unix);
              CREATE INDEX IF NOT EXISTS play_events_artist_idx ON play_events(artist);
              CREATE INDEX IF NOT EXISTS play_events_track_idx ON play_events(track_id);
-             PRAGMA user_version = 1;
              COMMIT;",
         )
         .map_err(|err| CoreError::cache(err.to_string()))?;
+
+        migrate_stats_v2(&conn)?;
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -182,26 +310,280 @@ impl StatsDb {
         played_secs: u64,
         played_at_unix: u64,
     ) -> Result<(), CoreError> {
+        let outcome = PlayOutcome::classify(duration_secs, played_secs);
+        self.record_play_with_outcome(
+            track_id,
+            title,
+            artist,
+            album,
+            source_tag,
+            duration_secs,
+            played_secs,
+            played_at_unix,
+            outcome,
+            None,
+            false,
+        )
+    }
+
+    /// Records a listening event with explicit [`PlayOutcome`], optional local hour (`0..=23`),
+    /// and manual-selection flag. Respects the `history_paused` privacy switch.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_play_with_outcome(
+        &self,
+        track_id: &str,
+        title: &str,
+        artist: &str,
+        album: &str,
+        source_tag: &str,
+        duration_secs: u64,
+        played_secs: u64,
+        played_at_unix: u64,
+        outcome: PlayOutcome,
+        local_hour: Option<u8>,
+        manual_select: bool,
+    ) -> Result<(), CoreError> {
         let conn = self.lock_conn();
+        if is_history_paused_conn(&conn)? {
+            return Ok(());
+        }
+        let clean_title = title.trim();
+        let clean_artist = artist.trim();
+        let canonical = canonical_track_key(clean_title, clean_artist);
+        let session_id = resolve_session_id_conn(&conn, played_at_unix)?;
+        let hour_val: i64 = local_hour.filter(|&h| h < 24).map(i64::from).unwrap_or(-1);
         conn.prepare_cached(
             "INSERT INTO play_events (
-                track_id, title, artist, album, source_tag, duration_secs, played_secs, played_at_unix
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                track_id, title, artist, album, source_tag, duration_secs, played_secs,
+                played_at_unix, canonical_key, outcome, local_hour, session_id, manual_select
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         )
         .and_then(|mut stmt| {
             stmt.execute(params![
                 track_id.trim(),
-                title.trim(),
-                artist.trim(),
+                clean_title,
+                clean_artist,
                 album.trim(),
                 source_tag.trim(),
                 duration_secs.min(i64::MAX as u64) as i64,
                 played_secs.min(i64::MAX as u64) as i64,
                 played_at_unix.min(i64::MAX as u64) as i64,
+                canonical,
+                outcome.as_str(),
+                hour_val,
+                session_id.min(i64::MAX as u64) as i64,
+                if manual_select { 1i64 } else { 0i64 },
             ])
         })
         .map(|_| ())
         .map_err(|err| CoreError::cache(err.to_string()))
+    }
+
+    /// Queries recent listening events (newest first) for the personalized mixes engine.
+    pub fn query_play_events_for_mixes(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<PlayEventRecord>, CoreError> {
+        let conn = self.lock_conn();
+        let capped = limit.clamp(1, 5_000) as i64;
+        conn.prepare_cached(
+            "SELECT track_id, canonical_key, title, artist, album, source_tag,
+                    duration_secs, played_secs, played_at_unix, outcome,
+                    local_hour, session_id, manual_select
+             FROM play_events
+             ORDER BY played_at_unix DESC, id DESC
+             LIMIT ?1",
+        )
+        .and_then(|mut stmt| {
+            stmt.query_map(params![capped], |row| {
+                let title: String = row.get(2)?;
+                let artist: String = row.get(3)?;
+                let raw_key: String = row.get(1)?;
+                let canonical_key = if raw_key.trim().is_empty() {
+                    canonical_track_key(&title, &artist)
+                } else {
+                    raw_key
+                };
+                let outcome_raw: String = row.get(9)?;
+                let hour_raw: i64 = row.get(10)?;
+                let local_hour = if (0..24).contains(&hour_raw) {
+                    Some(hour_raw as u8)
+                } else {
+                    None
+                };
+                Ok(PlayEventRecord {
+                    track_id: row.get(0)?,
+                    canonical_key,
+                    title,
+                    artist,
+                    album: row.get(4)?,
+                    source_tag: row.get(5)?,
+                    duration_secs: row.get::<_, i64>(6)?.max(0) as u64,
+                    played_secs: row.get::<_, i64>(7)?.max(0) as u64,
+                    played_at_unix: row.get::<_, i64>(8)?.max(0) as u64,
+                    outcome: PlayOutcome::parse(&outcome_raw),
+                    local_hour,
+                    session_id: row.get::<_, i64>(11)?.max(0) as u64,
+                    manual_select: row.get::<_, i64>(12)? != 0,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map_err(|err| CoreError::cache(err.to_string()))
+    }
+
+    pub fn add_mix_exclusion(
+        &self,
+        scope: &str,
+        key: &str,
+        display_label: &str,
+    ) -> Result<(), CoreError> {
+        let norm_scope = match scope.trim().to_ascii_lowercase().as_str() {
+            "artist" => "artist",
+            _ => "track",
+        };
+        let norm_key = key.trim().to_lowercase();
+        if norm_key.is_empty() {
+            return Ok(());
+        }
+        let conn = self.lock_conn();
+        conn.prepare_cached(
+            "INSERT OR REPLACE INTO mix_exclusions (scope, key, display_label, created_at_unix)
+             VALUES (?1, ?2, ?3, ?4)",
+        )
+        .and_then(|mut stmt| {
+            stmt.execute(params![
+                norm_scope,
+                norm_key,
+                display_label.trim(),
+                now_unix_secs().min(i64::MAX as u64) as i64,
+            ])
+        })
+        .map(|_| ())
+        .map_err(|err| CoreError::cache(err.to_string()))?;
+        let _ = conn.execute("DELETE FROM mix_snapshots", []);
+        Ok(())
+    }
+
+    pub fn remove_mix_exclusion(&self, scope: &str, key: &str) -> Result<(), CoreError> {
+        let norm_scope = match scope.trim().to_ascii_lowercase().as_str() {
+            "artist" => "artist",
+            _ => "track",
+        };
+        let norm_key = key.trim().to_lowercase();
+        let conn = self.lock_conn();
+        conn.execute(
+            "DELETE FROM mix_exclusions WHERE scope = ?1 AND key = ?2",
+            params![norm_scope, norm_key],
+        )
+        .map_err(|err| CoreError::cache(err.to_string()))?;
+        let _ = conn.execute("DELETE FROM mix_snapshots", []);
+        Ok(())
+    }
+
+    pub fn list_mix_exclusions(&self) -> Result<Vec<MixExclusion>, CoreError> {
+        let conn = self.lock_conn();
+        conn.prepare_cached(
+            "SELECT scope, key, display_label, created_at_unix
+             FROM mix_exclusions
+             ORDER BY created_at_unix DESC, display_label ASC",
+        )
+        .and_then(|mut stmt| {
+            stmt.query_map([], |row| {
+                Ok(MixExclusion {
+                    scope: row.get(0)?,
+                    key: row.get(1)?,
+                    display_label: row.get(2)?,
+                    created_at_unix: row.get::<_, i64>(3)?.max(0) as u64,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map_err(|err| CoreError::cache(err.to_string()))
+    }
+
+    pub fn load_mix_snapshot(&self, mix_id: &str) -> Result<Option<StoredMixSnapshot>, CoreError> {
+        let conn = self.lock_conn();
+        conn.prepare_cached(
+            "SELECT mix_id, config_version, seed, generated_at_unix, title, subtitle, tracks_json
+             FROM mix_snapshots
+             WHERE mix_id = ?1",
+        )
+        .and_then(|mut stmt| {
+            stmt.query_row(params![mix_id.trim()], |row| {
+                Ok(StoredMixSnapshot {
+                    mix_id: row.get(0)?,
+                    config_version: row.get::<_, i64>(1)?.max(0) as u32,
+                    seed: row.get::<_, i64>(2)? as u64,
+                    generated_at_unix: row.get::<_, i64>(3)?.max(0) as u64,
+                    title: row.get(4)?,
+                    subtitle: row.get(5)?,
+                    tracks_json: row.get(6)?,
+                })
+            })
+            .optional()
+        })
+        .map_err(|err| CoreError::cache(err.to_string()))
+    }
+
+    pub fn save_mix_snapshot(&self, snap: &StoredMixSnapshot) -> Result<(), CoreError> {
+        let conn = self.lock_conn();
+        conn.prepare_cached(
+            "INSERT OR REPLACE INTO mix_snapshots
+                (mix_id, config_version, seed, generated_at_unix, title, subtitle, tracks_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        )
+        .and_then(|mut stmt| {
+            stmt.execute(params![
+                snap.mix_id.trim(),
+                i64::from(snap.config_version),
+                snap.seed as i64,
+                snap.generated_at_unix.min(i64::MAX as u64) as i64,
+                snap.title.trim(),
+                snap.subtitle.trim(),
+                snap.tracks_json,
+            ])
+        })
+        .map(|_| ())
+        .map_err(|err| CoreError::cache(err.to_string()))
+    }
+
+    pub fn clear_mix_snapshots(&self) -> Result<(), CoreError> {
+        let conn = self.lock_conn();
+        conn.execute("DELETE FROM mix_snapshots", [])
+            .map_err(|err| CoreError::cache(err.to_string()))?;
+        Ok(())
+    }
+
+    pub fn is_mix_history_paused(&self) -> Result<bool, CoreError> {
+        let conn = self.lock_conn();
+        is_history_paused_conn(&conn)
+    }
+
+    pub fn set_mix_history_paused(&self, paused: bool) -> Result<(), CoreError> {
+        let conn = self.lock_conn();
+        conn.execute(
+            "INSERT OR REPLACE INTO mix_settings (key, value) VALUES ('history_paused', ?1)",
+            params![if paused { "true" } else { "false" }],
+        )
+        .map_err(|err| CoreError::cache(err.to_string()))?;
+        Ok(())
+    }
+
+    /// Clears all local listening history and cached mix snapshots (privacy reset).
+    pub fn clear_mix_history(&self) -> Result<(), CoreError> {
+        let conn = self.lock_conn();
+        let now = now_unix_secs().to_string();
+        conn.execute_batch(
+            "BEGIN IMMEDIATE; DELETE FROM play_events; DELETE FROM mix_snapshots; COMMIT;",
+        )
+        .map_err(|err| CoreError::cache(err.to_string()))?;
+        conn.execute(
+            "INSERT OR REPLACE INTO mix_settings (key, value) VALUES ('last_reset_unix', ?1)",
+            params![now],
+        )
+        .map_err(|err| CoreError::cache(err.to_string()))?;
+        Ok(())
     }
 
     /// Queries an offline listening summary for `window` relative to the current system clock.
@@ -227,7 +609,8 @@ impl StatsDb {
                     COUNT(DISTINCT NULLIF(track_id, '')),
                     COUNT(DISTINCT NULLIF(artist, ''))
                  FROM play_events
-                 WHERE played_at_unix >= ?1 AND played_at_unix <= ?2",
+                 WHERE played_at_unix >= ?1 AND played_at_unix <= ?2
+                   AND outcome IN ('completed', 'partial')",
             )
             .and_then(|mut stmt| {
                 stmt.query_row(params![start_unix, end_unix], |row| {
@@ -241,6 +624,7 @@ impl StatsDb {
                 "SELECT artist, COUNT(*) AS plays, COALESCE(SUM(played_secs), 0) AS secs
                  FROM play_events
                  WHERE played_at_unix >= ?1 AND played_at_unix <= ?2 AND artist != ''
+                   AND outcome IN ('completed', 'partial')
                  GROUP BY artist
                  ORDER BY plays DESC, secs DESC, artist ASC
                  LIMIT ?3",
@@ -263,6 +647,7 @@ impl StatsDb {
                 "SELECT track_id, title, artist, album, source_tag, COUNT(*) AS plays, COALESCE(SUM(played_secs), 0) AS secs
                  FROM play_events
                  WHERE played_at_unix >= ?1 AND played_at_unix <= ?2 AND title != ''
+                   AND outcome IN ('completed', 'partial')
                  GROUP BY track_id, title, artist
                  ORDER BY plays DESC, secs DESC, title ASC
                  LIMIT ?3",
@@ -289,6 +674,7 @@ impl StatsDb {
                 "SELECT album, artist, COUNT(*) AS plays, COALESCE(SUM(played_secs), 0) AS secs
                  FROM play_events
                  WHERE played_at_unix >= ?1 AND played_at_unix <= ?2 AND album != ''
+                   AND outcome IN ('completed', 'partial')
                  GROUP BY album, artist
                  ORDER BY plays DESC, secs DESC, album ASC
                  LIMIT ?3",
@@ -314,6 +700,7 @@ impl StatsDb {
                         COALESCE(SUM(played_secs), 0) AS secs
                  FROM play_events
                  WHERE played_at_unix >= ?1 AND played_at_unix <= ?2
+                   AND outcome IN ('completed', 'partial')
                  GROUP BY tag
                  ORDER BY plays DESC, secs DESC, tag ASC",
             )
@@ -334,7 +721,8 @@ impl StatsDb {
             .prepare_cached(
                 "SELECT DISTINCT played_at_unix / 86400
                  FROM play_events
-                 WHERE played_at_unix >= ?1 AND played_at_unix <= ?2",
+                 WHERE played_at_unix >= ?1 AND played_at_unix <= ?2
+                   AND outcome IN ('completed', 'partial')",
             )
             .and_then(|mut stmt| {
                 stmt.query_map(params![start_unix, end_unix], |row| {
@@ -382,6 +770,103 @@ pub fn compute_streak_days(days: &BTreeSet<u64>, today_day: u64) -> u64 {
         }
     }
     streak
+}
+
+fn migrate_stats_v2(conn: &Connection) -> Result<(), CoreError> {
+    let mut existing_cols = BTreeSet::new();
+    {
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(play_events)")
+            .map_err(|err| CoreError::cache(err.to_string()))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(|err| CoreError::cache(err.to_string()))?;
+        for col in rows.flatten() {
+            existing_cols.insert(col);
+        }
+    }
+    let additions = [
+        ("canonical_key", "TEXT NOT NULL DEFAULT ''"),
+        ("outcome", "TEXT NOT NULL DEFAULT 'completed'"),
+        ("local_hour", "INTEGER NOT NULL DEFAULT -1"),
+        ("session_id", "INTEGER NOT NULL DEFAULT 0"),
+        ("manual_select", "INTEGER NOT NULL DEFAULT 0"),
+    ];
+    conn.execute_batch("BEGIN IMMEDIATE;")
+        .map_err(|err| CoreError::cache(err.to_string()))?;
+    for (name, spec) in additions {
+        if !existing_cols.contains(name) {
+            if let Err(err) = conn.execute(
+                &format!("ALTER TABLE play_events ADD COLUMN {name} {spec}"),
+                [],
+            ) {
+                let _ = conn.execute_batch("ROLLBACK;");
+                return Err(CoreError::cache(err.to_string()));
+            }
+        }
+    }
+    if let Err(err) = conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS play_events_canonical_idx ON play_events(canonical_key);
+         CREATE INDEX IF NOT EXISTS play_events_session_idx ON play_events(session_id);
+         CREATE TABLE IF NOT EXISTS mix_exclusions (
+             scope TEXT NOT NULL,
+             key TEXT NOT NULL,
+             display_label TEXT NOT NULL DEFAULT '',
+             created_at_unix INTEGER NOT NULL,
+             PRIMARY KEY (scope, key)
+         );
+         CREATE TABLE IF NOT EXISTS mix_snapshots (
+             mix_id TEXT PRIMARY KEY,
+             config_version INTEGER NOT NULL,
+             seed INTEGER NOT NULL,
+             generated_at_unix INTEGER NOT NULL,
+             title TEXT NOT NULL,
+             subtitle TEXT NOT NULL,
+             tracks_json TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS mix_settings (
+             key TEXT PRIMARY KEY,
+             value TEXT NOT NULL
+         );
+         PRAGMA user_version = 2;
+         COMMIT;",
+    ) {
+        let _ = conn.execute_batch("ROLLBACK;");
+        return Err(CoreError::cache(err.to_string()));
+    }
+    Ok(())
+}
+
+fn is_history_paused_conn(conn: &Connection) -> Result<bool, CoreError> {
+    let val: Option<String> = conn
+        .prepare_cached("SELECT value FROM mix_settings WHERE key = 'history_paused'")
+        .and_then(|mut stmt| stmt.query_row([], |row| row.get(0)).optional())
+        .map_err(|err| CoreError::cache(err.to_string()))?;
+    Ok(matches!(val.as_deref(), Some("true" | "1")))
+}
+
+fn resolve_session_id_conn(conn: &Connection, played_at_unix: u64) -> Result<u64, CoreError> {
+    let last: Option<(i64, i64)> = conn
+        .prepare_cached(
+            "SELECT played_at_unix, session_id FROM play_events ORDER BY id DESC LIMIT 1",
+        )
+        .and_then(|mut stmt| {
+            stmt.query_row([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()
+        })
+        .map_err(|err| CoreError::cache(err.to_string()))?;
+    match last {
+        Some((last_ts, last_sid)) if last_sid > 0 => {
+            let last_ts_u = last_ts.max(0) as u64;
+            let gap = played_at_unix.abs_diff(last_ts_u);
+            if gap <= SESSION_GAP_SECS {
+                Ok(last_sid as u64)
+            } else {
+                Ok((last_sid as u64).saturating_add(1))
+            }
+        }
+        _ => Ok(1),
+    }
 }
 
 fn now_unix_secs() -> u64 {

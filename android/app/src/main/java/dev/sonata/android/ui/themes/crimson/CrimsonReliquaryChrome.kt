@@ -59,6 +59,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -71,6 +72,7 @@ import dev.sonata.android.AvatarCircleContent
 import dev.sonata.android.DetailShareIcon
 import dev.sonata.android.LocalLiquidGlassEnabled
 import dev.sonata.android.LocalReduceDynamicBlur
+import dev.sonata.android.ui.theme.SonataRadioWavesIcon
 import dev.sonata.android.adaptiveLiquidGlass
 import dev.sonata.android.buildShareUrlForCollection
 import dev.sonata.android.isGlassSupported
@@ -82,6 +84,8 @@ import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.SonataSectionDivider
 import dev.sonata.android.ui.SonataThemeHeaderLogo
 import dev.sonata.android.ui.artworkAt
+import dev.sonata.android.ui.contrastingForegroundFor
+import dev.sonata.android.ui.effectiveArtworkAt
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.i18n.localizeMoodTitle
 import dev.sonata.android.ui.rememberArtworkRequest
@@ -130,21 +134,13 @@ internal fun CrimsonTopChrome(
     val isInteractive by remember(collapsible, scrollCollapseProvider) {
         derivedStateOf { !collapsible || scrollCollapseProvider() < 0.65f }
     }
+    val collapseShiftPx = with(LocalDensity.current) { 56.dp.toPx() }
     val collapseModifier = if (collapsible) {
-        Modifier
-            .clipToBounds()
-            .layout { measurable, constraints ->
-                val p = scrollCollapseProvider().coerceIn(0f, 1f)
-                val placeable = measurable.measure(constraints)
-                val collapsedHeight = (placeable.height * (1f - p)).roundToInt().coerceAtLeast(0)
-                layout(placeable.width, collapsedHeight) {
-                    placeable.placeRelative(0, -(placeable.height * p).roundToInt())
-                }
-            }
-            .graphicsLayer {
-                val p = scrollCollapseProvider().coerceIn(0f, 1f)
-                alpha = (1f - p * 1.15f).coerceIn(0f, 1f)
-            }
+        Modifier.graphicsLayer {
+            val p = scrollCollapseProvider().coerceIn(0f, 1f)
+            alpha = (1f - p * 1.15f).coerceIn(0f, 1f)
+            translationY = -collapseShiftPx * p
+        }
     } else {
         Modifier
     }
@@ -268,7 +264,7 @@ internal fun CrimsonTopChrome(
                         modifier = Modifier.size(18.dp),
                     )
                 }
-            } else {
+            } else if (!showListeningHistory) {
                 Box(
                     modifier = Modifier
                         .size(44.dp)
@@ -336,11 +332,12 @@ internal fun CrimsonBottomChrome(
             if (!personalOnlyMode) {
                 add(Triple(AndroidTab.Explore, strings.tabExplore, SonataIcons.TabExplore))
             }
+            add(Triple(AndroidTab.Radio, strings.tabRadio, SonataRadioWavesIcon))
             add(Triple(AndroidTab.Library, strings.tabLibrary, SonataIcons.TabLibrary))
             add(Triple(AndroidTab.Search, strings.tabSearch, SonataIcons.TabSearch))
         }
     }
-    val effectiveTab = if (selectedTab == AndroidTab.Radio) AndroidTab.Explore else selectedTab
+    val effectiveTab = selectedTab
 
     Column(
         modifier = modifier
@@ -441,7 +438,7 @@ private fun CrimsonMiniPlayer(
     val tokens = LocalLunariaColors.current
     val strings = LocalSonataStrings.current
     val haptics = LocalHapticFeedback.current
-    val artUrl = remember(track.thumbnailUrl) { track.thumbnailUrl.artworkAt(ROW_ART_PX) }
+    val artUrl = remember(track.id, track.thumbnailUrl) { track.effectiveArtworkAt(ROW_ART_PX) }
     val artReq = rememberArtworkRequest(artUrl, 160, 160)
     var horizDrag by remember { mutableFloatStateOf(0f) }
     var vertDrag by remember { mutableFloatStateOf(0f) }
@@ -565,9 +562,10 @@ private fun CrimsonMiniPlayer(
                     },
                 contentAlignment = Alignment.Center,
             ) {
+                val playIconTint = contrastingForegroundFor(tokens.petalLavender)
                 if (isBuffering) {
                     CircularProgressIndicator(
-                        color = Color.White,
+                        color = playIconTint,
                         strokeWidth = 2.dp,
                         modifier = Modifier.size(16.dp),
                     )
@@ -575,7 +573,7 @@ private fun CrimsonMiniPlayer(
                     Icon(
                         imageVector = if (isPlaying) SonataIcons.Pause else SonataIcons.Play,
                         contentDescription = if (isPlaying) strings.pause else strings.play,
-                        tint = Color.White,
+                        tint = playIconTint,
                         modifier = Modifier.size(19.dp),
                     )
                 }
@@ -620,6 +618,7 @@ private fun CrimsonMiniPlayer(
 internal fun CrimsonSectionHeader(
     title: String,
     modifier: Modifier = Modifier,
+    actionLabel: String? = null,
     onClick: (() -> Unit)? = null,
 ) {
     val tokens = LocalLunariaColors.current
@@ -642,12 +641,33 @@ internal fun CrimsonSectionHeader(
             modifier = Modifier.weight(1f),
         )
         if (onClick != null) {
-            Icon(
-                imageVector = SonataIcons.ChevronRight,
-                contentDescription = null,
-                tint = tokens.petalLavender,
-                modifier = Modifier.size(20.dp),
-            )
+            if (!actionLabel.isNullOrBlank()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier.padding(start = 10.dp),
+                ) {
+                    Text(
+                        text = actionLabel,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = tokens.petalLavender,
+                        maxLines = 1,
+                    )
+                    Icon(
+                        imageVector = SonataIcons.ChevronRight,
+                        contentDescription = null,
+                        tint = tokens.petalLavender,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            } else {
+                Icon(
+                    imageVector = SonataIcons.ChevronRight,
+                    contentDescription = null,
+                    tint = tokens.petalLavender,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
     }
 }
@@ -664,12 +684,13 @@ internal fun CrimsonTrackRow(
     modifier: Modifier = Modifier,
     indexBadge: Int? = null,
     showDivider: Boolean = true,
+    showLikeButton: Boolean = true,
 ) {
     val tokens = LocalLunariaColors.current
     val haptics = LocalHapticFeedback.current
     val rowBounds = rememberLayoutBoundsHolder()
     val artBounds = rememberLayoutBoundsHolder()
-    val thumbUrl = remember(track.thumbnailUrl) { track.thumbnailUrl.artworkAt(ROW_ART_PX) }
+    val thumbUrl = remember(track.id, track.thumbnailUrl) { track.effectiveArtworkAt(ROW_ART_PX) }
     val artReq = rememberArtworkRequest(thumbUrl, ROW_ART_PX, ROW_ART_PX)
 
     Column(
@@ -775,6 +796,15 @@ internal fun CrimsonTrackRow(
                 )
             }
 
+            if (showLikeButton) {
+                dev.sonata.android.ui.TrackRowLikeButton(
+                    trackId = track.id,
+                    likedTint = tokens.petalLavender,
+                    unlikedTint = tokens.onSurfaceSecondary.copy(alpha = 0.72f),
+                    buttonSize = 36.dp,
+                    iconSize = 18.dp,
+                )
+            }
             Box(
                 modifier = Modifier
                     .size(44.dp)

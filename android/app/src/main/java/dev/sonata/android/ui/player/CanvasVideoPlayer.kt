@@ -8,8 +8,10 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.TextureView
+import android.view.View
 import android.view.ViewGroup
 import androidx.annotation.OptIn
+import androidx.annotation.RawRes
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
@@ -24,6 +26,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -48,14 +51,19 @@ import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import dev.sonata.android.data.CanvasMedia
+import dev.sonata.android.data.CanvasResolver
 import dev.sonata.android.ui.components.ScrollActivityTracker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import uniffi.sonata_android.AndroidHomeCard
+import uniffi.sonata_android.AndroidHomeCardKind
+import uniffi.sonata_android.AndroidTrack
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -621,6 +629,35 @@ fun CanvasVideoSurface(
     )
 }
 
+private enum class CardPlayback { Waiting, Playing, Paused }
+
+// Keep the last frame and decoder across short swipes. Cancel a pending acquisition
+// immediately if another gesture starts while both decoders are busy.
+@Composable
+private fun rememberCardPlayback(source: Any, settleDelayMs: Long): CardPlayback {
+    var state by remember(source) { mutableStateOf(CardPlayback.Waiting) }
+    LaunchedEffect(source, settleDelayMs) {
+        var acquired = false
+        try {
+            ScrollActivityTracker.isScrolling.collectLatest { scrolling ->
+                if (scrolling) {
+                    if (acquired) state = CardPlayback.Paused
+                } else {
+                    delay(settleDelayMs)
+                    if (!acquired) {
+                        CardDecoderPool.semaphore.acquire()
+                        acquired = true
+                    }
+                    state = CardPlayback.Playing
+                }
+            }
+        } finally {
+            if (acquired) CardDecoderPool.semaphore.release()
+        }
+    }
+    return state
+}
+
 /**
  * Lightweight card-scoped animated Canvas player for Top Picks & editorial shelves.
  *
@@ -637,37 +674,189 @@ fun CardCanvasSurface(
     modifier: Modifier = Modifier,
     onFirstFrame: () -> Unit = {},
 ) {
-    var decoderAcquired by remember(media) { mutableStateOf(false) }
-
-    LaunchedEffect(media, isVisible, reduceAnimation) {
-        if (!isVisible || reduceAnimation) {
-            decoderAcquired = false
-            return@LaunchedEffect
-        }
-        var settledMs = 0L
-        while (settledMs < 450L) {
-            delay(50L)
-            settledMs = if (ScrollActivityTracker.isScrolling) 0L else settledMs + 50L
-        }
-        CardDecoderPool.semaphore.acquire()
-        decoderAcquired = true
-        try {
-            kotlinx.coroutines.awaitCancellation()
-        } finally {
-            decoderAcquired = false
-            CardDecoderPool.semaphore.release()
-        }
-    }
-
-    if (decoderAcquired && isVisible && !reduceAnimation) {
+    if (!isVisible || reduceAnimation) return
+    val playback = rememberCardPlayback(media, 450L)
+    if (playback != CardPlayback.Waiting) {
         CanvasVideoSurface(
             media = media,
-            isVisible = true,
+            isVisible = playback == CardPlayback.Playing,
             preferPortrait = false,
             modifier = modifier.clipToBounds(),
             onFirstFrame = onFirstFrame,
         )
     }
+}
+
+/**
+ * Resolves and remembers [CanvasMedia] for Home hero/editorial cards across all themes
+ * when animated artwork is enabled and animations are not reduced.
+ */
+@Composable
+fun rememberCardCanvas(
+    card: AndroidHomeCard,
+    shelfTracks: List<AndroidTrack> = emptyList(),
+    animatedArtwork: Boolean,
+    reduceAnimation: Boolean,
+): CanvasMedia? {
+    var cardCanvas by remember(card.id, animatedArtwork) {
+        mutableStateOf(
+            card.track?.id?.let { CanvasResolver.cached(it) }
+                ?: CanvasResolver.cached(card.id),
+        )
+    }
+    LaunchedEffect(card.id, animatedArtwork, reduceAnimation) {
+        if (animatedArtwork && !reduceAnimation && cardCanvas == null) {
+            val targetTrack = card.track ?: shelfTracks.firstOrNull()
+            val fallbackArtist = card.subtitle
+                .split("•", "·", "—", " - ")
+                .firstOrNull()
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: card.subtitle
+            val resolved = CanvasResolver.resolve(
+                videoId = targetTrack?.id ?: card.id,
+                title = targetTrack?.title ?: card.title,
+                artist = targetTrack?.artist ?: fallbackArtist,
+                album = targetTrack?.album ?: card.title.takeIf { card.kind == AndroidHomeCardKind.ALBUM },
+            )
+            if (resolved != null) cardCanvas = resolved
+        }
+    }
+    return cardCanvas
+}
+
+/**
+ * Shared, crash-proof looping motion player for bundled `res/raw` MP4 backdrops
+ * (Mix Motion Art, Top Pick Station cards, and Library Experience panels).
+ *
+ * Waits until scrolling settles, acquires one permit from the max-2 [CardDecoderPool],
+ * disables audio output cleanly, and silently falls back to the underlying static poster
+ * if MediaCodec throws or fails to decode.
+ */
+@OptIn(UnstableApi::class)
+@Composable
+fun BundledMotionBackground(
+    @RawRes rawRes: Int,
+    isActive: Boolean,
+    modifier: Modifier = Modifier,
+    settleDelayMs: Long = 350L,
+    fallbackAspect: Float = 0.75f,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var hasPlaybackError by remember(rawRes) { mutableStateOf(false) }
+    if (!isActive || hasPlaybackError) return
+    val playback = rememberCardPlayback(rawRes, settleDelayMs)
+    if (playback == CardPlayback.Waiting) return
+
+    var firstFrameReady by remember(rawRes) { mutableStateOf(false) }
+    var videoAspect by remember(rawRes) { mutableFloatStateOf(fallbackAspect) }
+    var isResumed by remember { mutableStateOf(true) }
+    var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
+    val transformMemo = remember { TransformMemo() }
+
+    val videoAlpha by animateFloatAsState(
+        targetValue = if (firstFrameReady) 1f else 0f,
+        animationSpec = tween(durationMillis = 380),
+        label = "bundledMotionAlpha",
+    )
+
+    val exoPlayer = remember(context) {
+        runCatching {
+            ExoPlayer.Builder(context)
+                .build()
+                .apply {
+                    volume = 0f
+                    repeatMode = Player.REPEAT_MODE_ONE
+                    trackSelectionParameters = trackSelectionParameters
+                        .buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+                        .build()
+                }
+        }.onFailure { err ->
+            Log.w("SonataMotion", "ExoPlayer creation skipped: ${err.message}")
+            hasPlaybackError = true
+        }.getOrNull()
+    } ?: return
+
+    LaunchedEffect(exoPlayer, rawRes) {
+        firstFrameReady = false
+        runCatching {
+            val uri = Uri.parse("android.resource://${context.packageName}/$rawRes")
+            exoPlayer.setMediaItem(MediaItem.fromUri(uri))
+            exoPlayer.prepare()
+        }.onFailure { err ->
+            Log.w("SonataMotion", "Failed preparing rawRes=$rawRes: ${err.message}")
+            hasPlaybackError = true
+        }
+    }
+
+    LaunchedEffect(exoPlayer, playback, isResumed) {
+        exoPlayer.playWhenReady = isResumed && playback == CardPlayback.Playing
+    }
+
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                firstFrameReady = true
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    val aspect = (videoSize.width.toFloat() * videoSize.pixelWidthHeightRatio) /
+                        videoSize.height.toFloat()
+                    if (aspect.isFinite() && aspect > 0f) {
+                        videoAspect = aspect
+                        textureViewRef?.let { tv ->
+                            applyCenterCropTransform(tv, aspect, transformMemo)
+                        }
+                    }
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                Log.w("SonataMotion", "Falling back to poster for rawRes=$rawRes: ${error.errorCodeName}")
+                hasPlaybackError = true
+            }
+        }
+        exoPlayer.addListener(listener)
+        val lifecycleObserver = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isResumed = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> isResumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+            exoPlayer.removeListener(listener)
+            runCatching { exoPlayer.clearVideoTextureView(textureViewRef) }
+            runCatching { exoPlayer.release() }
+            textureViewRef = null
+        }
+    }
+
+    AndroidView(
+        modifier = modifier
+            .clipToBounds()
+            .graphicsLayer { alpha = videoAlpha },
+        factory = { ctx ->
+            TextureView(ctx).apply {
+                isOpaque = false
+                addOnLayoutChangeListener { _: View, _, _, _, _, _, _, _, _ ->
+                    applyCenterCropTransform(this, videoAspect, transformMemo)
+                }
+                textureViewRef = this
+                runCatching { exoPlayer.setVideoTextureView(this) }
+            }
+        },
+        update = { view ->
+            if (view.width > 0 && view.height > 0) {
+                applyCenterCropTransform(view, videoAspect, transformMemo)
+            }
+        },
+    )
 }
 
 private class TransformMemo(

@@ -72,6 +72,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -84,6 +85,7 @@ import dev.sonata.android.DetailShareIcon
 import dev.sonata.android.LocalLiquidGlassEnabled
 import dev.sonata.android.LocalReduceAnimation
 import dev.sonata.android.LocalReduceDynamicBlur
+import dev.sonata.android.ui.theme.SonataRadioWavesIcon
 import dev.sonata.android.adaptiveLiquidGlass
 import dev.sonata.android.buildShareUrlForCollection
 import dev.sonata.android.isGlassSupported
@@ -91,6 +93,7 @@ import dev.sonata.android.ui.LocalSearchFieldOnSurface
 import dev.sonata.android.ui.PAGE_GUTTER
 import dev.sonata.android.ui.ROW_ART_PX
 import dev.sonata.android.ui.SearchField
+import dev.sonata.android.ui.effectiveArtworkAt
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.SonataThemeHeaderLogo
 import dev.sonata.android.ui.artworkAt
@@ -145,21 +148,13 @@ internal fun Material3TopChrome(
     val isInteractive by remember(collapsible, scrollCollapseProvider) {
         derivedStateOf { !collapsible || scrollCollapseProvider() < 0.65f }
     }
+    val collapseShiftPx = with(LocalDensity.current) { 58.dp.toPx() }
     val collapseModifier = if (collapsible) {
-        Modifier
-            .clipToBounds()
-            .layout { measurable, constraints ->
-                val p = scrollCollapseProvider().coerceIn(0f, 1f)
-                val placeable = measurable.measure(constraints)
-                val collapsedHeight = (placeable.height * (1f - p)).roundToInt().coerceAtLeast(0)
-                layout(placeable.width, collapsedHeight) {
-                    placeable.placeRelative(0, -(placeable.height * p).roundToInt())
-                }
-            }
-            .graphicsLayer {
-                val p = scrollCollapseProvider().coerceIn(0f, 1f)
-                alpha = (1f - p * 1.15f).coerceIn(0f, 1f)
-            }
+        Modifier.graphicsLayer {
+            val p = scrollCollapseProvider().coerceIn(0f, 1f)
+            alpha = (1f - p * 1.15f).coerceIn(0f, 1f)
+            translationY = -collapseShiftPx * p
+        }
     } else {
         Modifier
     }
@@ -278,7 +273,7 @@ internal fun Material3TopChrome(
                     modifier = Modifier.size(18.dp),
                 )
             }
-        } else {
+        } else if (!showListeningHistory) {
             Box(
                 modifier = Modifier
                     .size(44.dp)
@@ -333,11 +328,12 @@ internal fun Material3BottomChrome(
             if (!personalOnlyMode) {
                 add(Triple(AndroidTab.Explore, strings.tabExplore, SonataIcons.TabExplore))
             }
+            add(Triple(AndroidTab.Radio, strings.tabRadio, SonataRadioWavesIcon))
             add(Triple(AndroidTab.Library, strings.tabLibrary, SonataIcons.TabLibrary))
             add(Triple(AndroidTab.Search, strings.tabSearch, SonataIcons.TabSearch))
         }
     }
-    val effectiveTab = if (selectedTab == AndroidTab.Radio) AndroidTab.Explore else selectedTab
+    val effectiveTab = selectedTab
 
     Column(
         modifier = modifier
@@ -437,7 +433,7 @@ private fun Material3MiniPlayer(
     val scheme = MaterialTheme.colorScheme
     val strings = LocalSonataStrings.current
     val haptics = LocalHapticFeedback.current
-    val artUrl = remember(track.thumbnailUrl) { track.thumbnailUrl.artworkAt(ROW_ART_PX) }
+    val artUrl = remember(track.id, track.thumbnailUrl) { track.effectiveArtworkAt(ROW_ART_PX) }
     val artReq = rememberArtworkRequest(artUrl, 160, 160)
     var horizDrag by remember { mutableFloatStateOf(0f) }
     var vertDrag by remember { mutableFloatStateOf(0f) }
@@ -719,6 +715,7 @@ internal fun M3WavyProgressSlider(
 internal fun M3SectionHeader(
     title: String,
     modifier: Modifier = Modifier,
+    actionLabel: String? = null,
     onClick: (() -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -738,20 +735,46 @@ internal fun M3SectionHeader(
             modifier = Modifier.weight(1f),
         )
         if (onClick != null) {
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .background(scheme.surfaceContainerHigh)
-                    .border(0.75.dp, scheme.outlineVariant.copy(alpha = 0.32f), CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = SonataIcons.ChevronRight,
-                    contentDescription = null,
-                    tint = scheme.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp),
-                )
+            if (!actionLabel.isNullOrBlank()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier
+                        .padding(start = 10.dp)
+                        .clip(CircleShape)
+                        .background(scheme.surfaceContainerHigh)
+                        .border(0.75.dp, scheme.outlineVariant.copy(alpha = 0.28f), CircleShape)
+                        .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                ) {
+                    Text(
+                        text = actionLabel,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = scheme.onSurface,
+                        maxLines = 1,
+                    )
+                    Icon(
+                        imageVector = SonataIcons.ChevronRight,
+                        contentDescription = null,
+                        tint = scheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(scheme.surfaceContainerHigh)
+                        .border(0.75.dp, scheme.outlineVariant.copy(alpha = 0.32f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = SonataIcons.ChevronRight,
+                        contentDescription = null,
+                        tint = scheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
             }
         }
     }
@@ -768,12 +791,13 @@ internal fun M3ExpressiveTrackRow(
     onLongClick: ((Rect?) -> Unit)? = null,
     modifier: Modifier = Modifier,
     indexBadge: Int? = null,
+    showLikeButton: Boolean = true,
 ) {
     val scheme = MaterialTheme.colorScheme
     val haptics = LocalHapticFeedback.current
     val rowBounds = rememberLayoutBoundsHolder()
     val optBounds = rememberLayoutBoundsHolder()
-    val thumbUrl = remember(track.thumbnailUrl) { track.thumbnailUrl.artworkAt(ROW_ART_PX) }
+    val thumbUrl = remember(track.id, track.thumbnailUrl) { track.effectiveArtworkAt(ROW_ART_PX) }
     val artReq = rememberArtworkRequest(thumbUrl, ROW_ART_PX, ROW_ART_PX)
     val rowShape = RoundedCornerShape(16.dp)
 
@@ -879,6 +903,15 @@ internal fun M3ExpressiveTrackRow(
             )
         }
 
+        if (showLikeButton) {
+            dev.sonata.android.ui.TrackRowLikeButton(
+                trackId = track.id,
+                likedTint = scheme.primary,
+                unlikedTint = scheme.onSurfaceVariant.copy(alpha = 0.72f),
+                buttonSize = 36.dp,
+                iconSize = 18.dp,
+            )
+        }
         Box(
             modifier = Modifier
                 .size(44.dp)

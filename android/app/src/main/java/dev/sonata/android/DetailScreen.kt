@@ -77,6 +77,7 @@ import dev.sonata.android.ui.themes.crimson.CrimsonDetailScreen
 import dev.sonata.android.ui.themes.material3.Material3DetailScreen
 import dev.sonata.android.ui.artworkAt
 import dev.sonata.android.ui.detailSkeleton
+import dev.sonata.android.ui.effectiveArtworkAt
 import dev.sonata.android.ui.rememberArtworkPalette
 import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.rememberLayoutBoundsHolder
@@ -102,6 +103,7 @@ internal fun CompactTrackRow(
     leadingIndex: Int? = null,
     onArtworkWash: Boolean = false,
     accentColor: Color = sonataThemeAccent(),
+    showLikeButton: Boolean = true,
     onOptionsClick: ((Rect?) -> Unit)? = null,
     onLongClick: ((Rect?) -> Unit)? = null,
 ) {
@@ -146,7 +148,7 @@ internal fun CompactTrackRow(
                 .border(0.5.dp, thumbBorder, Shape10),
             contentAlignment = Alignment.Center,
         ) {
-            val thumb = remember(track.thumbnailUrl) { track.thumbnailUrl.artworkAt(ROW_ART_PX) }
+            val thumb = remember(track.id, track.thumbnailUrl) { track.effectiveArtworkAt(ROW_ART_PX) }
             val thumbRequest = rememberArtworkRequest(thumb, ROW_ART_PX, ROW_ART_PX)
             if (thumbRequest != null) {
                 AsyncImage(
@@ -207,6 +209,15 @@ internal fun CompactTrackRow(
                 )
             }
         }
+        if (showLikeButton) {
+            dev.sonata.android.ui.TrackRowLikeButton(
+                trackId = track.id,
+                likedTint = accentColor,
+                unlikedTint = secondaryInk.copy(alpha = 0.72f),
+                buttonSize = 32.dp,
+                iconSize = 17.dp,
+            )
+        }
         Box(
             modifier = Modifier
                 .size(32.dp)
@@ -252,17 +263,22 @@ internal fun ShelfCard(
                 },
             ),
     ) {
+        val thumb = remember(card.id, card.thumbnailUrl) { card.effectiveArtworkAt(CARD_ART_PX) }
+        val thumbRequest = rememberArtworkRequest(thumb, 360, 360)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
                 .clip(LocalLunariaColors.current.cardShape)
-                .background(LocalLunariaColors.current.eclipseCard)
-                .border(0.75.dp, LocalLunariaColors.current.cardStroke, LocalLunariaColors.current.cardShape),
+                .then(
+                    if (thumbRequest == null) {
+                        Modifier.background(LocalLunariaColors.current.eclipseCard)
+                    } else {
+                        Modifier
+                    },
+                ),
             contentAlignment = Alignment.Center,
         ) {
-            val thumb = remember(card.thumbnailUrl) { card.thumbnailUrl.artworkAt(CARD_ART_PX) }
-            val thumbRequest = rememberArtworkRequest(thumb, 360, 360)
             if (thumbRequest != null) {
                 AsyncImage(
                     model = thumbRequest,
@@ -307,7 +323,11 @@ internal fun ShelfCard(
         )
         if (card.subtitle.isNotBlank()) {
             Text(
-                text = card.subtitle,
+                text = dev.sonata.android.ui.i18n.localizeHomeSubtitle(
+                    card.subtitle,
+                    card.kind,
+                    dev.sonata.android.ui.i18n.LocalSonataStrings.current,
+                ),
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -391,7 +411,11 @@ internal fun VideoShelfCard(
         )
         if (card.subtitle.isNotBlank()) {
             Text(
-                text = card.subtitle,
+                text = dev.sonata.android.ui.i18n.localizeHomeSubtitle(
+                    card.subtitle,
+                    card.kind,
+                    dev.sonata.android.ui.i18n.LocalSonataStrings.current,
+                ),
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -642,8 +666,16 @@ internal fun DetailScreen(
                     }
                     dev.sonata.android.ui.screens.BasicDetailHeroHeader(
                         title = detailState.collectionTitle.orEmpty(),
-                        subtitle = detailState.collectionSubtitle,
-                        kindLabel = detailState.collectionKindLabel,
+                        subtitle = detailState.collectionSubtitle?.let {
+                            dev.sonata.android.ui.i18n.localizeHomeSubtitle(
+                                it,
+                                uniffi.sonata_android.AndroidHomeCardKind.PLAYLIST,
+                                strings,
+                            )
+                        },
+                        kindLabel = detailState.collectionKindLabel?.let {
+                            dev.sonata.android.ui.i18n.localizeKindLabel(it, strings)
+                        },
                         year = detailState.collectionYear,
                         trackCount = detailState.collectionTracks.size,
                         artworkUrl = detailState.collectionCoverUrl,
@@ -885,7 +917,7 @@ internal fun ReorderableDetailTrackRow(
                     .border(0.5.dp, thumbBorder, Shape10),
                 contentAlignment = Alignment.Center,
             ) {
-                val thumb = remember(track.thumbnailUrl) { track.thumbnailUrl.artworkAt(ROW_ART_PX) }
+                val thumb = remember(track.id, track.thumbnailUrl) { track.effectiveArtworkAt(ROW_ART_PX) }
                 val thumbRequest = rememberArtworkRequest(thumb, ROW_ART_PX, ROW_ART_PX)
                 if (thumbRequest != null) {
                     AsyncImage(

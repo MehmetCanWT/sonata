@@ -346,6 +346,7 @@ internal object HomeFeedSwrCache {
                     put("browseId", cat.browseId)
                     put("params", cat.params)
                     put("accentColor", cat.accentColor.toLong())
+                    put("thumbnailUrl", cat.thumbnailUrl ?: JSONObject.NULL)
                 },
             )
         }
@@ -356,12 +357,14 @@ internal object HomeFeedSwrCache {
         val out = ArrayList<AndroidMoodCategory>(arr.length())
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
+            val thumb = o.optString("thumbnailUrl", "").takeIf { it.isNotBlank() && it != "null" }
             out.add(
                 AndroidMoodCategory(
                     title = o.optString("title", ""),
                     browseId = o.optString("browseId", ""),
                     params = o.optString("params", ""),
                     accentColor = o.optLong("accentColor", 0L).toUInt(),
+                    thumbnailUrl = thumb,
                 ),
             )
         }

@@ -13,8 +13,8 @@ android {
     compileSdk = 35
     ndkVersion = "27.2.12479018"
 
-    val appVersionName = (project.findProperty("sonataVersion") as String?)?.trim().takeIf { !it.isNullOrEmpty() } ?: "1.2.1"
-    val appVersionCode = (project.findProperty("sonataVersionCode") as String?)?.toIntOrNull() ?: 10201
+    val appVersionName = (project.findProperty("sonataVersion") as String?)?.trim().takeIf { !it.isNullOrEmpty() } ?: "1.2.2"
+    val appVersionCode = (project.findProperty("sonataVersionCode") as String?)?.toIntOrNull() ?: 10202
     val sonataStatsUrl = (project.findProperty("sonataStatsUrl") as String?)?.trim()
         ?.takeIf { it.isNotEmpty() }
         ?: "https://sonata-stats.trwinner9.workers.dev/v1/heartbeat"
@@ -228,7 +228,7 @@ dependencies {
 
     implementation("net.java.dev.jna:jna:5.17.0@aar")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.21.0")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.21.1")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

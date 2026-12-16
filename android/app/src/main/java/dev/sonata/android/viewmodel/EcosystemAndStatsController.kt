@@ -62,13 +62,14 @@ internal class EcosystemAndStatsController(
     private val application: Application,
     private val env: CoreControllerEnv,
     private val slices: SharedStateSlices,
-    private val prefs: android.content.SharedPreferences,
+    prefsDelegate: Lazy<android.content.SharedPreferences>,
     private val playbackActionsPort: PlaybackActionsPort,
     private val libraryActionsPort: LibraryActionsPort,
     private val navigationPort: NavigationUiPort,
     private val autoDataProviderProvider: () -> LiveAutoDataProvider,
     private val onHostCommand: (ConnectCommand) -> Unit = {},
 ) : ConnectTelemetryPort {
+    private val prefs by prefsDelegate
     private val scope get() = env.scope
     private val ioDispatcher get() = env.ioDispatcher
     private val mainDispatcher get() = env.mainDispatcher
@@ -686,11 +687,17 @@ internal class EcosystemAndStatsController(
     ) {
         scope.launch(ioDispatcher) {
             val engine = personalStatsProvider() ?: return@launch
+            val localHour = java.util.Calendar.getInstance()
+                .get(java.util.Calendar.HOUR_OF_DAY)
+                .coerceIn(0, 23)
+                .toUByte()
             runSuspendCatching {
-                engine.recordListeningStat(
+                engine.recordPlayOutcome(
                     track = track,
                     sourceTag = sourceTag,
                     playedSecs = playedSecs,
+                    localHour = localHour,
+                    manualSelect = false,
                     playedAtUnix = playedAtUnix,
                 )
             }.onSuccess {

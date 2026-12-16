@@ -61,13 +61,116 @@ pub struct MoodChip {
     pub params: String,
 }
 
-/// Genre or mood category tile displayed on the Explore screen.
+/// Genre or mood category tile displayed on Home / All Moods.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MoodCategoryTile {
     pub title: String,
     pub browse_id: String,
     pub params: String,
     pub accent_rgb: (u8, u8, u8),
+    #[serde(default)]
+    pub thumbnail_url: Option<String>,
+}
+
+/// Backfills missing `thumbnail_url` fields on mood/genre tiles using real album, playlist,
+/// or track cover URLs already fetched from the same provider's shelves.
+pub fn fill_mood_thumbnails_from_shelves(moods: &mut [MoodCategoryTile], shelves: &[HomeShelf]) {
+    let mut pool: Vec<(String, String)> = Vec::new();
+    let mut seen_urls = std::collections::HashSet::new();
+    for shelf in shelves {
+        let shelf_lower = shelf.title.to_lowercase();
+        for card in &shelf.cards {
+            if let Some(url) = card
+                .thumbnail_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|u| !u.is_empty())
+            {
+                if seen_urls.insert(url.to_string()) {
+                    let haystack = format!(
+                        "{} {} {}",
+                        shelf_lower,
+                        card.title.to_lowercase(),
+                        card.subtitle.to_lowercase()
+                    );
+                    pool.push((haystack, url.to_string()));
+                }
+            }
+        }
+        for track in &shelf.tracks {
+            if let Some(url) = track
+                .thumbnail_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|u| !u.is_empty())
+            {
+                if seen_urls.insert(url.to_string()) {
+                    let haystack = format!(
+                        "{} {} {} {}",
+                        shelf_lower,
+                        track.title.to_lowercase(),
+                        track.artist.to_lowercase(),
+                        track.album.to_lowercase()
+                    );
+                    pool.push((haystack, url.to_string()));
+                }
+            }
+        }
+    }
+    if pool.is_empty() {
+        return;
+    }
+    let mut used = std::collections::HashSet::new();
+    for mood in moods.iter() {
+        if let Some(ref url) = mood.thumbnail_url {
+            used.insert(url.clone());
+        }
+    }
+    let mut cursor = 0usize;
+    for mood in moods.iter_mut() {
+        if mood
+            .thumbnail_url
+            .as_deref()
+            .is_some_and(|u| !u.trim().is_empty())
+        {
+            continue;
+        }
+        let tokens: Vec<String> = mood
+            .title
+            .to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.chars().count() >= 3)
+            .map(str::to_string)
+            .collect();
+        let matched = if !tokens.is_empty() {
+            pool.iter()
+                .find(|(hay, url)| !used.contains(url) && tokens.iter().any(|t| hay.contains(t)))
+                .or_else(|| {
+                    pool.iter()
+                        .find(|(hay, _)| tokens.iter().any(|t| hay.contains(t)))
+                })
+                .map(|(_, url)| url.clone())
+        } else {
+            None
+        };
+        let chosen = matched.or_else(|| {
+            for offset in 0..pool.len() {
+                let idx = (cursor + offset) % pool.len();
+                let url = &pool[idx].1;
+                if !used.contains(url) {
+                    cursor = (idx + 1) % pool.len();
+                    return Some(url.clone());
+                }
+            }
+            let url = pool[cursor % pool.len()].1.clone();
+            cursor = (cursor + 1) % pool.len();
+            Some(url)
+        });
+        if let Some(url) = chosen {
+            used.insert(url.clone());
+            mood.thumbnail_url = Some(url);
+        }
+    }
 }
 
 /// Combined Explore screen payload: curated shelves plus genre/mood tiles.

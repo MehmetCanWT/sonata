@@ -18,7 +18,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -52,13 +51,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -73,13 +76,24 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import dev.sonata.android.HOME_TRACK_ROWS
+import dev.sonata.android.HomeChartCard
+import dev.sonata.android.HomeChartTrack
+import dev.sonata.android.HomeShelfLayout
+import dev.sonata.android.classifyHomeShelfLayout
 import dev.sonata.android.isMusicVideoShelfTitle
 import dev.sonata.android.resolveMoodDrawableFallback
+import dev.sonata.android.resolveShelfTrackItems
 import dev.sonata.android.ui.CARD_ART_PX
 import dev.sonata.android.ui.HEADER_ART_PX
 import dev.sonata.android.ui.PAGE_GUTTER
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.artworkAt
+import dev.sonata.android.ui.components.SonataArtistCircleCard
+import dev.sonata.android.ui.effectiveArtworkAt
+import dev.sonata.android.ui.i18n.homeChart
+import dev.sonata.android.ui.i18n.localizeHomeSubtitle
+import dev.sonata.android.ui.i18n.localizeShelfTitle
 import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.theme.BasicPalette
 import dev.sonata.android.ui.theme.LocalLunariaColors
@@ -254,28 +268,7 @@ fun BasicExploreScreen(
         onRefresh = onRefresh,
         modifier = modifier.fillMaxSize(),
     ) {
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            val columns = when {
-                maxWidth >= 900.dp -> 4
-                maxWidth >= 600.dp -> 3
-                else -> 2
-            }
-            val effectiveMoods = remember(moodCategories, moodCards) {
-                if (moodCategories.isNotEmpty()) {
-                    moodCategories
-                } else {
-                    moodCards.map { card ->
-                        AndroidMoodCategory(
-                            title = card.title,
-                            browseId = if (card.id.startsWith("FEmood")) card.id else "",
-                            params = "",
-                            accentColor = 0u,
-                        )
-                    }
-                }
-            }
-            val rows = remember(effectiveMoods, columns) { effectiveMoods.chunked(columns) }
-
+        Box(Modifier.fillMaxSize()) {
             LazyColumn(
                 state = listState,
                 contentPadding = contentPadding,
@@ -347,9 +340,10 @@ fun BasicExploreScreen(
                                 items = personalizedHeroCards,
                                 key = { idx, c -> "basic_pick_${idx}_${c.kind}_${c.id}" },
                             ) { _, card ->
+                                val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
                                 SonataEditorialCard(
                                     title = card.title,
-                                    subtitle = card.subtitle,
+                                    subtitle = localizeHomeSubtitle(card.subtitle, card.kind, strings),
                                     artworkUrl = card.thumbnailUrl,
                                     onClick = { onOpenCard(card) },
                                     width = 148.dp,
@@ -381,8 +375,8 @@ fun BasicExploreScreen(
                                         modifier = Modifier.width(272.dp),
                                     ) {
                                         col.forEach { track ->
-                                            val artUrl = remember(track.thumbnailUrl) {
-                                                track.thumbnailUrl?.artworkAt(CARD_ART_PX)
+                                            val artUrl = remember(track.id, track.thumbnailUrl) {
+                                                track.effectiveArtworkAt(CARD_ART_PX)
                                             }
                                             val artReq = rememberArtworkRequest(artUrl, 192, 192)
                                             val thumbPlaceholder = if (LocalLunariaColors.current.isDark) {
@@ -442,21 +436,119 @@ fun BasicExploreScreen(
                     }
                 }
                 itemsIndexed(
-                    items = exploreShelves.take(6),
+                    items = exploreShelves,
                     key = { shelfIdx, shelf -> "basic_explore_shelf_${shelfIdx}_${shelf.title}" },
                     contentType = { _, _ -> "basic_explore_shelf" },
                 ) { shelfIdx, shelf ->
+                    val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
                     val shelfCards = remember(shelf.cards) {
                         shelf.cards.filter { it.kind != AndroidHomeCardKind.MOOD }
                     }
-                    if (shelfCards.isNotEmpty()) {
+                    val layout = remember(shelf, shelfCards) {
+                        classifyHomeShelfLayout(shelf, shelfCards)
+                    }
+                    val listTracks = remember(shelf) { resolveShelfTrackItems(shelf) }
+                    val ranked = homeChart(shelf.title) != null
+                    if (layout == HomeShelfLayout.LIST && listTracks.isNotEmpty()) {
+                        val cols = remember(listTracks) { listTracks.chunked(HOME_TRACK_ROWS) }
+                        Column(Modifier.padding(bottom = 20.dp)) {
+                            Text(
+                                text = localizeShelfTitle(shelf.title, strings),
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontSize = 19.sp,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                color = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.padding(horizontal = PAGE_GUTTER, vertical = 6.dp),
+                            )
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                itemsIndexed(
+                                    items = cols,
+                                    key = { page, col -> "basic_shelf_tracks_${shelfIdx}_${page}_${col.first().id}" },
+                                ) { page, col ->
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.width(284.dp),
+                                    ) {
+                                        col.forEachIndexed { rowIdx, track ->
+                                            val artUrl = remember(track.id, track.thumbnailUrl) {
+                                                track.effectiveArtworkAt(CARD_ART_PX)
+                                            }
+                                            val artReq = rememberArtworkRequest(artUrl, 192, 192)
+                                            val thumbPlaceholder = if (LocalLunariaColors.current.isDark) {
+                                                BasicPalette.DarkSurfaceVariant
+                                            } else {
+                                                BasicPalette.LightSurfaceVariant
+                                            }
+                                            HomeChartTrack(ranked, page, rowIdx) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(min = 52.dp)
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .clickable { onPlayTrack(track, listTracks) }
+                                                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(46.dp)
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .then(
+                                                                if (artReq == null) {
+                                                                    Modifier.background(thumbPlaceholder)
+                                                                } else {
+                                                                    Modifier
+                                                                },
+                                                            ),
+                                                    ) {
+                                                        if (artReq != null) {
+                                                            AsyncImage(
+                                                                model = artReq,
+                                                                contentDescription = track.title,
+                                                                contentScale = ContentScale.Crop,
+                                                                modifier = Modifier.fillMaxSize(),
+                                                            )
+                                                        }
+                                                    }
+                                                    Column(Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = track.title,
+                                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                            color = MaterialTheme.colorScheme.onBackground,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                        Text(
+                                                            text = track.artist,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if (shelfCards.isNotEmpty()) {
                         val isVideoExploreShelf = remember(shelf.title) {
                             isMusicVideoShelfTitle(shelf.title)
                         }
-                        Column(Modifier.padding(bottom = 18.dp)) {
+                        Column(Modifier.padding(bottom = 20.dp)) {
                             Text(
-                                text = shelf.title,
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                text = localizeShelfTitle(shelf.title, strings),
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontSize = 19.sp,
+                                    fontWeight = FontWeight.Bold,
+                                ),
                                 color = MaterialTheme.colorScheme.onBackground,
                                 modifier = Modifier.padding(horizontal = PAGE_GUTTER, vertical = 6.dp),
                             )
@@ -467,52 +559,32 @@ fun BasicExploreScreen(
                                 itemsIndexed(
                                     items = shelfCards,
                                     key = { idx, c -> "basic_shelf_${shelfIdx}_${shelf.title}_${idx}_${c.id}" },
-                                ) { _, card ->
+                                ) { cardIdx, card ->
                                     val dispatchCard = if (isVideoExploreShelf && card.track != null && card.kind != AndroidHomeCardKind.VIDEO) {
                                         card.copy(kind = AndroidHomeCardKind.VIDEO)
                                     } else {
                                         card
                                     }
-                                    SonataEditorialCard(
-                                        title = card.title,
-                                        subtitle = card.subtitle,
-                                        artworkUrl = card.thumbnailUrl,
-                                        onClick = { onOpenCard(dispatchCard) },
-                                        width = 148.dp,
-                                    )
+                                    HomeChartCard(ranked && !isVideoExploreShelf, cardIdx) {
+                                        if (card.kind == AndroidHomeCardKind.ARTIST) {
+                                            SonataArtistCircleCard(
+                                                name = card.title,
+                                                diameter = if (ranked) 144.dp else 124.dp,
+                                                artworkUrl = card.thumbnailUrl,
+                                                onClick = { onOpenCard(dispatchCard) },
+                                            )
+                                        } else {
+                                            SonataEditorialCard(
+                                                title = card.title,
+                                                subtitle = localizeHomeSubtitle(card.subtitle, card.kind, strings),
+                                                artworkUrl = card.thumbnailUrl,
+                                                onClick = { onOpenCard(dispatchCard) },
+                                                width = 148.dp,
+                                            )
+                                        }
+                                    }
                                 }
                             }
-                        }
-                    }
-                }
-                itemsIndexed(
-                    items = rows,
-                    key = { rowIdx, row -> "basic_mood_row_${rowIdx}_${row.first().browseId}_${row.first().params}_${row.first().title}" },
-                    contentType = { _, _ -> "basic_mood_row" },
-                ) { _, row ->
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(BasicMoodSpacing),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = PAGE_GUTTER)
-                            .padding(bottom = BasicMoodSpacing),
-                    ) {
-                        row.forEach { cat ->
-                            val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
-                            val catAccent = cat.accentColor.takeIf { it != 0u }?.let { Color(it.toInt()) }
-                            BasicMoodSleeveCard(
-                                title = dev.sonata.android.ui.i18n.localizeMoodTitle(cat.title, strings),
-                                artworkUrl = null,
-                                artworkDrawableRes = resolveMoodDrawableFallback(cat.title),
-                                accentColor = catAccent,
-                                onClick = { onOpenMoodCategory(cat.title, cat.browseId, cat.params) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .aspectRatio(BasicMoodCardAspect),
-                            )
-                        }
-                        repeat(columns - row.size) {
-                            Spacer(Modifier.weight(1f))
                         }
                     }
                 }
@@ -586,7 +658,19 @@ fun BasicDetailHeroHeader(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(bleedHeight + topInset),
+                    .height(bleedHeight + topInset)
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithCache {
+                        val fadeBrush = Brush.verticalGradient(
+                            colorStops = dev.sonata.android.ui.HERO_FADE_STOPS,
+                            startY = size.height * 0.42f,
+                            endY = size.height,
+                        )
+                        onDrawWithContent {
+                            drawContent()
+                            drawRect(brush = fadeBrush, blendMode = BlendMode.DstIn)
+                        }
+                    },
             ) {
                 if (heroReq != null) {
                     AsyncImage(
@@ -642,18 +726,6 @@ fun BasicDetailHeroHeader(
                             dev.sonata.android.ui.smoothScrimBrush(
                                 from = Color.Black.copy(alpha = 0.45f),
                                 to = Color.Black.copy(alpha = 0f),
-                            ),
-                        ),
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .fillMaxHeight(0.55f)
-                        .align(Alignment.BottomCenter)
-                        .background(
-                            dev.sonata.android.ui.smoothScrimBrush(
-                                from = bgColor.copy(alpha = 0f),
-                                to = bgColor,
                             ),
                         ),
                 )

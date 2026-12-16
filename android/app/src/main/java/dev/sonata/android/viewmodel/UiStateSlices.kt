@@ -275,6 +275,17 @@ data class HomeExploreUiState(
 )
 
 @Immutable
+data class PersonalMixesUiState(
+    val mixes: List<uniffi.sonata_android.AndroidPersonalMix> = emptyList(),
+    val loading: Boolean = false,
+    val refreshingMixId: String? = null,
+    val exclusions: List<uniffi.sonata_android.AndroidMixExclusion> = emptyList(),
+    val historyPaused: Boolean = false,
+    val savingMixId: String? = null,
+    val savedMixIds: Set<String> = emptySet(),
+)
+
+@Immutable
 data class LibraryUiState(
     val playlists: List<AndroidPlaylist> = emptyList(),
     val savedAlbums: List<AndroidHomeCard> = emptyList(),
@@ -290,7 +301,9 @@ data class LibraryUiState(
     val dislikedTracks: List<AndroidTrack> = emptyList(),
     val subscribedArtistIds: Set<String> = emptySet(),
     val addToPlaylistTargets: List<AndroidTrack> = emptyList(),
+    val addToPlaylistExistingIds: Set<String> = emptySet(),
     val addToPlaylistStatus: String? = null,
+    val addToPlaylistStatusIsError: Boolean = false,
 )
 
 @Immutable

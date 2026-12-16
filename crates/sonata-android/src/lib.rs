@@ -27,11 +27,13 @@ mod tests;
 pub use domain_types::{
     AndroidAlbumStat, AndroidArtistStat, AndroidAutomixModelsStatus, AndroidBeatThisMel,
     AndroidDecodedBeats, AndroidDeduplicateResult, AndroidIntroOutroAndRms, AndroidLastFmConfig,
-    AndroidListenBrainzConfig, AndroidPersonalPlaylist, AndroidScrobbleConfig, AndroidServerAlbum,
-    AndroidServerHealthReport, AndroidServerKind, AndroidServerLibrary, AndroidServerProfile,
-    AndroidServerSearchResult, AndroidServerSpeedTestReport, AndroidSolvedCipher,
-    AndroidSourceStat, AndroidStatsSummary, AndroidStatsWindow, AndroidTrackAnalysis,
-    AndroidTrackStat, AndroidTransitionPlan, AndroidUmxhqStft, AndroidWebDavListing,
+    AndroidListenBrainzConfig, AndroidMixExclusion, AndroidMixKind, AndroidMixReason,
+    AndroidMixTrack, AndroidPersonalMix, AndroidPersonalPlaylist, AndroidScrobbleConfig,
+    AndroidServerAlbum, AndroidServerHealthReport, AndroidServerKind, AndroidServerLibrary,
+    AndroidServerProfile, AndroidServerSearchResult, AndroidServerSpeedTestReport,
+    AndroidSolvedCipher, AndroidSourceStat, AndroidStatsSummary, AndroidStatsWindow,
+    AndroidTimeBucket, AndroidTrackAnalysis, AndroidTrackStat, AndroidTransitionPlan,
+    AndroidUmxhqStft, AndroidWebDavListing,
 };
 pub use error::SonataAndroidError;
 pub use extensions_types::{

@@ -68,6 +68,7 @@ import dev.sonata.android.data.AppLanguage
 import dev.sonata.android.ui.CircleGlyph
 import dev.sonata.android.ui.PAGE_GUTTER
 import dev.sonata.android.ui.SonataIcons
+import dev.sonata.android.ui.contrastingForegroundFor
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.i18n.SonataStrings
 import dev.sonata.android.ui.i18n.connectErrorMessage
@@ -503,12 +504,16 @@ fun ConnectSheet(
                                     Button(
                                         onClick = onTransferQueue,
                                         enabled = !connectState.transferInProgress,
-                                        colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = accent,
+                                            contentColor = contrastingForegroundFor(accent),
+                                        ),
                                         modifier = Modifier.weight(1f),
                                     ) {
                                         Text(
                                             text = eco.connectTransferPlayback,
-                                            color = if (tokens.isBasic && tokens.isDark) Color(0xFF111114) else Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                 }

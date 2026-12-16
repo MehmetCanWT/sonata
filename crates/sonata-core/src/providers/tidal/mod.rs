@@ -198,6 +198,11 @@ impl TidalClient {
         if !has_country {
             params.push(("countryCode", session.country_code_or_default().to_string()));
         }
+        let accept_lang = match locale.as_str() {
+            "tr_TR" => "tr-TR,tr;q=0.9,en;q=0.5",
+            "ru_RU" => "ru-RU,ru;q=0.9,en;q=0.5",
+            _ => "en-US,en;q=0.9",
+        };
         if !has_locale {
             params.push(("locale", locale));
         }
@@ -205,6 +210,7 @@ impl TidalClient {
             .get(&url)
             .bearer_auth(&session.access_token)
             .header("Accept", "application/json")
+            .header("Accept-Language", accept_lang)
             .query(&params)
             .send()
             .await

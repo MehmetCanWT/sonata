@@ -4,6 +4,7 @@ import { TR } from "@/i18n/tr";
 import type { UiStrings } from "@/i18n/types";
 import type { AppLanguage } from "@/types/sonata";
 
+export { localizeCardSubtitle, localizeShelfTitle } from "@/i18n/shelfLocalization";
 export type { UiStrings } from "@/i18n/types";
 
 const SUPPORTED_LANGUAGES: ReadonlyArray<{ code: AppLanguage; label: string }> = [

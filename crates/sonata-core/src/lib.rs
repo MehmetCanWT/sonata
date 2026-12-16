@@ -24,6 +24,7 @@ pub mod error;
 pub mod extensions;
 pub mod lyrics;
 pub mod media;
+pub mod mixes;
 pub mod motion;
 pub mod paths;
 pub mod player;

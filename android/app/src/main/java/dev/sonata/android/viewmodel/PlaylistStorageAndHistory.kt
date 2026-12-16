@@ -506,10 +506,14 @@ internal suspend fun deduplicatePersonalPlaylistInternal(
 }
 
 internal class PlaylistStorageAndHistory(
-    internal val prefs: SharedPreferences,
-    internal val historyPrefs: SharedPreferences,
-    internal val localPlaylistsPrefs: SharedPreferences,
+    prefsDelegate: Lazy<SharedPreferences>,
+    historyPrefsDelegate: Lazy<SharedPreferences>,
+    localPlaylistsPrefsDelegate: Lazy<SharedPreferences>,
 ) {
+    internal val prefs by prefsDelegate
+    internal val historyPrefs by historyPrefsDelegate
+    private val localPlaylistsPrefs by localPlaylistsPrefsDelegate
+
     internal val localPlaylistsLock = Any()
     internal val pinnedSavedLock = Any()
     internal val dislikedTracksLock = Any()

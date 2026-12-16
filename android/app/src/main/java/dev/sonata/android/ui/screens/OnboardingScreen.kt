@@ -97,6 +97,8 @@ import uniffi.sonata_android.AndroidCatalogProvider
 @Composable
 fun OnboardingScreen(
     initialDisplayName: String = "",
+    initialStep: Int = 0,
+    onStepChange: ((Int) -> Unit)? = null,
     onCompleteWithSignIn: (displayName: String) -> Unit,
     onSkipSignIn: (displayName: String) -> Unit,
     onCompleteWithLocalMode: ((displayName: String) -> Unit)? = null,
@@ -108,14 +110,19 @@ fun OnboardingScreen(
     val strings = LocalSonataStrings.current
     val onboardingStrings = strings.onboarding
 
-    var step by rememberSaveable { mutableIntStateOf(0) }
+    var step by rememberSaveable { mutableIntStateOf(initialStep.coerceIn(0, 1)) }
+    val setStep: (Int) -> Unit = { next ->
+        val clamped = next.coerceIn(0, 1)
+        step = clamped
+        onStepChange?.invoke(clamped)
+    }
     var displayName by rememberSaveable(initialDisplayName) {
         mutableStateOf(SonataPreferences.normalizeUserDisplayName(initialDisplayName))
     }
 
     BackHandler(enabled = step > 0 || onBackExit != null) {
         if (step > 0) {
-            step = 0
+            setStep(0)
         } else {
             onBackExit?.invoke()
         }
@@ -157,7 +164,7 @@ fun OnboardingScreen(
                             )
                             .clickable {
                                 if (step > 0) {
-                                    step = 0
+                                    setStep(0)
                                 } else {
                                     onBackExit?.invoke()
                                 }
@@ -211,7 +218,7 @@ fun OnboardingScreen(
                         },
                         onNext = {
                             displayName = SonataPreferences.normalizeUserDisplayName(displayName)
-                            step = 1
+                            setStep(1)
                         },
                         tokens = tokens,
                     )

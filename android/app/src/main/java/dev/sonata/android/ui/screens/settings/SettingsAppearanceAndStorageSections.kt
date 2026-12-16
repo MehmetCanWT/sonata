@@ -139,7 +139,7 @@ internal fun AppearanceCategoryContent(
         Spacer(Modifier.height(14.dp))
     }
 
-    if (search.matches("Theme", "Tema", "Basic", "Crimson", "Material", "Dark", "Light", "Appearance", "Görünüm", "Dynamic")) {
+    if (search.matches("Theme", "Tema", "Basic", "Crimson", "Material", "Dark", "Light", "Appearance", "Görünüm", "Dynamic", "Color", "Palette", "Renk", "Palet", "Цвет", "Палитра")) {
         val isDarkPreview = settings.isDarkActive(androidx.compose.foundation.isSystemInDarkTheme())
         SettingsGroup(
             cardBg = cardBg,
@@ -243,6 +243,15 @@ internal fun AppearanceCategoryContent(
                         onUpdateSettings { it.copy(materialDynamicColor = enabled) }
                     },
                 )
+                addRow(dividerStart = ROW_INSET) {
+                    Material3PaletteSettingsSection(
+                        settings = settings,
+                        darkPreview = isDarkPreview,
+                        primaryText = primaryText,
+                        secondaryText = secondaryText,
+                        onUpdateSettings = onUpdateSettings,
+                    )
+                }
             }
         }
         Spacer(Modifier.height(14.dp))

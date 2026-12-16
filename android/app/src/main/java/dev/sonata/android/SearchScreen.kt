@@ -76,6 +76,7 @@ import dev.sonata.android.ui.theme.LocalLunariaColors
 import dev.sonata.android.ui.themes.crimson.CrimsonSearchScreen
 import dev.sonata.android.ui.themes.material3.Material3SearchScreen
 import dev.sonata.android.ui.artworkAt
+import dev.sonata.android.ui.effectiveArtworkAt
 import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.rememberLayoutBoundsHolder
 import uniffi.sonata_android.AndroidPlaylist
@@ -560,7 +561,7 @@ internal fun SearchTabContent(
                                                 card.title,
                                                 card.thumbnailUrl,
                                                 card.subtitle,
-                                                "Album",
+                                                strings.albumLabel,
                                             )
                                         }
                                         .padding(horizontal = PAGE_GUTTER, vertical = 8.dp),
@@ -573,7 +574,7 @@ internal fun SearchTabContent(
                                             .background(MaterialTheme.colorScheme.surfaceVariant),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        val thumb = remember(card.thumbnailUrl) { card.thumbnailUrl.artworkAt(ROW_ART_PX) }
+                                        val thumb = remember(card.id, card.thumbnailUrl) { card.effectiveArtworkAt(ROW_ART_PX) }
                                         val thumbRequest = rememberArtworkRequest(thumb, ROW_ART_PX, ROW_ART_PX)
                                         if (thumbRequest != null) {
                                             AsyncImage(
@@ -601,7 +602,11 @@ internal fun SearchTabContent(
                                         )
                                         if (card.subtitle.isNotBlank()) {
                                             Text(
-                                                text = card.subtitle,
+                                                text = dev.sonata.android.ui.i18n.localizeHomeSubtitle(
+                                                    card.subtitle,
+                                                    card.kind,
+                                                    strings,
+                                                ),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = LocalLunariaColors.current.onSurfaceSecondary,
                                                 maxLines = 1,
@@ -650,7 +655,7 @@ internal fun SearchTabContent(
                                             .background(MaterialTheme.colorScheme.surfaceVariant),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        val thumb = remember(card.thumbnailUrl) { card.thumbnailUrl.artworkAt(ROW_ART_PX) }
+                                        val thumb = remember(card.id, card.thumbnailUrl) { card.effectiveArtworkAt(ROW_ART_PX) }
                                         val thumbRequest = rememberArtworkRequest(thumb, ROW_ART_PX, ROW_ART_PX)
                                         if (thumbRequest != null) {
                                             AsyncImage(
@@ -825,7 +830,7 @@ internal fun SearchRecentSquareCard(
     val haptics = LocalHapticFeedback.current
     val cardBounds = rememberLayoutBoundsHolder()
     val artShape = tokens.cardShape
-    val sizedUrl = remember(track.thumbnailUrl) { track.thumbnailUrl.artworkAt(CARD_ART_PX) }
+    val sizedUrl = remember(track.id, track.thumbnailUrl) { track.effectiveArtworkAt(CARD_ART_PX) }
     val artReq = rememberArtworkRequest(sizedUrl, CARD_ART_PX, CARD_ART_PX)
 
     Column(
@@ -913,7 +918,7 @@ internal fun SearchSamplePortraitCard(
     val haptics = LocalHapticFeedback.current
     val cardBounds = rememberLayoutBoundsHolder()
     val cardShape = remember { RoundedCornerShape(24.dp) }
-    val sizedUrl = remember(track.thumbnailUrl) { track.thumbnailUrl.artworkAt(HEADER_ART_PX) }
+    val sizedUrl = remember(track.id, track.thumbnailUrl) { track.effectiveArtworkAt(HEADER_ART_PX) }
     val artReq = rememberArtworkRequest(sizedUrl, HEADER_ART_PX, HEADER_ART_PX)
     val scrim = remember {
         Brush.verticalGradient(
@@ -1165,8 +1170,8 @@ private fun SearchArtistCircleCard(
     val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
     val thumb = remember(card.thumbnailUrl) { card.thumbnailUrl.artworkAt(CARD_ART_PX) }
     val request = rememberArtworkRequest(thumb, 360, 360)
-    val sub = remember(card.subtitle, strings.artistDefault) {
-        card.subtitle.trim().takeUnless {
+    val sub = remember(card.subtitle, strings) {
+        dev.sonata.android.ui.i18n.localizeHomeSubtitle(card.subtitle, card.kind, strings).trim().takeUnless {
             it.isBlank() || it.equals(strings.artistDefault, ignoreCase = true) ||
                 it.equals("Artist", ignoreCase = true)
         }
@@ -1245,8 +1250,8 @@ private fun SearchCollectionSquareCard(
         DesignTheme.BASIC -> RoundedCornerShape(14.dp)
     }
     val kind = if (card.kind == AndroidHomeCardKind.ALBUM) strings.albumLabel else strings.playlistLabel
-    val sub = remember(card.subtitle, kind) {
-        card.subtitle.trim().takeUnless {
+    val sub = remember(card.subtitle, kind, strings) {
+        dev.sonata.android.ui.i18n.localizeHomeSubtitle(card.subtitle, card.kind, strings).trim().takeUnless {
             it.isBlank() || it.equals(kind, ignoreCase = true) ||
                 it.equals("Album", ignoreCase = true) ||
                 it.equals("Playlist", ignoreCase = true)

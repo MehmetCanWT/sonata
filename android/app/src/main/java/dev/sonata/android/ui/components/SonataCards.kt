@@ -199,8 +199,15 @@ fun SonataEditorialCard(
                 .fillMaxWidth()
                 .aspectRatio(1f)
                 .clip(cardShape)
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-                .border(0.75.dp, themeTokens.cardStroke, cardShape),
+                .then(
+                    if (request == null) {
+                        Modifier
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .border(0.75.dp, themeTokens.cardStroke, cardShape)
+                    } else {
+                        Modifier
+                    },
+                ),
         ) {
             if (request != null) {
                 AsyncImage(

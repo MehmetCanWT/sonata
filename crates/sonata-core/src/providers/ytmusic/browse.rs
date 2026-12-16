@@ -103,11 +103,15 @@ fn collect_tiles_recursive(val: &Value, out: &mut ParsedCollection<MoodCategoryT
                     .iter()
                     .any(|t| t.title == title && t.params == params)
                 {
+                    let thumbnail_url = extract_best_thumbnail(
+                        btn.pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails"),
+                    );
                     out.items.push(MoodCategoryTile {
                         title,
                         browse_id,
                         params,
                         accent_rgb: stripe,
+                        thumbnail_url,
                     });
                 }
             }

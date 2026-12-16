@@ -290,7 +290,7 @@ class SonataComposeUiTest {
         }
 
         // Navigate into Playback category and verify Gapless & Crossfade appear, then navigate back.
-        composeRule.onNodeWithText(EnglishSonataStrings.catPlayback)
+        composeRule.onNodeWithText(EnglishSonataStrings.settingsV2.catPlaybackContent)
             .performScrollTo()
             .performClick()
         composeRule.onNodeWithText(EnglishEcosystemStrings.gaplessPlaybackTitle)
@@ -309,7 +309,7 @@ class SonataComposeUiTest {
             .assertIsDisplayed()
         assertEquals(
             0,
-            composeRule.onAllNodesWithText(EnglishSonataStrings.catDiscord)
+            composeRule.onAllNodesWithText(EnglishSonataStrings.settingsV2.catIntegrations)
                 .fetchSemanticsNodes()
                 .size,
         )

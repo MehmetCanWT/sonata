@@ -82,6 +82,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import dev.sonata.android.adaptiveLiquidGlass
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -1167,14 +1168,17 @@ internal fun LyricsProviderHeaderButton(
     val labelText = activeProvider?.providerName?.takeIf { it.isNotBlank() }
         ?: strings.lyricsProviderAction
 
-    Surface(
-        onClick = onClick,
-        shape = buttonShape,
-        color = containerColor,
-        border = BorderStroke(if (designTheme == DesignTheme.CRIMSON_RELIQUARY) 1.dp else 0.75.dp, borderColor),
+    Box(
         modifier = modifier
             .heightIn(min = if (compact) 34.dp else 38.dp)
-            .widthIn(max = if (compact) 114.dp else 148.dp),
+            .widthIn(max = if (compact) 114.dp else 148.dp)
+            .adaptiveLiquidGlass(
+                shape = buttonShape,
+                fallbackColor = containerColor,
+            )
+            .clip(buttonShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
         Row(
             modifier = Modifier.padding(

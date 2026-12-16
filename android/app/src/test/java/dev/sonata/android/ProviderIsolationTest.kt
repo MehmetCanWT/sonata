@@ -147,7 +147,7 @@ class ProviderIsolationTest {
         val prefs = InMemorySharedPrefs()
         val historyPrefs = InMemorySharedPrefs()
         val localPrefs = InMemorySharedPrefs()
-        val storage = PlaylistStorageAndHistory(prefs, historyPrefs, localPrefs)
+        val storage = PlaylistStorageAndHistory(lazyOf(prefs), lazyOf(historyPrefs), lazyOf(localPrefs))
 
         val ytmTrack = track("dQw4w9WgXcQ", "YTM Track")
         val tidalTrack = track("tidal:track:111", "Tidal Track")

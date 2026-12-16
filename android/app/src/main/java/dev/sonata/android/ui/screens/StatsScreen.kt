@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.sonata.android.data.AppLanguage
 import dev.sonata.android.ui.SonataIcons
+import dev.sonata.android.ui.contrastingForegroundFor
 import dev.sonata.android.ui.i18n.EcosystemStrings
 import dev.sonata.android.ui.i18n.ecosystemStrings
 import dev.sonata.android.ui.rememberSafeTopInset
@@ -73,18 +74,14 @@ fun StatsScreen(
     val accent = sonataThemeAccent()
     val statusTop = rememberSafeTopInset()
     val eco = remember(appLanguage) { ecosystemStrings(appLanguage) }
-    val pageBg = if (tokens.isDark) BasicPalette.DarkBackground else BasicPalette.LightBackground
-    val cardBg = if (tokens.isDark) BasicPalette.DarkSurfaceVariant else BasicPalette.LightSurfaceVariant
-    val elevatedCardBg = if (tokens.isDark) Color(0xFF1A1A1E) else Color(0xFFF4F4F7)
-    val dividerColor = if (tokens.isDark) BasicPalette.DarkOutline else BasicPalette.LightOutline
-    val primaryText = if (tokens.isDark) Color.White else Color.Black
-    val secondaryText = if (tokens.isDark) BasicPalette.DarkOnSurfaceVariant else BasicPalette.LightOnSurfaceVariant
+    val pageBg = tokens.eclipseBase
+    val cardBg = tokens.eclipseCard
+    val elevatedCardBg = tokens.eclipseSurface
+    val dividerColor = tokens.cardStroke
+    val primaryText = tokens.onSurfacePrimary
+    val secondaryText = tokens.onSurfaceSecondary
     val activeSegmentBg = if (tokens.isBasic) primaryText else accent
-    val activeSegmentText = if (tokens.isBasic) {
-        if (tokens.isDark) Color.Black else Color.White
-    } else {
-        Color.White
-    }
+    val activeSegmentText = contrastingForegroundFor(activeSegmentBg)
 
     Box(
         modifier = modifier

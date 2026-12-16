@@ -476,7 +476,7 @@ fn collapse_whitespace_lowercase(value: &str) -> String {
         .to_lowercase()
 }
 
-fn normalize_title_for_dedup(title: &str) -> String {
+pub(crate) fn normalize_title_for_dedup(title: &str) -> String {
     const SUFFIXES: [&str; 10] = [
         "(official audio)",
         "(official video)",

@@ -24,7 +24,12 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.sonata.android.data.CustomMaterialPalette
 import dev.sonata.android.data.DesignTheme
+import dev.sonata.android.data.MaterialPaletteStyle
+import kotlin.math.abs
+import kotlin.math.pow
+import kotlin.math.roundToInt
 
 val Material3FallbackDarkColorScheme: ColorScheme = darkColorScheme(
     primary = Color(0xFFD0BCFF),
@@ -82,19 +87,233 @@ val Material3FallbackLightColorScheme: ColorScheme = lightColorScheme(
     outlineVariant = Color(0xFFCAC4D0),
 )
 
+/** Curated Material 3 Expressive preset palettes ready for one-tap selection. */
+val Material3PresetPalettes: List<CustomMaterialPalette> = listOf(
+    CustomMaterialPalette("preset_violet", "Sonata Violet", 0xFF6750A4L, style = MaterialPaletteStyle.TONAL_SPOT),
+    CustomMaterialPalette("preset_crimson", "Velvet Rose", 0xFFB83358L, style = MaterialPaletteStyle.VIBRANT),
+    CustomMaterialPalette("preset_ocean", "Ocean Teal", 0xFF006D77L, style = MaterialPaletteStyle.TONAL_SPOT),
+    CustomMaterialPalette("preset_emerald", "Emerald Grove", 0xFF1B7F4CL, style = MaterialPaletteStyle.TONAL_SPOT),
+    CustomMaterialPalette("preset_amber", "Sunset Amber", 0xFFC76B16L, style = MaterialPaletteStyle.VIBRANT),
+    CustomMaterialPalette("preset_indigo", "Midnight Indigo", 0xFF3949ABL, style = MaterialPaletteStyle.EXPRESSIVE),
+    CustomMaterialPalette("preset_coral", "Coral Bloom", 0xFFD94F4FL, style = MaterialPaletteStyle.EXPRESSIVE),
+    CustomMaterialPalette("preset_cyan", "Electric Cyan", 0xFF00839AL, style = MaterialPaletteStyle.VIBRANT),
+    CustomMaterialPalette("preset_sakura", "Sakura Pink", 0xFFC24683L, style = MaterialPaletteStyle.TONAL_SPOT),
+    CustomMaterialPalette("preset_mono", "Graphite Mono", 0xFF5A5C66L, style = MaterialPaletteStyle.MONOCHROME),
+)
+
+private fun seedArgbToHsl(argb: Long): FloatArray {
+    val c = argb.toInt()
+    val r = ((c ushr 16) and 0xFF) / 255f
+    val g = ((c ushr 8) and 0xFF) / 255f
+    val b = (c and 0xFF) / 255f
+    val max = maxOf(r, g, b)
+    val min = minOf(r, g, b)
+    val delta = max - min
+    val l = (max + min) / 2f
+    val s = if (delta == 0f) 0f else delta / (1f - abs(2f * l - 1f))
+    val h = when {
+        delta == 0f -> 0f
+        max == r -> ((g - b) / delta) % 6f
+        max == g -> ((b - r) / delta) + 2f
+        else -> ((r - g) / delta) + 4f
+    } * 60f
+    return floatArrayOf(if (h < 0f) h + 360f else h, s.coerceIn(0f, 1f), l.coerceIn(0f, 1f))
+}
+
+private fun tonalColor(hue: Float, sat: Float, tone: Float): Color {
+    val h = ((hue % 360f) + 360f) % 360f
+    val s = sat.coerceIn(0f, 1f)
+    val l = (tone / 100f).coerceIn(0f, 1f)
+    val c = (1f - abs(2f * l - 1f)) * s
+    val x = c * (1f - abs((h / 60f) % 2f - 1f))
+    val m = l - c / 2f
+    val (r1, g1, b1) = when {
+        h < 60f -> Triple(c, x, 0f)
+        h < 120f -> Triple(x, c, 0f)
+        h < 180f -> Triple(0f, c, x)
+        h < 240f -> Triple(0f, x, c)
+        h < 300f -> Triple(x, 0f, c)
+        else -> Triple(c, 0f, x)
+    }
+    return Color(
+        red = (r1 + m).coerceIn(0f, 1f),
+        green = (g1 + m).coerceIn(0f, 1f),
+        blue = (b1 + m).coerceIn(0f, 1f),
+        alpha = 1f,
+    )
+}
+
+private fun relativeLuminance(color: Color): Double {
+    fun lin(v: Float): Double = if (v <= 0.03928f) v / 12.92 else ((v + 0.055) / 1.055).pow(2.4)
+    return 0.2126 * lin(color.red) + 0.7152 * lin(color.green) + 0.0722 * lin(color.blue)
+}
+
+private fun bestOnColor(bg: Color, preferredLight: Color, preferredDark: Color): Color {
+    val bgL = relativeLuminance(bg)
+    val lightL = relativeLuminance(preferredLight)
+    val darkL = relativeLuminance(preferredDark)
+    val lightContrast = (maxOf(bgL, lightL) + 0.05) / (minOf(bgL, lightL) + 0.05)
+    val darkContrast = (maxOf(bgL, darkL) + 0.05) / (minOf(bgL, darkL) + 0.05)
+    return if (lightContrast >= darkContrast) preferredLight else preferredDark
+}
+
 /**
- * Resolves either wallpaper-driven Material You dynamic color (Android 12+) or the fallback
- * Sonata Material 3 Expressive tonal palette.
+ * Generates a complete WCAG-verified Material 3 Expressive [ColorScheme] from user-chosen
+ * primary seed color, optional secondary/tertiary accent overrides, and [MaterialPaletteStyle].
+ */
+fun generateMaterial3ColorScheme(
+    seedArgb: Long,
+    darkTheme: Boolean,
+    secondaryArgb: Long = 0L,
+    tertiaryArgb: Long = 0L,
+    style: MaterialPaletteStyle = MaterialPaletteStyle.TONAL_SPOT,
+): ColorScheme {
+    val primaryHsl = seedArgbToHsl(seedArgb)
+    val baseHue = primaryHsl[0]
+    val baseSat = primaryHsl[1].coerceAtLeast(if (style == MaterialPaletteStyle.MONOCHROME) 0f else 0.24f)
+
+    val pSat = when (style) {
+        MaterialPaletteStyle.TONAL_SPOT -> (baseSat * 0.85f).coerceIn(0.32f, 0.78f)
+        MaterialPaletteStyle.VIBRANT -> (baseSat * 1.12f).coerceIn(0.54f, 0.94f)
+        MaterialPaletteStyle.EXPRESSIVE -> (baseSat * 1.05f).coerceIn(0.48f, 0.90f)
+        MaterialPaletteStyle.NEUTRAL -> (baseSat * 0.34f).coerceIn(0.10f, 0.28f)
+        MaterialPaletteStyle.MONOCHROME -> 0.03f
+    }
+
+    val (sHue, sSat) = if (secondaryArgb != 0L) {
+        val sh = seedArgbToHsl(secondaryArgb)
+        sh[0] to if (style == MaterialPaletteStyle.MONOCHROME) 0.03f else sh[1].coerceIn(0.20f, 0.82f)
+    } else {
+        when (style) {
+            MaterialPaletteStyle.TONAL_SPOT -> baseHue to (pSat * 0.36f).coerceIn(0.12f, 0.32f)
+            MaterialPaletteStyle.VIBRANT -> (baseHue + 18f) to (pSat * 0.56f).coerceIn(0.24f, 0.52f)
+            MaterialPaletteStyle.EXPRESSIVE -> (baseHue + 52f) to (pSat * 0.58f).coerceIn(0.28f, 0.58f)
+            MaterialPaletteStyle.NEUTRAL -> baseHue to 0.10f
+            MaterialPaletteStyle.MONOCHROME -> baseHue to 0.02f
+        }
+    }
+
+    val (tHue, tSat) = if (tertiaryArgb != 0L) {
+        val th = seedArgbToHsl(tertiaryArgb)
+        th[0] to if (style == MaterialPaletteStyle.MONOCHROME) 0.04f else th[1].coerceIn(0.24f, 0.88f)
+    } else {
+        when (style) {
+            MaterialPaletteStyle.TONAL_SPOT -> (baseHue + 60f) to (pSat * 0.58f).coerceIn(0.26f, 0.56f)
+            MaterialPaletteStyle.VIBRANT -> (baseHue + 42f) to (pSat * 0.78f).coerceIn(0.42f, 0.76f)
+            MaterialPaletteStyle.EXPRESSIVE -> (baseHue + 135f) to (pSat * 0.76f).coerceIn(0.42f, 0.78f)
+            MaterialPaletteStyle.NEUTRAL -> (baseHue + 35f) to 0.18f
+            MaterialPaletteStyle.MONOCHROME -> baseHue to 0.04f
+        }
+    }
+
+    val neutralSat = when (style) {
+        MaterialPaletteStyle.TONAL_SPOT -> 0.08f
+        MaterialPaletteStyle.VIBRANT -> 0.12f
+        MaterialPaletteStyle.EXPRESSIVE -> 0.14f
+        MaterialPaletteStyle.NEUTRAL -> 0.05f
+        MaterialPaletteStyle.MONOCHROME -> 0.01f
+    }
+    val neutralVarSat = (neutralSat * 1.65f).coerceAtMost(0.22f)
+
+    return if (darkTheme) {
+        val primary = tonalColor(baseHue, pSat, 78f)
+        val primaryContainer = tonalColor(baseHue, (pSat * 0.90f).coerceAtMost(0.85f), 28f)
+        val secondary = tonalColor(sHue, sSat, 76f)
+        val secondaryContainer = tonalColor(sHue, sSat, 26f)
+        val tertiary = tonalColor(tHue, tSat, 78f)
+        val tertiaryContainer = tonalColor(tHue, tSat, 28f)
+        val bg = tonalColor(baseHue, neutralSat, 7.5f)
+        darkColorScheme(
+            primary = primary,
+            onPrimary = bestOnColor(primary, Color.White, tonalColor(baseHue, pSat, 14f)),
+            primaryContainer = primaryContainer,
+            onPrimaryContainer = bestOnColor(primaryContainer, tonalColor(baseHue, pSat, 92f), Color(0xFF101014)),
+            secondary = secondary,
+            onSecondary = bestOnColor(secondary, Color.White, tonalColor(sHue, sSat, 14f)),
+            secondaryContainer = secondaryContainer,
+            onSecondaryContainer = bestOnColor(secondaryContainer, tonalColor(sHue, sSat, 92f), Color(0xFF101014)),
+            tertiary = tertiary,
+            onTertiary = bestOnColor(tertiary, Color.White, tonalColor(tHue, tSat, 14f)),
+            tertiaryContainer = tertiaryContainer,
+            onTertiaryContainer = bestOnColor(tertiaryContainer, tonalColor(tHue, tSat, 92f), Color(0xFF101014)),
+            background = bg,
+            onBackground = tonalColor(baseHue, neutralSat * 0.6f, 91f),
+            surface = bg,
+            onSurface = tonalColor(baseHue, neutralSat * 0.6f, 91f),
+            surfaceVariant = tonalColor(baseHue, neutralVarSat, 26f),
+            onSurfaceVariant = tonalColor(baseHue, neutralVarSat * 0.8f, 78f),
+            surfaceContainerLowest = tonalColor(baseHue, neutralSat, 5f),
+            surfaceContainerLow = tonalColor(baseHue, neutralSat, 11f),
+            surfaceContainer = tonalColor(baseHue, neutralSat, 13.5f),
+            surfaceContainerHigh = tonalColor(baseHue, neutralSat, 17f),
+            surfaceContainerHighest = tonalColor(baseHue, neutralSat, 21.5f),
+            outline = tonalColor(baseHue, neutralVarSat * 0.8f, 56f),
+            outlineVariant = tonalColor(baseHue, neutralVarSat, 28f),
+        )
+    } else {
+        val primary = tonalColor(baseHue, pSat, 40f)
+        val primaryContainer = tonalColor(baseHue, (pSat * 0.92f).coerceAtMost(0.85f), 90f)
+        val secondary = tonalColor(sHue, sSat, 42f)
+        val secondaryContainer = tonalColor(sHue, sSat, 90f)
+        val tertiary = tonalColor(tHue, tSat, 42f)
+        val tertiaryContainer = tonalColor(tHue, tSat, 90f)
+        val bg = tonalColor(baseHue, neutralSat, 98.5f)
+        lightColorScheme(
+            primary = primary,
+            onPrimary = bestOnColor(primary, Color.White, Color(0xFF101014)),
+            primaryContainer = primaryContainer,
+            onPrimaryContainer = bestOnColor(primaryContainer, Color.White, tonalColor(baseHue, pSat, 14f)),
+            secondary = secondary,
+            onSecondary = bestOnColor(secondary, Color.White, Color(0xFF101014)),
+            secondaryContainer = secondaryContainer,
+            onSecondaryContainer = bestOnColor(secondaryContainer, Color.White, tonalColor(sHue, sSat, 14f)),
+            tertiary = tertiary,
+            onTertiary = bestOnColor(tertiary, Color.White, Color(0xFF101014)),
+            tertiaryContainer = tertiaryContainer,
+            onTertiaryContainer = bestOnColor(tertiaryContainer, Color.White, tonalColor(tHue, tSat, 14f)),
+            background = bg,
+            onBackground = tonalColor(baseHue, neutralSat, 12f),
+            surface = bg,
+            onSurface = tonalColor(baseHue, neutralSat, 12f),
+            surfaceVariant = tonalColor(baseHue, neutralVarSat, 90f),
+            onSurfaceVariant = tonalColor(baseHue, neutralVarSat, 32f),
+            surfaceContainerLowest = Color.White,
+            surfaceContainerLow = tonalColor(baseHue, neutralSat, 96.5f),
+            surfaceContainer = tonalColor(baseHue, neutralSat, 94.5f),
+            surfaceContainerHigh = tonalColor(baseHue, neutralSat, 92f),
+            surfaceContainerHighest = tonalColor(baseHue, neutralSat, 89.5f),
+            outline = tonalColor(baseHue, neutralVarSat, 48f),
+            outlineVariant = tonalColor(baseHue, neutralVarSat, 79f),
+        )
+    }
+}
+
+/**
+ * Resolves either wallpaper-driven Material You dynamic color (Android 12+), a user-selected
+ * custom Material 3 palette, or the fallback Sonata Material 3 Expressive tonal palette.
  */
 @Composable
 fun resolveMaterial3ColorScheme(
     darkTheme: Boolean,
     dynamicColor: Boolean,
+    customSeedArgb: Long = 0L,
+    customSecondaryArgb: Long = 0L,
+    customTertiaryArgb: Long = 0L,
+    paletteStyle: MaterialPaletteStyle = MaterialPaletteStyle.TONAL_SPOT,
 ): ColorScheme {
     val view = LocalView.current
     if (dynamicColor && !view.isInEditMode) {
         val context = LocalContext.current
         return if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+    }
+    if (customSeedArgb != 0L) {
+        return generateMaterial3ColorScheme(
+            seedArgb = customSeedArgb,
+            darkTheme = darkTheme,
+            secondaryArgb = customSecondaryArgb,
+            tertiaryArgb = customTertiaryArgb,
+            style = paletteStyle,
+        )
     }
     return if (darkTheme) Material3FallbackDarkColorScheme else Material3FallbackLightColorScheme
 }

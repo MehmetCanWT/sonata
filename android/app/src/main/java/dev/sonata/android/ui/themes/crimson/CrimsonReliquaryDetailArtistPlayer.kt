@@ -117,11 +117,9 @@ import dev.sonata.android.backdrop.backdrops.layerBackdrop
 import dev.sonata.android.backdrop.backdrops.rememberLayerBackdrop
 import dev.sonata.android.data.ActiveDownload
 import dev.sonata.android.data.CanvasMedia
-import dev.sonata.android.data.LyricFontRepository
 import dev.sonata.android.data.PlayerBackdropMode
 import dev.sonata.android.data.SonataSettingsState
 import dev.sonata.android.data.VideoQualityPreference
-import dev.sonata.android.data.rememberResolvedLyricFontFamily
 import dev.sonata.android.formatDurationMs
 import dev.sonata.android.playback.mapMusicToVideoMs
 import dev.sonata.android.playback.mapVideoToMusicMs
@@ -161,10 +159,12 @@ import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.rememberSafeTopInset
 import dev.sonata.android.ui.rememberSmoothLyricClock
 import dev.sonata.android.ui.smoothScrimBrush
+import dev.sonata.android.ui.contrastingForegroundFor
 import dev.sonata.android.ui.screens.ArtistLoadingSkeleton
 import dev.sonata.android.ui.screens.ArtistReleaseItem
 import dev.sonata.android.ui.screens.ArtistScreenData
 import dev.sonata.android.ui.screens.ArtistSimilarItem
+import dev.sonata.android.ui.theme.CrimsonPalette
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import dev.sonata.android.ui.themes.SharedThemedNowPlayingScreen
 import dev.sonata.android.ui.themes.ThemedNowPlayingStyle
@@ -260,7 +260,19 @@ internal fun CrimsonDetailScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(bleedHeight + topInset),
+                                .height(bleedHeight + topInset)
+                                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                                .drawWithCache {
+                                    val fadeBrush = Brush.verticalGradient(
+                                        colorStops = HERO_FADE_STOPS,
+                                        startY = size.height * 0.42f,
+                                        endY = size.height,
+                                    )
+                                    onDrawWithContent {
+                                        drawContent()
+                                        drawRect(brush = fadeBrush, blendMode = BlendMode.DstIn)
+                                    }
+                                },
                             contentAlignment = Alignment.Center,
                         ) {
                             if (artReq != null) {
@@ -317,18 +329,6 @@ internal fun CrimsonDetailScreen(
                                         dev.sonata.android.ui.smoothScrimBrush(
                                             from = Color.Black.copy(alpha = 0.45f),
                                             to = Color.Black.copy(alpha = 0f),
-                                        ),
-                                    ),
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .fillMaxHeight(0.55f)
-                                    .align(Alignment.BottomCenter)
-                                    .background(
-                                        dev.sonata.android.ui.smoothScrimBrush(
-                                            from = tokens.eclipseBase.copy(alpha = 0f),
-                                            to = tokens.eclipseBase,
                                         ),
                                     ),
                             )
@@ -395,7 +395,9 @@ internal fun CrimsonDetailScreen(
                     }
 
                     val meta = listOfNotNull(
-                        detailState.collectionKindLabel?.takeIf { it.isNotBlank() },
+                        detailState.collectionKindLabel?.takeIf { it.isNotBlank() }?.let {
+                            dev.sonata.android.ui.i18n.localizeKindLabel(it, strings)
+                        },
                         detailState.collectionYear?.takeIf { it.isNotBlank() },
                         detailState.collectionTracks.size.takeIf { it > 0 }?.let { strings.tracksCount(it) },
                     ).joinToString("  •  ")
@@ -450,7 +452,7 @@ internal fun CrimsonDetailScreen(
                             Icon(
                                 imageVector = SonataIcons.Play,
                                 contentDescription = strings.play,
-                                tint = Color.White,
+                                tint = contrastingForegroundFor(tokens.petalLavender),
                                 modifier = Modifier.size(26.dp),
                             )
                         }
@@ -786,7 +788,7 @@ internal fun CrimsonArtistScreen(
                                     Icon(
                                         imageVector = SonataIcons.Play,
                                         contentDescription = strings.play,
-                                        tint = Color.White,
+                                        tint = contrastingForegroundFor(tokens.petalLavender),
                                         modifier = Modifier.size(26.dp),
                                     )
                                 }
@@ -1126,7 +1128,7 @@ internal fun CrimsonNowPlayingScreen(
 ) {
     val tokens = LocalLunariaColors.current
     val strings = LocalSonataStrings.current
-    val crimsonAccent = tokens.petalLavender
+    val crimsonAccent = if (tokens.isDark) tokens.petalLavender else CrimsonPalette.CrimsonGlow
     val style = ThemedNowPlayingStyle(
         animationTag = "crimson",
         coverScaleDurationMs = 360,
@@ -1197,27 +1199,61 @@ internal fun CrimsonNowPlayingScreen(
         onStatusMessage = onStatusMessage,
         headerActionButtons = { isShareMode, isSelectingLyricsToShare, liked, onToggleShare, onStar, onOptions ->
             if (isShareMode) {
-                IconButton(onClick = onToggleShare) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .adaptiveLiquidGlass(
+                            shape = CircleShape,
+                            fallbackColor = Color.White.copy(alpha = if (isSelectingLyricsToShare) 0.24f else 0.14f),
+                        )
+                        .clip(CircleShape)
+                        .clickable(onClick = onToggleShare),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Icon(
                         imageVector = DetailShareIcon,
                         contentDescription = strings.lyricShare.shareLyricsAction,
                         tint = if (isSelectingLyricsToShare) crimsonAccent else Color.White,
+                        modifier = Modifier.size(19.dp),
                     )
                 }
             } else {
-                IconButton(onClick = onStar) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .adaptiveLiquidGlass(
+                            shape = CircleShape,
+                            fallbackColor = Color.White.copy(alpha = if (liked) 0.24f else 0.14f),
+                        )
+                        .clip(CircleShape)
+                        .clickable(onClick = onStar),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Icon(
                         imageVector = if (liked) SonataIcons.HeartFilled else SonataIcons.Heart,
                         contentDescription = strings.like,
                         tint = if (liked) crimsonAccent else Color.White,
+                        modifier = Modifier.size(19.dp),
                     )
                 }
             }
-            IconButton(onClick = onOptions) {
+            Spacer(Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .adaptiveLiquidGlass(
+                        shape = CircleShape,
+                        fallbackColor = Color.White.copy(alpha = 0.14f),
+                    )
+                    .clip(CircleShape)
+                    .clickable(onClick = onOptions),
+                contentAlignment = Alignment.Center,
+            ) {
                 Icon(
                     imageVector = SonataIcons.MoreHoriz,
                     contentDescription = strings.options,
                     tint = Color.White,
+                    modifier = Modifier.size(20.dp),
                 )
             }
         },
@@ -1263,7 +1299,7 @@ internal fun CrimsonNowPlayingScreen(
                     Icon(
                         imageVector = if (isPlaying) SonataIcons.Pause else SonataIcons.Play,
                         contentDescription = if (isPlaying) strings.pause else strings.play,
-                        tint = Color.White,
+                        tint = contrastingForegroundFor(crimsonAccent),
                         modifier = Modifier.size(30.dp),
                     )
                 }

@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
@@ -63,6 +64,8 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
+import okhttp3.ResponseBody.Companion.toResponseBody
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -102,6 +105,7 @@ import dev.sonata.android.floatingtabbar.FloatingTabBar
 import dev.sonata.android.floatingtabbar.FloatingTabBarInlineBehavior
 import dev.sonata.android.floatingtabbar.rememberFloatingTabBarScrollConnection
 import dev.sonata.android.ui.BAR_GUTTER
+import dev.sonata.android.ui.screens.ListeningHistoryScreen
 import dev.sonata.android.ui.BottomFadeScrim
 import dev.sonata.android.ui.FLOATING_BAR_MAX_WIDTH
 import dev.sonata.android.ui.SonataIcons
@@ -222,6 +226,26 @@ class MainActivity : ComponentActivity() {
                                             maxRequestsPerHost = 12
                                         },
                                     )
+                                    .addInterceptor { chain ->
+                                        val req = chain.request()
+                                        val res = chain.proceed(req)
+                                        val finalPath = res.request.url.encodedPath
+                                        if (finalPath.contains("d41d8cd98f00b204e9800998ecf8427e", ignoreCase = true) ||
+                                            finalPath.contains("/images/cover//")
+                                        ) {
+                                            val protocol = res.protocol
+                                            res.close()
+                                            okhttp3.Response.Builder()
+                                                .request(req)
+                                                .protocol(protocol)
+                                                .code(404)
+                                                .message("Placeholder cover rejected")
+                                                .body(ByteArray(0).toResponseBody(null))
+                                                .build()
+                                        } else {
+                                            res
+                                        }
+                                    }
                                     .build()
                             },
                         ),
@@ -354,6 +378,10 @@ fun SonataApp(
         designTheme = resolvedDesign,
         appLanguage = settings.appLanguage,
         materialDynamicColor = settings.materialDynamicColor,
+        materialCustomSeedArgb = settings.materialCustomSeedArgb,
+        materialCustomSecondaryArgb = settings.materialCustomSecondaryArgb,
+        materialCustomTertiaryArgb = settings.materialCustomTertiaryArgb,
+        materialPaletteStyle = settings.materialPaletteStyle,
     ) {
         SystemBarIcons(dark = !darkTheme)
         val themeTokens = LocalLunariaColors.current
@@ -381,14 +409,21 @@ fun SonataApp(
         val downloadedTrackIds = remember(downloadedRecords) {
             downloadedRecords.mapTo(HashSet(downloadedRecords.size)) { it.videoId }
         }
+        val rootLibraryState by vm.libraryState.collectAsStateWithLifecycle()
+        val toggleTrackLike = remember(vm) {
+            { trackId: String -> vm.toggleStarTrack(trackId) }
+        }
 
         CompositionLocalProvider(
             LocalLiquidGlassEnabled provides glassEnabled,
             LocalGlassPerformance provides settings.glassPerformance,
             LocalReduceDynamicBlur provides settings.reduceDynamicBlur,
             LocalReduceAnimation provides settings.reduceAnimation,
+            LocalAnimatedArtwork provides settings.animatedArtwork,
             LocalAppBackdrop provides appBackdrop,
             LocalDownloadedTrackIds provides downloadedTrackIds,
+            LocalLikedTrackIds provides rootLibraryState.likedTrackIds,
+            LocalOnToggleTrackLike provides toggleTrackLike,
         ) {
             SonataAppContent(
                 settings = settings,
@@ -401,6 +436,7 @@ fun SonataApp(
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun SonataAppContent(
     settings: SonataSettingsState,
@@ -429,6 +465,7 @@ private fun SonataAppContent(
         }
     }
     var showAllMoods by remember { mutableStateOf(false) }
+    var activePersonalMixId by remember { mutableStateOf<String?>(null) }
     var showListeningHistory by rememberSaveable { mutableStateOf(false) }
     var showFollowedArtists by rememberSaveable { mutableStateOf(false) }
     var showUserMenu by remember { mutableStateOf(false) }
@@ -451,9 +488,13 @@ private fun SonataAppContent(
     var collectionPickerMeta by remember { mutableStateOf<HeldContextTarget.AlbumOrPlaylistCard?>(null) }
     var pendingAddToPlaylistBrowseId by remember { mutableStateOf<String?>(null) }
     var visiblePlaylistStatus by remember { mutableStateOf<String?>(null) }
+    var visiblePlaylistStatusIsError by remember { mutableStateOf(false) }
     val tabBackStack = remember { mutableStateListOf<AndroidTab>() }
     val navigateToTab: (AndroidTab) -> Unit = { target ->
         val currentTab = vm.navigationState.value.activeTab
+        if (target != AndroidTab.Radio) {
+            activePersonalMixId = null
+        }
         if (target != currentTab) {
             if (target == AndroidTab.Home) {
                 tabBackStack.clear()
@@ -496,7 +537,10 @@ private fun SonataAppContent(
 
     val homeListState = rememberLazyListState()
     val exploreListState = rememberLazyListState()
-    val radioListState = rememberLazyListState()
+    // Prepare the next row of static Mix covers without retaining rows behind the viewport.
+    val radioListState = rememberLazyListState(
+        cacheWindow = remember { LazyLayoutCacheWindow(ahead = 320.dp, behind = 0.dp) },
+    )
     val libraryListState = rememberLazyListState()
     val searchListState = rememberLazyListState()
     val collectionListState = rememberLazyListState()
@@ -517,48 +561,6 @@ private fun SonataAppContent(
         (if (hasActiveTrack) 144.dp else 92.dp) +
         (if (hasActiveConnectPeer) 42.dp else 0.dp)
 
-    val scrolled by remember(
-        navState.activeTab,
-        collectionOpen,
-        moodCategoryOpen,
-        showAllMoods,
-        showListeningHistory,
-        homeListState,
-        exploreListState,
-        radioListState,
-        libraryListState,
-        searchListState,
-        collectionListState,
-        moodCategoryListState,
-    ) {
-        derivedStateOf {
-            when {
-                collectionOpen ->
-                    collectionListState.firstVisibleItemIndex > 0 ||
-                        collectionListState.firstVisibleItemScrollOffset > 28
-                moodCategoryOpen ->
-                    moodCategoryListState.firstVisibleItemIndex > 0 ||
-                        moodCategoryListState.firstVisibleItemScrollOffset > 28
-                showAllMoods || showListeningHistory -> true
-                navState.activeTab == AndroidTab.Home ->
-                    homeListState.firstVisibleItemIndex > 0 ||
-                        homeListState.firstVisibleItemScrollOffset > 28
-                navState.activeTab == AndroidTab.Explore ->
-                    exploreListState.firstVisibleItemIndex > 0 ||
-                        exploreListState.firstVisibleItemScrollOffset > 28
-                navState.activeTab == AndroidTab.Radio ->
-                    radioListState.firstVisibleItemIndex > 0 ||
-                        radioListState.firstVisibleItemScrollOffset > 28
-                navState.activeTab == AndroidTab.Library ->
-                    libraryListState.firstVisibleItemIndex > 0 ||
-                        libraryListState.firstVisibleItemScrollOffset > 28
-                else ->
-                    searchListState.firstVisibleItemIndex > 0 ||
-                        searchListState.firstVisibleItemScrollOffset > 28
-            }
-        }
-    }
-
     val hasOverlayOpen = showNowPlaying ||
         showUserMenu ||
         showFollowedArtists ||
@@ -578,14 +580,8 @@ private fun SonataAppContent(
         artistOpen
 
     LaunchedEffect(navState.personalOnlyMode, navState.activeTab) {
-        if (navState.personalOnlyMode && (navState.activeTab == AndroidTab.Explore || navState.activeTab == AndroidTab.Radio)) {
+        if (navState.personalOnlyMode && navState.activeTab == AndroidTab.Explore) {
             navigateToTab(AndroidTab.Home)
-        }
-    }
-
-    LaunchedEffect(settings.resolvedDesignTheme(), navState.activeTab) {
-        if (settings.resolvedDesignTheme() != DesignTheme.BASIC && navState.activeTab == AndroidTab.Radio) {
-            vm.selectTab(AndroidTab.Explore)
         }
     }
 
@@ -593,13 +589,17 @@ private fun SonataAppContent(
         vm = vm,
         pendingAddToPlaylistBrowseId = pendingAddToPlaylistBrowseId,
         onClearPending = { pendingAddToPlaylistBrowseId = null },
-        onShowPlaylistStatus = { visiblePlaylistStatus = it },
+        onShowPlaylistStatus = { msg, isError ->
+            visiblePlaylistStatus = msg
+            visiblePlaylistStatusIsError = isError
+        },
     )
 
     LaunchedEffect(visiblePlaylistStatus) {
         if (!visiblePlaylistStatus.isNullOrBlank()) {
-            delay(2000L)
+            delay(if (visiblePlaylistStatusIsError) 2800L else 2000L)
             visiblePlaylistStatus = null
+            visiblePlaylistStatusIsError = false
         }
     }
 
@@ -628,6 +628,17 @@ private fun SonataAppContent(
         BackHandler { vm.dismissProviderSignInPicker() }
     }
 
+    if (activePersonalMixId != null &&
+        navState.activeTab == AndroidTab.Radio &&
+        !collectionOpen &&
+        !moodCategoryOpen &&
+        !showAllMoods &&
+        !showListeningHistory &&
+        !hasOverlayOpen
+    ) {
+        BackHandler { activePersonalMixId = null }
+    }
+
     SonataBackHandlerHost(
         vm = vm,
         hasOverlayOpen = hasOverlayOpen,
@@ -641,34 +652,51 @@ private fun SonataAppContent(
         onCloseAllMoods = { showAllMoods = false },
     )
 
+    val onboardingAuthState by vm.authState.collectAsStateWithLifecycle()
+    var onboardingPendingSignIn by rememberSaveable { mutableStateOf(false) }
+    var onboardingStep by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(
+        onboardingAuthState.signedIn,
+        navState.showLoginSheet,
+        onboardingPendingSignIn,
+        settings.onboardingCompleted,
+    ) {
+        if (onboardingPendingSignIn) {
+            if (onboardingAuthState.signedIn) {
+                if (!settings.onboardingCompleted) {
+                    vm.updateSettings { it.copy(onboardingCompleted = true) }
+                }
+                onboardingPendingSignIn = false
+                onboardingStep = 0
+            } else if (!navState.showLoginSheet) {
+                onboardingPendingSignIn = false
+            }
+        }
+    }
+
     if (navState.showLoginSheet) {
         LoginScreenHost(vm = vm)
         return
     }
 
-    val onboardingAuthState by vm.authState.collectAsStateWithLifecycle()
-    var onboardingPendingSignIn by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(onboardingAuthState.signedIn, navState.showLoginSheet, onboardingPendingSignIn) {
-        if (onboardingPendingSignIn && !navState.showLoginSheet) {
-            if (onboardingAuthState.signedIn) {
-                vm.updateSettings { it.copy(onboardingCompleted = true) }
-            }
-            onboardingPendingSignIn = false
-        }
-    }
     if (!settings.onboardingCompleted) {
         dev.sonata.android.ui.screens.OnboardingScreen(
             initialDisplayName = settings.userDisplayName,
+            initialStep = onboardingStep,
+            onStepChange = { onboardingStep = it },
             onCompleteWithSignIn = { displayName ->
                 vm.updateSettings { it.copy(userDisplayName = displayName.trim(), personalOnlyMode = false) }
                 if (onboardingAuthState.signedIn) {
+                    onboardingStep = 0
                     vm.updateSettings { it.copy(onboardingCompleted = true) }
                 } else {
+                    onboardingStep = 1
                     onboardingPendingSignIn = true
                     vm.openLoginSheet(uniffi.sonata_android.AndroidCatalogProvider.YOU_TUBE_MUSIC)
                 }
             },
             onCompleteWithLocalMode = { displayName ->
+                onboardingStep = 0
                 vm.updateSettings {
                     it.copy(
                         userDisplayName = displayName.trim(),
@@ -683,14 +711,17 @@ private fun SonataAppContent(
                     it.provider == provider && it.signedIn
                 }
                 if (alreadyConnected) {
+                    onboardingStep = 0
                     vm.switchActiveProvider(provider)
                     vm.updateSettings { it.copy(onboardingCompleted = true) }
                 } else {
+                    onboardingStep = 1
                     onboardingPendingSignIn = true
                     vm.openLoginSheet(provider)
                 }
             },
             onSkipSignIn = { displayName ->
+                onboardingStep = 0
                 vm.updateSettings { it.copy(userDisplayName = displayName.trim(), onboardingCompleted = true) }
             },
         )
@@ -861,10 +892,20 @@ private fun SonataAppContent(
         drawRect(artistWindowBg)
         drawContent()
     }
-    val activeOverlayBackdrop = if (artistOpen) {
-        artistBackdrop
-    } else {
-        appBackdrop
+    val mixDetailBackdrop = rememberLayerBackdrop {
+        drawRect(artistWindowBg)
+        drawContent()
+    }
+    val mixDetailOpen = activePersonalMixId != null &&
+        navState.activeTab == AndroidTab.Radio &&
+        !collectionOpen &&
+        !moodCategoryOpen &&
+        !showAllMoods &&
+        !showListeningHistory
+    val activeOverlayBackdrop = when {
+        artistOpen -> artistBackdrop
+        mixDetailOpen -> mixDetailBackdrop
+        else -> appBackdrop
     }
 
     val openTrackHeldMenu: (AndroidTrack, Int?, Rect?) -> Unit = { track, trackNumber, bounds ->
@@ -1016,7 +1057,7 @@ private fun SonataAppContent(
                                         subtitle = entry.subtitle,
                                         coverUrl = entry.coverUrl,
                                         isAlbum = entry.isAlbum,
-                                        eyebrow = entry.kindLabel.uppercase(),
+                                        eyebrow = dev.sonata.android.ui.i18n.localizeKindLabel(entry.kindLabel, strings).uppercase(),
                                         isTopPickTall = false,
                                         anchorBounds = bounds,
                                     )
@@ -1045,6 +1086,8 @@ private fun SonataAppContent(
                                     contentPadding = contentPadding,
                                     listState = radioListState,
                                     navBarScroll = navBarScroll,
+                                    selectedMixId = null,
+                                    onSelectedMixIdChange = { activePersonalMixId = it },
                                     onCardLongClick = { card, bounds -> openCardHeldMenu(card, strings.radioMixEyebrow, false, bounds) },
                                 )
                             }
@@ -1085,6 +1128,19 @@ private fun SonataAppContent(
                     }
                 }
             }
+        }
+
+        // Full-screen Personal Mix Detail rendered as a sibling outside appBackdrop (never nests layerBackdrops)
+        if (mixDetailOpen && !artistOpen) {
+            PersonalMixDetailHost(
+                vm = vm,
+                settings = settings,
+                mixId = activePersonalMixId!!,
+                backdrop = mixDetailBackdrop,
+                contentPadding = PaddingValues(top = 0.dp, bottom = bottomBarInset),
+                navBarScroll = navBarScroll,
+                onBack = { activePersonalMixId = null },
+            )
         }
 
         // Full-screen ArtistScreen rendered as a sibling outside appBackdrop (never nests layerBackdrops)
@@ -1147,34 +1203,34 @@ private fun SonataAppContent(
             AndroidTab.Library -> libraryListState
             else -> searchListState
         }
-        val topBarCollapseProvider: () -> Float = {
-            if (topBarCollapsible) {
-                if (activeTabListState.firstVisibleItemIndex > 0) {
-                    1f
+        val topBarCollapseProvider: () -> Float = remember(topBarCollapsible, activeTabListState, topCollapsePx) {
+            {
+                if (topBarCollapsible) {
+                    if (activeTabListState.firstVisibleItemIndex > 0) {
+                        1f
+                    } else {
+                        (activeTabListState.firstVisibleItemScrollOffset / topCollapsePx).coerceIn(0f, 1f)
+                    }
                 } else {
-                    (activeTabListState.firstVisibleItemScrollOffset / topCollapsePx).coerceIn(0f, 1f)
+                    0f
                 }
-            } else {
-                0f
             }
         }
-        val topFadeAlpha by animateFloatAsState(
-            targetValue = if (scrolled && !collectionOpen && !artistOpen) 1f else 0f,
-            animationSpec = tween(180),
-            label = "topFadeAlpha",
+        TopFadeBlurOverlay(
+            activeListState = when {
+                collectionOpen -> collectionListState
+                moodCategoryOpen -> moodCategoryListState
+                else -> activeTabListState
+            },
+            alwaysScrolled = showAllMoods || showListeningHistory,
+            enabled = !collectionOpen && !artistOpen && !mixDetailOpen,
+            pageColor = MaterialTheme.colorScheme.background,
+            topHeight = if (topBarCollapsible) statusTopPadding + 10.dp else topBarHeight,
+            modifier = Modifier.align(Alignment.TopCenter),
         )
-        if (topFadeAlpha > 0.01f) {
-            TopFadeBlur(
-                pageColor = MaterialTheme.colorScheme.background,
-                topHeight = if (topBarCollapsible) statusTopPadding + 10.dp else topBarHeight,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .graphicsLayer { alpha = topFadeAlpha },
-            )
-        }
 
-        // Floating sibling top chrome (hidden when ArtistScreen or full-screen Settings owns its top bar)
-        if (!artistOpen) {
+        // Floating sibling top chrome (hidden when ArtistScreen or Mix Detail owns its full-bleed header)
+        if (!artistOpen && !mixDetailOpen) {
             FloatingTopChromeHost(
                 vm = vm,
                 showAllMoods = showAllMoods,
@@ -1459,22 +1515,30 @@ private fun SonataAppContent(
                 modifier = Modifier
                     .clip(CapsulePillShape)
                     .background(themeTokens.eclipseSurface.copy(alpha = 0.96f))
-                    .border(0.75.dp, themeTokens.cardStroke, CapsulePillShape)
+                    .border(
+                        0.75.dp,
+                        if (visiblePlaylistStatusIsError) {
+                            themeTokens.destructive.copy(alpha = 0.55f)
+                        } else {
+                            themeTokens.cardStroke
+                        },
+                        CapsulePillShape,
+                    )
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
-                    imageVector = SonataIcons.Check,
+                    imageVector = if (visiblePlaylistStatusIsError) SonataIcons.Close else SonataIcons.Check,
                     contentDescription = null,
-                    tint = themeTokens.petalLavender,
+                    tint = if (visiblePlaylistStatusIsError) themeTokens.destructive else themeTokens.petalLavender,
                     modifier = Modifier.size(18.dp),
                 )
                 Text(
                     text = visiblePlaylistStatus.orEmpty(),
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
                     color = themeTokens.onSurfacePrimary,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -1487,10 +1551,11 @@ private fun PendingAddToPlaylistEffect(
     vm: SonataViewModel,
     pendingAddToPlaylistBrowseId: String?,
     onClearPending: () -> Unit,
-    onShowPlaylistStatus: (String) -> Unit,
+    onShowPlaylistStatus: (String, Boolean) -> Unit,
 ) {
     val detailState by vm.collectionDetailState.collectAsStateWithLifecycle()
     val addToPlaylistStatus by vm.libraryState.collectSliceAsStateWithLifecycle { it.addToPlaylistStatus }
+    val addToPlaylistStatusIsError by vm.libraryState.collectSliceAsStateWithLifecycle { it.addToPlaylistStatusIsError }
 
     LaunchedEffect(detailState.loading, detailState.collectionTracks, pendingAddToPlaylistBrowseId) {
         val pendingId = pendingAddToPlaylistBrowseId
@@ -1507,7 +1572,7 @@ private fun PendingAddToPlaylistEffect(
     LaunchedEffect(addToPlaylistStatus) {
         val msg = addToPlaylistStatus
         if (!msg.isNullOrBlank()) {
-            onShowPlaylistStatus(msg)
+            onShowPlaylistStatus(msg, addToPlaylistStatusIsError)
             vm.clearAddToPlaylistStatus()
         }
     }
@@ -1846,11 +1911,18 @@ private fun AllMoodsHost(
     navBarScroll: dev.sonata.android.floatingtabbar.FloatingTabBarScrollConnection,
     onCloseAllMoods: () -> Unit,
 ) {
-    val moodCategories by vm.homeExploreState.collectSliceAsStateWithLifecycle { it.moodCategories }
+    val homeExploreState by vm.homeExploreState.collectAsStateWithLifecycle()
+    val artPool = remember(homeExploreState.shelves, homeExploreState.exploreShelves) {
+        collectHomeMoodFallbackArt(
+            shelves = homeExploreState.shelves,
+            exploreShelves = homeExploreState.exploreShelves,
+        )
+    }
     AllMoodsScreen(
         contentPadding = contentPadding,
         modifier = Modifier.nestedScroll(navBarScroll),
-        moodCategories = moodCategories,
+        moodCategories = homeExploreState.moodCategories,
+        artPool = artPool,
         animatedArtwork = animatedArtwork,
         onOpenMood = { title ->
             onCloseAllMoods()
@@ -2002,18 +2074,62 @@ private fun ExploreTabHost(
 }
 
 @Composable
+private fun PersonalMixDetailHost(
+    vm: SonataViewModel,
+    settings: SonataSettingsState,
+    mixId: String,
+    backdrop: LayerBackdrop,
+    contentPadding: PaddingValues,
+    navBarScroll: dev.sonata.android.floatingtabbar.FloatingTabBarScrollConnection,
+    onBack: () -> Unit,
+) {
+    val activeTrack by vm.playbackState.collectSliceAsStateWithLifecycle { it.activeTrack }
+    val personalMixesState by vm.personalMixesState.collectAsStateWithLifecycle()
+    val mix = remember(personalMixesState.mixes, mixId) {
+        personalMixesState.mixes.firstOrNull { it.id == mixId }
+    } ?: return
+    val mixStrings = remember(settings.appLanguage) {
+        dev.sonata.android.ui.i18n.mixUiStrings(settings.appLanguage)
+    }
+    dev.sonata.android.ui.screens.PersonalMixPlaylistDetailScreen(
+        mix = mix,
+        activeTrackId = activeTrack?.id,
+        appLanguage = settings.appLanguage,
+        strings = mixStrings,
+        contentPadding = contentPadding,
+        fullScreenCoverArt = settings.fullScreenCoverArt && settings.fullScreenDetailCover,
+        animatedArtwork = settings.animatedArtwork && !settings.reduceAnimation,
+        isRefreshing = personalMixesState.refreshingMixId == mix.id,
+        isSaving = personalMixesState.savingMixId == mix.id,
+        isSaved = mix.id in personalMixesState.savedMixIds,
+        onBack = onBack,
+        onEnqueue = { vm.enqueuePersonalMix(mix) },
+        onPlayNow = { vm.playPersonalMixNow(mix) },
+        onSave = { vm.savePersonalMixToLibrary(mix) },
+        onRefreshMix = { vm.refreshPersonalMix(mix.id) },
+        onPlayTrack = { track -> vm.playTrack(track, mix.tracks.map { it.track }) },
+        onExclude = vm::excludeFromMixes,
+        modifier = Modifier.nestedScroll(navBarScroll),
+        backdrop = backdrop,
+    )
+}
+
+@Composable
 private fun RadioTabHost(
     vm: SonataViewModel,
     settings: SonataSettingsState,
     contentPadding: PaddingValues,
     listState: androidx.compose.foundation.lazy.LazyListState,
     navBarScroll: dev.sonata.android.floatingtabbar.FloatingTabBarScrollConnection,
+    selectedMixId: String?,
+    onSelectedMixIdChange: (String?) -> Unit,
     onCardLongClick: (AndroidHomeCard, Rect?) -> Unit,
 ) {
     val homeState by vm.homeExploreState.collectAsStateWithLifecycle()
     val lastPlayedTracks by vm.libraryState.collectSliceAsStateWithLifecycle { it.lastPlayedTracks }
     val activeTrack by vm.playbackState.collectSliceAsStateWithLifecycle { it.activeTrack }
     val personalOnlyMode by vm.serversState.collectSliceAsStateWithLifecycle { it.personalOnlyMode }
+    val personalMixesState by vm.personalMixesState.collectAsStateWithLifecycle()
     RadioMixesScreen(
         homeShelves = homeState.shelves,
         radioMixShelves = homeState.radioMixShelves,
@@ -2033,7 +2149,21 @@ private fun RadioTabHost(
         onStartDiscoveryStation = vm::startDiscoveryStation,
         personalOnlyMode = personalOnlyMode,
         appLanguage = settings.appLanguage,
-        animatedArtwork = settings.animatedArtwork,
+        animatedArtwork = settings.animatedArtwork && !settings.reduceAnimation,
+        fullScreenCoverArt = settings.fullScreenCoverArt && settings.fullScreenDetailCover,
+        selectedMixId = selectedMixId,
+        onSelectedMixIdChange = onSelectedMixIdChange,
+        personalMixesState = personalMixesState,
+        onLoadMixes = vm::loadPersonalMixes,
+        onRefreshSingleMix = vm::refreshPersonalMix,
+        onEnqueueMix = vm::enqueuePersonalMix,
+        onPlayMixNow = vm::playPersonalMixNow,
+        onPlayTrackInMix = { track, queue -> vm.playTrack(track, queue) },
+        onSaveMixToLibrary = vm::savePersonalMixToLibrary,
+        onExcludeFromMixes = vm::excludeFromMixes,
+        onRemoveMixExclusion = vm::removeMixExclusion,
+        onSetHistoryPaused = vm::setMixHistoryPaused,
+        onClearHistory = vm::clearMixHistory,
     )
 }
 
@@ -2331,6 +2461,34 @@ private fun ArtistScreenHost(
         modifier = Modifier
             .fillMaxSize()
             .nestedScroll(navBarScroll),
+    )
+}
+
+@Composable
+private fun TopFadeBlurOverlay(
+    activeListState: androidx.compose.foundation.lazy.LazyListState,
+    alwaysScrolled: Boolean,
+    enabled: Boolean,
+    pageColor: Color,
+    topHeight: androidx.compose.ui.unit.Dp,
+    modifier: Modifier = Modifier,
+) {
+    val scrolled by remember(activeListState, alwaysScrolled) {
+        derivedStateOf {
+            alwaysScrolled ||
+                activeListState.firstVisibleItemIndex > 0 ||
+                activeListState.firstVisibleItemScrollOffset > 28
+        }
+    }
+    val alphaState = animateFloatAsState(
+        targetValue = if (enabled && scrolled) 1f else 0f,
+        animationSpec = tween(180),
+        label = "topFadeAlpha",
+    )
+    TopFadeBlur(
+        pageColor = pageColor,
+        topHeight = topHeight,
+        modifier = modifier.graphicsLayer { alpha = alphaState.value },
     )
 }
 
@@ -3205,6 +3363,7 @@ private fun AddToPlaylistHost(
         visible = visible,
         targets = libraryState.addToPlaylistTargets,
         playlists = libraryState.playlists,
+        existingPlaylistIds = libraryState.addToPlaylistExistingIds,
         overrideTitle = overrideTitle,
         overrideSubtitle = overrideSubtitle,
         overrideCoverUrl = overrideCoverUrl,

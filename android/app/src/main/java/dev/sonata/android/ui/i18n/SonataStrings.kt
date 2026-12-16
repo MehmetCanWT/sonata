@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.runtime.staticCompositionLocalOf
 import dev.sonata.android.data.AppLanguage
 import java.util.Locale
+import uniffi.sonata_android.AndroidHomeCardKind
 
 data class CommonStrings(
     val tabHome: String,
@@ -110,6 +111,8 @@ data class CommonStrings(
     val addedSingleTrackToPlaylists: (String, Int) -> String,
     val addedTracksToPlaylistsCount: (Int, Int) -> String,
     val addedToSomePlaylists: (Int, Int) -> String,
+    val alreadyInPlaylist: String,
+    val alreadyAddedBadge: String,
     val couldNotAddToPlaylist: String,
     val removedFromPlaylistStatus: String,
     val couldNotRemoveFromPlaylist: String,
@@ -246,6 +249,37 @@ data class FeedStrings(
     val fromYourLibrary: String,
     val mixedForYou: String,
     val shelfSignatureMixes: String,
+    val fanCount: (String) -> String,
+    val topArtists: String,
+    val mostPlayedArtists: String,
+    val topAlbums: String,
+    val topPlaylists: String,
+    val mostStreamed: String,
+    val popular: String,
+    val yourMix: String,
+    val mixesAndStations: String,
+    val deezerCurated: String,
+    val qobuzCurated: String,
+    val idealDiscography: String,
+    val pressAwards: String,
+    val freshPlaylists: String,
+    val editorsPicks: String,
+    val trendingPlaylists: String,
+    val madeForYou: String,
+    val featuredAlbums: String,
+    val genrePlaylists: String,
+    val deezerStations: String,
+    val moodAndThemeMixes: String,
+    val qobuzEditorialStations: String,
+    val curatedMixes: String,
+    val recommendedForYou: String,
+    val dailyDiscovery: String,
+    val staffPicks: String,
+    val essentialAlbums: String,
+    val radioStations: String,
+    val topWorldwide: String,
+    val infinitePersonalizedMix: String,
+    val deezerMix: String,
     val shelfYourMixes: String,
     val shelfMoodMixes: String,
     val musicVideos: String,
@@ -1144,7 +1178,7 @@ private val EnglishThemeOverhaulStrings = ThemeOverhaulStrings(
     greetingAfternoon = "Good afternoon",
     greetingEvening = "Good evening",
     exploreSegmentExplore = "Explore",
-    exploreSegmentRadio = "Radio & Mixes",
+    exploreSegmentRadio = "Mix",
     featuredLabel = "FEATURED",
 )
 
@@ -1242,7 +1276,7 @@ private val EnglishOnboardingStrings = OnboardingStrings(
     localModeSubtitle = "Use local files & self-hosted servers offline with zero cloud tracking",
     orSignInWithService = "Or sign in with a streaming service",
     streamingServicesTitle = "Choose your music source",
-    streamingServicesSubtitle = "Start in Local Mode or connect YouTube Music, Tidal, or Qobuz. Your feeds and history stay isolated per service.",
+    streamingServicesSubtitle = "Start in Local Mode or connect YouTube Music, Tidal, Qobuz, or Deezer. Your feeds and history stay isolated per service.",
     displayNameSettingTitle = "Display Name",
     displayNameSettingDesc = "Shown on your device label and Listen Together sessions",
     showWelcomeScreen = "Show Welcome Screen",
@@ -1319,7 +1353,7 @@ private val TurkishThemeOverhaulStrings = ThemeOverhaulStrings(
     greetingAfternoon = "İyi günler",
     greetingEvening = "İyi akşamlar",
     exploreSegmentExplore = "Keşfet",
-    exploreSegmentRadio = "Radyo ve Miksler",
+    exploreSegmentRadio = "Mix",
     featuredLabel = "ÖNE ÇIKAN",
 )
 
@@ -1335,7 +1369,7 @@ private val RussianThemeOverhaulStrings = ThemeOverhaulStrings(
     greetingAfternoon = "Добрый день",
     greetingEvening = "Добрый вечер",
     exploreSegmentExplore = "Обзор",
-    exploreSegmentRadio = "Радио и миксы",
+    exploreSegmentRadio = "Микс",
     featuredLabel = "РЕКОМЕНДУЕМ",
 )
 
@@ -1433,7 +1467,7 @@ private val TurkishOnboardingStrings = OnboardingStrings(
     localModeSubtitle = "Cihaz dosyaları ve kendi sunucularınla hesap bağlamadan dinle",
     orSignInWithService = "Veya bir müzik servisiyle giriş yap",
     streamingServicesTitle = "Müzik kaynağını seç",
-    streamingServicesSubtitle = "Yerel Mod ile başla ya da YouTube Music, Tidal veya Qobuz bağla. Her servisin akışı ve geçmişi tamamen ayrı kalır.",
+    streamingServicesSubtitle = "Yerel Mod ile başla ya da YouTube Music, Tidal, Qobuz veya Deezer bağla. Her servisin akışı ve geçmişi tamamen ayrı kalır.",
     displayNameSettingTitle = "Görünen Ad",
     displayNameSettingDesc = "Cihaz etiketinizde ve Birlikte Dinle oturumlarında gösterilir",
     showWelcomeScreen = "Karşılama Ekranını Göster",
@@ -2104,6 +2138,8 @@ data class SonataStrings(
     val addedSingleTrackToPlaylists: (String, Int) -> String get() = common.addedSingleTrackToPlaylists
     val addedTracksToPlaylistsCount: (Int, Int) -> String get() = common.addedTracksToPlaylistsCount
     val addedToSomePlaylists: (Int, Int) -> String get() = common.addedToSomePlaylists
+    val alreadyInPlaylist: String get() = common.alreadyInPlaylist
+    val alreadyAddedBadge: String get() = common.alreadyAddedBadge
     val couldNotAddToPlaylist: String get() = common.couldNotAddToPlaylist
     val removedFromPlaylistStatus: String get() = common.removedFromPlaylistStatus
     val couldNotRemoveFromPlaylist: String get() = common.couldNotRemoveFromPlaylist
@@ -2934,7 +2970,7 @@ val EnglishSonataStrings = SonataStrings(
     common = CommonStrings(
         tabHome = "Home",
         tabExplore = "Explore",
-        tabRadio = "Radio",
+        tabRadio = "Mix",
         tabLibrary = "Library",
         tabSearch = "Search",
         play = "Play",
@@ -2964,7 +3000,7 @@ val EnglishSonataStrings = SonataStrings(
         off = "Off",
         homeHeading = "Home",
         exploreHeading = "Explore",
-        radioHeading = "Radio",
+        radioHeading = "Mix",
         libraryHeading = "Library",
         searchPlaceholder = "Search songs, artists, albums...",
         notSignedInStatus = "Not Signed In",
@@ -3037,6 +3073,8 @@ val EnglishSonataStrings = SonataStrings(
         addedSingleTrackToPlaylists = { title, count -> "Added $title to $count playlist(s)" },
         addedTracksToPlaylistsCount = { tracks, playlists -> "Added $tracks tracks to $playlists playlist(s)" },
         addedToSomePlaylists = { ok, total -> "Added to $ok of $total playlists" },
+        alreadyInPlaylist = "Already in this playlist",
+        alreadyAddedBadge = "Already added",
         couldNotAddToPlaylist = "Could not add to playlist",
         removedFromPlaylistStatus = "Removed from playlist",
         couldNotRemoveFromPlaylist = "Could not remove from playlist",
@@ -3196,6 +3234,37 @@ val EnglishSonataStrings = SonataStrings(
         fromYourLibrary = "From Your Library",
         mixedForYou = "Mixed for You",
         shelfSignatureMixes = "Signature Mixes",
+        fanCount = { n -> "$n fans" },
+        topArtists = "Top Artists",
+        mostPlayedArtists = "Most Played Artists",
+        topAlbums = "Top Albums",
+        topPlaylists = "Top Playlists",
+        mostStreamed = "Most Streamed",
+        popular = "Popular",
+        yourMix = "Your Mix",
+        mixesAndStations = "Mixes & Stations",
+        deezerCurated = "Deezer Curated Playlists",
+        qobuzCurated = "Qobuz Curated Playlists",
+        idealDiscography = "Ideal Discography",
+        pressAwards = "Press Awards",
+        freshPlaylists = "Fresh Playlists",
+        editorsPicks = "Editors’ Picks",
+        trendingPlaylists = "Trending Playlists",
+        madeForYou = "Made for You",
+        featuredAlbums = "Featured Albums",
+        genrePlaylists = "Genre Playlists",
+        deezerStations = "Deezer Stations",
+        moodAndThemeMixes = "Mood & Theme Mixes",
+        qobuzEditorialStations = "Qobuz Editorial Stations",
+        curatedMixes = "Curated Mixes",
+        recommendedForYou = "Recommended for You",
+        dailyDiscovery = "Daily Discovery",
+        staffPicks = "Staff Picks",
+        essentialAlbums = "Essential Albums",
+        radioStations = "Radio Stations",
+        topWorldwide = "Top Worldwide",
+        infinitePersonalizedMix = "Infinite personalized mix",
+        deezerMix = "Deezer Mix",
         shelfYourMixes = "Your Mixes",
         shelfMoodMixes = "Mood Mixes",
         musicVideos = "Music Videos",
@@ -3820,7 +3889,7 @@ val TurkishSonataStrings = SonataStrings(
     common = CommonStrings(
         tabHome = "Ana Sayfa",
         tabExplore = "Keşfet",
-        tabRadio = "Radyo",
+        tabRadio = "Mix",
         tabLibrary = "Kitaplık",
         tabSearch = "Ara",
         play = "Oynat",
@@ -3850,7 +3919,7 @@ val TurkishSonataStrings = SonataStrings(
         off = "Kapalı",
         homeHeading = "Ana Sayfa",
         exploreHeading = "Keşfet",
-        radioHeading = "Radyo",
+        radioHeading = "Mix",
         libraryHeading = "Kitaplık",
         searchPlaceholder = "Şarkı, sanatçı, albüm ara...",
         notSignedInStatus = "Giriş Yapılmadı",
@@ -3924,6 +3993,8 @@ val TurkishSonataStrings = SonataStrings(
         addedSingleTrackToPlaylists = { title, count -> "$title, $count çalma listesine eklendi" },
         addedTracksToPlaylistsCount = { tracks, playlists -> "$tracks parça $playlists çalma listesine eklendi" },
         addedToSomePlaylists = { ok, total -> "$ok / $total çalma listesine eklendi" },
+        alreadyInPlaylist = "Zaten bu çalma listesinde",
+        alreadyAddedBadge = "Zaten listede",
         couldNotAddToPlaylist = "Çalma listesine eklenemedi",
         removedFromPlaylistStatus = "Çalma listesinden kaldırıldı",
         couldNotRemoveFromPlaylist = "Çalma listesinden kaldırılamadı",
@@ -4078,6 +4149,37 @@ val TurkishSonataStrings = SonataStrings(
         fromYourLibrary = "Kitaplığından",
         mixedForYou = "Senin İçin Mikslendi",
         shelfSignatureMixes = "Öne çıkan miksler",
+        fanCount = { n -> "$n hayran" },
+        topArtists = "Popüler Sanatçılar",
+        mostPlayedArtists = "En Çok Dinlenen Sanatçılar",
+        topAlbums = "Popüler Albümler",
+        topPlaylists = "Popüler Çalma Listeleri",
+        mostStreamed = "En Çok Dinlenenler",
+        popular = "Popülerler",
+        yourMix = "Miksin",
+        mixesAndStations = "Miksler ve İstasyonlar",
+        deezerCurated = "Deezer Seçkileri",
+        qobuzCurated = "Qobuz Seçkileri",
+        idealDiscography = "İdeal Diskografi",
+        pressAwards = "Basın Ödülleri",
+        freshPlaylists = "Yeni Çalma Listeleri",
+        editorsPicks = "Editörün Seçimleri",
+        trendingPlaylists = "Trend Çalma Listeleri",
+        madeForYou = "Senin İçin",
+        featuredAlbums = "Öne Çıkan Albümler",
+        genrePlaylists = "Türlere Göre Çalma Listeleri",
+        deezerStations = "Deezer İstasyonları",
+        moodAndThemeMixes = "Ruh Hali ve Tema Miksleri",
+        qobuzEditorialStations = "Qobuz Editör İstasyonları",
+        curatedMixes = "Seçilmiş Miksler",
+        recommendedForYou = "Senin İçin Önerilenler",
+        dailyDiscovery = "Günlük Keşif",
+        staffPicks = "Editör Seçimleri",
+        essentialAlbums = "Temel Albümler",
+        radioStations = "Radyo İstasyonları",
+        topWorldwide = "Dünya Çapında Popüler",
+        infinitePersonalizedMix = "Sınırsız kişisel miks",
+        deezerMix = "Deezer Miksi",
         shelfYourMixes = "Mikslerin",
         shelfMoodMixes = "Ruh hali miksleri",
         musicVideos = "Müzik Videoları",
@@ -4698,7 +4800,7 @@ val RussianSonataStrings = SonataStrings(
     common = CommonStrings(
         tabHome = "Главная",
         tabExplore = "Обзор",
-        tabRadio = "Радио",
+        tabRadio = "Микс",
         tabLibrary = "Медиатека",
         tabSearch = "Поиск",
         play = "Слушать",
@@ -4728,7 +4830,7 @@ val RussianSonataStrings = SonataStrings(
         off = "Выкл",
         homeHeading = "Главная",
         exploreHeading = "Обзор",
-        radioHeading = "Радио",
+        radioHeading = "Микс",
         libraryHeading = "Медиатека",
         searchPlaceholder = "Поиск песен, исполнителей, альбомов...",
         notSignedInStatus = "Вход не выполнен",
@@ -4802,6 +4904,8 @@ val RussianSonataStrings = SonataStrings(
         addedSingleTrackToPlaylists = { title, count -> "Трек «$title» добавлен в $count плейлист(а/ов)" },
         addedTracksToPlaylistsCount = { tracks, playlists -> "Добавлено треков: $tracks, плейлистов: $playlists" },
         addedToSomePlaylists = { ok, total -> "Добавлено в $ok из $total плейлистов" },
+        alreadyInPlaylist = "Уже в этом плейлисте",
+        alreadyAddedBadge = "Уже добавлено",
         couldNotAddToPlaylist = "Не удалось добавить в плейлист",
         removedFromPlaylistStatus = "Удалено из плейлиста",
         couldNotRemoveFromPlaylist = "Не удалось удалить из плейлиста",
@@ -4994,6 +5098,37 @@ val RussianSonataStrings = SonataStrings(
         fromYourLibrary = "Из вашей медиатеки",
         mixedForYou = "Микс для вас",
         shelfSignatureMixes = "Фирменные миксы",
+        fanCount = { n -> "Поклонники — $n" },
+        topArtists = "Популярные исполнители",
+        mostPlayedArtists = "Самые прослушиваемые исполнители",
+        topAlbums = "Популярные альбомы",
+        topPlaylists = "Популярные плейлисты",
+        mostStreamed = "Самые прослушиваемые",
+        popular = "Популярное",
+        yourMix = "Ваш микс",
+        mixesAndStations = "Миксы и станции",
+        deezerCurated = "Подборки Deezer",
+        qobuzCurated = "Подборки Qobuz",
+        idealDiscography = "Идеальная дискография",
+        pressAwards = "Награды прессы",
+        freshPlaylists = "Новые плейлисты",
+        editorsPicks = "Выбор редакции",
+        trendingPlaylists = "Плейлисты в тренде",
+        madeForYou = "Для вас",
+        featuredAlbums = "Избранные альбомы",
+        genrePlaylists = "Плейлисты по жанрам",
+        deezerStations = "Станции Deezer",
+        moodAndThemeMixes = "Миксы по настроению и темам",
+        qobuzEditorialStations = "Станции редакции Qobuz",
+        curatedMixes = "Подборки миксов",
+        recommendedForYou = "Рекомендовано для вас",
+        dailyDiscovery = "Открытия дня",
+        staffPicks = "Выбор редакции",
+        essentialAlbums = "Главные альбомы",
+        radioStations = "Радиостанции",
+        topWorldwide = "Мировой топ",
+        infinitePersonalizedMix = "Бесконечный личный микс",
+        deezerMix = "Микс Deezer",
         shelfYourMixes = "Ваши миксы",
         shelfMoodMixes = "Миксы по настроению",
         musicVideos = "Музыкальные клипы",
@@ -5619,8 +5754,106 @@ val RussianSonataStrings = SonataStrings(
     providerAuth = RussianProviderAuthAndDownloadStrings,
 )
 
+private val fanSubtitle = Regex("""([\d\s,.]+(?:\.\d+)?[KM]?)\s+(?:fans|hayran|поклонников?)""", RegexOption.IGNORE_CASE)
+private val tracksCountSubtitle = Regex("""(\d+)\s+(?:tracks?|songs?|parça|şarkı|трек(?:ов|а)?)""", RegexOption.IGNORE_CASE)
+private val tracksAndFansSubtitle = Regex("""(\d+)\s+(?:tracks?|songs?|parça|şarkı|трек(?:ов|а)?)\s*[-·•]\s*([\d\s,.]+(?:\.\d+)?[KM]?)\s+(?:fans|hayran|поклонников?)""", RegexOption.IGNORE_CASE)
+
+internal fun localizeHomeSubtitle(raw: String, kind: AndroidHomeCardKind, strings: SonataStrings): String {
+    val trimmed = raw.trim()
+    val lower = trimmed.lowercase(Locale.ROOT)
+    when (lower) {
+        "artist", "deezer artist", "qobuz artist", "tidal artist", "sanatçı", "исполнитель" -> return strings.artistDefault
+        "mood", "ruh hali", "настроение" -> return when (strings) {
+            TurkishSonataStrings -> "Ruh Hali"
+            RussianSonataStrings -> "Настроение"
+            else -> "Mood"
+        }
+        "mood & genre", "moods & genres", "ruh halleri ve türler", "настроения и жанры" -> return strings.allMoodsAndGenres
+        "infinite personalized mix", "sınırsız kişisel miks", "бесконечный персональный микс" -> return strings.feed.infinitePersonalizedMix
+        "deezer mix", "deezer miksi", "микс deezer" -> return strings.feed.deezerMix
+        "album", "albüm", "альбом" -> return strings.albumLabel
+        "single", "tekli", "сингл" -> return strings.singleLabel
+        "playlist", "çalma listesi", "oynatma listesi", "плейлист" -> return strings.playlistLabel
+        "song", "track", "şarkı", "parça", "трек" -> return strings.trackLabel
+        "video", "music video", "müzik videosu", "видео" -> return strings.videos
+        "offline playlist", "çevrimdışı çalma listesi", "çevrimdışı liste", "офлайн-плейлист" -> return strings.offlinePlaylist
+        "offline library", "çevrimdışı kitaplık", "офлайн-медиатека" -> return strings.offlineLibrary
+    }
+    if (lower.startsWith("by ") && trimmed.length > 3) {
+        return trimmed.substring(3).trim()
+    }
+    tracksAndFansSubtitle.matchEntire(trimmed)?.let { m ->
+        val count = m.groupValues[1].toIntOrNull()
+        val fans = m.groupValues[2].trim()
+        if (count != null && fans.isNotEmpty()) {
+            return "${strings.tracksCount(count)} · ${strings.feed.fanCount(fans)}"
+        }
+    }
+    if (kind == AndroidHomeCardKind.PLAYLIST || tracksCountSubtitle.matches(trimmed)) {
+        tracksCountSubtitle.matchEntire(trimmed)?.let { m ->
+            m.groupValues[1].toIntOrNull()?.let { return strings.tracksCount(it) }
+        }
+    }
+    if (fanSubtitle.matches(trimmed)) {
+        fanSubtitle.matchEntire(trimmed)?.let { return strings.feed.fanCount(it.groupValues[1].trim()) }
+    }
+    return raw
+}
+
+internal fun localizeKindLabel(raw: String?, strings: SonataStrings): String {
+    val trimmed = raw.orEmpty().trim()
+    if (trimmed.isEmpty()) return ""
+    return when (trimmed.lowercase(Locale.ROOT)) {
+        "album", "albüm", "альбом" -> strings.albumLabel
+        "single", "tekli", "сингл" -> strings.singleLabel
+        "ep" -> "EP"
+        "playlist", "çalma listesi", "oynatma listesi", "liste", "плейлист" -> strings.playlistLabel
+        "offline library", "çevrimdışı kitaplık", "офлайн-медиатека" -> strings.offlineLibrary
+        "offline playlist", "çevrimdışı çalma listesi", "çevrimdışı liste", "офлайн-плейлист" -> strings.offlinePlaylist
+        "artist", "deezer artist", "qobuz artist", "tidal artist", "sanatçı", "исполнитель" -> strings.artistDefault
+        "song", "track", "parça", "şarkı", "трек" -> strings.trackLabel
+        "radio", "radio mix", "radyo", "radyo miksi", "радио", "радио-микс" -> strings.radioMixEyebrow
+        "podcast", "podcasts", "podcastler", "подкасты" -> strings.moodPodcasts
+        else -> trimmed
+    }
+}
+
+internal fun localizePlaylistName(
+    id: String,
+    rawName: String,
+    strings: SonataStrings,
+): String {
+    val normId = id.trim().lowercase(Locale.ROOT)
+    if (normId == "vllm" || normId == "lm" ||
+        normId == "deezer:liked" || normId == "tidal:liked" || normId == "qobuz:liked"
+    ) {
+        return strings.likedSongs
+    }
+    val lower = rawName.trim().lowercase(Locale.ROOT)
+    if (lower == "liked songs" || lower == "liked music" || lower == "liked tracks") {
+        return strings.likedSongs
+    }
+    return rawName
+}
+
+internal enum class HomeChart { SONGS, ARTISTS, MOST_PLAYED_ARTISTS, POPULAR, MOST_STREAMED, PLAYLISTS, ALBUMS }
+
+internal fun homeChart(title: String): HomeChart? = when (title.trim().lowercase(Locale.ROOT)) {
+    "top songs", "top tracks", "popular songs", "popular tracks", "top worldwide", "top global",
+    "popüler şarkılar", "en popüler şarkılar", "dünya çapında popüler",
+    "популярные треки", "популярные песни", "топ треков", "топ песен", "мировой топ" -> HomeChart.SONGS
+    "top artists", "popular artists", "popüler sanatçılar", "популярные исполнители" -> HomeChart.ARTISTS
+    "most played artists", "most listened artists", "most listened to artists", "your top artists",
+    "en çok dinlenen sanatçılar", "самые прослушиваемые исполнители" -> HomeChart.MOST_PLAYED_ARTISTS
+    "popular", "popular now", "popülerler", "популярное" -> HomeChart.POPULAR
+    "most streamed", "most played", "en çok dinlenenler", "en çok çalınanlar", "самые прослушиваемые" -> HomeChart.MOST_STREAMED
+    "top playlist", "top playlists", "popular playlists", "popüler çalma listeleri", "популярные плейлисты" -> HomeChart.PLAYLISTS
+    "top albums", "popular albums", "popüler albümler", "популярные альбомы" -> HomeChart.ALBUMS
+    else -> null
+}
+
 /**
- * Localizes well-known YouTube Music feed shelf titles while preserving unknown titles verbatim.
+ * Localizes well-known provider feed shelf titles while preserving unknown titles verbatim.
  */
 fun localizeShelfTitle(raw: String, strings: SonataStrings): String {
     val trimmed = raw.trim()
@@ -5628,75 +5861,237 @@ fun localizeShelfTitle(raw: String, strings: SonataStrings): String {
     if (lower.startsWith("similar to ") && trimmed.length > "similar to ".length) {
         return strings.similarToPrefix(trimmed.substring("similar to ".length).trim())
     }
+    if (lower.startsWith("more like ") && trimmed.length > "more like ".length) {
+        return strings.similarToPrefix(trimmed.substring("more like ".length).trim())
+    }
     if (lower.startsWith("more from ") && trimmed.length > "more from ".length) {
         return strings.moreFromPrefix(trimmed.substring("more from ".length).trim())
     }
     if (lower.startsWith("because you listened to ") && trimmed.length > "because you listened to ".length) {
         return strings.becauseYouListenedToPrefix(trimmed.substring("because you listened to ".length).trim())
     }
+    if (lower.startsWith("inspired by ") && trimmed.length > "inspired by ".length) {
+        return strings.becauseYouListenedToPrefix(trimmed.substring("inspired by ".length).trim())
+    }
+    if (lower.startsWith("похоже на ") && trimmed.length > "похоже на ".length) {
+        return strings.similarToPrefix(trimmed.substring("похоже на ".length).trim())
+    }
+    if (lower.startsWith("ещё от ") && trimmed.length > "ещё от ".length) {
+        return strings.moreFromPrefix(trimmed.substring("ещё от ".length).trim())
+    }
     return when (lower) {
-        "quick picks" -> strings.quickPicks
-        "listen again" -> strings.lastPlayed
-        "recently played" -> strings.recentlyPlayedFallback
-        "forgotten favorites" -> strings.forgottenFavorites
-        "recommended albums" -> strings.recommendedAlbums
-        "new releases" -> strings.newReleases
-        "new releases for you" -> strings.newReleasesForYou
-        "trending", "trending songs" -> strings.trending
-        "charts" -> strings.charts
-        "moods & genres", "moods and genres" -> strings.allMoodsAndGenres
-        "similar artists" -> strings.similarArtists
-        "fans might also like" -> strings.fansMightLike
-        "from your library" -> strings.fromYourLibrary
-        "mixed for you", "your mixes" -> strings.mixedForYou
-        "shelf_signature_mixes", "signature mixes" -> strings.shelfSignatureMixes
-        "shelf_your_mixes" -> strings.shelfYourMixes
-        "shelf_mood_mixes", "mood mixes" -> strings.shelfMoodMixes
-        "music videos" -> strings.musicVideos
-        "featured playlists for you" -> strings.featuredPlaylistsForYou
-        "from the community" -> strings.fromTheCommunity
-        "top songs" -> strings.topSongs
-        "top picks for you" -> strings.topPicksForYou
-        "latest release" -> strings.latestRelease
-        "albums & singles" -> strings.albumsAndSingles
-        "covers & remixes", "covers and remixes" -> strings.coversAndRemixes
-        "live performances" -> strings.livePerformances
-        "featured on" -> strings.featuredOn
-        "your playlists" -> strings.yourPlaylists
-        "playlists" -> strings.playlists
-        "albums" -> strings.albums
-        "singles" -> strings.singles
-        "singles & eps" -> strings.singlesAndEps
-        "artists" -> strings.artists
-        "songs" -> strings.songs
-        "videos" -> strings.videos
-        else -> trimmed
+        "quick picks", "hızlı seçimler", "быстрый выбор" -> strings.quickPicks
+        "listen again", "back to your favorites", "jump back in", "tekrar dinle", "tekrar dinleyin", "послушать снова" -> strings.lastPlayed
+        "recently played", "recents", "son çalınanlar", "son dinlenenler", "недавние треки", "недавно прослушанное", "недавние" -> strings.recentlyPlayedFallback
+        "forgotten favorites", "unutulan favoriler", "забытое любимое" -> strings.forgottenFavorites
+        "recommended albums", "suggested albums", "suggested albums for you", "önerilen albümler", "sana özel albümler", "рекомендуемые альбомы" -> strings.recommendedAlbums
+        "new releases", "new arrivals", "suggested new albums", "popular releases", "yeni çıkanlar", "новые релизы" -> strings.newReleases
+        "new releases for you", "new for you", "suggested new tracks", "suggested tracks for you", "sizin için yeni çıkanlar", "senin için yeni çıkanlar", "новинки для вас" -> strings.newReleasesForYou
+        "trending", "trending songs", "rising", "trendler", "в тренде" -> strings.trending
+        "charts", "top charts", "listeler", "sıralamalar", "чарты", "хит-парад" -> strings.charts
+        "find your mood", "ruh halini seç", "ruh halinizi seçin", "подберите настроение", "выберите настроение" -> strings.findYourMood
+        "moods & genres", "moods and genres", "mood & genre", "explore by genre", "moods", "genres", "ruh halleri ve türler", "настроения и жанры" -> strings.allMoodsAndGenres
+        "similar artists", "benzer sanatçılar", "похожие исполнители" -> strings.similarArtists
+        "fans might also like", "hayranlar şunları da beğenebilir", "hayranların beğenebileceği diğer sanatçılar", "может понравиться" -> strings.fansMightLike
+        "from your library", "kitaplığından", "из вашей медиатеки" -> strings.fromYourLibrary
+        "mixed for you", "mixes for you", "custom mixes", "senin için mikslendi", "sizin için derlenenler", "sizin için miksler", "микс для вас", "миксы для вас" -> strings.mixedForYou
+        "shelf_signature_mixes", "signature mixes", "öne çıkan miksler", "фирменные миксы" -> strings.shelfSignatureMixes
+        "shelf_your_mixes", "your mixes", "my mixes", "daily mixes", "mikslerin", "ваши миксы" -> strings.shelfYourMixes
+        "shelf_mood_mixes", "mood mixes", "ruh hali miksleri", "миксы по настроению" -> strings.shelfMoodMixes
+        "music videos", "müzik videoları", "музыкальные клипы" -> strings.musicVideos
+        "featured playlists for you", "suggested playlists for you", "playlists you'll love", "playlists you’ll love",
+        "sana özel öne çıkan oynatma listeleri", "senin için öne çıkan çalma listeleri", "подборки для вас" -> strings.featuredPlaylistsForYou
+        "from the community", "topluluktan", "от сообщества" -> strings.fromTheCommunity
+        "your mix", "miksin", "senin miksin", "ваш микс" -> strings.feed.yourMix
+        "mixes & stations", "mixes and stations", "miksler ve istasyonlar", "миксы и станции" -> strings.feed.mixesAndStations
+        "deezer curated playlists", "curated playlists", "deezer seçkileri", "подборки deezer" -> strings.feed.deezerCurated
+        "qobuz curated playlists", "qobuz seçkileri", "подборки qobuz" -> strings.feed.qobuzCurated
+        "deezer stations", "deezer istasyonları", "станции deezer" -> strings.feed.deezerStations
+        "mood & theme mixes", "mood and theme mixes", "ruh hali ve tema miksleri", "миксы по настроению и темам" -> strings.feed.moodAndThemeMixes
+        "qobuz editorial stations", "qobuz editör istasyonları", "редакционные станции qobuz" -> strings.feed.qobuzEditorialStations
+        "curated mixes", "seçilmiş miksler", "авторские миксы" -> strings.feed.curatedMixes
+        "ideal discography", "ideal diskografi", "i̇deal diskografi", "идеальная дискография" -> strings.feed.idealDiscography
+        "press awards", "basın ödülleri", "награды прессы" -> strings.feed.pressAwards
+        "fresh playlists", "yeni çalma listeleri", "новые плейлисты" -> strings.feed.freshPlaylists
+        "editors' picks", "editor's picks", "editors’ picks", "editor's selection", "editörün seçimleri", "выбор редакции" -> strings.feed.editorsPicks
+        "staff picks", "editör seçimleri" -> strings.feed.staffPicks
+        "essential albums", "temel albümler", "главные альбомы" -> strings.feed.essentialAlbums
+        "trending playlists", "trend çalma listeleri", "плейлисты в тренде" -> strings.feed.trendingPlaylists
+        "made for you", "for you", "just for you", "senin için", "sizin için", "для вас" -> strings.feed.madeForYou
+        "recommended for you", "recommended", "senin için önerilenler", "sizin için önerilenler", "рекомендации для вас" -> strings.feed.recommendedForYou
+        "daily discovery", "my daily discovery", "daily", "discover", "günlük keşif", "keşfet", "ежедневные открытия" -> strings.feed.dailyDiscovery
+        "radio stations", "stations", "radyo istasyonları", "радиостанции" -> strings.feed.radioStations
+        "top worldwide", "top global", "worldwide", "global hits", "top universal", "dünya çapında popüler", "мировой топ" -> strings.feed.topWorldwide
+        "featured albums", "öne çıkan albümler", "избранные альбомы" -> strings.feed.featuredAlbums
+        "genre playlists", "türlere göre çalma listeleri", "плейлисты по жанрам" -> strings.feed.genrePlaylists
+        "best of per genre" -> when (strings) {
+            TurkishSonataStrings -> "Türe göre en iyiler"
+            RussianSonataStrings -> "Лучшее по жанрам"
+            else -> trimmed
+        }
+        "album obsessions this year" -> when (strings) {
+            TurkishSonataStrings -> "Bu yılın en çok dinlenen albümleri"
+            RussianSonataStrings -> "Главные альбомы этого года"
+            else -> trimmed
+        }
+        "deezer team's favourites", "deezer team’s favourites", "deezer team's favorites", "deezer team’s favorites" -> when (strings) {
+            TurkishSonataStrings -> "Deezer ekibinin favorileri"
+            RussianSonataStrings -> "Выбор команды Deezer"
+            else -> trimmed
+        }
+        "artists who defined the year" -> when (strings) {
+            TurkishSonataStrings -> "Yıla damga vuran sanatçılar"
+            RussianSonataStrings -> "Исполнители года"
+            else -> trimmed
+        }
+        "most loved album covers" -> when (strings) {
+            TurkishSonataStrings -> "Çok beğenilen albüm kapakları"
+            RussianSonataStrings -> "Лучшие обложки альбомов"
+            else -> trimmed
+        }
+        "top picks for you", "senin için seçilenler", "sizin için seçilenler", "sizin için en iyi seçimler", "лучшее для вас" -> strings.topPicksForYou
+        "latest release", "en son çıkan", "последний релиз" -> strings.latestRelease
+        "albums & singles", "albümler ve tekliler", "albümler ve single'lar", "альбомы и синглы" -> strings.albumsAndSingles
+        "covers & remixes", "covers and remixes", "cover ve remiksler", "каверы и ремиксы" -> strings.coversAndRemixes
+        "live performances", "canlı performanslar", "живые выступления" -> strings.livePerformances
+        "featured on", "yer aldığı diğer albümler", "участие в релизах" -> strings.featuredOn
+        "your playlists", "çalma listelerin", "senin çalma listelerin", "ваши плейлисты" -> strings.yourPlaylists
+        "playlists", "çalma listeleri", "плейлисты" -> strings.playlists
+        "albums", "albümler", "альбомы" -> strings.albums
+        "singles", "tekliler", "синглы" -> strings.singles
+        "singles & eps", "tekliler ve ep'ler", "синглы и ep" -> strings.singlesAndEps
+        "artists", "sanatçılar", "исполнители" -> strings.artists
+        "songs", "şarkılar", "parçalar", "треки" -> strings.songs
+        "videos", "videolar", "видео" -> strings.videos
+        else -> when (homeChart(lower)) {
+            HomeChart.SONGS -> strings.topSongs
+            HomeChart.ARTISTS -> strings.feed.topArtists
+            HomeChart.MOST_PLAYED_ARTISTS -> strings.feed.mostPlayedArtists
+            HomeChart.POPULAR -> strings.feed.popular
+            HomeChart.MOST_STREAMED -> strings.feed.mostStreamed
+            HomeChart.PLAYLISTS -> strings.feed.topPlaylists
+            HomeChart.ALBUMS -> strings.feed.topAlbums
+            null -> trimmed
+        }
     }
 }
 
 /**
- * Localizes common mood & genre labels across supported app languages.
+ * Localizes common mood & genre labels across supported app languages (all 4 streaming providers).
  */
 fun localizeMoodTitle(raw: String, strings: SonataStrings): String {
     val trimmed = raw.trim()
-    return when (trimmed.lowercase(Locale.ROOT)) {
-        "relax" -> strings.moodRelax
-        "workout" -> strings.moodWorkout
-        "energize", "energy" -> strings.moodEnergize
-        "focus" -> strings.moodFocus
-        "commute" -> strings.moodCommute
-        "party" -> strings.moodParty
-        "sleep" -> strings.moodSleep
-        "feel good" -> strings.moodFeelGood
-        "romance" -> strings.moodRomance
-        "sad" -> strings.moodSad
-        "feeling blue" -> strings.moodFeelingBlue
-        "heartbreak" -> strings.moodHeartbreak
-        "chill" -> strings.moodChill
-        "podcasts" -> strings.moodPodcasts
-        "charts" -> strings.charts
-        else -> trimmed
+    val lower = trimmed.lowercase(Locale.ROOT)
+    val base = when (lower) {
+        "relax", "rahatlama", "расслабление" -> strings.moodRelax
+        "workout", "fitness", "antrenman", "egzersiz", "тренировка" -> strings.moodWorkout
+        "energize", "energy", "enerji", "энергия" -> strings.moodEnergize
+        "focus", "concentration", "odaklanma", "концентрация" -> strings.moodFocus
+        "commute", "yolculuk", "в дорогу" -> strings.moodCommute
+        "party", "parti", "вечеринка" -> strings.moodParty
+        "sleep", "uyku", "сон" -> strings.moodSleep
+        "feel good", "iyi hisset", "хорошее настроение" -> strings.moodFeelGood
+        "romance", "romantizm", "романтика" -> strings.moodRomance
+        "sad", "üzgün", "грусть" -> strings.moodSad
+        "feeling blue", "hüzünlü", "светлая грусть" -> strings.moodFeelingBlue
+        "heartbreak", "kalp kırıklığı", "разбитое сердце" -> strings.moodHeartbreak
+        "chill", "dinlenme", "чилл" -> strings.moodChill
+        "podcasts", "podcastler", "подкасты" -> strings.moodPodcasts
+        "charts", "listeler", "чарты" -> strings.charts
+        "new releases", "new", "yeni çıkanlar", "новинки" -> strings.newReleases
+        "for you", "senin için", "для вас" -> strings.feed.madeForYou
+        else -> null
     }
+    if (base != null) return base
+    if (strings == TurkishSonataStrings) {
+        return when (lower) {
+            "dance" -> "Dans"
+            "dance & edm", "dance and edm" -> "Dans ve EDM"
+            "alternative" -> "Alternatif"
+            "indie & alternative", "indie and alternative" -> "Indie & Alternatif"
+            "electro", "electronic" -> "Elektronik"
+            "classical" -> "Klasik"
+            "jazz" -> "Caz"
+            "acoustic" -> "Akustik"
+            "piano" -> "Piyano"
+            "nature" -> "Doğa"
+            "gaming" -> "Oyun dünyası"
+            "anime", "animeverse", "anime universe" -> "Anime Evreni"
+            "kids", "children", "family" -> "Çocuk"
+            "at home", "home", "homelife" -> "Evde"
+            "summer" -> "Yaz"
+            "discovery", "discover" -> "Keşif"
+            "essentials" -> "Eskimeyenler"
+            "soul & funk", "soul and funk" -> "Soul ve Funk"
+            "folk & singer-songwriter", "folk and singer-songwriter" -> "Folk ve şarkıcı-söz yazarı"
+            "films/games", "film/games", "soundtracks", "movies & series", "film & tv" -> "Filmler ve Diziler"
+            "animation" -> "Animasyon"
+            "african music", "african" -> "Afrika müziği"
+            "arabic music", "arabic" -> "Arap müziği"
+            "asian music", "asian" -> "Asya müziği"
+            "indian music", "indian" -> "Hint müziği"
+            "latin music", "latin" -> "Latin müziği"
+            "caribbean music", "caribbean" -> "Karayip müziği"
+            "brazilian music", "brazilian" -> "Brezilya müziği"
+            "french music", "french" -> "Fransız müziği"
+            "japanese music", "japanese" -> "Japon müziği"
+            "turkish music", "turkish" -> "Türkçe müzik"
+            "world", "world music" -> "Dünya müziği"
+            "love" -> "Aşk"
+            "happy" -> "Mutlu"
+            "rock", "pop", "hip-hop", "metal", "r&b", "country", "reggae", "blues", "k-pop" -> trimmed
+            "lo-fi", "lofi" -> "Lo-Fi"
+            else -> trimmed
+        }
+    }
+    if (strings == RussianSonataStrings) {
+        return when (lower) {
+            "dance", "dans" -> "Танцевальная"
+            "dance & edm", "dance and edm", "dans ve edm" -> "Танцы и EDM"
+            "alternative", "alternatif" -> "Альтернатива"
+            "indie & alternative", "indie and alternative" -> "Инди и альтернатива"
+            "electro", "electronic", "elektronik" -> "Электроника"
+            "classical", "klasik" -> "Классика"
+            "jazz", "caz" -> "Джаз"
+            "acoustic", "akustik" -> "Акустика"
+            "piano", "piyano" -> "Фортепиано"
+            "nature", "doğa" -> "Природа"
+            "gaming", "oyun dünyası" -> "Игры"
+            "anime", "animeverse", "anime universe", "anime evreni" -> "Аниме"
+            "kids", "children", "family", "çocuk" -> "Детям"
+            "at home", "home", "homelife", "evde" -> "Дома"
+            "summer", "yaz" -> "Лето"
+            "discovery", "discover", "keşif" -> "Открытия"
+            "essentials", "eskimeyenler" -> "Классика жанра"
+            "soul & funk", "soul and funk", "soul ve funk" -> "Соул и фанк"
+            "folk & singer-songwriter", "folk and singer-songwriter", "folk ve şarkıcı-söz yazarı" -> "Фолк и авторская песня"
+            "films/games", "film/games", "soundtracks", "movies & series", "film & tv", "filmler ve diziler" -> "Фильмы и игры"
+            "animation", "animasyon" -> "Анимация"
+            "african music", "african", "afrika müziği" -> "Африканская музыка"
+            "arabic music", "arabic", "arap müziği" -> "Арабская музыка"
+            "asian music", "asian", "asya müziği" -> "Азиатская музыка"
+            "indian music", "indian", "hint müziği" -> "Индийская музыка"
+            "latin music", "latin", "latin müziği" -> "Латино"
+            "caribbean music", "caribbean", "karayip müziği" -> "Карибская музыка"
+            "brazilian music", "brazilian", "brezilya müziği" -> "Бразильская музыка"
+            "french music", "french", "fransız müziği" -> "Французская музыка"
+            "japanese music", "japanese", "japon müziği" -> "Японская музыка"
+            "turkish music", "turkish", "türkçe müzik" -> "Турецкая музыка"
+            "world", "world music", "dünya müziği" -> "Музыка мира"
+            "love", "aşk" -> "Любовь"
+            "happy", "mutlu" -> "Радость"
+            "rock" -> "Рок"
+            "pop" -> "Поп"
+            "hip-hop", "hip hop", "rap" -> "Хип-хоп"
+            "metal" -> "Метал"
+            "country" -> "Кантри"
+            "reggae" -> "Регги"
+            "blues" -> "Блюз"
+            "lo-fi", "lofi" -> "Lo-Fi"
+            else -> trimmed
+        }
+    }
+    return trimmed
 }
 
 /**

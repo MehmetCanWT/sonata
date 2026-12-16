@@ -247,9 +247,10 @@ internal class LibraryAndPlaylistsController(
     internal var artistJob: Job? = null
     internal var collectionJob: Job? = null
     internal var listeningHistoryJob: Job? = null
+    internal var playlistMembershipJob: Job? = null
 
     override fun setAddToPlaylistStatus(msg: String?) {
-        _libraryState.update { it.copy(addToPlaylistStatus = msg) }
+        _libraryState.update { it.copy(addToPlaylistStatus = msg, addToPlaylistStatusIsError = false) }
     }
 
     fun getAutoPlaylistTracks(playlistId: String): List<AndroidTrack> =
@@ -1880,19 +1881,159 @@ internal class LibraryAndPlaylistsController(
         }
     }
 
+    internal fun sanitizeUserErrorMessage(
+        raw: String?,
+        fallback: String,
+        s: SonataStrings = stringsProvider(),
+    ): String {
+        val cleaned = raw
+            ?.trim()
+            ?.replace(Regex("""^(?:provider=[^,]+,\s*)?(?:retryAfterSecs=\d+,\s*)?reason="""), "")
+            ?.trim()
+            .orEmpty()
+        if (cleaned.isEmpty()) return fallback
+        if (cleaned.contains("ERROR_DATA_EXISTS", ignoreCase = true) ||
+            cleaned.contains("already in playlist", ignoreCase = true)
+        ) {
+            return s.alreadyInPlaylist
+        }
+        if (cleaned.contains("{\"ERROR", ignoreCase = true) ||
+            cleaned.contains("failed: {", ignoreCase = true) ||
+            cleaned.contains("gw-light.php", ignoreCase = true)
+        ) {
+            return fallback
+        }
+        return cleaned
+    }
+
+    private fun playlistContainsTrack(target: AndroidTrack, existing: List<AndroidTrack>): Boolean {
+        if (existing.isEmpty()) return false
+        if (existing.any { it.id == target.id }) return true
+        val targetKey = SonataViewModel.canonicalTrackKey(target)
+        return targetKey.isNotBlank() && existing.any { SonataViewModel.canonicalTrackKey(it) == targetKey }
+    }
+
+    private fun playlistTracksIfKnown(playlistId: String, state: LibraryUiState): List<AndroidTrack>? {
+        if (isLikedMusicPlaylistId(playlistId)) {
+            return likedTracksCache.takeIf { it.isNotEmpty() }
+        }
+        if (playlistId.startsWith(PERSONAL_PLAYLIST_ID_PREFIX)) {
+            return personalPlaylistsCache.firstOrNull { it.id == playlistId }?.tracks
+                ?: state.personalPlaylists.firstOrNull { it.id == playlistId }?.tracks
+        }
+        if (playlistId.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX)) {
+            return storage.getLocalPlaylistTracks(playlistId)
+        }
+        val norm = normalizeCollectionId(playlistId)
+        return autoPlaylistTracksCache[playlistId]
+            ?: autoPlaylistTracksCache[norm]
+            ?: _detailState.value.takeIf { normalizeCollectionId(it.collectionBrowseId) == norm }
+                ?.collectionTracks
+                ?.takeIf { it.isNotEmpty() }
+    }
+
+    internal fun computeKnownContainingPlaylistIds(
+        targets: List<AndroidTrack>,
+        state: LibraryUiState = _libraryState.value,
+    ): Set<String> {
+        if (targets.isEmpty()) return emptySet()
+        val containing = LinkedHashSet<String>()
+        for (pl in state.playlists) {
+            if (pl.id == SonataViewModel.DOWNLOADS_PLAYLIST_ID) continue
+            if (isLikedMusicPlaylistId(pl.id)) {
+                val likedMatch = targets.all { tr ->
+                    tr.id in state.likedTrackIds ||
+                        playlistContainsTrack(tr, likedTracksCache)
+                }
+                if (likedMatch) containing.add(pl.id)
+                continue
+            }
+            val tracks = playlistTracksIfKnown(pl.id, state) ?: continue
+            if (targets.all { tr -> playlistContainsTrack(tr, tracks) }) {
+                containing.add(pl.id)
+            }
+        }
+        return containing
+    }
+
     fun openAddToPlaylist(tracks: List<AndroidTrack>) {
         val unique = tracks.filter { it.id.isNotBlank() }.distinctBy { it.id }
         if (unique.isEmpty()) return
-        _libraryState.update { it.copy(addToPlaylistTargets = unique, addToPlaylistStatus = null) }
+        playlistMembershipJob?.cancel()
+        val snapshot = _libraryState.value
+        val initialExisting = computeKnownContainingPlaylistIds(unique, snapshot)
+        _libraryState.update {
+            it.copy(
+                addToPlaylistTargets = unique,
+                addToPlaylistExistingIds = initialExisting,
+                addToPlaylistStatus = null,
+                addToPlaylistStatusIsError = false,
+            )
+        }
+        val uncachedRemote = snapshot.playlists
+            .filter { pl ->
+                pl.isOwned &&
+                    !isLikedMusicPlaylistId(pl.id) &&
+                    !pl.id.startsWith(PERSONAL_PLAYLIST_ID_PREFIX) &&
+                    !pl.id.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) &&
+                    pl.id != SonataViewModel.DOWNLOADS_PLAYLIST_ID &&
+                    playlistTracksIfKnown(pl.id, snapshot) == null
+            }
+            .take(15)
+        if (uncachedRemote.isEmpty() || preferences.state.value.personalOnlyMode) return
+        val targetIds = unique.map { it.id }
+        playlistMembershipJob = scope.launch(ioDispatcher) {
+            val engine = catalogAuthProvider() ?: return@launch
+            if (!runCatching { engine.isSignedIn() }.getOrDefault(false)) return@launch
+            for (batch in uncachedRemote.chunked(3)) {
+                val found = coroutineScope {
+                    batch.map { pl ->
+                        async {
+                            val fetched = runSuspendCatching { engine.fetchCollectionTracks(pl.id) }
+                                .getOrNull()
+                                ?: return@async null
+                            putAutoPlaylistTracks(pl.id, fetched)
+                            val norm = normalizeCollectionId(pl.id)
+                            if (norm.isNotBlank() && norm != pl.id) {
+                                putAutoPlaylistTracks(norm, fetched)
+                            }
+                            if (unique.all { tr -> playlistContainsTrack(tr, fetched) }) pl.id else null
+                        }
+                    }.awaitAll().filterNotNull()
+                }
+                if (found.isNotEmpty()) {
+                    _libraryState.update { current ->
+                        if (current.addToPlaylistTargets.map { it.id } == targetIds) {
+                            current.copy(addToPlaylistExistingIds = current.addToPlaylistExistingIds + found)
+                        } else {
+                            current
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fun dismissAddToPlaylist() {
-        _libraryState.update { it.copy(addToPlaylistTargets = emptyList(), addToPlaylistStatus = null) }
+        playlistMembershipJob?.cancel()
+        playlistMembershipJob = null
+        _libraryState.update {
+            it.copy(
+                addToPlaylistTargets = emptyList(),
+                addToPlaylistExistingIds = emptySet(),
+                addToPlaylistStatus = null,
+                addToPlaylistStatusIsError = false,
+            )
+        }
     }
 
     fun clearAddToPlaylistStatus() {
         _libraryState.update {
-            if (it.addToPlaylistStatus != null) it.copy(addToPlaylistStatus = null) else it
+            if (it.addToPlaylistStatus != null || it.addToPlaylistStatusIsError) {
+                it.copy(addToPlaylistStatus = null, addToPlaylistStatusIsError = false)
+            } else {
+                it
+            }
         }
     }
 
@@ -1913,7 +2054,7 @@ internal class LibraryAndPlaylistsController(
             val engine = catalogAuthProvider() ?: run {
                 val msg = engineUnavailableMessage()
                 statusMessageFlow.value = msg
-                _libraryState.update { it.copy(addToPlaylistStatus = msg) }
+                _libraryState.update { it.copy(addToPlaylistStatus = msg, addToPlaylistStatusIsError = true) }
                 withContext(mainDispatcher) { onComplete(false, msg) }
                 return@launch
             }
@@ -1927,20 +2068,59 @@ internal class LibraryAndPlaylistsController(
             } else {
                 emptyList()
             }
-            _libraryState.update { it.copy(addToPlaylistStatus = s.addingToPlaylistStatus) }
+            _libraryState.update {
+                it.copy(addToPlaylistStatus = s.addingToPlaylistStatus, addToPlaylistStatusIsError = false)
+            }
 
             var successCount = 0
+            var alreadyPresentCount = 0
             var firstError: String? = null
+            val librarySnapshot = _libraryState.value
             val results = coroutineScope {
                 cleanPlaylistIds.map { plId ->
                     async {
-                        when {
+                        val existingTracks: List<AndroidTrack>? = when {
+                            isLikedMusicPlaylistId(plId) -> likedTracksCache
+                            plId.startsWith(PERSONAL_PLAYLIST_ID_PREFIX) ->
+                                personalPlaylistsCache.firstOrNull { it.id == plId }?.tracks
+                            plId.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) ->
+                                storage.getLocalPlaylistTracks(plId)
+                            else -> playlistTracksIfKnown(plId, librarySnapshot)
+                                ?: if (signedIn) {
+                                    runSuspendCatching { engine.fetchCollectionTracks(plId) }
+                                        .getOrNull()
+                                        ?.also { fetched ->
+                                            putAutoPlaylistTracks(plId, fetched)
+                                            val norm = normalizeCollectionId(plId)
+                                            if (norm.isNotBlank() && norm != plId) {
+                                                putAutoPlaylistTracks(norm, fetched)
+                                            }
+                                        }
+                                } else {
+                                    null
+                                }
+                        }
+                        val missingTracks = when {
+                            isLikedMusicPlaylistId(plId) -> cleanTracks.filterNot { tr ->
+                                tr.id in librarySnapshot.likedTrackIds ||
+                                    playlistContainsTrack(tr, existingTracks.orEmpty())
+                            }
+                            existingTracks != null -> cleanTracks.filterNot { tr ->
+                                playlistContainsTrack(tr, existingTracks)
+                            }
+                            else -> cleanTracks
+                        }
+                        if (missingTracks.isEmpty()) {
+                            return@async Result.success(false)
+                        }
+
+                        val opResult = when {
                             plId.startsWith(PERSONAL_PLAYLIST_ID_PREFIX) -> runSuspendCatching {
                                 val personal = personalStats ?: throw IllegalStateException(engineUnavailableMessage())
-                                cleanTracks.forEach { tr -> personal.addTrackToPersonalPlaylist(plId, tr) }
+                                missingTracks.forEach { tr -> personal.addTrackToPersonalPlaylist(plId, tr) }
                             }
                             plId.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) -> {
-                                if (storage.appendTracksToLocalPlaylist(plId, cleanTracks)) {
+                                if (storage.appendTracksToLocalPlaylist(plId, missingTracks)) {
                                     Result.success(Unit)
                                 } else {
                                     Result.failure(IllegalStateException(s.failedUpdatePlaylist))
@@ -1956,18 +2136,50 @@ internal class LibraryAndPlaylistsController(
                                 Result.failure(IllegalStateException(s.noProviderMatchFound))
                             }
                             else -> {
-                                runSuspendCatching { engine.addTracksToPlaylist(plId, resolvedTrackIds) }
+                                val missingIds = if (missingTracks.size == cleanTracks.size) {
+                                    resolvedTrackIds
+                                } else {
+                                    resolvePlaylistTrackIds(engine, missingTracks)
+                                }
+                                if (missingIds.isEmpty()) {
+                                    Result.failure(IllegalStateException(s.noProviderMatchFound))
+                                } else {
+                                    runSuspendCatching { engine.addTracksToPlaylist(plId, missingIds) }
+                                }
                             }
+                        }
+                        opResult.map {
+                            if (!plId.startsWith(PERSONAL_PLAYLIST_ID_PREFIX) &&
+                                !plId.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX)
+                            ) {
+                                val updatedCache = (existingTracks.orEmpty() + missingTracks).distinctBy { it.id }
+                                putAutoPlaylistTracks(plId, updatedCache)
+                                val norm = normalizeCollectionId(plId)
+                                if (norm.isNotBlank() && norm != plId) {
+                                    putAutoPlaylistTracks(norm, updatedCache)
+                                }
+                                if (isLikedMusicPlaylistId(plId)) {
+                                    likedTracksCache = updatedCache
+                                }
+                            }
+                            true
                         }
                     }
                 }.awaitAll()
             }
             cleanPlaylistIds.zip(results).forEach { (plId, res) ->
-                res.onSuccess {
-                    successCount++
-                    onCollectionTracksAdded(plId, cleanTracks)
+                res.onSuccess { actuallyAdded ->
+                    if (actuallyAdded) {
+                        successCount++
+                        onCollectionTracksAdded(plId, cleanTracks)
+                    } else {
+                        alreadyPresentCount++
+                    }
+                }.onFailure { err ->
+                    if (firstError == null) {
+                        firstError = sanitizeUserErrorMessage(err.message, s.couldNotAddToPlaylist, s)
+                    }
                 }
-                    .onFailure { err -> if (firstError == null) firstError = err.message ?: s.failedUpdatePlaylist }
             }
             val updatedPersonal = personalStats?.let { personal ->
                 runSuspendCatching { personal.listPersonalPlaylists() }
@@ -1981,13 +2193,15 @@ internal class LibraryAndPlaylistsController(
             } else {
                 null
             }
-            val ok = successCount == cleanPlaylistIds.size
+            val ok = (successCount + alreadyPresentCount) == cleanPlaylistIds.size
+            val isError = !ok && successCount == 0 && alreadyPresentCount == 0
             val message = when {
-                ok -> if (cleanTracks.size == 1) {
-                    s.addedSingleTrackToPlaylists(cleanTracks.first().title, cleanPlaylistIds.size)
+                successCount > 0 && ok -> if (cleanTracks.size == 1) {
+                    s.addedSingleTrackToPlaylists(cleanTracks.first().title, successCount)
                 } else {
-                    s.addedTracksToPlaylistsCount(cleanTracks.size, cleanPlaylistIds.size)
+                    s.addedTracksToPlaylistsCount(cleanTracks.size, successCount)
                 }
+                successCount == 0 && alreadyPresentCount > 0 && firstError == null -> s.alreadyInPlaylist
                 successCount > 0 -> s.addedToSomePlaylists(successCount, cleanPlaylistIds.size)
                 else -> firstError ?: s.couldNotAddToPlaylist
             }
@@ -1997,11 +2211,19 @@ internal class LibraryAndPlaylistsController(
                 val baseRemote = updatedRemote ?: state.playlists.filterNot {
                     it.id.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) || it.id.startsWith(PERSONAL_PLAYLIST_ID_PREFIX)
                 }
+                val addedLikedIds = if (successCount > 0 && cleanPlaylistIds.any(::isLikedMusicPlaylistId)) {
+                    state.likedTrackIds + cleanTracks.map { it.id }
+                } else {
+                    state.likedTrackIds
+                }
                 state.copy(
                     personalPlaylists = personalNow,
                     playlists = mergePlaylistsWithLocal(baseRemote, personalNow),
+                    likedTrackIds = addedLikedIds,
                     addToPlaylistTargets = if (ok) emptyList() else state.addToPlaylistTargets,
+                    addToPlaylistExistingIds = if (ok) emptySet() else state.addToPlaylistExistingIds,
                     addToPlaylistStatus = message,
+                    addToPlaylistStatusIsError = isError,
                 )
             }
             _detailState.update { d ->
@@ -2079,9 +2301,9 @@ internal class LibraryAndPlaylistsController(
                     }
                     withContext(mainDispatcher) { onComplete(true, message) }
                 } else {
-                    val errMsg = createRes.exceptionOrNull()?.message ?: s.failedCreatePlaylist
+                    val errMsg = sanitizeUserErrorMessage(createRes.exceptionOrNull()?.message, s.failedCreatePlaylist, s)
                     statusMessageFlow.value = errMsg
-                    _libraryState.update { it.copy(addToPlaylistStatus = errMsg) }
+                    _libraryState.update { it.copy(addToPlaylistStatus = errMsg, addToPlaylistStatusIsError = true) }
                     withContext(mainDispatcher) { onComplete(false, errMsg) }
                 }
                 return@launch
@@ -2115,12 +2337,256 @@ internal class LibraryAndPlaylistsController(
                 }
                 withContext(mainDispatcher) { onComplete(true, message) }
             } else {
-                val errMsg = remoteResult.exceptionOrNull()?.message ?: s.failedCreatePlaylist
+                val errMsg = sanitizeUserErrorMessage(remoteResult.exceptionOrNull()?.message, s.failedCreatePlaylist, s)
                 statusMessageFlow.value = errMsg
-                _libraryState.update { it.copy(addToPlaylistStatus = errMsg) }
+                _libraryState.update { it.copy(addToPlaylistStatus = errMsg, addToPlaylistStatusIsError = true) }
                 withContext(mainDispatcher) { onComplete(false, errMsg) }
             }
         }
+    }
+
+    fun saveMixToLibrary(
+        title: String,
+        description: String,
+        tracks: List<AndroidTrack>,
+        existingPlaylistId: String? = null,
+        onComplete: (Boolean, String, String?) -> Unit = { _, _, _ -> },
+    ) {
+        val s = stringsProvider()
+        val srcStrings = sourcesStrings(preferences.state.value.appLanguage)
+        val cleanTitle = title.trim()
+        val cleanTracks = tracks.filter { it.id.isNotBlank() }.distinctBy { it.id }
+        if (cleanTitle.isEmpty() || cleanTracks.isEmpty()) {
+            onComplete(false, s.playlistNameEmpty, null)
+            return
+        }
+        scope.launch(ioDispatcher) {
+            // If this mix is already linked to an existing saved playlist, sync it in-place (never duplicate).
+            val existingId = existingPlaylistId?.trim().orEmpty()
+            if (existingId.isNotEmpty()) {
+                val synced = syncSavedMixPlaylist(
+                    playlistId = existingId,
+                    title = cleanTitle,
+                    description = description,
+                    tracks = cleanTracks,
+                )
+                if (synced) {
+                    withContext(mainDispatcher) { onComplete(true, s.createdPlaylistStatus(cleanTitle), existingId) }
+                    return@launch
+                }
+            }
+
+            val engine = catalogAuthProvider()
+            val personalOnly = preferences.state.value.personalOnlyMode
+            val signedIn = !personalOnly && engine != null && runCatching { engine.isSignedIn() }.getOrDefault(false)
+            val nonPersonalTracks = cleanTracks.filterNot { isPersonalTrackId(it.id) }
+
+            // Automatically save to the active streaming platform account (YTM, Tidal, Qobuz, Deezer)
+            // whenever signed in and streamable tracks are present; otherwise save as Personal Playlist.
+            if (signedIn && engine != null && nonPersonalTracks.isNotEmpty()) {
+                _libraryState.update { it.copy(addToPlaylistStatus = s.creatingPlaylistStatus(cleanTitle), addToPlaylistStatusIsError = false) }
+                val resolvedTrackIds = resolvePlaylistTrackIds(engine, nonPersonalTracks)
+                if (resolvedTrackIds.isNotEmpty()) {
+                    val remoteResult = runSuspendCatching {
+                        engine.createPlaylist(cleanTitle, description.trim(), resolvedTrackIds)
+                    }
+                    if (remoteResult.isSuccess) {
+                        val createdId = remoteResult.getOrNull().orEmpty()
+                        val updatedRemote = runSuspendCatching { engine.fetchLibraryPlaylists() }.getOrNull()
+                        val createdThumb = cleanTracks.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl
+                        val message = s.createdPlaylistStatus(cleanTitle)
+                        statusMessageFlow.value = message
+                        _libraryState.update { state ->
+                            val base = updatedRemote ?: (listOf(AndroidPlaylist(createdId, cleanTitle, createdThumb, isOwned = true)) + state.playlists)
+                            val ownedNorm = normalizeCollectionId(createdId)
+                            val nextOwned = if (isRemoteEditablePlaylistFormat(ownedNorm)) {
+                                computeOwnedPlaylistIds(base, state.savedExternalPlaylistIds) + ownedNorm
+                            } else {
+                                computeOwnedPlaylistIds(base, state.savedExternalPlaylistIds)
+                            }
+                            state.copy(
+                                playlists = mergePlaylistsWithLocal(base),
+                                ownedPlaylistIds = nextOwned,
+                                addToPlaylistStatus = message,
+                                addToPlaylistStatusIsError = false,
+                            )
+                        }
+                        withContext(mainDispatcher) { onComplete(true, message, createdId.takeIf { it.isNotBlank() }) }
+                        return@launch
+                    }
+                }
+            }
+
+            // Offline / Personal-Only / purely-local fallback: persist cleanly into Sonata Personal Playlists.
+            val personal = personalStatsProvider() ?: run {
+                val msg = engineUnavailableMessage()
+                statusMessageFlow.value = msg
+                _libraryState.update { it.copy(addToPlaylistStatus = msg, addToPlaylistStatusIsError = true) }
+                withContext(mainDispatcher) { onComplete(false, msg, null) }
+                return@launch
+            }
+            val createRes = runSuspendCatching {
+                var created = personal.createPersonalPlaylist(cleanTitle)
+                cleanTracks.forEach { tr -> created = personal.addTrackToPersonalPlaylist(created.id, tr) }
+                created
+            }
+            if (createRes.isSuccess) {
+                val createdPersonalId = createRes.getOrNull()?.id
+                val updatedPersonal = runSuspendCatching { personal.listPersonalPlaylists() }
+                    .getOrDefault(personalPlaylistsCache)
+                    .also { personalPlaylistsCache = it }
+                val message = srcStrings.personalPlaylistCreated(cleanTitle)
+                statusMessageFlow.value = message
+                _libraryState.update { state ->
+                    val baseRemote = state.playlists.filterNot {
+                        it.id.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) || it.id.startsWith(PERSONAL_PLAYLIST_ID_PREFIX)
+                    }
+                    state.copy(
+                        personalPlaylists = updatedPersonal,
+                        playlists = mergePlaylistsWithLocal(baseRemote, updatedPersonal),
+                        addToPlaylistStatus = message,
+                        addToPlaylistStatusIsError = false,
+                    )
+                }
+                withContext(mainDispatcher) { onComplete(true, message, createdPersonalId) }
+            } else {
+                val errMsg = sanitizeUserErrorMessage(createRes.exceptionOrNull()?.message, s.failedCreatePlaylist, s)
+                statusMessageFlow.value = errMsg
+                _libraryState.update { it.copy(addToPlaylistStatus = errMsg, addToPlaylistStatusIsError = true) }
+                withContext(mainDispatcher) { onComplete(false, errMsg, null) }
+            }
+        }
+    }
+
+    /**
+     * Synchronizes an already-saved personalized mix playlist in-place whenever the mix refreshes
+     * (works for both active streaming platform playlists and local Sonata personal playlists).
+     *
+     * Returns `false` only if the playlist no longer exists in the library (e.g., deleted by the user).
+     */
+    suspend fun syncSavedMixPlaylist(
+        playlistId: String,
+        title: String,
+        description: String,
+        tracks: List<AndroidTrack>,
+    ): Boolean {
+        val cleanId = playlistId.trim()
+        val cleanTracks = tracks.filter { it.id.isNotBlank() }.distinctBy { it.id }
+        if (cleanId.isEmpty() || cleanTracks.isEmpty()) return false
+
+        // Case 1: Sonata Personal Playlist
+        if (cleanId.startsWith(PERSONAL_PLAYLIST_ID_PREFIX, ignoreCase = true)) {
+            val personal = personalStatsProvider() ?: return true
+            val existing = runSuspendCatching { personal.listPersonalPlaylists() }
+                .getOrNull()
+                ?.firstOrNull { it.id == cleanId }
+                ?: return false
+            val existingIds = existing.tracks.map { it.id }
+            val desiredIds = cleanTracks.map { it.id }
+            if (existingIds == desiredIds) return true
+            val existingSet = existingIds.toHashSet()
+            val desiredSet = desiredIds.toHashSet()
+            runSuspendCatching {
+                existing.tracks.forEach { tr ->
+                    if (tr.id !in desiredSet) {
+                        personal.removeTrackFromPersonalPlaylist(cleanId, tr.id)
+                    }
+                }
+                cleanTracks.forEach { tr ->
+                    if (tr.id !in existingSet) {
+                        personal.addTrackToPersonalPlaylist(cleanId, tr)
+                    }
+                }
+            }
+            val updatedPersonal = runSuspendCatching { personal.listPersonalPlaylists() }
+                .getOrDefault(personalPlaylistsCache)
+                .also { personalPlaylistsCache = it }
+            _libraryState.update { state ->
+                val baseRemote = state.playlists.filterNot {
+                    it.id.startsWith(SonataViewModel.LOCAL_PLAYLIST_PREFIX) || it.id.startsWith(PERSONAL_PLAYLIST_ID_PREFIX)
+                }
+                state.copy(
+                    personalPlaylists = updatedPersonal,
+                    playlists = mergePlaylistsWithLocal(baseRemote, updatedPersonal),
+                )
+            }
+            val updatedItem = updatedPersonal.firstOrNull { it.id == cleanId }
+            if (updatedItem != null && _detailState.value.collectionBrowseId == cleanId) {
+                _detailState.update { it.copy(collectionTracks = updatedItem.tracks) }
+            }
+            return true
+        }
+
+        // Case 2: Active streaming platform playlist (Deezer / Tidal / Qobuz / YouTube Music)
+        val engine = catalogAuthProvider() ?: return true
+        val personalOnly = preferences.state.value.personalOnlyMode
+        if (personalOnly || !runCatching { engine.isSignedIn() }.getOrDefault(false)) return true
+
+        val normTarget = normalizeCollectionId(cleanId)
+        val currentPlaylists = _libraryState.value.playlists
+        if (currentPlaylists.isNotEmpty() && currentPlaylists.none { normalizeCollectionId(it.id) == normTarget }) {
+            val freshRemote = runSuspendCatching { engine.fetchLibraryPlaylists() }.getOrNull()
+            if (freshRemote != null && freshRemote.none { normalizeCollectionId(it.id) == normTarget }) {
+                return false
+            }
+        }
+
+        val existingTracks = runSuspendCatching { engine.fetchCollectionTracks(cleanId) }.getOrNull()
+            ?: return true
+        val nonPersonalTracks = cleanTracks.filterNot { isPersonalTrackId(it.id) }
+        val resolvedIds = resolvePlaylistTrackIds(engine, nonPersonalTracks)
+        if (resolvedIds.isEmpty()) return true
+
+        val existingIdSet = existingTracks.mapTo(HashSet(existingTracks.size)) { it.id }
+        val desiredIdSet = resolvedIds.toHashSet()
+        val toRemove = existingTracks.filter { it.id !in desiredIdSet }
+        val toAdd = resolvedIds.filter { it !in existingIdSet }
+
+        if (toRemove.isEmpty() && toAdd.isEmpty()) return true
+
+        if (toAdd.isNotEmpty()) {
+            runSuspendCatching { engine.addTracksToPlaylist(cleanId, toAdd) }
+        }
+        for (tr in toRemove) {
+            runSuspendCatching { engine.removeTrackFromPlaylist(cleanId, tr.id, null) }
+        }
+        if (description.isNotBlank()) {
+            runSuspendCatching { engine.editPlaylistMetadata(cleanId, title.trim().takeIf { it.isNotEmpty() }, description.trim(), null) }
+        }
+        collectionFetchedAtMs.remove(cleanId)
+        autoPlaylistTracksCache.remove(cleanId)
+        autoPlaylistTracksCache.remove(normTarget)
+        if (normalizeCollectionId(_detailState.value.collectionBrowseId) == normTarget) {
+            val refreshed = runSuspendCatching { engine.fetchCollectionTracks(cleanId) }.getOrNull()
+            if (refreshed != null) {
+                _detailState.update { it.copy(collectionTracks = refreshed) }
+            }
+        }
+        return true
+    }
+
+    fun addTracksToQueue(tracks: List<AndroidTrack>, statusMessage: String) {
+        val clean = tracks.filter { it.id.isNotBlank() }.distinctBy { it.id }
+        if (clean.isEmpty()) return
+        val currentQueue = queueProvider()
+        if (currentQueue.isEmpty() || activeTrackProvider() == null) {
+            onPlayTrack(clean.first(), clean, false, null, null, false)
+            statusMessageFlow.value = statusMessage
+            return
+        }
+        val existingIds = currentQueue.mapTo(HashSet(currentQueue.size)) { it.id }
+        val toAppend = clean.filter { it.id !in existingIds }.ifEmpty { clean }
+        val nextQueue = currentQueue + toAppend
+        val nextOriginal = (originalQueueProvider().ifEmpty { currentQueue }) + toAppend
+        onUpdatePlaybackShuffleAndQueue(
+            shuffleEnabledProvider(),
+            nextQueue,
+            nextOriginal,
+            queueIndexProvider(),
+            null,
+        )
+        statusMessageFlow.value = statusMessage
+        _libraryState.update { it.copy(addToPlaylistStatus = statusMessage, addToPlaylistStatusIsError = false) }
     }
 
     fun deletePlaylist(playlistId: String, title: String = "") {
@@ -2195,6 +2661,10 @@ internal class LibraryAndPlaylistsController(
                 savedExternalPlaylistIds = state.savedExternalPlaylistIds - norm,
             )
         }
+        preferences.update { prefs ->
+            val cleaned = prefs.savedMixPlaylists.filterValues { normalizeCollectionId(it) != norm && it != cleanId }
+            if (cleaned.size == prefs.savedMixPlaylists.size) prefs else prefs.copy(savedMixPlaylists = cleaned)
+        }
         _detailState.update { detail ->
             if (normalizeCollectionId(detail.collectionBrowseId) == norm) {
                 detail.copy(
@@ -2236,6 +2706,10 @@ internal class LibraryAndPlaylistsController(
                             personalPlaylists = updatedPersonal,
                             playlists = mergePlaylistsWithLocal(baseRemote, updatedPersonal),
                         )
+                    }
+                    preferences.update { prefs ->
+                        val cleaned = prefs.savedMixPlaylists.filterValues { it != playlistId }
+                        if (cleaned.size == prefs.savedMixPlaylists.size) prefs else prefs.copy(savedMixPlaylists = cleaned)
                     }
                     _detailState.update { d ->
                         if (d.collectionBrowseId == playlistId) {

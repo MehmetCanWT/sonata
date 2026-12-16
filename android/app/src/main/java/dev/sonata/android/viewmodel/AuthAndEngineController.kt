@@ -219,7 +219,6 @@ internal class AuthAndEngineController(
                 val state = engine.getActiveProviderState()
                 Triple(engine, profile, state)
             }.onSuccess { (eng, profile, state) ->
-                navigationPort.dismissLoginSheet()
                 applyProviderState(state)
                 _authState.update {
                     it.copy(
@@ -228,6 +227,7 @@ internal class AuthAndEngineController(
                         accountProfile = profile,
                     )
                 }
+                navigationPort.dismissLoginSheet()
                 statusEmitter(s.signedInAsStatus(profile.name))
                 sessionCoordinatorProvider().onSignedIn(eng, profile)
             }.onFailure { err ->
@@ -263,7 +263,6 @@ internal class AuthAndEngineController(
         val outcome = runSuspendCatching { engine.pollTidalDeviceAuth(deviceCode) }.getOrNull() ?: return null
         if (outcome is AndroidTidalDeviceAuthPollOutcome.Authorized) {
             val state = runCatching { engine.getActiveProviderState() }.getOrNull()
-            navigationPort.dismissLoginSheet()
             if (state != null) {
                 applyProviderState(state)
             }
@@ -275,6 +274,7 @@ internal class AuthAndEngineController(
                     accountProfile = outcome.profile,
                 )
             }
+            navigationPort.dismissLoginSheet()
             statusEmitter(stringsProvider().signedInAsStatus(outcome.profile.name))
             sessionCoordinatorProvider().onSignedIn(engine, outcome.profile)
         }
@@ -298,7 +298,6 @@ internal class AuthAndEngineController(
                 val state = engine.getActiveProviderState()
                 Triple(engine, profile, state)
             }.onSuccess { (eng, profile, state) ->
-                navigationPort.dismissLoginSheet()
                 applyProviderState(state)
                 _authState.update {
                     it.copy(
@@ -307,6 +306,7 @@ internal class AuthAndEngineController(
                         accountProfile = profile,
                     )
                 }
+                navigationPort.dismissLoginSheet()
                 statusEmitter(s.signedInAsStatus(profile.name))
                 sessionCoordinatorProvider().onSignedIn(eng, profile)
             }.onFailure { err ->
@@ -334,7 +334,6 @@ internal class AuthAndEngineController(
                 val state = engine.getActiveProviderState()
                 Triple(engine, profile, state)
             }.onSuccess { (eng, profile, state) ->
-                navigationPort.dismissLoginSheet()
                 applyProviderState(state)
                 _authState.update {
                     it.copy(
@@ -343,6 +342,7 @@ internal class AuthAndEngineController(
                         accountProfile = profile,
                     )
                 }
+                navigationPort.dismissLoginSheet()
                 statusEmitter(s.signedInAsStatus(profile.name))
                 sessionCoordinatorProvider().onSignedIn(eng, profile)
             }.onFailure { err ->
@@ -370,7 +370,6 @@ internal class AuthAndEngineController(
                 val state = engine.getActiveProviderState()
                 Triple(engine, profile, state)
             }.onSuccess { (eng, profile, state) ->
-                navigationPort.dismissLoginSheet()
                 applyProviderState(state)
                 _authState.update {
                     it.copy(
@@ -379,6 +378,7 @@ internal class AuthAndEngineController(
                         accountProfile = profile,
                     )
                 }
+                navigationPort.dismissLoginSheet()
                 statusEmitter(s.signedInAsStatus(profile.name))
                 sessionCoordinatorProvider().onSignedIn(eng, profile)
             }.onFailure { err ->
@@ -464,7 +464,6 @@ internal class AuthAndEngineController(
                 val state = engine.getActiveProviderState()
                 Triple(engine, profile, state)
             }.onSuccess { (eng, profile, state) ->
-                navigationPort.dismissLoginSheet()
                 applyProviderState(state)
                 _authState.update {
                     it.copy(
@@ -474,6 +473,7 @@ internal class AuthAndEngineController(
                         accountProfile = profile ?: it.accountProfile,
                     )
                 }
+                navigationPort.dismissLoginSheet()
                 statusEmitter(profile?.let { p -> s.signedInAsStatus(p.name) } ?: s.signedInYtmStatus)
                 sessionCoordinatorProvider().onSignedIn(eng, profile)
                 if (profile == null) {

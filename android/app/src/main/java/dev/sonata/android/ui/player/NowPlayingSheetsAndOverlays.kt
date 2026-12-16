@@ -48,7 +48,6 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -76,11 +75,12 @@ import dev.sonata.android.data.ActiveDownload
 import dev.sonata.android.data.LyricFontRepository
 import dev.sonata.android.data.SonataSettingsState
 import dev.sonata.android.data.VideoQualityPreference
-import dev.sonata.android.data.rememberResolvedLyricFontFamily
+import dev.sonata.android.data.rememberLyricFontRepository
 import dev.sonata.android.parseChangelogEntries
 import dev.sonata.android.ui.ROW_ART_PX
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.artworkAt
+import dev.sonata.android.ui.effectiveArtworkAt
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.sonataThemeAccent
@@ -354,7 +354,7 @@ internal fun NowPlayingQueuePanel(
                         .background(Color.White.copy(alpha = 0.1f)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    val thumb = remember(item.thumbnailUrl) { item.thumbnailUrl.artworkAt(ROW_ART_PX) }
+                    val thumb = remember(item.id, item.thumbnailUrl) { item.effectiveArtworkAt(ROW_ART_PX) }
                     val thumbRequest = rememberArtworkRequest(thumb, ROW_ART_PX, ROW_ART_PX)
                     if (thumbRequest != null) {
                         AsyncImage(
@@ -426,6 +426,7 @@ internal fun NowPlayingOverlays(
     audioPipelineSummary: String?,
     connectDeviceName: String? = null,
     nowPlayingBackdrop: LayerBackdrop,
+    forceDarkGlass: Boolean = true,
     showPlayerOptions: Boolean,
     showVideoWarningDialog: Boolean,
     showVideoQualityDialog: Boolean,
@@ -466,17 +467,12 @@ internal fun NowPlayingOverlays(
     onDismissVideoWarning: () -> Unit,
     onSelectVideoQuality: (VideoQualityPreference, Int?) -> Unit,
 ) {
-    val context = LocalContext.current
-    val fontRepo = remember(context) { LyricFontRepository.getInstance(context) }
-    val installedFonts by fontRepo.installedFonts.collectAsState()
     val strings = LocalSonataStrings.current
-    val activeFontName = remember(settings.lyricFontId, installedFonts, strings) {
-        when (settings.lyricFontId) {
-            LyricFontRepository.FONT_ID_SYSTEM, "" -> strings.fontPicker.systemDefaultTitle
-            LyricFontRepository.FONT_ID_SONATA_SANS -> strings.fontPicker.sonataSansTitle
-            else -> installedFonts.firstOrNull { it.id == settings.lyricFontId }?.displayName
-                ?: strings.fontPicker.systemDefaultTitle
-        }
+    val activeFontName = when (val id = settings.lyricFontId) {
+        LyricFontRepository.FONT_ID_SYSTEM, "" -> strings.fontPicker.systemDefaultTitle
+        LyricFontRepository.FONT_ID_SONATA_SANS -> strings.fontPicker.sonataSansTitle
+        else -> rememberLyricFontRepository()?.installedFonts?.collectAsState()?.value
+            ?.firstOrNull { it.id == id }?.displayName ?: strings.fontPicker.systemDefaultTitle
     }
     // Now Playing `⋯` Options floating Liquid Glass menu (sibling OUTSIDE nowPlayingBackdrop — zero RenderNode cycle)
     NowPlayingOptionsMenu(
@@ -494,6 +490,7 @@ internal fun NowPlayingOverlays(
         activeLyricFontName = activeFontName,
         appLanguage = settings.appLanguage,
         backdrop = nowPlayingBackdrop,
+        forceDarkGlass = forceDarkGlass,
         onDismiss = onDismissOptions,
         onOpenConnectDevices = onOpenConnectDevices,
         onToggleLike = onToggleStar,

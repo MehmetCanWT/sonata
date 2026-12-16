@@ -56,6 +56,11 @@ val BasicDarkColorScheme: ColorScheme = darkColorScheme(
     onSurface = Color.White,
     surfaceVariant = BasicPalette.DarkSurfaceVariant,
     onSurfaceVariant = BasicPalette.DarkOnSurfaceVariant,
+    surfaceContainerLowest = BasicPalette.DarkBackground,
+    surfaceContainerLow = BasicPalette.DarkSurface,
+    surfaceContainer = BasicPalette.DarkSurface,
+    surfaceContainerHigh = BasicPalette.DarkSurfaceVariant,
+    surfaceContainerHighest = Color(0xFF26262C),
     outline = BasicPalette.DarkOutline,
     outlineVariant = BasicPalette.DarkOutline,
 )
@@ -78,6 +83,11 @@ val BasicLightColorScheme: ColorScheme = lightColorScheme(
     onSurface = BasicPalette.NeutralInk,
     surfaceVariant = BasicPalette.LightSurfaceVariant,
     onSurfaceVariant = BasicPalette.LightOnSurfaceVariant,
+    surfaceContainerLowest = BasicPalette.LightBackground,
+    surfaceContainerLow = BasicPalette.LightSurface,
+    surfaceContainer = BasicPalette.LightSurface,
+    surfaceContainerHigh = BasicPalette.LightSurfaceVariant,
+    surfaceContainerHighest = Color(0xFFE8E8EE),
     outline = BasicPalette.LightOutline,
     outlineVariant = BasicPalette.LightOutline,
 )

@@ -194,8 +194,17 @@ impl YtMusicClient {
     pub async fn fetch_home_feed(&self) -> Result<Vec<HomeShelf>> {
         let mut home_body = self.base_context().await;
         home_body["browseId"] = json!("FEmusic_home");
+        let mut charts_body = self.base_context().await;
+        charts_body["browseId"] = json!("FEmusic_charts");
 
-        let home_data = self.post("browse", home_body).await?;
+        let (home_res, charts_res) = tokio::join!(
+            self.post("browse", home_body),
+            tokio::time::timeout(
+                Duration::from_millis(3200),
+                self.post("browse", charts_body)
+            ),
+        );
+        let home_data = home_res?;
         self.harvest_not_interested_tokens(&home_data).await;
         let chips = parse_mood_chips_json(&home_data);
         let mut shelves = Vec::new();
@@ -221,6 +230,18 @@ impl YtMusicClient {
                     merge_home_shelves(&mut shelves, parse_home_shelves_json(&page));
                 }
             }
+        }
+
+        // Merge regional YouTube Music chart shelves (Top songs, Top artists, Trending) when available.
+        if let Ok(Ok(ref charts_data)) = charts_res {
+            let chart_shelves: Vec<HomeShelf> = parse_home_shelves_json(charts_data)
+                .into_iter()
+                .filter(|s| {
+                    !is_excluded_shelf_title(&s.title)
+                        && (!s.tracks.is_empty() || !s.cards.is_empty())
+                })
+                .collect();
+            merge_home_shelves(&mut shelves, chart_shelves);
         }
 
         shelves.retain(|s| !is_excluded_shelf_title(&s.title));
@@ -608,10 +629,12 @@ impl YtMusicClient {
         charts_body["browseId"] = json!("FEmusic_charts");
         let mut releases_body = self.base_context().await;
         releases_body["browseId"] = json!("FEmusic_new_releases");
+        let mut mixed_body = self.base_context().await;
+        mixed_body["browseId"] = json!("FEmusic_mixed_for_you");
         let mut moods_body = self.base_context().await;
         moods_body["browseId"] = json!("FEmusic_moods_and_genres");
 
-        let (exp_res, charts_res, releases_res, moods_res) = tokio::join!(
+        let (exp_res, charts_res, releases_res, mixed_res, moods_res) = tokio::join!(
             self.post("browse", exp_body),
             tokio::time::timeout(
                 Duration::from_millis(3500),
@@ -621,6 +644,7 @@ impl YtMusicClient {
                 Duration::from_millis(3500),
                 self.post("browse", releases_body)
             ),
+            tokio::time::timeout(Duration::from_millis(3000), self.post("browse", mixed_body)),
             tokio::time::timeout(Duration::from_millis(4000), self.post("browse", moods_body)),
         );
 
@@ -647,6 +671,9 @@ impl YtMusicClient {
         if let Ok(Ok(ref releases_data)) = releases_res {
             merge_home_shelves(&mut shelves, parse_home_shelves_json(releases_data));
         }
+        if let Ok(Ok(ref mixed_data)) = mixed_res {
+            merge_home_shelves(&mut shelves, parse_home_shelves_json(mixed_data));
+        }
 
         let mut parsed_tiles = moods_res
             .ok()
@@ -666,6 +693,10 @@ impl YtMusicClient {
                 "dropped malformed mood tile rows"
             );
         }
+        crate::providers::catalog::fill_mood_thumbnails_from_shelves(
+            &mut parsed_tiles.items,
+            &shelves,
+        );
         Ok((shelves, parsed_tiles.items))
     }
 

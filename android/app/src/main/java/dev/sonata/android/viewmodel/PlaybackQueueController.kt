@@ -110,7 +110,7 @@ internal class PlaybackQueueController(
     private val application: Application,
     private val env: CoreControllerEnv,
     private val slices: SharedStateSlices,
-    private val prefs: SharedPreferences,
+    prefsDelegate: Lazy<SharedPreferences>,
     private val downloadsPort: DownloadsPort,
     private val scrobbleAndStatsTracker: ScrobbleAndStatsTracker,
     private val sourcesPort: SourcesPort,
@@ -122,6 +122,7 @@ internal class PlaybackQueueController(
     private val autoDataProviderProvider: () -> LiveAutoDataProvider,
     private val audioCoordinator: AudioPipelineCoordinator = AudioPipelineCoordinator.shared,
 ) : PlaybackActionsPort, StreamCachePort, SessionPlaybackTarget {
+    private val prefs by prefsDelegate
     private val scope get() = env.scope
     private val ioDispatcher get() = env.ioDispatcher
     private val mainDispatcher get() = env.mainDispatcher
@@ -1853,18 +1854,26 @@ internal class PlaybackQueueController(
                             }
                             val outcome = scrobbleAndStatsTracker.advance(gen, deltaMs)
                             val scrobbleTs = outcome.scrobbleTriggerTimestampUnix
-                            val playedSecs = outcome.statsPlayedSecs
                             val triggeredTrack = outcome.track
                             if (triggeredTrack != null && scrobbleTs != null) {
                                 onDispatchScrobbleSubmit(triggeredTrack, scrobbleTs.toULong())
                             }
-                            if (triggeredTrack != null && playedSecs != null) {
-                                onDispatchRecordListeningStat(
-                                    triggeredTrack,
-                                    outcome.sourceTag,
-                                    playedSecs.toULong(),
-                                    scrobbleTs?.toULong(),
-                                )
+                            // Only finalize stats early when the track crosses 80% completion;
+                            // partial listens and early skips are finalized with exact played seconds on track switch.
+                            val durSecs = triggeredTrack?.durationSecs?.toLong()?.takeIf { it > 0L }
+                            val activeTrackRef = _playbackState.value.activeTrack
+                            if (activeTrackRef != null && durSecs != null) {
+                                val posSecs = (ctrl.currentPosition.coerceAtLeast(0L)) / 1_000L
+                                if (posSecs * 100L >= durSecs * 80L) {
+                                    scrobbleAndStatsTracker.finalizeActiveOutcome()?.let { fin ->
+                                        onDispatchRecordListeningStat(
+                                            fin.track,
+                                            fin.sourceTag,
+                                            fin.playedSecs.toULong(),
+                                            fin.startedAtUnixSecs.toULong(),
+                                        )
+                                    }
+                                }
                             }
                             maybePersistPositionTick(activeId, ctrl.currentPosition.coerceAtLeast(0L), nowMs)
                         }
@@ -2333,7 +2342,15 @@ internal class PlaybackQueueController(
             track = track,
             sourceTag = ScrobbleAndStatsTracker.inferSourceTag(track.id),
             startedAtUnixSecs = System.currentTimeMillis() / 1000L,
-        )
+            manualSelect = true,
+        )?.let { prev ->
+            onDispatchRecordListeningStat(
+                prev.track,
+                prev.sourceTag,
+                prev.playedSecs.toULong(),
+                prev.startedAtUnixSecs.toULong(),
+            )
+        }
 
         if (isRemoteConnectActive()) {
             pauseLocalPlaybackForConnect()
@@ -3504,7 +3521,15 @@ internal class PlaybackQueueController(
                 track = committedTrack,
                 sourceTag = ScrobbleAndStatsTracker.inferSourceTag(committedTrack.id),
                 startedAtUnixSecs = System.currentTimeMillis() / 1000L,
-            )
+                manualSelect = false,
+            )?.let { prev ->
+                onDispatchRecordListeningStat(
+                    prev.track,
+                    prev.sourceTag,
+                    prev.playedSecs.toULong(),
+                    prev.startedAtUnixSecs.toULong(),
+                )
+            }
 
             val localMediaUri = resolveLocalContentUri(committedTrack.id)
             val cachedStream = getCachedStream(committedTrack.id)

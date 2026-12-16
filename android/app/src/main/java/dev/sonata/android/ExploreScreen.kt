@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
@@ -56,6 +57,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -74,38 +76,196 @@ import dev.sonata.android.ui.themes.crimson.CrimsonExploreScreen
 import dev.sonata.android.ui.themes.material3.Material3ExploreScreen
 import dev.sonata.android.ui.TopPickMood
 import dev.sonata.android.ui.artworkAt
+import dev.sonata.android.ui.effectiveArtworkAt
 import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.rememberLayoutBoundsHolder
 import uniffi.sonata_android.AndroidHomeCard
 import uniffi.sonata_android.AndroidHomeCardKind
+import uniffi.sonata_android.AndroidHomeShelf
 import uniffi.sonata_android.AndroidMoodCategory
 import uniffi.sonata_android.AndroidPlaylist
 import uniffi.sonata_android.AndroidTrack
 import dev.sonata.android.viewmodel.HomeExploreUiState
+import dev.sonata.android.viewmodel.PersonalMixesUiState
 
+
+internal fun collectHomeMoodFallbackArt(
+    shelves: List<AndroidHomeShelf>,
+    exploreShelves: List<AndroidHomeShelf> = emptyList(),
+    tracks: List<AndroidTrack> = emptyList(),
+): List<String> = buildList {
+    for (shelf in shelves + exploreShelves) {
+        for (card in shelf.cards) {
+            card.thumbnailUrl?.takeIf { it.isNotBlank() }?.let { add(it) }
+        }
+        for (track in shelf.tracks) {
+            track.thumbnailUrl?.takeIf { it.isNotBlank() }?.let { add(it) }
+        }
+    }
+    for (track in tracks) {
+        track.thumbnailUrl?.takeIf { it.isNotBlank() }?.let { add(it) }
+    }
+}.distinct()
+
+@Composable
+internal fun MoodCategoryPlatformTile(
+    titleOrId: String,
+    displayTitle: String,
+    artworkUrl: String?,
+    fallbackArtworkUrl: String?,
+    animated: Boolean,
+    slotIndex: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = LocalLunariaColors.current
+    val scheme = MaterialTheme.colorScheme
+    val designTheme = tokens.designTheme
+    val cardShape = when (designTheme) {
+        DesignTheme.BASIC -> RoundedCornerShape(14.dp)
+        DesignTheme.CRIMSON_RELIQUARY -> RoundedCornerShape(12.dp)
+        DesignTheme.MATERIAL_3 -> RoundedCornerShape(18.dp)
+    }
+    val containerColor = when (designTheme) {
+        DesignTheme.BASIC -> if (tokens.isDark) Color(0xFF1A1A1E) else Color(0xFFF3F3F6)
+        DesignTheme.CRIMSON_RELIQUARY -> tokens.eclipseCard
+        DesignTheme.MATERIAL_3 -> scheme.surfaceContainerHigh
+    }
+    val borderColor = when (designTheme) {
+        DesignTheme.BASIC -> tokens.cardStroke.copy(alpha = if (tokens.isDark) 0.55f else 0.75f)
+        DesignTheme.CRIMSON_RELIQUARY -> tokens.cardStroke
+        DesignTheme.MATERIAL_3 -> scheme.outlineVariant.copy(alpha = 0.24f)
+    }
+    val titleColor = when (designTheme) {
+        DesignTheme.CRIMSON_RELIQUARY -> tokens.onSurfacePrimary
+        DesignTheme.MATERIAL_3 -> scheme.onSurface
+        DesignTheme.BASIC -> scheme.onSurface
+    }
+    val titleStyle = when (designTheme) {
+        DesignTheme.CRIMSON_RELIQUARY -> MaterialTheme.typography.titleSmall.copy(
+            fontFamily = FontFamily.Serif,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 15.sp,
+            lineHeight = 19.sp,
+        )
+        DesignTheme.MATERIAL_3 -> MaterialTheme.typography.titleSmall.copy(
+            fontWeight = FontWeight.Bold,
+            fontSize = 14.5.sp,
+            lineHeight = 18.sp,
+        )
+        DesignTheme.BASIC -> MaterialTheme.typography.titleSmall.copy(
+            fontWeight = FontWeight.Bold,
+            fontSize = 14.5.sp,
+            lineHeight = 18.sp,
+        )
+    }
+    val resolvedArtUrl = remember(artworkUrl, fallbackArtworkUrl) {
+        (artworkUrl?.takeIf { it.isNotBlank() } ?: fallbackArtworkUrl?.takeIf { it.isNotBlank() })
+            ?.artworkAt(ROW_ART_PX)
+    }
+    val artRequest = rememberArtworkRequest(resolvedArtUrl, 256, 256)
+    val thumbShape = when (designTheme) {
+        DesignTheme.MATERIAL_3 -> RoundedCornerShape(12.dp)
+        else -> RoundedCornerShape(10.dp)
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = modifier
+            .height(76.dp)
+            .clip(cardShape)
+            .background(containerColor)
+            .border(0.75.dp, borderColor, cardShape)
+            .clickable(onClick = onClick)
+            .padding(start = 13.dp, end = 9.dp, top = 9.dp, bottom = 9.dp),
+    ) {
+        Text(
+            text = displayTitle,
+            style = titleStyle,
+            color = titleColor,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Box(
+            modifier = Modifier
+                .size(58.dp)
+                .clip(thumbShape),
+        ) {
+            if (artRequest != null) {
+                AsyncImage(
+                    model = artRequest,
+                    contentDescription = displayTitle,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                MoodCoverArtwork(
+                    titleOrId = titleOrId,
+                    animated = animated,
+                    slotIndex = slotIndex,
+                    modifier = Modifier.fillMaxSize(),
+                    contentDescription = displayTitle,
+                )
+            }
+        }
+    }
+}
 
 @Composable
 internal fun AllMoodsScreen(
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
     moodCategories: List<AndroidMoodCategory> = emptyList(),
+    artPool: List<String> = emptyList(),
     animatedArtwork: Boolean = true,
     onOpenMood: (String) -> Unit,
     onOpenMoodCategory: (String, String, String) -> Unit = { title, _, _ -> onOpenMood(title) },
 ) {
     val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
     val tokens = LocalLunariaColors.current
-    val isBasic = tokens.isBasic
-    val tileShape = if (isBasic) Shape12 else RoundedCornerShape(18.dp)
+    val scheme = MaterialTheme.colorScheme
+    val columns = if (LocalConfiguration.current.screenWidthDp >= 600) 3 else 2
+    val headingStyle = when (tokens.designTheme) {
+        DesignTheme.CRIMSON_RELIQUARY -> MaterialTheme.typography.displaySmall.copy(
+            fontFamily = FontFamily.Serif,
+            fontWeight = FontWeight.SemiBold,
+        )
+        DesignTheme.MATERIAL_3 -> MaterialTheme.typography.headlineLarge.copy(
+            fontWeight = FontWeight.ExtraBold,
+        )
+        DesignTheme.BASIC -> MaterialTheme.typography.headlineLarge.copy(
+            fontWeight = FontWeight.ExtraBold,
+        )
+    }
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 160.dp),
+        columns = GridCells.Fixed(columns),
         modifier = modifier
             .fillMaxSize()
             .padding(horizontal = PAGE_GUTTER),
         contentPadding = contentPadding,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        item(
+            key = "all_moods_heading",
+            span = { GridItemSpan(maxLineSpan) },
+            contentType = "all_moods_heading",
+        ) {
+            Text(
+                text = strings.allMoodsAndGenres,
+                style = headingStyle,
+                color = if (tokens.designTheme == DesignTheme.CRIMSON_RELIQUARY) {
+                    tokens.onSurfacePrimary
+                } else {
+                    scheme.onBackground
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 6.dp, bottom = 6.dp),
+            )
+        }
         if (moodCategories.isNotEmpty()) {
             gridItemsIndexed(
                 items = moodCategories,
@@ -113,16 +273,15 @@ internal fun AllMoodsScreen(
                 contentType = { _, _ -> "mood_grid_tile" },
             ) { idx, cat ->
                 val title = dev.sonata.android.ui.i18n.localizeMoodTitle(cat.title, strings)
-                MoodCoverTile(
+                MoodCategoryPlatformTile(
                     titleOrId = cat.title,
                     displayTitle = title,
+                    artworkUrl = cat.thumbnailUrl,
+                    fallbackArtworkUrl = artPool.getOrNull(idx % artPool.size.coerceAtLeast(1)),
                     animated = animatedArtwork,
                     slotIndex = idx,
-                    shape = tileShape,
                     onClick = { onOpenMoodCategory(cat.title, cat.browseId, cat.params) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(if (isBasic) 1.72f else 1.6f),
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         } else {
@@ -132,16 +291,15 @@ internal fun AllMoodsScreen(
                 contentType = { _, _ -> "mood_grid_tile" },
             ) { idx, mood ->
                 val localizedMood = dev.sonata.android.ui.i18n.localizeMoodTitle(mood.displayName, strings)
-                MoodCoverTile(
+                MoodCategoryPlatformTile(
                     titleOrId = mood.displayName,
                     displayTitle = localizedMood,
+                    artworkUrl = null,
+                    fallbackArtworkUrl = artPool.getOrNull(idx % artPool.size.coerceAtLeast(1)),
                     animated = animatedArtwork,
                     slotIndex = idx,
-                    shape = tileShape,
                     onClick = { onOpenMoodCategory(mood.displayName, "", "") },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(if (isBasic) 1.72f else 1.6f),
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
@@ -303,8 +461,18 @@ internal fun ExploreTabContent(
         else -> (screenWidthDp - 44).coerceIn(280, 360).dp
     }
 
-    val mergedSourceShelves = remember(homeState.exploreShelves, homeState.shelves) {
-        if (homeState.exploreShelves.isNotEmpty()) homeState.exploreShelves else homeState.shelves
+    val mergedSourceShelves = remember(homeState.exploreShelves, homeState.radioMixShelves, homeState.shelves) {
+        val out = ArrayList<AndroidHomeShelf>(
+            homeState.exploreShelves.size + homeState.radioMixShelves.size + homeState.shelves.size,
+        )
+        val seenTitles = HashSet<String>()
+        for (shelf in homeState.exploreShelves + homeState.radioMixShelves + homeState.shelves) {
+            val key = shelf.title.trim().lowercase()
+            if (key.isNotBlank() && seenTitles.add(key)) {
+                out.add(shelf)
+            }
+        }
+        out
     }
     if (personalOnlyMode) {
         LazyColumn(
@@ -335,47 +503,23 @@ internal fun ExploreTabContent(
                 playlists.mapNotNull { it.thumbnailUrl }
             ).distinct()
     }
-    val moodSleeves = remember(mergedSourceShelves) {
-        val fromFeed = mergedSourceShelves.flatMap { it.cards }.filter { it.kind == AndroidHomeCardKind.MOOD }
-        val fallback = TopPickMood.entries.map { mood ->
-            AndroidHomeCard(
-                kind = AndroidHomeCardKind.MOOD,
-                id = mood.name,
-                title = mood.displayName,
-                subtitle = "",
-                thumbnailUrl = null,
-                track = null,
-            )
-        }
-        (fromFeed + fallback).distinctBy { it.title }
-    }
-    val resolvedMoodCategories = remember(homeState.moodCategories, moodSleeves) {
-        if (homeState.moodCategories.isNotEmpty()) {
-            homeState.moodCategories
-        } else {
-            moodSleeves.map { card ->
-                AndroidMoodCategory(
-                    title = card.title,
-                    browseId = if (card.id.startsWith("FEmood")) card.id else "",
-                    params = "",
-                    accentColor = 0u,
-                )
-            }
-        }
-    }
     val orderedExploreShelves = remember(mergedSourceShelves) {
         val raw = mergedSourceShelves.filter { shelf ->
             val t = shelf.title.lowercase()
             "forgotten" !in t && "unutulan" !in t && "забыт" !in t &&
-                shelf.cards.any {
-                    it.kind == AndroidHomeCardKind.ALBUM ||
-                        it.kind == AndroidHomeCardKind.PLAYLIST ||
-                        it.kind == AndroidHomeCardKind.ARTIST ||
-                        it.kind == AndroidHomeCardKind.VIDEO
-                }
+                (
+                    shelf.tracks.isNotEmpty() ||
+                        shelf.cards.any {
+                            it.kind == AndroidHomeCardKind.ALBUM ||
+                                it.kind == AndroidHomeCardKind.PLAYLIST ||
+                                it.kind == AndroidHomeCardKind.ARTIST ||
+                                it.kind == AndroidHomeCardKind.VIDEO ||
+                                it.kind == AndroidHomeCardKind.SONG
+                        }
+                    )
         }
-        mergeNewReleaseShelves(raw)
-            .filter { it.cards.isNotEmpty() }
+        orderedHomeShelves(raw)
+            .filter { it.cards.isNotEmpty() || it.tracks.isNotEmpty() }
             .distinctBy { it.title.trim().lowercase() }
     }
     val topReleaseAndChartShelves = remember(orderedExploreShelves) {
@@ -452,11 +596,10 @@ internal fun ExploreTabContent(
     }
     val viralColumns = remember(viralHitsTracks) { viralHitsTracks.chunked(4) }
 
-    val moodRows = remember(resolvedMoodCategories, moodColumns) { resolvedMoodCategories.chunked(moodColumns) }
     if (LocalLunariaColors.current.isBasic) {
         dev.sonata.android.ui.screens.BasicExploreScreen(
-            moodCards = moodSleeves,
-            moodCategories = homeState.moodCategories,
+            moodCards = emptyList(),
+            moodCategories = emptyList(),
             artPool = artPool,
             listState = listState,
             refreshing = homeState.refreshing,
@@ -466,7 +609,7 @@ internal fun ExploreTabContent(
             contentPadding = contentPadding,
             personalizedHeroCards = editorialHeroes.map { it.first },
             viralHitsTracks = viralHitsTracks,
-            exploreShelves = topReleaseAndChartShelves + lowerExploreShelves,
+            exploreShelves = orderedExploreShelves,
             onOpenCard = { card ->
                 val shelfTracks = (editorialHeroes.firstOrNull { it.first.id == card.id }?.second?.tracks)
                     ?: (orderedExploreShelves.firstOrNull { s -> s.cards.any { it.id == card.id } }?.tracks)
@@ -531,7 +674,11 @@ internal fun ExploreTabContent(
                                 strings.featuredChartEyebrow
                             else -> strings.updatedPlaylistEyebrow
                         }
-                        val caption = card.subtitle.ifBlank { shelf.title }
+                        val caption = dev.sonata.android.ui.i18n.localizeHomeSubtitle(
+                            card.subtitle,
+                            card.kind,
+                            strings,
+                        ).ifBlank { dev.sonata.android.ui.i18n.localizeShelfTitle(shelf.title, strings) }
                         ExploreEditorialHeroCard(
                             eyebrow = eyebrow,
                             title = card.title,
@@ -663,43 +810,6 @@ internal fun ExploreTabContent(
                             )
                         }
                     }
-                }
-            }
-        }
-
-        // 2. Moods & Genres section (always-animated SonataMoodAnimatedArt)
-        item(key = "explore_moods_header", contentType = "section_header") {
-            dev.sonata.android.ui.SonataSectionDivider(modifier = Modifier.padding(bottom = 8.dp))
-            SectionHeader(title = dev.sonata.android.ui.i18n.LocalSonataStrings.current.allMoodsAndGenres)
-        }
-
-        itemsIndexed(
-            items = moodRows,
-            key = { rowIdx, row -> "mood_row_${rowIdx}_${row.firstOrNull()?.title.orEmpty()}" },
-            contentType = { _, _ -> "explore_mood_row" },
-        ) { rowIdx, rowItems ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = PAGE_GUTTER, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                rowItems.forEachIndexed { colIdx, cat ->
-                    val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
-                    MoodCoverTile(
-                        titleOrId = cat.title,
-                        displayTitle = dev.sonata.android.ui.i18n.localizeMoodTitle(cat.title, strings),
-                        animated = animatedArtwork,
-                        slotIndex = rowIdx * moodColumns + colIdx,
-                        shape = Shape12,
-                        onClick = { onOpenMoodCategory(cat.title, cat.browseId, cat.params) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .aspectRatio(1.9f),
-                    )
-                }
-                repeat(moodColumns - rowItems.size) {
-                    Spacer(Modifier.weight(1f))
                 }
             }
         }
@@ -900,7 +1010,7 @@ internal fun ExploreViralHitRow(
     val rowBounds = rememberLayoutBoundsHolder()
     val optionsBounds = rememberLayoutBoundsHolder()
     val thumbShape = remember { RoundedCornerShape(8.dp) }
-    val thumb = remember(track.thumbnailUrl) { track.thumbnailUrl.artworkAt(ROW_ART_PX) }
+    val thumb = remember(track.id, track.thumbnailUrl) { track.effectiveArtworkAt(ROW_ART_PX) }
     val thumbReq = rememberArtworkRequest(thumb, ROW_ART_PX, ROW_ART_PX)
     val isDownloaded = track.id in LocalDownloadedTrackIds.current
 

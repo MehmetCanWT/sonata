@@ -61,11 +61,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.sonata.android.LocalAppBackdrop
+import dev.sonata.android.LocalGlassDarkSurface
 import dev.sonata.android.backdrop.Backdrop
+import dev.sonata.android.glassMenuPrimaryInk
+import dev.sonata.android.glassMenuSecondaryInk
 import dev.sonata.android.data.ActiveDownload
 import dev.sonata.android.data.AppLanguage
 import dev.sonata.android.data.DesignTheme
 import dev.sonata.android.ui.SonataIcons
+import dev.sonata.android.ui.nowPlayingAccent
 import dev.sonata.android.ui.components.TrackInfoIcon
 import dev.sonata.android.ui.components.TrackMenuRow
 import dev.sonata.android.ui.components.TrackMenuSectionDivider
@@ -105,6 +109,7 @@ fun NowPlayingOptionsMenu(
     activeLyricFontName: String? = null,
     appLanguage: AppLanguage = AppLanguage.SYSTEM,
     backdrop: Backdrop? = null,
+    forceDarkGlass: Boolean = true,
     onDismiss: () -> Unit,
     onOpenConnectDevices: () -> Unit = {},
     onToggleLike: () -> Unit,
@@ -164,8 +169,12 @@ fun NowPlayingOptionsMenu(
                 .padding(start = 16.dp, end = 18.dp, top = 56.dp, bottom = 20.dp),
             contentAlignment = Alignment.TopEnd,
         ) {
-            CompositionLocalProvider(LocalAppBackdrop provides targetBackdrop) {
+            CompositionLocalProvider(
+                LocalAppBackdrop provides targetBackdrop,
+                LocalGlassDarkSurface provides forceDarkGlass,
+            ) {
             val themeTokens = LocalLunariaColors.current
+            val menuPrimaryInk = glassMenuPrimaryInk(forceDarkGlass)
             val menuShape = remember(themeTokens.designTheme) {
                 menuCardShape(themeTokens.designTheme)
             }
@@ -186,10 +195,10 @@ fun NowPlayingOptionsMenu(
                     .padding(horizontal = 10.dp, vertical = 12.dp),
             ) {
                 val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
+                val menuAccent = if (forceDarkGlass) nowPlayingAccent() else themeTokens.petalLavender
                 val likeTint = when {
-                    !isLiked -> themeTokens.onSurfacePrimary
-                    themeTokens.isMaterial3 -> MaterialTheme.colorScheme.onSecondaryContainer
-                    else -> themeTokens.petalLavender
+                    !isLiked -> menuPrimaryInk
+                    else -> menuAccent
                 }
                 // Top 3-button quick strip: Like, Add to Playlist, Share (strictly in-app)
                 Row(
@@ -210,7 +219,7 @@ fun NowPlayingOptionsMenu(
                     QuickTopTile(
                         icon = TrackPlaylistAddIcon,
                         label = strings.playlistLabel,
-                        tint = themeTokens.onSurfacePrimary,
+                        tint = menuPrimaryInk,
                         onClick = {
                             onDismiss()
                             onAddToPlaylist()
@@ -220,7 +229,7 @@ fun NowPlayingOptionsMenu(
                     QuickTopTile(
                         icon = TrackShareIcon,
                         label = strings.share,
-                        tint = themeTokens.onSurfacePrimary,
+                        tint = menuPrimaryInk,
                         onClick = {
                             onDismiss()
                             onShareInApp()
@@ -238,7 +247,7 @@ fun NowPlayingOptionsMenu(
                     icon = SonataIcons.Wifi,
                     title = eco.connectDevicesTitle,
                     subtitle = connectDeviceName?.let { eco.connectPlayingOn(it) } ?: eco.connectThisPhone,
-                    tint = if (connectDeviceName != null) Color(0xFF34C759) else themeTokens.onSurfacePrimary,
+                    tint = if (connectDeviceName != null) Color(0xFF34C759) else menuPrimaryInk,
                     onClick = {
                         onDismiss()
                         onOpenConnectDevices()
@@ -315,7 +324,7 @@ fun NowPlayingOptionsMenu(
                     icon = SonataIcons.History,
                     title = strings.sleepTimer,
                     subtitle = sleepTimerRemainingMinutes?.let { strings.sleepMinutesRemaining(it) } ?: strings.sleepOff,
-                    tint = if (sleepTimerRemainingMinutes != null) themeTokens.petalLavender else themeTokens.onSurfacePrimary,
+                    tint = if (sleepTimerRemainingMinutes != null) menuAccent else menuPrimaryInk,
                     onClick = {
                         onDismiss()
                         onOpenSleepTimer()
@@ -474,16 +483,17 @@ private fun PopoverSwitchRow(
     val themeTokens = LocalLunariaColors.current
     val scheme = MaterialTheme.colorScheme
     val haptics = LocalHapticFeedback.current
+    val primaryInk = glassMenuPrimaryInk()
     val rowShape = remember(themeTokens.designTheme) { menuRowShape(themeTokens.designTheme) }
     val checkedTrack = when (themeTokens.designTheme) {
         DesignTheme.MATERIAL_3 -> scheme.primary
         DesignTheme.CRIMSON_RELIQUARY -> themeTokens.petalLavender
-        DesignTheme.BASIC -> if (themeTokens.isDark) Color.White else themeTokens.onSurfacePrimary
+        DesignTheme.BASIC -> if (primaryInk == Color.White) Color.White else primaryInk
     }
     val checkedThumb = when (themeTokens.designTheme) {
         DesignTheme.MATERIAL_3 -> scheme.onPrimary
         DesignTheme.CRIMSON_RELIQUARY -> Color.White
-        DesignTheme.BASIC -> if (themeTokens.isDark) Color(0xFF111114) else Color.White
+        DesignTheme.BASIC -> if (primaryInk == Color.White) Color(0xFF111114) else Color.White
     }
     Row(
         modifier = Modifier
@@ -504,7 +514,7 @@ private fun PopoverSwitchRow(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (checked) checkedTrack else themeTokens.onSurfacePrimary,
+                tint = if (checked) checkedTrack else primaryInk,
                 modifier = Modifier.size(19.5.dp),
             )
         }
@@ -515,7 +525,7 @@ private fun PopoverSwitchRow(
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
             ),
-            color = themeTokens.onSurfacePrimary,
+            color = primaryInk,
             modifier = Modifier.weight(1f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -529,8 +539,8 @@ private fun PopoverSwitchRow(
             colors = SwitchDefaults.colors(
                 checkedThumbColor = checkedThumb,
                 checkedTrackColor = checkedTrack,
-                uncheckedThumbColor = if (themeTokens.isDark) Color.White else themeTokens.eclipseSurface,
-                uncheckedTrackColor = themeTokens.onSurfaceSecondary.copy(alpha = 0.28f),
+                uncheckedThumbColor = Color.White,
+                uncheckedTrackColor = primaryInk.copy(alpha = 0.24f),
                 uncheckedBorderColor = Color.Transparent,
             ),
         )
@@ -561,9 +571,11 @@ private fun LyricsOffsetStepperRow(
 ) {
     val themeTokens = LocalLunariaColors.current
     val haptics = LocalHapticFeedback.current
+    val primaryInk = glassMenuPrimaryInk()
+    val secondaryInk = glassMenuSecondaryInk()
     val formatted = remember(offsetMs) { formatLyricOffsetLabel(offsetMs) }
-    val stepFill = themeTokens.eclipseCard.copy(alpha = if (themeTokens.isDark) 0.78f else 0.90f)
-    val stepBorder = themeTokens.cardStroke.copy(alpha = if (themeTokens.isDark) 0.65f else 0.85f)
+    val stepFill = primaryInk.copy(alpha = 0.14f)
+    val stepBorder = primaryInk.copy(alpha = 0.22f)
     val canDecrease = offsetMs > MIN_TRACK_LYRIC_OFFSET_MS
     val canIncrease = offsetMs < MAX_TRACK_LYRIC_OFFSET_MS
     Row(
@@ -580,7 +592,7 @@ private fun LyricsOffsetStepperRow(
             Icon(
                 imageVector = SonataIcons.LyricsQuote,
                 contentDescription = null,
-                tint = if (offsetMs != 0L) themeTokens.petalLavender else themeTokens.onSurfacePrimary,
+                tint = if (offsetMs != 0L) themeTokens.petalLavender else primaryInk,
                 modifier = Modifier.size(19.5.dp),
             )
         }
@@ -591,7 +603,7 @@ private fun LyricsOffsetStepperRow(
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
             ),
-            color = themeTokens.onSurfacePrimary,
+            color = primaryInk,
             modifier = Modifier.weight(1f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -620,11 +632,7 @@ private fun LyricsOffsetStepperRow(
                 ) {
                     Text(
                         text = "−",
-                        color = if (canDecrease) {
-                            themeTokens.onSurfacePrimary
-                        } else {
-                            themeTokens.onSurfaceSecondary.copy(alpha = 0.40f)
-                        },
+                        color = if (canDecrease) primaryInk else secondaryInk.copy(alpha = 0.45f),
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                     )
@@ -635,7 +643,7 @@ private fun LyricsOffsetStepperRow(
                     .heightIn(min = 32.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(
-                        if (offsetMs != 0L) themeTokens.petalLavender.copy(alpha = 0.14f) else Color.Transparent,
+                        if (offsetMs != 0L) themeTokens.petalLavender.copy(alpha = 0.18f) else Color.Transparent,
                     )
                     .combinedClickable(
                         onClick = {
@@ -661,7 +669,7 @@ private fun LyricsOffsetStepperRow(
                         fontWeight = FontWeight.SemiBold,
                         fontFeatureSettings = "tnum",
                     ),
-                    color = if (offsetMs != 0L) themeTokens.petalLavender else themeTokens.onSurfaceSecondary,
+                    color = if (offsetMs != 0L) themeTokens.petalLavender else secondaryInk,
                 )
             }
             Box(
@@ -684,11 +692,7 @@ private fun LyricsOffsetStepperRow(
                 ) {
                     Text(
                         text = "+",
-                        color = if (canIncrease) {
-                            themeTokens.onSurfacePrimary
-                        } else {
-                            themeTokens.onSurfaceSecondary.copy(alpha = 0.40f)
-                        },
+                        color = if (canIncrease) primaryInk else secondaryInk.copy(alpha = 0.45f),
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                     )

@@ -84,6 +84,7 @@ import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.data.DesignTheme
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import dev.sonata.android.ui.artworkAt
+import dev.sonata.android.ui.effectiveArtworkAt
 import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.rememberSafeTopInset
 import dev.sonata.android.ui.theme.SonataRadioWavesIcon
@@ -127,7 +128,7 @@ internal data class NavTabSpec(
 internal val PrimaryTabs = listOf(
     NavTabSpec(AndroidTab.Home, "Home", SonataIcons.Home),
     NavTabSpec(AndroidTab.Explore, "Explore", SonataIcons.TabExplore),
-    NavTabSpec(AndroidTab.Radio, "Radio", SonataRadioWavesIcon),
+    NavTabSpec(AndroidTab.Radio, "Mix", SonataRadioWavesIcon),
     NavTabSpec(AndroidTab.Library, "Library", SonataIcons.TabLibrary),
     NavTabSpec(AndroidTab.Search, "Search", SonataIcons.TabSearch),
 )
@@ -315,6 +316,8 @@ internal fun FloatingTopChrome(
                     text = strings.allMoodsAndGenres,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
             } else if (showListeningHistory) {
@@ -322,6 +325,8 @@ internal fun FloatingTopChrome(
                     text = strings.listeningHistory,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
             } else {
@@ -483,26 +488,28 @@ internal fun FloatingTopChrome(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onHistoryClick),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = SonataIcons.History,
-                        contentDescription = dev.sonata.android.ui.i18n.LocalSonataStrings.current.listeningHistory,
-                        tint = glassInk,
-                        modifier = Modifier.size(19.dp),
+                if (!showListeningHistory) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onHistoryClick),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = SonataIcons.History,
+                            contentDescription = dev.sonata.android.ui.i18n.LocalSonataStrings.current.listeningHistory,
+                            tint = glassInk,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .height(18.dp)
+                            .background(glassInk.copy(alpha = 0.18f)),
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .width(1.dp)
-                        .height(18.dp)
-                        .background(glassInk.copy(alpha = 0.18f)),
-                )
                 AvatarCircleContent(
                     profile = accountProfile,
                     signedIn = signedIn,
@@ -745,7 +752,10 @@ internal fun SonataGlassNavBar(
     val visibleTabs = remember(personalOnlyMode) {
         if (personalOnlyMode) {
             PrimaryTabs.filter {
-                it.tab == AndroidTab.Home || it.tab == AndroidTab.Library || it.tab == AndroidTab.Search
+                it.tab == AndroidTab.Home ||
+                    it.tab == AndroidTab.Radio ||
+                    it.tab == AndroidTab.Library ||
+                    it.tab == AndroidTab.Search
             }
         } else {
             PrimaryTabs
@@ -1054,7 +1064,7 @@ internal fun GlassMiniPlayer(
                     .border(0.5.dp, themeTokens.cardStroke, artShape),
                 contentAlignment = Alignment.Center,
             ) {
-                val thumb = remember(track.thumbnailUrl) { track.thumbnailUrl.artworkAt(ROW_ART_PX) }
+                val thumb = remember(track.id, track.thumbnailUrl) { track.effectiveArtworkAt(ROW_ART_PX) }
                 val thumbRequest = rememberArtworkRequest(thumb, ROW_ART_PX, ROW_ART_PX)
                 if (thumbRequest != null) {
                     AsyncImage(

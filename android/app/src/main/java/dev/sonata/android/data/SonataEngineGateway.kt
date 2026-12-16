@@ -273,6 +273,36 @@ interface PersonalStatsGateway {
     )
     suspend fun queryListeningStats(window: AndroidStatsWindow): AndroidStatsSummary
 
+    suspend fun recordPlayOutcome(
+        track: AndroidTrack,
+        sourceTag: String,
+        playedSecs: ULong,
+        localHour: UByte?,
+        manualSelect: Boolean,
+        playedAtUnix: ULong?,
+    ) = recordListeningStat(track, sourceTag, playedSecs, playedAtUnix)
+
+    suspend fun getPersonalMixes(
+        candidates: List<AndroidTrack>,
+        likedTrackIds: List<String>,
+        localHour: UByte?,
+        forceRefresh: Boolean,
+    ): List<uniffi.sonata_android.AndroidPersonalMix> = emptyList()
+
+    suspend fun refreshPersonalMix(
+        mixId: String,
+        candidates: List<AndroidTrack>,
+        likedTrackIds: List<String>,
+        localHour: UByte?,
+    ): uniffi.sonata_android.AndroidPersonalMix? = null
+
+    suspend fun excludeFromMixes(scope: String, key: String, displayLabel: String) = Unit
+    suspend fun removeMixExclusion(scope: String, key: String) = Unit
+    suspend fun listMixExclusions(): List<uniffi.sonata_android.AndroidMixExclusion> = emptyList()
+    suspend fun isMixHistoryPaused(): Boolean = false
+    suspend fun setMixHistoryPaused(paused: Boolean) = Unit
+    suspend fun clearMixHistory() = Unit
+
     suspend fun checkForUpdates(): AndroidUpdateInfo
     suspend fun checkForUpdatesForVersion(currentVersion: String): AndroidUpdateInfo
 }
@@ -848,6 +878,46 @@ class NativeSonataEngineGateway(
 
     override suspend fun queryListeningStats(window: AndroidStatsWindow): AndroidStatsSummary =
         engine.queryListeningStats(window)
+
+    override suspend fun recordPlayOutcome(
+        track: AndroidTrack,
+        sourceTag: String,
+        playedSecs: ULong,
+        localHour: UByte?,
+        manualSelect: Boolean,
+        playedAtUnix: ULong?,
+    ) = engine.recordPlayOutcome(track, sourceTag, playedSecs, localHour, manualSelect, playedAtUnix)
+
+    override suspend fun getPersonalMixes(
+        candidates: List<AndroidTrack>,
+        likedTrackIds: List<String>,
+        localHour: UByte?,
+        forceRefresh: Boolean,
+    ): List<uniffi.sonata_android.AndroidPersonalMix> =
+        engine.getPersonalMixes(candidates, likedTrackIds, localHour, forceRefresh)
+
+    override suspend fun refreshPersonalMix(
+        mixId: String,
+        candidates: List<AndroidTrack>,
+        likedTrackIds: List<String>,
+        localHour: UByte?,
+    ): uniffi.sonata_android.AndroidPersonalMix? =
+        engine.refreshPersonalMix(mixId, candidates, likedTrackIds, localHour)
+
+    override suspend fun excludeFromMixes(scope: String, key: String, displayLabel: String) =
+        engine.excludeFromMixes(scope, key, displayLabel)
+
+    override suspend fun removeMixExclusion(scope: String, key: String) =
+        engine.removeMixExclusion(scope, key)
+
+    override suspend fun listMixExclusions(): List<uniffi.sonata_android.AndroidMixExclusion> =
+        engine.listMixExclusions()
+
+    override suspend fun isMixHistoryPaused(): Boolean = engine.isMixHistoryPaused()
+
+    override suspend fun setMixHistoryPaused(paused: Boolean) = engine.setMixHistoryPaused(paused)
+
+    override suspend fun clearMixHistory() = engine.clearMixHistory()
 
     override suspend fun automixModelsStatus(): AndroidAutomixModelsStatus =
         engine.automixModelsStatus()

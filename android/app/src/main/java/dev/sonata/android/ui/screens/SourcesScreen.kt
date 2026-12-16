@@ -58,6 +58,7 @@ import dev.sonata.android.data.LocalAudioTrack
 import dev.sonata.android.data.LocalMusicScanner
 import dev.sonata.android.data.SonataSettingsState
 import dev.sonata.android.ui.SonataIcons
+import dev.sonata.android.ui.contrastingForegroundFor
 import dev.sonata.android.ui.i18n.SourcesStrings
 import dev.sonata.android.ui.i18n.sourcesStrings
 import dev.sonata.android.ui.theme.BasicPalette
@@ -235,7 +236,7 @@ fun SourcesHubContent(
                         SourcesPillButton(
                             label = src.grantPermission,
                             containerColor = primaryText,
-                            contentColor = if (primaryText == Color.White) BasicPalette.NeutralInk else Color.White,
+                            contentColor = contrastingForegroundFor(primaryText),
                             onClick = onRequestLocalPermission,
                         )
                     }
@@ -491,7 +492,7 @@ fun SourcesHubContent(
                             SourcesPillButton(
                                 label = src.addFolder,
                                 containerColor = primaryText,
-                                contentColor = if (primaryText == Color.White) BasicPalette.NeutralInk else Color.White,
+                                contentColor = contrastingForegroundFor(primaryText),
                                 onClick = onAddLocalMusicFolder,
                             )
                             if (settings.localMusicFolders.isNotEmpty()) {

@@ -228,6 +228,30 @@ enum class DownloadStorageLocation(
 }
 
 /**
+ * Material 3 custom palette generation style (tonal chroma & harmony curve).
+ */
+enum class MaterialPaletteStyle {
+    TONAL_SPOT,
+    VIBRANT,
+    EXPRESSIVE,
+    NEUTRAL,
+    MONOCHROME,
+}
+
+/**
+ * User-created Material 3 custom color palette persisted in preferences & backups.
+ */
+@Immutable
+data class CustomMaterialPalette(
+    val id: String,
+    val name: String,
+    val seedArgb: Long,
+    val secondaryArgb: Long = 0L,
+    val tertiaryArgb: Long = 0L,
+    val style: MaterialPaletteStyle = MaterialPaletteStyle.TONAL_SPOT,
+)
+
+/**
  * User-saved named 5-band equalizer preset.
  */
 @Immutable
@@ -424,6 +448,12 @@ data class SonataSettingsState(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val widgetTheme: WidgetTheme = WidgetTheme.ONE_UI,
     val materialDynamicColor: Boolean = true,
+    val materialCustomSeedArgb: Long = 0L,
+    val materialCustomSecondaryArgb: Long = 0L,
+    val materialCustomTertiaryArgb: Long = 0L,
+    val materialPaletteStyle: MaterialPaletteStyle = MaterialPaletteStyle.TONAL_SPOT,
+    val materialSavedPalettes: List<CustomMaterialPalette> = emptyList(),
+    val materialActivePaletteId: String = "",
     val liquidGlassEnabled: Boolean = true,
     val glassPerformance: Boolean = false,
     val reduceDynamicBlur: Boolean = false,
@@ -467,6 +497,7 @@ data class SonataSettingsState(
     val autoplayEnabled: Boolean = true,
     val shuffleEnabled: Boolean = false,
     val shuffledPlaylistIds: Set<String> = emptySet(),
+    val savedMixPlaylists: Map<String, String> = emptyMap(),
     val repeatMode: Int = 0,
 
     // Lyrics
@@ -571,6 +602,12 @@ data class SonataSettingsState(
         themeMode = themeMode,
         widgetTheme = widgetTheme,
         materialDynamicColor = materialDynamicColor,
+        materialCustomSeedArgb = materialCustomSeedArgb,
+        materialCustomSecondaryArgb = materialCustomSecondaryArgb,
+        materialCustomTertiaryArgb = materialCustomTertiaryArgb,
+        materialPaletteStyle = materialPaletteStyle,
+        materialSavedPalettes = materialSavedPalettes,
+        materialActivePaletteId = materialActivePaletteId,
         liquidGlassEnabled = liquidGlassEnabled,
         glassPerformance = glassPerformance,
         reduceDynamicBlur = reduceDynamicBlur,
@@ -1344,6 +1381,20 @@ class SonataPreferences internal constructor(
             enumField("theme_mode", { it.themeMode }, { s, v -> s.copy(themeMode = v) }, parser = ::parseThemeMode),
             enumField("widget_theme", { it.widgetTheme }, { s, v -> s.copy(widgetTheme = v) }),
             boolField("material_dynamic_color", { it.materialDynamicColor }, { s, v -> s.copy(materialDynamicColor = v) }),
+            longField("material_custom_seed_argb", { it.materialCustomSeedArgb }, { s, v -> s.copy(materialCustomSeedArgb = v) }),
+            longField("material_custom_secondary_argb", { it.materialCustomSecondaryArgb }, { s, v -> s.copy(materialCustomSecondaryArgb = v) }),
+            longField("material_custom_tertiary_argb", { it.materialCustomTertiaryArgb }, { s, v -> s.copy(materialCustomTertiaryArgb = v) }),
+            enumField("material_palette_style", { it.materialPaletteStyle }, { s, v -> s.copy(materialPaletteStyle = v) }),
+            stringField("material_active_palette_id", { it.materialActivePaletteId }, { s, v -> s.copy(materialActivePaletteId = v) }),
+            customField(
+                key = "material_saved_palettes",
+                get = { it.materialSavedPalettes },
+                set = { s, v -> s.copy(materialSavedPalettes = v) },
+                readStore = { store, _ -> parseCustomMaterialPalettes(store.getString("material_saved_palettes", null)) },
+                writeStore = { editor, v -> editor.putString("material_saved_palettes", encodeCustomMaterialPalettes(v)) },
+                readBackup = { obj, _ -> parseCustomMaterialPalettes(obj.optJSONArray("material_saved_palettes")) },
+                writeBackup = { obj, v -> obj.put("material_saved_palettes", encodeCustomMaterialPalettesJsonArray(v)) },
+            ),
             boolField("liquid_glass_enabled", { it.liquidGlassEnabled }, { s, v -> s.copy(liquidGlassEnabled = v) }),
             boolField("glass_performance", { it.glassPerformance }, { s, v -> s.copy(glassPerformance = v) }),
             boolField("reduce_dynamic_blur", { it.reduceDynamicBlur }, { s, v -> s.copy(reduceDynamicBlur = v) }),
@@ -1448,6 +1499,15 @@ class SonataPreferences internal constructor(
                 writeStore = { editor, v -> editor.putString("shuffled_playlist_ids", encodeExactStringSet(v)) },
                 readBackup = { obj, _ -> parseExactStringSet(obj.optJSONArray("shuffled_playlist_ids")) },
                 writeBackup = { obj, v -> obj.put("shuffled_playlist_ids", JSONArray().apply { v.forEach { put(it) } }) },
+            ),
+            customField(
+                key = "saved_mix_playlists",
+                get = { it.savedMixPlaylists },
+                set = { s, v -> s.copy(savedMixPlaylists = v) },
+                readStore = { store, _ -> parseDeviceEqProfiles(store.getString("saved_mix_playlists", null)) },
+                writeStore = { editor, v -> editor.putString("saved_mix_playlists", encodeDeviceEqProfiles(v)) },
+                readBackup = { obj, _ -> parseDeviceEqProfiles(obj.optJSONObject("saved_mix_playlists")) },
+                writeBackup = { obj, v -> obj.put("saved_mix_playlists", encodeDeviceEqProfilesJsonObject(v)) },
             ),
             intField("repeat_mode", { it.repeatMode }, { s, v -> s.copy(repeatMode = v) }),
 
@@ -1992,6 +2052,63 @@ class SonataPreferences internal constructor(
                     )
                 }
             }
+
+        internal fun encodeCustomMaterialPalettesJsonArray(palettes: List<CustomMaterialPalette>): JSONArray =
+            JSONArray().apply {
+                palettes.take(24).forEach { p ->
+                    val cleanName = p.name.trim().take(40)
+                    val cleanId = p.id.trim().take(64)
+                    if (cleanId.isNotEmpty() && cleanName.isNotEmpty() && p.seedArgb != 0L) {
+                        put(
+                            JSONObject().apply {
+                                put("id", cleanId)
+                                put("name", cleanName)
+                                put("seed_argb", p.seedArgb)
+                                put("secondary_argb", p.secondaryArgb)
+                                put("tertiary_argb", p.tertiaryArgb)
+                                put("style", p.style.name)
+                            },
+                        )
+                    }
+                }
+            }
+
+        internal fun encodeCustomMaterialPalettes(palettes: List<CustomMaterialPalette>): String =
+            encodeCustomMaterialPalettesJsonArray(palettes).toString()
+
+        internal fun parseCustomMaterialPalettes(array: JSONArray?): List<CustomMaterialPalette> {
+            if (array == null) return emptyList()
+            val out = ArrayList<CustomMaterialPalette>(array.length())
+            val seen = HashSet<String>()
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                val id = obj.optString("id", "").trim()
+                val name = obj.optString("name", "").trim()
+                val seed = obj.optLong("seed_argb", 0L)
+                if (id.isEmpty() || name.isEmpty() || seed == 0L || !seen.add(id)) continue
+                val sec = obj.optLong("secondary_argb", 0L)
+                val ter = obj.optLong("tertiary_argb", 0L)
+                val style = runCatching {
+                    MaterialPaletteStyle.valueOf(obj.optString("style", MaterialPaletteStyle.TONAL_SPOT.name))
+                }.getOrDefault(MaterialPaletteStyle.TONAL_SPOT)
+                out.add(
+                    CustomMaterialPalette(
+                        id = id,
+                        name = name,
+                        seedArgb = seed,
+                        secondaryArgb = sec,
+                        tertiaryArgb = ter,
+                        style = style,
+                    ),
+                )
+            }
+            return out.take(24)
+        }
+
+        internal fun parseCustomMaterialPalettes(raw: String?): List<CustomMaterialPalette> {
+            if (raw.isNullOrBlank()) return emptyList()
+            return runCatching { parseCustomMaterialPalettes(JSONArray(raw)) }.getOrDefault(emptyList())
+        }
 
         internal fun encodeCustomEqPresets(presets: List<CustomEqPreset>): String =
             encodeCustomEqPresetsJsonArray(presets).toString()

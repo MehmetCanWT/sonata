@@ -64,13 +64,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import dev.sonata.android.HomeShelfLayout
+import dev.sonata.android.MoodCategoryPlatformTile
 import dev.sonata.android.PinnedCollectionEntry
 import dev.sonata.android.TrackScrollActivity
 import dev.sonata.android.VideoShelfCard
 import dev.sonata.android.classifyHomeShelfLayout
+import dev.sonata.android.collectHomeMoodFallbackArt
 import dev.sonata.android.data.AppLanguage
 import dev.sonata.android.data.SonataSettingsState
-import dev.sonata.android.mergeNewReleaseShelves
+import dev.sonata.android.HOME_TRACK_ROWS
+import dev.sonata.android.HomeChartCard
+import dev.sonata.android.HomeChartTrack
+import dev.sonata.android.orderedHomeShelves
+import dev.sonata.android.ui.i18n.homeChart
+import dev.sonata.android.ui.i18n.localizeHomeSubtitle
+import dev.sonata.android.ui.i18n.localizeShelfTitle
 import dev.sonata.android.resolveShelfTrackItems
 import dev.sonata.android.ui.CARD_ART_PX
 import dev.sonata.android.ui.HEADER_ART_PX
@@ -81,12 +89,14 @@ import dev.sonata.android.ui.SonataSectionDivider
 import dev.sonata.android.ui.SonataShimmerHost
 import dev.sonata.android.ui.artworkAt
 import dev.sonata.android.ui.components.MoodCoverArtwork
+import dev.sonata.android.ui.effectiveArtworkAt
 import dev.sonata.android.ui.feedSkeleton
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.i18n.localizeMoodTitle
+import dev.sonata.android.ui.player.CardCanvasSurface
+import dev.sonata.android.ui.player.rememberCardCanvas
 import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.rememberLayoutBoundsHolder
-import dev.sonata.android.ui.screens.RadioMixesScreen
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import dev.sonata.android.ui.trackColumnWidth
 import dev.sonata.android.viewmodel.AuthUiState
@@ -96,6 +106,7 @@ import dev.sonata.android.viewmodel.ServersSourcesUiState
 import dev.sonata.android.viewmodel.displayName
 import uniffi.sonata_android.AndroidHomeCard
 import uniffi.sonata_android.AndroidHomeCardKind
+import uniffi.sonata_android.AndroidHomeShelf
 import uniffi.sonata_android.AndroidPlaylist
 import uniffi.sonata_android.AndroidTrack
 import java.util.Calendar
@@ -157,7 +168,7 @@ internal fun Material3HomeScreen(
     }
 
     val shelves = remember(homeState.shelves) {
-        mergeNewReleaseShelves(homeState.shelves)
+        orderedHomeShelves(homeState.shelves)
             .filter { it.cards.any { c -> c.kind != AndroidHomeCardKind.MOOD } || it.tracks.isNotEmpty() }
             .distinctBy { it.title.trim().lowercase() }
     }
@@ -256,6 +267,9 @@ internal fun Material3HomeScreen(
                         val (card, shelfTracks) = featuredPair
                         M3FeaturedHeroCard(
                             card = card,
+                            shelfTracks = shelfTracks,
+                            animatedArtwork = settings.animatedArtwork,
+                            reduceAnimation = settings.reduceAnimation,
                             onOpen = { onOpenCard(card, shelfTracks) },
                             onPlay = {
                                 card.track?.let { onPlayTrack(it, shelfTracks) }
@@ -266,64 +280,54 @@ internal fun Material3HomeScreen(
                     }
                 }
 
-                // 4. Find Your Mood bespoke artwork shelf (category filter chips removed from Home)
-                if (!settings.hideHomeMoods && homeState.moodCategories.isNotEmpty()) {
+                // 4. Find Your Mood (Home-only: exactly 2 side-by-side full-width cards + "See all")
+                if (!settings.hideHomeMoods && !serversState.personalOnlyMode && homeState.moodCategories.isNotEmpty()) {
                     item(key = "m3_moods_hdr", contentType = "section_hdr") {
                         SonataSectionDivider(modifier = Modifier.padding(vertical = 2.dp))
                         M3SectionHeader(
                             title = strings.findYourMood,
+                            actionLabel = strings.seeAll,
                             onClick = onShowAllMoods,
                         )
                     }
                     item(key = "m3_moods_row", contentType = "moods_row") {
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        val moodPreviewItems = remember(homeState.moodCategories) {
+                            homeState.moodCategories.take(2)
+                        }
+                        val moodFallbackArt = remember(homeState.shelves, homeState.exploreShelves, libraryState.lastPlayedTracks) {
+                            collectHomeMoodFallbackArt(
+                                shelves = homeState.shelves,
+                                exploreShelves = homeState.exploreShelves,
+                                tracks = libraryState.lastPlayedTracks,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = PAGE_GUTTER),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            itemsIndexed(homeState.moodCategories.take(16), key = { _, it -> "m3m_${it.title}" }) { idx, cat ->
+                            moodPreviewItems.forEachIndexed { idx, cat ->
                                 val title = localizeMoodTitle(cat.title, strings)
-                                Box(
-                                    modifier = Modifier
-                                        .width(156.dp)
-                                        .height(98.dp)
-                                        .clip(M3CardShape)
-                                        .clickable {
-                                            if (cat.browseId.isNotBlank()) {
-                                                onOpenMoodCategory(cat.title, cat.browseId, cat.params)
-                                            } else {
-                                                onOpenMood(cat.title)
-                                            }
-                                        },
-                                ) {
-                                    MoodCoverArtwork(
-                                        titleOrId = cat.title,
-                                        animated = settings.animatedArtwork,
-                                        slotIndex = idx,
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentDescription = title,
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .background(
-                                                Brush.verticalGradient(
-                                                    0f to Color.Transparent,
-                                                    0.45f to Color(0xFF100E16).copy(alpha = 0.24f),
-                                                    1f to Color(0xFF100E16).copy(alpha = 0.80f),
-                                                ),
-                                            ),
-                                    )
-                                    Text(
-                                        text = title,
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = Color.White,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier
-                                            .align(Alignment.BottomStart)
-                                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                                    )
-                                }
+                                MoodCategoryPlatformTile(
+                                    titleOrId = cat.title,
+                                    displayTitle = title,
+                                    artworkUrl = cat.thumbnailUrl,
+                                    fallbackArtworkUrl = moodFallbackArt.getOrNull(idx % moodFallbackArt.size.coerceAtLeast(1)),
+                                    animated = settings.animatedArtwork,
+                                    slotIndex = idx,
+                                    onClick = {
+                                        if (cat.browseId.isNotBlank()) {
+                                            onOpenMoodCategory(cat.title, cat.browseId, cat.params)
+                                        } else {
+                                            onOpenMood(cat.title)
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            if (moodPreviewItems.size == 1) {
+                                Spacer(Modifier.weight(1f))
                             }
                         }
                     }
@@ -382,16 +386,22 @@ internal fun Material3HomeScreen(
                     }
                     val layout = classifyHomeShelfLayout(shelf, galleryCards)
                     val listTracks = resolveShelfTrackItems(shelf)
-                    val isTopPickShelf = sIdx == 0 || "pick" in shelf.title.lowercase() || "seçilen" in shelf.title.lowercase()
+                    val ranked = homeChart(shelf.title) != null
+                    val isTopPickShelf = ranked || sIdx == 0 ||
+                        "pick" in shelf.title.lowercase() ||
+                        "seçilen" in shelf.title.lowercase() ||
+                        "выбор" in shelf.title.lowercase() ||
+                        "подбор" in shelf.title.lowercase() ||
+                        "для вас" in shelf.title.lowercase()
                     val cardWidth = if (isTopPickShelf) 172.dp else 148.dp
                     if (layout == HomeShelfLayout.LIST && listTracks.isNotEmpty()) {
-                        val trackColumns = listTracks.chunked(4)
+                        val trackColumns = listTracks.chunked(HOME_TRACK_ROWS)
                         item(key = "m3s_list_${sIdx}_${shelf.title}", contentType = "track_group") {
                             val colWidth = trackColumnWidth(LocalConfiguration.current.screenWidthDp.dp)
                             val rowState = rememberLazyListState()
                             val snap = rememberSnapFlingBehavior(lazyListState = rowState)
                             SonataSectionDivider(modifier = Modifier.padding(vertical = 2.dp))
-                            M3SectionHeader(title = shelf.title)
+                            M3SectionHeader(title = localizeShelfTitle(shelf.title, strings))
                             LazyRow(
                                 state = rowState,
                                 flingBehavior = snap,
@@ -401,14 +411,10 @@ internal fun Material3HomeScreen(
                                 itemsIndexed(
                                     items = trackColumns,
                                     key = { cIdx, col -> "m3sl_${sIdx}_${cIdx}_${col.firstOrNull()?.id.orEmpty()}" },
-                                ) { _, colTracks ->
-                                    Surface(
-                                        shape = M3HeroShape,
-                                        color = scheme.surfaceContainerLow,
-                                        modifier = Modifier.width(colWidth),
-                                    ) {
-                                        Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                                            colTracks.forEach { tr ->
+                                ) { page, colTracks ->
+                                    Column(modifier = Modifier.width(colWidth)) {
+                                        colTracks.forEachIndexed { tIdx, tr ->
+                                            HomeChartTrack(ranked, page, tIdx) {
                                                 M3ExpressiveTrackRow(
                                                     track = tr,
                                                     isCurrent = tr.id == activeTrackId,
@@ -416,6 +422,7 @@ internal fun Material3HomeScreen(
                                                     onClick = { onPlayTrack(tr, listTracks) },
                                                     onOptions = { bounds -> onTrackOptions(tr, bounds) },
                                                     onLongClick = { bounds -> onTrackLongClick(tr, bounds) },
+                                                    showLikeButton = false,
                                                 )
                                             }
                                         }
@@ -427,70 +434,68 @@ internal fun Material3HomeScreen(
                         val isVideoShelf = layout == HomeShelfLayout.VIDEO
                         item(key = "m3s_hdr_${sIdx}_${shelf.title}", contentType = "section_hdr") {
                             SonataSectionDivider(modifier = Modifier.padding(vertical = 2.dp))
-                            M3SectionHeader(title = shelf.title)
+                            M3SectionHeader(title = localizeShelfTitle(shelf.title, strings))
                         }
                         item(key = "m3s_row_${sIdx}_${shelf.title}", contentType = "shelf_row") {
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                items(galleryCards, key = { c -> "m3c_${sIdx}_${c.id}_${c.title}" }) { card ->
+                                itemsIndexed(galleryCards, key = { _, c -> "m3c_${sIdx}_${c.id}_${c.title}" }) { index, card ->
                                     val dispatchCard = if (isVideoShelf && card.track != null && card.kind != AndroidHomeCardKind.VIDEO) {
                                         card.copy(kind = AndroidHomeCardKind.VIDEO)
                                     } else {
                                         card
                                     }
-                                    if (isVideoShelf) {
-                                        val isCurrent = activeTrackId != null && card.track?.id == activeTrackId
-                                        VideoShelfCard(
-                                            card = card,
-                                            isCurrent = isCurrent,
-                                            isPlaying = isCurrent && isPlaying,
-                                            onClick = { onOpenCard(dispatchCard, shelf.tracks) },
-                                            onLongClick = { bounds ->
-                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                onCardLongClick(dispatchCard, strings.videos.uppercase(), false, bounds)
-                                            },
-                                            squareThumbnails = settings.squareVideoThumbnails,
-                                        )
-                                    } else {
-                                        M3GalleryCard(
-                                            title = card.title,
-                                            subtitle = card.subtitle,
-                                            artworkUrl = card.thumbnailUrl,
-                                            isCircle = card.kind == AndroidHomeCardKind.ARTIST,
-                                            onClick = { onOpenCard(dispatchCard, shelf.tracks) },
-                                            onLongClick = { bounds ->
-                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                onCardLongClick(card, null, false, bounds)
-                                            },
-                                            modifier = Modifier.width(cardWidth),
-                                        )
+                                    HomeChartCard(ranked && !isVideoShelf, index) {
+                                        if (isVideoShelf) {
+                                            val isCurrent = activeTrackId != null && card.track?.id == activeTrackId
+                                            VideoShelfCard(
+                                                card = card,
+                                                isCurrent = isCurrent,
+                                                isPlaying = isCurrent && isPlaying,
+                                                onClick = { onOpenCard(dispatchCard, shelf.tracks) },
+                                                onLongClick = { bounds ->
+                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    onCardLongClick(dispatchCard, strings.videos.uppercase(), false, bounds)
+                                                },
+                                                squareThumbnails = settings.squareVideoThumbnails,
+                                            )
+                                        } else {
+                                            M3GalleryCard(
+                                                title = card.title,
+                                                subtitle = localizeHomeSubtitle(card.subtitle, card.kind, strings),
+                                                artworkUrl = card.thumbnailUrl,
+                                                isCircle = card.kind == AndroidHomeCardKind.ARTIST,
+                                                onClick = { onOpenCard(dispatchCard, shelf.tracks) },
+                                                onLongClick = { bounds ->
+                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    onCardLongClick(card, null, false, bounds)
+                                                },
+                                                modifier = Modifier.width(cardWidth),
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     } else if (shelf.tracks.isNotEmpty()) {
                         item(key = "m3st_group_${sIdx}_${shelf.title}", contentType = "track_group") {
-                            M3SectionHeader(title = shelf.title)
-                            Surface(
-                                shape = M3HeroShape,
-                                color = scheme.surfaceContainerLow,
+                            M3SectionHeader(title = localizeShelfTitle(shelf.title, strings))
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = PAGE_GUTTER),
                             ) {
-                                Column(modifier = Modifier.padding(vertical = 6.dp)) {
-                                    shelf.tracks.take(5).forEach { tr ->
-                                        M3ExpressiveTrackRow(
-                                            track = tr,
-                                            isCurrent = tr.id == activeTrackId,
-                                            isPlaying = isPlaying,
-                                            onClick = { onPlayTrack(tr, shelf.tracks) },
-                                            onOptions = { bounds -> onTrackOptions(tr, bounds) },
-                                            onLongClick = { bounds -> onTrackLongClick(tr, bounds) },
-                                        )
-                                    }
+                                shelf.tracks.take(5).forEach { tr ->
+                                    M3ExpressiveTrackRow(
+                                        track = tr,
+                                        isCurrent = tr.id == activeTrackId,
+                                        isPlaying = isPlaying,
+                                        onClick = { onPlayTrack(tr, shelf.tracks) },
+                                        onOptions = { bounds -> onTrackOptions(tr, bounds) },
+                                        onLongClick = { bounds -> onTrackLongClick(tr, bounds) },
+                                    )
                                 }
                             }
                         }
@@ -568,6 +573,9 @@ private fun M3QuickResumeTile(
 @Composable
 private fun M3FeaturedHeroCard(
     card: AndroidHomeCard,
+    shelfTracks: List<AndroidTrack>,
+    animatedArtwork: Boolean,
+    reduceAnimation: Boolean,
     onOpen: () -> Unit,
     onPlay: () -> Unit,
     onLongClick: (Rect?) -> Unit,
@@ -576,7 +584,14 @@ private fun M3FeaturedHeroCard(
     val strings = LocalSonataStrings.current
     val haptics = LocalHapticFeedback.current
     val bounds = rememberLayoutBoundsHolder()
-    val artReq = rememberArtworkRequest(card.thumbnailUrl.artworkAt(HEADER_ART_PX), 640, 400)
+    val artUrl = remember(card.id, card.thumbnailUrl) { card.effectiveArtworkAt(HEADER_ART_PX) }
+    val artReq = rememberArtworkRequest(artUrl, 640, 400)
+    val cardCanvas = rememberCardCanvas(
+        card = card,
+        shelfTracks = shelfTracks,
+        animatedArtwork = animatedArtwork,
+        reduceAnimation = reduceAnimation,
+    )
 
     val tokens = LocalLunariaColors.current
     Box(
@@ -601,6 +616,14 @@ private fun M3FeaturedHeroCard(
                 model = artReq,
                 contentDescription = card.title,
                 contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        if (cardCanvas != null && animatedArtwork && !reduceAnimation) {
+            CardCanvasSurface(
+                media = cardCanvas,
+                isVisible = true,
+                reduceAnimation = reduceAnimation,
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -643,7 +666,7 @@ private fun M3FeaturedHeroCard(
             )
             if (card.subtitle.isNotBlank()) {
                 Text(
-                    text = card.subtitle,
+                    text = localizeHomeSubtitle(card.subtitle, card.kind, strings),
                     style = MaterialTheme.typography.bodyMedium,
                     color = Color.White.copy(alpha = 0.78f),
                     maxLines = 1,
@@ -713,8 +736,13 @@ internal fun M3GalleryCard(
                 .fillMaxWidth()
                 .aspectRatio(1f)
                 .clip(shape)
-                .background(scheme.surfaceContainerHigh)
-                .border(0.75.dp, scheme.outlineVariant.copy(alpha = 0.28f), shape),
+                .then(
+                    if (artReq == null) {
+                        Modifier.background(scheme.surfaceContainerHigh)
+                    } else {
+                        Modifier
+                    },
+                ),
             contentAlignment = Alignment.Center,
         ) {
             if (artReq != null) {
@@ -785,48 +813,23 @@ internal fun Material3ExploreScreen(
 ) {
     val scheme = MaterialTheme.colorScheme
     val strings = LocalSonataStrings.current
-    var selectedSegment by remember { mutableIntStateOf(0) }
     val topPadding = contentPadding.calculateTopPadding() + 54.dp
 
-    if (selectedSegment == 1 && !personalOnlyMode) {
-        Box(modifier = modifier.fillMaxSize()) {
-            RadioMixesScreen(
-                homeShelves = homeState.shelves,
-                radioMixShelves = homeState.radioMixShelves,
-                activeTrack = activeTrack,
-                contentPadding = PaddingValues(
-                    top = topPadding + 56.dp,
-                    bottom = contentPadding.calculateBottomPadding() + 28.dp,
-                ),
-                onStartQuickRadio = { onStartQuickRadio(activeTrack) },
-                onCardClick = { card -> onOpenCard(card, emptyList()) },
-                onCardLongClick = onCardLongClick,
-                onMoodQueryClick = { title, query -> onOpenMood(title.ifBlank { query }) },
-                listState = listState,
-                lastPlayedTracks = lastPlayedTracks,
-                refreshing = homeState.refreshing,
-                onRefresh = onRefresh,
-                onStartTrackRadio = { tr -> onStartQuickRadio(tr) },
-                onStartPersonalStation = onStartPersonalStation,
-                onStartDiscoveryStation = onStartDiscoveryStation,
-                personalOnlyMode = personalOnlyMode,
-                appLanguage = appLanguage,
-                animatedArtwork = animatedArtwork,
-            )
-            M3ExploreSegmentedBar(
-                selectedSegment = selectedSegment,
-                onSelect = { selectedSegment = it },
-                modifier = Modifier.padding(top = topPadding),
-            )
+    val shelves = remember(homeState.exploreShelves, homeState.radioMixShelves, homeState.shelves) {
+        val combined = ArrayList<AndroidHomeShelf>(
+            homeState.exploreShelves.size + homeState.radioMixShelves.size + homeState.shelves.size,
+        )
+        val seen = HashSet<String>()
+        for (shelf in homeState.exploreShelves + homeState.radioMixShelves + homeState.shelves) {
+            val key = shelf.title.trim().lowercase()
+            if (key.isNotBlank() &&
+                "forgotten" !in key && "unutulan" !in key && "забыт" !in key &&
+                seen.add(key)
+            ) {
+                combined.add(shelf)
+            }
         }
-        return
-    }
-
-    val shelves = remember(homeState.exploreShelves, homeState.shelves) {
-        if (homeState.exploreShelves.isNotEmpty()) homeState.exploreShelves else homeState.shelves
-    }
-    val viralTracks = remember(shelves, homeState.tracks) {
-        shelves.flatMap { it.tracks }.ifEmpty { homeState.tracks }.distinctBy { it.id }.take(8)
+        orderedHomeShelves(combined)
     }
 
     TrackScrollActivity(listState)
@@ -835,184 +838,113 @@ internal fun Material3ExploreScreen(
         onRefresh = onRefresh,
         modifier = modifier.fillMaxSize(),
     ) {
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            val cols = if (maxWidth >= 600.dp) 3 else 2
-            val moodRows = remember(homeState.moodCategories, cols) {
-                homeState.moodCategories.chunked(cols)
-            }
-
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    top = topPadding,
-                    bottom = contentPadding.calculateBottomPadding() + 28.dp,
-                ),
-            ) {
-                item(key = "m3_explore_hdr") {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                top = topPadding,
+                bottom = contentPadding.calculateBottomPadding() + 28.dp,
+            ),
+        ) {
+            item(key = "m3_explore_hdr", contentType = "explore_header") {
                     Text(
                         text = strings.exploreHeading,
                         style = MaterialTheme.typography.displayMedium.copy(fontWeight = FontWeight.ExtraBold),
                         color = scheme.onBackground,
                         modifier = Modifier.padding(horizontal = PAGE_GUTTER, vertical = 6.dp),
                     )
-                    if (!personalOnlyMode) {
-                        M3ExploreSegmentedBar(
-                            selectedSegment = selectedSegment,
-                            onSelect = { selectedSegment = it },
-                        )
-                    }
                 }
 
-                if (moodRows.isNotEmpty()) {
-                    item(key = "m3_explore_moods_hdr") {
-                        M3SectionHeader(title = strings.findYourMood)
-                    }
-                    itemsIndexed(moodRows, key = { idx, _ -> "m3_mood_row_$idx" }) { rIdx, pair ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = PAGE_GUTTER, vertical = 5.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            pair.forEachIndexed { colIdx, cat ->
-                                val moodTitle = localizeMoodTitle(cat.title, strings)
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(86.dp)
-                                        .clip(RoundedCornerShape(20.dp))
-                                        .clickable {
-                                            if (cat.browseId.isNotBlank()) {
-                                                onOpenMoodCategory(cat.title, cat.browseId, cat.params)
-                                            } else {
-                                                onOpenMood(cat.title)
+                // Full Explore shelves from all providers (flat Top Songs, Top Worldwide, Top Artists, Playlists, Mixes, Albums, Releases)
+                shelves.forEachIndexed { sIdx, shelf ->
+                    val galleryCards = shelf.cards.filter { it.kind != AndroidHomeCardKind.MOOD }
+                    val layout = classifyHomeShelfLayout(shelf, galleryCards)
+                    val listTracks = resolveShelfTrackItems(shelf)
+                    val ranked = homeChart(shelf.title) != null
+                    val cardWidth = if (ranked || sIdx == 0) 164.dp else 148.dp
+                    if (layout == HomeShelfLayout.LIST && listTracks.isNotEmpty()) {
+                        val trackColumns = listTracks.chunked(HOME_TRACK_ROWS)
+                        item(key = "m3e_list_${sIdx}_${shelf.title}", contentType = "track_group") {
+                            val colWidth = trackColumnWidth(LocalConfiguration.current.screenWidthDp.dp)
+                            val rowState = rememberLazyListState()
+                            val snap = rememberSnapFlingBehavior(lazyListState = rowState)
+                            SonataSectionDivider(modifier = Modifier.padding(vertical = 2.dp))
+                            M3SectionHeader(title = localizeShelfTitle(shelf.title, strings))
+                            LazyRow(
+                                state = rowState,
+                                flingBehavior = snap,
+                                contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                itemsIndexed(
+                                    items = trackColumns,
+                                    key = { cIdx, col -> "m3el_${sIdx}_${cIdx}_${col.firstOrNull()?.id.orEmpty()}" },
+                                ) { page, colTracks ->
+                                    Column(modifier = Modifier.width(colWidth)) {
+                                        colTracks.forEachIndexed { tIdx, tr ->
+                                            val globalIdx = page * HOME_TRACK_ROWS + tIdx + 1
+                                            HomeChartTrack(ranked, page, tIdx) {
+                                                M3ExpressiveTrackRow(
+                                                    track = tr,
+                                                    isCurrent = tr.id == activeTrackId,
+                                                    isPlaying = isPlaying,
+                                                    onClick = { onPlayTrack(tr, listTracks) },
+                                                    onOptions = { bounds -> onTrackOptions(tr, bounds) },
+                                                    onLongClick = { bounds -> onTrackLongClick(tr, globalIdx, bounds) },
+                                                    showLikeButton = false,
+                                                )
                                             }
-                                        },
-                                ) {
-                                    MoodCoverArtwork(
-                                        titleOrId = cat.title,
-                                        animated = animatedArtwork,
-                                        slotIndex = rIdx * cols + colIdx,
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentDescription = moodTitle,
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .background(
-                                                Brush.verticalGradient(
-                                                    0f to Color.Transparent,
-                                                    0.45f to Color(0xFF100E16).copy(alpha = 0.24f),
-                                                    1f to Color(0xFF100E16).copy(alpha = 0.80f),
-                                                ),
-                                            ),
-                                    )
-                                    Text(
-                                        text = moodTitle,
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = Color.White,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier
-                                            .align(Alignment.BottomStart)
-                                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                                    )
-                                }
-                            }
-                            repeat((cols - pair.size).coerceAtLeast(0)) { Spacer(Modifier.weight(1f)) }
-                        }
-                    }
-                }
-
-                if (viralTracks.isNotEmpty()) {
-                    item(key = "m3_explore_viral") {
-                        SonataSectionDivider(modifier = Modifier.padding(vertical = 2.dp))
-                        M3SectionHeader(title = strings.trendingViralHits)
-                        Surface(
-                            shape = M3HeroShape,
-                            color = scheme.surfaceContainerLow,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = PAGE_GUTTER),
-                        ) {
-                            Column(modifier = Modifier.padding(vertical = 6.dp)) {
-                                viralTracks.forEachIndexed { idx, tr ->
-                                    M3ExpressiveTrackRow(
-                                        track = tr,
-                                        isCurrent = tr.id == activeTrackId,
-                                        isPlaying = isPlaying,
-                                        indexBadge = idx + 1,
-                                        onClick = { onPlayTrack(tr, viralTracks) },
-                                        onOptions = { bounds -> onTrackOptions(tr, bounds) },
-                                        onLongClick = { bounds -> onTrackLongClick(tr, idx + 1, bounds) },
-                                    )
+                                        }
+                                    }
                                 }
                             }
                         }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun M3ExploreSegmentedBar(
-    selectedSegment: Int,
-    onSelect: (Int) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val scheme = MaterialTheme.colorScheme
-    val strings = LocalSonataStrings.current
-    val haptics = LocalHapticFeedback.current
-    val items = listOf(strings.exploreSegmentExplore, strings.exploreSegmentRadio)
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = PAGE_GUTTER, vertical = 6.dp)
-            .clip(CircleShape)
-            .background(scheme.surfaceContainerHigh)
-            .border(0.75.dp, scheme.outlineVariant.copy(alpha = 0.35f), CircleShape)
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        items.forEachIndexed { idx, label ->
-            val selected = idx == selectedSegment
-            val pillBg by animateColorAsState(
-                targetValue = if (selected) scheme.secondaryContainer else Color.Transparent,
-                animationSpec = tween(180),
-                label = "m3ExploreSegBg",
-            )
-            val textColor by animateColorAsState(
-                targetValue = if (selected) scheme.onSecondaryContainer else scheme.onSurfaceVariant,
-                animationSpec = tween(180),
-                label = "m3ExploreSegText",
-            )
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 40.dp)
-                    .clip(CircleShape)
-                    .background(pillBg)
-                    .clickable {
-                        if (!selected) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSelect(idx)
+                    } else if (galleryCards.isNotEmpty()) {
+                        val isVideoShelf = layout == HomeShelfLayout.VIDEO
+                        item(key = "m3e_hdr_${sIdx}_${shelf.title}", contentType = "section_hdr") {
+                            SonataSectionDivider(modifier = Modifier.padding(vertical = 2.dp))
+                            M3SectionHeader(title = localizeShelfTitle(shelf.title, strings))
+                        }
+                        item(key = "m3e_row_${sIdx}_${shelf.title}", contentType = "shelf_row") {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                itemsIndexed(
+                                    items = galleryCards,
+                                    key = { cIdx, c -> "m3ec_${sIdx}_${cIdx}_${c.id}_${c.title}" },
+                                ) { index, card ->
+                                    val dispatchCard = if (isVideoShelf && card.track != null && card.kind != AndroidHomeCardKind.VIDEO) {
+                                        card.copy(kind = AndroidHomeCardKind.VIDEO)
+                                    } else {
+                                        card
+                                    }
+                                    HomeChartCard(ranked && !isVideoShelf, index) {
+                                        if (isVideoShelf) {
+                                            val isCurrent = activeTrackId != null && card.track?.id == activeTrackId
+                                            VideoShelfCard(
+                                                card = card,
+                                                isCurrent = isCurrent,
+                                                isPlaying = isCurrent && isPlaying,
+                                                onClick = { onOpenCard(dispatchCard, shelf.tracks) },
+                                                onLongClick = { bounds -> onCardLongClick(dispatchCard, bounds) },
+                                            )
+                                        } else {
+                                            M3GalleryCard(
+                                                title = card.title,
+                                                subtitle = localizeHomeSubtitle(card.subtitle, card.kind, strings),
+                                                artworkUrl = card.thumbnailUrl,
+                                                isCircle = card.kind == AndroidHomeCardKind.ARTIST,
+                                                onClick = { onOpenCard(dispatchCard, shelf.tracks) },
+                                                onLongClick = { bounds -> onCardLongClick(card, bounds) },
+                                                modifier = Modifier.width(cardWidth),
+                                            )
+                                        }
+                                    }
+                                }
                         }
                     }
-                    .padding(vertical = 9.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    ),
-                    color = textColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                }
             }
         }
     }

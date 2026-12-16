@@ -41,6 +41,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,9 +69,12 @@ import dev.sonata.android.ui.ROW_ART_PX
 import dev.sonata.android.ui.SearchField
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.artworkAt
+import dev.sonata.android.ui.contrastingForegroundFor
+import dev.sonata.android.ui.i18n.localizePlaylistName
 import dev.sonata.android.ui.i18n.sourcesStrings
 import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.theme.LocalLunariaColors
+import dev.sonata.android.viewmodel.isAnyLikedCollectionId
 import uniffi.sonata_android.AndroidPlaylist
 import uniffi.sonata_android.AndroidTrack
 
@@ -90,7 +94,16 @@ internal fun filterEditablePlaylistsForTargets(
     val base = playlists
         .filterNot { it.id == SonataViewModel.DOWNLOADS_PLAYLIST_ID }
         .filter { pl ->
-            if (requiresPersonalOnly) pl.id.startsWith(PERSONAL_PLAYLIST_ID_PREFIX) else true
+            val isPersonalOrLocal = pl.id.startsWith(PERSONAL_PLAYLIST_ID_PREFIX) ||
+                pl.id.startsWith("local:")
+            val isEditable = isPersonalOrLocal || pl.isOwned || isAnyLikedCollectionId(pl.id)
+            if (!isEditable) {
+                false
+            } else if (requiresPersonalOnly) {
+                pl.id.startsWith(PERSONAL_PLAYLIST_ID_PREFIX)
+            } else {
+                true
+            }
         }
     val q = searchQuery.trim()
     return if (q.isEmpty()) {
@@ -105,6 +118,7 @@ fun AddToPlaylistSheet(
     visible: Boolean,
     targets: List<AndroidTrack>,
     playlists: List<AndroidPlaylist>,
+    existingPlaylistIds: Set<String> = emptySet(),
     overrideTitle: String? = null,
     overrideSubtitle: String? = null,
     overrideCoverUrl: String? = null,
@@ -127,6 +141,15 @@ fun AddToPlaylistSheet(
         var selectedIds by remember(targets) { mutableStateOf(emptySet<String>()) }
         var searchQuery by remember(targets) { mutableStateOf("") }
         var showCreateDialog by remember { mutableStateOf(false) }
+
+        LaunchedEffect(existingPlaylistIds) {
+            if (existingPlaylistIds.isNotEmpty() && selectedIds.any { it in existingPlaylistIds }) {
+                selectedIds = selectedIds - existingPlaylistIds
+            }
+        }
+        val actionableSelectedIds = remember(selectedIds, existingPlaylistIds) {
+            selectedIds - existingPlaylistIds
+        }
 
         val srcStrings = remember(appLanguage) { sourcesStrings(appLanguage) }
         val hasPersonalTrack = remember(targets) { targets.any { isPersonalTrackId(it.id) } }
@@ -183,16 +206,16 @@ fun AddToPlaylistSheet(
                     )
                 }
                 IconButton(
-                    enabled = selectedIds.isNotEmpty(),
+                    enabled = actionableSelectedIds.isNotEmpty(),
                     onClick = {
-                        onConfirmAdd(selectedIds.toList(), targets)
+                        onConfirmAdd(actionableSelectedIds.toList(), targets)
                         onDismiss()
                     },
                 ) {
                     Icon(
                         imageVector = SonataIcons.Check,
                         contentDescription = sheetStrings.saveToPlaylists,
-                        tint = if (selectedIds.isNotEmpty()) themeTokens.petalLavender else themeTokens.onSurfaceSecondary.copy(alpha = 0.40f),
+                        tint = if (actionableSelectedIds.isNotEmpty()) themeTokens.petalLavender else themeTokens.onSurfaceSecondary.copy(alpha = 0.40f),
                         modifier = Modifier.size(24.dp),
                     )
                 }
@@ -327,7 +350,9 @@ fun AddToPlaylistSheet(
                     key = { idx, pl -> "picker_${idx}_${pl.id}" },
                     contentType = { _, _ -> "playlist_picker_row" },
                 ) { _, playlist ->
-                    val isSelected = playlist.id in selectedIds
+                    val isAlreadyInPlaylist = playlist.id in existingPlaylistIds
+                    val isSelected = !isAlreadyInPlaylist && playlist.id in selectedIds
+                    val displayName = localizePlaylistName(playlist.id, playlist.name, sheetStrings)
                     val coverUrl = remember(playlist.thumbnailUrl) {
                         playlist.thumbnailUrl.artworkAt(ROW_ART_PX)
                     }
@@ -336,7 +361,7 @@ fun AddToPlaylistSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable {
+                            .clickable(enabled = !isAlreadyInPlaylist) {
                                 selectedIds = if (isSelected) {
                                     selectedIds - playlist.id
                                 } else {
@@ -358,7 +383,7 @@ fun AddToPlaylistSheet(
                             if (coverReq != null) {
                                 AsyncImage(
                                     model = coverReq,
-                                    contentDescription = playlist.name,
+                                    contentDescription = displayName,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize(),
                                 )
@@ -374,25 +399,37 @@ fun AddToPlaylistSheet(
 
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = playlist.name,
+                                text = displayName,
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontSize = 15.5.sp,
                                     fontWeight = FontWeight.Medium,
                                 ),
-                                color = themeTokens.onSurfacePrimary,
+                                color = if (isAlreadyInPlaylist) {
+                                    themeTokens.onSurfacePrimary.copy(alpha = 0.68f)
+                                } else {
+                                    themeTokens.onSurfacePrimary
+                                },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
-                            val subtitleText = when {
+                            val baseSubtitle = when {
                                 playlist.id.startsWith(PERSONAL_PLAYLIST_ID_PREFIX) -> srcStrings.personalPlaylistsTitle
-                                playlist.id.startsWith("local:") -> strings.offlineLabel
-                                else -> strings.playlistLabel
+                                playlist.id.startsWith("local:") -> sheetStrings.offlineLabel
+                                else -> sheetStrings.playlistLabel
+                            }
+                            val subtitleText = if (isAlreadyInPlaylist) {
+                                "$baseSubtitle • ${sheetStrings.alreadyAddedBadge}"
+                            } else {
+                                baseSubtitle
                             }
                             Text(
                                 text = subtitleText,
                                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
-                                color = themeTokens.onSurfaceSecondary,
+                                color = if (isAlreadyInPlaylist) {
+                                    themeTokens.petalLavender
+                                } else {
+                                    themeTokens.onSurfaceSecondary
+                                },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -403,19 +440,28 @@ fun AddToPlaylistSheet(
                                 .size(24.dp)
                                 .clip(CircleShape)
                                 .then(
-                                    if (isSelected) {
-                                        Modifier.background(themeTokens.petalLavender, CircleShape)
-                                    } else {
-                                        Modifier.border(1.5.dp, themeTokens.onSurfaceSecondary.copy(alpha = 0.45f), CircleShape)
+                                    when {
+                                        isAlreadyInPlaylist -> Modifier
+                                            .background(themeTokens.petalLavender.copy(alpha = 0.24f), CircleShape)
+                                            .border(1.dp, themeTokens.petalLavender.copy(alpha = 0.55f), CircleShape)
+                                        isSelected -> Modifier.background(themeTokens.petalLavender, CircleShape)
+                                        else -> Modifier.border(1.5.dp, themeTokens.onSurfaceSecondary.copy(alpha = 0.45f), CircleShape)
                                     },
                                 ),
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (isSelected) {
+                            if (isAlreadyInPlaylist) {
+                                Icon(
+                                    imageVector = SonataIcons.Check,
+                                    contentDescription = sheetStrings.alreadyAddedBadge,
+                                    tint = themeTokens.petalLavender,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            } else if (isSelected) {
                                 Icon(
                                     imageVector = SonataIcons.Check,
                                     contentDescription = sheetStrings.selected,
-                                    tint = Color.White,
+                                    tint = contrastingForegroundFor(themeTokens.petalLavender),
                                     modifier = Modifier.size(15.dp),
                                 )
                             }

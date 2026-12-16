@@ -160,6 +160,9 @@ fn normalize_ytm_region(raw: &str) -> Option<String> {
     if lower == "ru" {
         return Some("RU".to_string());
     }
+    if lower == "en" {
+        return Some("US".to_string());
+    }
     if clean.len() == 2 && clean.chars().all(|c| c.is_ascii_uppercase()) {
         return Some(clean.to_string());
     }

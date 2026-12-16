@@ -1023,6 +1023,24 @@ internal open class UniffiVTableCallbackInterfaceAndroidJsCipherSolver(
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -1060,6 +1078,8 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_check_for_updates_
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_clear_lyrics_cache(
 ): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_clear_mix_history(
+): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_complete_tidal_pkce_auth(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_compute_beat_this_mel(
@@ -1089,6 +1109,8 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_delete_server(
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_download_automix_models(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_edit_playlist_metadata(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_exclude_from_mixes(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_export_playlist_json(
 ): Short
@@ -1180,6 +1202,8 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_get_cached_library
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_get_cached_track_analysis(
 ): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_get_personal_mixes(
+): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_get_scrobble_config(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_get_server_album(
@@ -1188,7 +1212,11 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_get_server_playlis
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_import_personal_playlist(
 ): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_is_mix_history_paused(
+): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_is_signed_in(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_list_mix_exclusions(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_list_personal_playlists(
 ): Short
@@ -1214,7 +1242,13 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_read_replaygain_ta
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_record_listening_stat(
 ): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_record_play_outcome(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_refresh_personal_mix(
+): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_remove_from_listening_history(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_remove_mix_exclusion(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_remove_track_from_personal_playlist(
 ): Short
@@ -1281,6 +1315,8 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_set_js_cipher_solv
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_set_language(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_set_like_status(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_set_mix_history_paused(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_set_playlist_saved(
 ): Short
@@ -1388,6 +1424,8 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_check_for_updates_for_ve
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_clear_lyrics_cache(`ptr`: Pointer,
 ): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_clear_mix_history(`ptr`: Pointer,
+): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_complete_tidal_pkce_auth(`ptr`: Pointer,`redirectUrlOrCode`: RustBuffer.ByValue,`codeVerifier`: RustBuffer.ByValue,`clientUniqueKey`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_compute_beat_this_mel(`ptr`: Pointer,`monoPcm22050Le`: RustBuffer.ByValue,
@@ -1417,6 +1455,8 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_delete_server(`ptr`: Poi
 fun uniffi_sonata_android_fn_method_sonataandroidengine_download_automix_models(`ptr`: Pointer,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_edit_playlist_metadata(`ptr`: Pointer,`playlistId`: RustBuffer.ByValue,`title`: RustBuffer.ByValue,`description`: RustBuffer.ByValue,`privacy`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_exclude_from_mixes(`ptr`: Pointer,`scope`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`displayLabel`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_export_playlist_json(`ptr`: Pointer,`name`: RustBuffer.ByValue,`tracks`: RustBuffer.ByValue,
 ): Long
@@ -1508,6 +1548,8 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_get_cached_library_playl
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_get_cached_track_analysis(`ptr`: Pointer,`trackId`: RustBuffer.ByValue,
 ): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_get_personal_mixes(`ptr`: Pointer,`candidates`: RustBuffer.ByValue,`likedTrackIds`: RustBuffer.ByValue,`localHour`: RustBuffer.ByValue,`forceRefresh`: Byte,
+): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_get_scrobble_config(`ptr`: Pointer,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_get_server_album(`ptr`: Pointer,`albumId`: RustBuffer.ByValue,
@@ -1516,8 +1558,12 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_get_server_playlist_trac
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_import_personal_playlist(`ptr`: Pointer,`content`: RustBuffer.ByValue,`fallbackName`: RustBuffer.ByValue,
 ): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_is_mix_history_paused(`ptr`: Pointer,
+): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_is_signed_in(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
+fun uniffi_sonata_android_fn_method_sonataandroidengine_list_mix_exclusions(`ptr`: Pointer,
+): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_list_personal_playlists(`ptr`: Pointer,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_list_server_albums(`ptr`: Pointer,`serverId`: RustBuffer.ByValue,`libraryId`: RustBuffer.ByValue,`artistId`: RustBuffer.ByValue,
@@ -1542,7 +1588,13 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_read_replaygain_tags(`pt
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_record_listening_stat(`ptr`: Pointer,`track`: RustBuffer.ByValue,`sourceTag`: RustBuffer.ByValue,`playedSecs`: Long,`playedAtUnix`: RustBuffer.ByValue,
 ): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_record_play_outcome(`ptr`: Pointer,`track`: RustBuffer.ByValue,`sourceTag`: RustBuffer.ByValue,`playedSecs`: Long,`localHour`: RustBuffer.ByValue,`manualSelect`: Byte,`playedAtUnix`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_refresh_personal_mix(`ptr`: Pointer,`mixId`: RustBuffer.ByValue,`candidates`: RustBuffer.ByValue,`likedTrackIds`: RustBuffer.ByValue,`localHour`: RustBuffer.ByValue,
+): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_remove_from_listening_history(`ptr`: Pointer,`videoId`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_remove_mix_exclusion(`ptr`: Pointer,`scope`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_remove_track_from_personal_playlist(`ptr`: Pointer,`playlistId`: RustBuffer.ByValue,`trackId`: RustBuffer.ByValue,
 ): Long
@@ -1609,6 +1661,8 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_set_js_cipher_solver(`pt
 fun uniffi_sonata_android_fn_method_sonataandroidengine_set_language(`ptr`: Pointer,`languageCode`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_set_like_status(`ptr`: Pointer,`videoId`: RustBuffer.ByValue,`liked`: Byte,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_set_mix_history_paused(`ptr`: Pointer,`paused`: Byte,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_set_playlist_saved(`ptr`: Pointer,`playlistId`: RustBuffer.ByValue,`saved`: Byte,
 ): Long
@@ -1805,6 +1859,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_clear_lyrics_cache() != 9624.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_clear_mix_history() != 47850.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_complete_tidal_pkce_auth() != 45499.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1848,6 +1905,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_edit_playlist_metadata() != 21676.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_exclude_from_mixes() != 38646.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_export_playlist_json() != 11509.toShort()) {
@@ -1985,6 +2045,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_get_cached_track_analysis() != 20044.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_get_personal_mixes() != 37073.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_get_scrobble_config() != 33606.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1997,7 +2060,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_import_personal_playlist() != 17943.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_is_mix_history_paused() != 57872.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_is_signed_in() != 60665.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_list_mix_exclusions() != 60583.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_list_personal_playlists() != 41757.toShort()) {
@@ -2036,7 +2105,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_record_listening_stat() != 23470.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_record_play_outcome() != 16114.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_refresh_personal_mix() != 11637.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_remove_from_listening_history() != 49488.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_remove_mix_exclusion() != 889.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_remove_track_from_personal_playlist() != 19078.toShort()) {
@@ -2136,6 +2214,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_set_like_status() != 64662.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_set_mix_history_paused() != 1794.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_set_playlist_saved() != 53886.toShort()) {
@@ -2423,6 +2504,29 @@ public object FfiConverterUByte: FfiConverter<UByte, Byte> {
 
     override fun write(value: UByte, buf: ByteBuffer) {
         buf.put(value.toByte())
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterUShort: FfiConverter<UShort, Short> {
+    override fun lift(value: Short): UShort {
+        return value.toUShort()
+    }
+
+    override fun read(buf: ByteBuffer): UShort {
+        return lift(buf.getShort())
+    }
+
+    override fun lower(value: UShort): Short {
+        return value.toShort()
+    }
+
+    override fun allocationSize(value: UShort) = 2UL
+
+    override fun write(value: UShort, buf: ByteBuffer) {
+        buf.putShort(value.toShort())
     }
 }
 
@@ -2782,6 +2886,11 @@ public interface SonataAndroidEngineInterface {
     suspend fun `clearLyricsCache`()
     
     /**
+     * Clears all local listening history and mix snapshots (clean cold-start reset).
+     */
+    suspend fun `clearMixHistory`()
+    
+    /**
      * Completes native Tidal PKCE sign-in, persists the session, and activates Tidal as the active provider.
      */
     suspend fun `completeTidalPkceAuth`(`redirectUrlOrCode`: kotlin.String, `codeVerifier`: kotlin.String, `clientUniqueKey`: kotlin.String): AndroidAccountProfile
@@ -2855,6 +2964,11 @@ public interface SonataAndroidEngineInterface {
      * Updates a user-owned playlist's title/description routed strictly to the active signed-in provider.
      */
     suspend fun `editPlaylistMetadata`(`playlistId`: kotlin.String, `title`: kotlin.String?, `description`: kotlin.String?, `privacy`: kotlin.String?)
+    
+    /**
+     * Adds a track or artist exclusion ("Don't recommend again") and invalidates cached mix snapshots.
+     */
+    suspend fun `excludeFromMixes`(`scope`: kotlin.String, `key`: kotlin.String, `displayLabel`: kotlin.String)
     
     /**
      * Formats a playlist and its tracks as a versioned JSON export envelope.
@@ -3083,6 +3197,12 @@ public interface SonataAndroidEngineInterface {
     suspend fun `getCachedTrackAnalysis`(`trackId`: kotlin.String): AndroidTrackAnalysis?
     
     /**
+     * Generates offline-first Personalized User Mixes (On Repeat, Forgotten Favorites, Discovery,
+     * Time of Day, and Taste Cluster Mixes) from local `stats.db` + active candidate pool.
+     */
+    suspend fun `getPersonalMixes`(`candidates`: List<AndroidTrack>, `likedTrackIds`: List<kotlin.String>, `localHour`: kotlin.UByte?, `forceRefresh`: kotlin.Boolean): List<AndroidPersonalMix>
+    
+    /**
      * Loads persisted Last.fm and ListenBrainz scrobbling configuration (`scrobble.json`).
      */
     suspend fun `getScrobbleConfig`(): AndroidScrobbleConfig
@@ -3103,9 +3223,19 @@ public interface SonataAndroidEngineInterface {
     suspend fun `importPersonalPlaylist`(`content`: kotlin.String, `fallbackName`: kotlin.String): AndroidPersonalPlaylist
     
     /**
+     * Returns whether local listening history recording is currently paused.
+     */
+    suspend fun `isMixHistoryPaused`(): kotlin.Boolean
+    
+    /**
      * Returns whether the currently active catalog provider has an authenticated session.
      */
     fun `isSignedIn`(): kotlin.Boolean
+    
+    /**
+     * Lists all active "Don't recommend again" track/artist exclusions.
+     */
+    suspend fun `listMixExclusions`(): List<AndroidMixExclusion>
     
     /**
      * Lists all locally persisted personal playlists.
@@ -3168,9 +3298,25 @@ public interface SonataAndroidEngineInterface {
     suspend fun `recordListeningStat`(`track`: AndroidTrack, `sourceTag`: kotlin.String, `playedSecs`: kotlin.ULong, `playedAtUnix`: kotlin.ULong?)
     
     /**
+     * Records an implicit-feedback playback outcome (`Completed`, `Partial`, `EarlySkip`, `Browsed`)
+     * with actual listened seconds, local wall-clock hour, and manual-select signal.
+     */
+    suspend fun `recordPlayOutcome`(`track`: AndroidTrack, `sourceTag`: kotlin.String, `playedSecs`: kotlin.ULong, `localHour`: kotlin.UByte?, `manualSelect`: kotlin.Boolean, `playedAtUnix`: kotlin.ULong?)
+    
+    /**
+     * Rotates the deterministic seed for a single personalized mix without touching playback.
+     */
+    suspend fun `refreshPersonalMix`(`mixId`: kotlin.String, `candidates`: List<AndroidTrack>, `likedTrackIds`: List<kotlin.String>, `localHour`: kotlin.UByte?): AndroidPersonalMix?
+    
+    /**
      * Removes `video_id` from YouTube Music listening history only when YTM is active, signed in, and ID is YTM-native.
      */
     suspend fun `removeFromListeningHistory`(`videoId`: kotlin.String): kotlin.Boolean
+    
+    /**
+     * Removes a previously added mix exclusion.
+     */
+    suspend fun `removeMixExclusion`(`scope`: kotlin.String, `key`: kotlin.String)
     
     /**
      * Removes a track by ID from a locally persisted personal playlist.
@@ -3339,6 +3485,11 @@ public interface SonataAndroidEngineInterface {
      * Persists like/unlike status routed strictly to the active signed-in provider.
      */
     suspend fun `setLikeStatus`(`videoId`: kotlin.String, `liked`: kotlin.Boolean)
+    
+    /**
+     * Pauses or resumes local listening history recording for mixes and stats.
+     */
+    suspend fun `setMixHistoryPaused`(`paused`: kotlin.Boolean)
     
     /**
      * Saves or removes an external playlist or album routed strictly to the active signed-in provider.
@@ -3700,6 +3851,31 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
+     * Clears all local listening history and mix snapshots (clean cold-start reset).
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `clearMixHistory`() {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_clear_mix_history(
+                thisPtr,
+                
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_void(future) },
+        // lift function
+        { Unit },
+        
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
      * Completes native Tidal PKCE sign-in, persists the session, and activates Tidal as the active provider.
      */
     @Throws(SonataAndroidException::class)
@@ -4042,6 +4218,31 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
             UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_edit_playlist_metadata(
                 thisPtr,
                 FfiConverterString.lower(`playlistId`),FfiConverterOptionalString.lower(`title`),FfiConverterOptionalString.lower(`description`),FfiConverterOptionalString.lower(`privacy`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_void(future) },
+        // lift function
+        { Unit },
+        
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Adds a track or artist exclusion ("Don't recommend again") and invalidates cached mix snapshots.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `excludeFromMixes`(`scope`: kotlin.String, `key`: kotlin.String, `displayLabel`: kotlin.String) {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_exclude_from_mixes(
+                thisPtr,
+                FfiConverterString.lower(`scope`),FfiConverterString.lower(`key`),FfiConverterString.lower(`displayLabel`),
             )
         },
         { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_void(future, callback, continuation) },
@@ -5121,6 +5322,31 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
+     * Generates offline-first Personalized User Mixes (On Repeat, Forgotten Favorites, Discovery,
+     * Time of Day, and Taste Cluster Mixes) from local `stats.db` + active candidate pool.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `getPersonalMixes`(`candidates`: List<AndroidTrack>, `likedTrackIds`: List<kotlin.String>, `localHour`: kotlin.UByte?, `forceRefresh`: kotlin.Boolean) : List<AndroidPersonalMix> {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_get_personal_mixes(
+                thisPtr,
+                FfiConverterSequenceTypeAndroidTrack.lower(`candidates`),FfiConverterSequenceString.lower(`likedTrackIds`),FfiConverterOptionalUByte.lower(`localHour`),FfiConverterBoolean.lower(`forceRefresh`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterSequenceTypeAndroidPersonalMix.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
      * Loads persisted Last.fm and ListenBrainz scrobbling configuration (`scrobble.json`).
      */
     @Throws(SonataAndroidException::class)
@@ -5217,6 +5443,30 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
+     * Returns whether local listening history recording is currently paused.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `isMixHistoryPaused`() : kotlin.Boolean {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_is_mix_history_paused(
+                thisPtr,
+                
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_i8(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_i8(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_i8(future) },
+        // lift function
+        { FfiConverterBoolean.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
      * Returns whether the currently active catalog provider has an authenticated session.
      */override fun `isSignedIn`(): kotlin.Boolean {
             return FfiConverterBoolean.lift(
@@ -5229,6 +5479,30 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
     )
     }
     
+
+    
+    /**
+     * Lists all active "Don't recommend again" track/artist exclusions.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `listMixExclusions`() : List<AndroidMixExclusion> {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_list_mix_exclusions(
+                thisPtr,
+                
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterSequenceTypeAndroidMixExclusion.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
 
     
     /**
@@ -5519,6 +5793,56 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
+     * Records an implicit-feedback playback outcome (`Completed`, `Partial`, `EarlySkip`, `Browsed`)
+     * with actual listened seconds, local wall-clock hour, and manual-select signal.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `recordPlayOutcome`(`track`: AndroidTrack, `sourceTag`: kotlin.String, `playedSecs`: kotlin.ULong, `localHour`: kotlin.UByte?, `manualSelect`: kotlin.Boolean, `playedAtUnix`: kotlin.ULong?) {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_record_play_outcome(
+                thisPtr,
+                FfiConverterTypeAndroidTrack.lower(`track`),FfiConverterString.lower(`sourceTag`),FfiConverterULong.lower(`playedSecs`),FfiConverterOptionalUByte.lower(`localHour`),FfiConverterBoolean.lower(`manualSelect`),FfiConverterOptionalULong.lower(`playedAtUnix`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_void(future) },
+        // lift function
+        { Unit },
+        
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Rotates the deterministic seed for a single personalized mix without touching playback.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `refreshPersonalMix`(`mixId`: kotlin.String, `candidates`: List<AndroidTrack>, `likedTrackIds`: List<kotlin.String>, `localHour`: kotlin.UByte?) : AndroidPersonalMix? {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_refresh_personal_mix(
+                thisPtr,
+                FfiConverterString.lower(`mixId`),FfiConverterSequenceTypeAndroidTrack.lower(`candidates`),FfiConverterSequenceString.lower(`likedTrackIds`),FfiConverterOptionalUByte.lower(`localHour`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterOptionalTypeAndroidPersonalMix.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
      * Removes `video_id` from YouTube Music listening history only when YTM is active, signed in, and ID is YTM-native.
      */
     @Throws(SonataAndroidException::class)
@@ -5536,6 +5860,31 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_i8(future) },
         // lift function
         { FfiConverterBoolean.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Removes a previously added mix exclusion.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `removeMixExclusion`(`scope`: kotlin.String, `key`: kotlin.String) {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_remove_mix_exclusion(
+                thisPtr,
+                FfiConverterString.lower(`scope`),FfiConverterString.lower(`key`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_void(future) },
+        // lift function
+        { Unit },
+        
         // Error FFI converter
         SonataAndroidException.ErrorHandler,
     )
@@ -6318,6 +6667,31 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
             UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_set_like_status(
                 thisPtr,
                 FfiConverterString.lower(`videoId`),FfiConverterBoolean.lower(`liked`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_void(future) },
+        // lift function
+        { Unit },
+        
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Pauses or resumes local listening history recording for mixes and stats.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `setMixHistoryPaused`(`paused`: kotlin.Boolean) {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_set_mix_history_paused(
+                thisPtr,
+                FfiConverterBoolean.lower(`paused`),
             )
         },
         { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_void(future, callback, continuation) },
@@ -8246,11 +8620,92 @@ public object FfiConverterTypeAndroidLyricsProviderResult: FfiConverterRustBuffe
 
 
 
+data class AndroidMixExclusion (
+    var `scope`: kotlin.String, 
+    var `key`: kotlin.String, 
+    var `displayLabel`: kotlin.String, 
+    var `createdAtUnix`: kotlin.ULong
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidMixExclusion: FfiConverterRustBuffer<AndroidMixExclusion> {
+    override fun read(buf: ByteBuffer): AndroidMixExclusion {
+        return AndroidMixExclusion(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidMixExclusion) = (
+            FfiConverterString.allocationSize(value.`scope`) +
+            FfiConverterString.allocationSize(value.`key`) +
+            FfiConverterString.allocationSize(value.`displayLabel`) +
+            FfiConverterULong.allocationSize(value.`createdAtUnix`)
+    )
+
+    override fun write(value: AndroidMixExclusion, buf: ByteBuffer) {
+            FfiConverterString.write(value.`scope`, buf)
+            FfiConverterString.write(value.`key`, buf)
+            FfiConverterString.write(value.`displayLabel`, buf)
+            FfiConverterULong.write(value.`createdAtUnix`, buf)
+    }
+}
+
+
+
+data class AndroidMixTrack (
+    var `track`: AndroidTrack, 
+    var `score`: kotlin.Float, 
+    var `reason`: AndroidMixReason, 
+    var `clusterId`: kotlin.UShort?
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidMixTrack: FfiConverterRustBuffer<AndroidMixTrack> {
+    override fun read(buf: ByteBuffer): AndroidMixTrack {
+        return AndroidMixTrack(
+            FfiConverterTypeAndroidTrack.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterTypeAndroidMixReason.read(buf),
+            FfiConverterOptionalUShort.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidMixTrack) = (
+            FfiConverterTypeAndroidTrack.allocationSize(value.`track`) +
+            FfiConverterFloat.allocationSize(value.`score`) +
+            FfiConverterTypeAndroidMixReason.allocationSize(value.`reason`) +
+            FfiConverterOptionalUShort.allocationSize(value.`clusterId`)
+    )
+
+    override fun write(value: AndroidMixTrack, buf: ByteBuffer) {
+            FfiConverterTypeAndroidTrack.write(value.`track`, buf)
+            FfiConverterFloat.write(value.`score`, buf)
+            FfiConverterTypeAndroidMixReason.write(value.`reason`, buf)
+            FfiConverterOptionalUShort.write(value.`clusterId`, buf)
+    }
+}
+
+
+
 data class AndroidMoodCategory (
     var `title`: kotlin.String, 
     var `browseId`: kotlin.String, 
     var `params`: kotlin.String, 
-    var `accentColor`: kotlin.UInt
+    var `accentColor`: kotlin.UInt, 
+    var `thumbnailUrl`: kotlin.String?
 ) {
     
     companion object
@@ -8266,6 +8721,7 @@ public object FfiConverterTypeAndroidMoodCategory: FfiConverterRustBuffer<Androi
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterUInt.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
@@ -8273,7 +8729,8 @@ public object FfiConverterTypeAndroidMoodCategory: FfiConverterRustBuffer<Androi
             FfiConverterString.allocationSize(value.`title`) +
             FfiConverterString.allocationSize(value.`browseId`) +
             FfiConverterString.allocationSize(value.`params`) +
-            FfiConverterUInt.allocationSize(value.`accentColor`)
+            FfiConverterUInt.allocationSize(value.`accentColor`) +
+            FfiConverterOptionalString.allocationSize(value.`thumbnailUrl`)
     )
 
     override fun write(value: AndroidMoodCategory, buf: ByteBuffer) {
@@ -8281,6 +8738,7 @@ public object FfiConverterTypeAndroidMoodCategory: FfiConverterRustBuffer<Androi
             FfiConverterString.write(value.`browseId`, buf)
             FfiConverterString.write(value.`params`, buf)
             FfiConverterUInt.write(value.`accentColor`, buf)
+            FfiConverterOptionalString.write(value.`thumbnailUrl`, buf)
     }
 }
 
@@ -8489,6 +8947,66 @@ public object FfiConverterTypeAndroidPendingExtensionVerification: FfiConverterR
             FfiConverterULong.write(value.`createdAtSecs`, buf)
             FfiConverterString.write(value.`scope`, buf)
             FfiConverterULong.write(value.`revision`, buf)
+    }
+}
+
+
+
+data class AndroidPersonalMix (
+    var `id`: kotlin.String, 
+    var `kind`: AndroidMixKind, 
+    var `title`: kotlin.String, 
+    var `subtitle`: kotlin.String, 
+    var `seed`: kotlin.ULong, 
+    var `generatedAtUnix`: kotlin.ULong, 
+    var `isPersonalized`: kotlin.Boolean, 
+    var `skippedMissingCount`: kotlin.UInt, 
+    var `tracks`: List<AndroidMixTrack>
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidPersonalMix: FfiConverterRustBuffer<AndroidPersonalMix> {
+    override fun read(buf: ByteBuffer): AndroidPersonalMix {
+        return AndroidPersonalMix(
+            FfiConverterString.read(buf),
+            FfiConverterTypeAndroidMixKind.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterSequenceTypeAndroidMixTrack.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidPersonalMix) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterTypeAndroidMixKind.allocationSize(value.`kind`) +
+            FfiConverterString.allocationSize(value.`title`) +
+            FfiConverterString.allocationSize(value.`subtitle`) +
+            FfiConverterULong.allocationSize(value.`seed`) +
+            FfiConverterULong.allocationSize(value.`generatedAtUnix`) +
+            FfiConverterBoolean.allocationSize(value.`isPersonalized`) +
+            FfiConverterUInt.allocationSize(value.`skippedMissingCount`) +
+            FfiConverterSequenceTypeAndroidMixTrack.allocationSize(value.`tracks`)
+    )
+
+    override fun write(value: AndroidPersonalMix, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterTypeAndroidMixKind.write(value.`kind`, buf)
+            FfiConverterString.write(value.`title`, buf)
+            FfiConverterString.write(value.`subtitle`, buf)
+            FfiConverterULong.write(value.`seed`, buf)
+            FfiConverterULong.write(value.`generatedAtUnix`, buf)
+            FfiConverterBoolean.write(value.`isPersonalized`, buf)
+            FfiConverterUInt.write(value.`skippedMissingCount`, buf)
+            FfiConverterSequenceTypeAndroidMixTrack.write(value.`tracks`, buf)
     }
 }
 
@@ -10039,6 +10557,227 @@ public object FfiConverterTypeAndroidLyricsSyncKind: FfiConverterRustBuffer<Andr
 
 
 
+enum class AndroidMixKind {
+    
+    ON_REPEAT,
+    FORGOTTEN_FAVORITES,
+    DISCOVERY,
+    TIME_OF_DAY,
+    TASTE_CLUSTER,
+    CHILL_FOCUS,
+    ENERGY_BOOST;
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidMixKind: FfiConverterRustBuffer<AndroidMixKind> {
+    override fun read(buf: ByteBuffer) = try {
+        AndroidMixKind.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: AndroidMixKind) = 4UL
+
+    override fun write(value: AndroidMixKind, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+sealed class AndroidMixReason {
+    
+    data class PlayedRecently(
+        val `count`: kotlin.UInt, 
+        val `days`: kotlin.UInt) : AndroidMixReason() {
+        companion object
+    }
+    
+    data class ForgottenFavorite(
+        val `daysSinceLast`: kotlin.UInt, 
+        val `totalCompleted`: kotlin.UInt) : AndroidMixReason() {
+        companion object
+    }
+    
+    object LikedFavorite : AndroidMixReason()
+    
+    
+    data class SessionNeighbor(
+        val `seedTitle`: kotlin.String) : AndroidMixReason() {
+        companion object
+    }
+    
+    data class SimilarArtistInLibrary(
+        val `seedArtist`: kotlin.String) : AndroidMixReason() {
+        companion object
+    }
+    
+    data class AcousticMatch(
+        val `bpm`: kotlin.UInt?) : AndroidMixReason() {
+        companion object
+    }
+    
+    data class TimeOfDayFit(
+        val `bucket`: AndroidTimeBucket) : AndroidMixReason() {
+        companion object
+    }
+    
+    object ColdStartRecentlyAdded : AndroidMixReason()
+    
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidMixReason : FfiConverterRustBuffer<AndroidMixReason>{
+    override fun read(buf: ByteBuffer): AndroidMixReason {
+        return when(buf.getInt()) {
+            1 -> AndroidMixReason.PlayedRecently(
+                FfiConverterUInt.read(buf),
+                FfiConverterUInt.read(buf),
+                )
+            2 -> AndroidMixReason.ForgottenFavorite(
+                FfiConverterUInt.read(buf),
+                FfiConverterUInt.read(buf),
+                )
+            3 -> AndroidMixReason.LikedFavorite
+            4 -> AndroidMixReason.SessionNeighbor(
+                FfiConverterString.read(buf),
+                )
+            5 -> AndroidMixReason.SimilarArtistInLibrary(
+                FfiConverterString.read(buf),
+                )
+            6 -> AndroidMixReason.AcousticMatch(
+                FfiConverterOptionalUInt.read(buf),
+                )
+            7 -> AndroidMixReason.TimeOfDayFit(
+                FfiConverterTypeAndroidTimeBucket.read(buf),
+                )
+            8 -> AndroidMixReason.ColdStartRecentlyAdded
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: AndroidMixReason) = when(value) {
+        is AndroidMixReason.PlayedRecently -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterUInt.allocationSize(value.`count`)
+                + FfiConverterUInt.allocationSize(value.`days`)
+            )
+        }
+        is AndroidMixReason.ForgottenFavorite -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterUInt.allocationSize(value.`daysSinceLast`)
+                + FfiConverterUInt.allocationSize(value.`totalCompleted`)
+            )
+        }
+        is AndroidMixReason.LikedFavorite -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is AndroidMixReason.SessionNeighbor -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`seedTitle`)
+            )
+        }
+        is AndroidMixReason.SimilarArtistInLibrary -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`seedArtist`)
+            )
+        }
+        is AndroidMixReason.AcousticMatch -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterOptionalUInt.allocationSize(value.`bpm`)
+            )
+        }
+        is AndroidMixReason.TimeOfDayFit -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterTypeAndroidTimeBucket.allocationSize(value.`bucket`)
+            )
+        }
+        is AndroidMixReason.ColdStartRecentlyAdded -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+    }
+
+    override fun write(value: AndroidMixReason, buf: ByteBuffer) {
+        when(value) {
+            is AndroidMixReason.PlayedRecently -> {
+                buf.putInt(1)
+                FfiConverterUInt.write(value.`count`, buf)
+                FfiConverterUInt.write(value.`days`, buf)
+                Unit
+            }
+            is AndroidMixReason.ForgottenFavorite -> {
+                buf.putInt(2)
+                FfiConverterUInt.write(value.`daysSinceLast`, buf)
+                FfiConverterUInt.write(value.`totalCompleted`, buf)
+                Unit
+            }
+            is AndroidMixReason.LikedFavorite -> {
+                buf.putInt(3)
+                Unit
+            }
+            is AndroidMixReason.SessionNeighbor -> {
+                buf.putInt(4)
+                FfiConverterString.write(value.`seedTitle`, buf)
+                Unit
+            }
+            is AndroidMixReason.SimilarArtistInLibrary -> {
+                buf.putInt(5)
+                FfiConverterString.write(value.`seedArtist`, buf)
+                Unit
+            }
+            is AndroidMixReason.AcousticMatch -> {
+                buf.putInt(6)
+                FfiConverterOptionalUInt.write(value.`bpm`, buf)
+                Unit
+            }
+            is AndroidMixReason.TimeOfDayFit -> {
+                buf.putInt(7)
+                FfiConverterTypeAndroidTimeBucket.write(value.`bucket`, buf)
+                Unit
+            }
+            is AndroidMixReason.ColdStartRecentlyAdded -> {
+                buf.putInt(8)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+
 enum class AndroidServerKind {
     
     JELLYFIN,
@@ -10187,6 +10926,38 @@ public object FfiConverterTypeAndroidTidalDeviceAuthPollOutcome : FfiConverterRu
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+
+enum class AndroidTimeBucket {
+    
+    MORNING,
+    AFTERNOON,
+    EVENING,
+    LATE_NIGHT;
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidTimeBucket: FfiConverterRustBuffer<AndroidTimeBucket> {
+    override fun read(buf: ByteBuffer) = try {
+        AndroidTimeBucket.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: AndroidTimeBucket) = 4UL
+
+    override fun write(value: AndroidTimeBucket, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
     }
 }
 
@@ -10549,6 +11320,38 @@ public object FfiConverterOptionalUByte: FfiConverterRustBuffer<kotlin.UByte?> {
         } else {
             buf.put(1)
             FfiConverterUByte.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalUShort: FfiConverterRustBuffer<kotlin.UShort?> {
+    override fun read(buf: ByteBuffer): kotlin.UShort? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterUShort.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.UShort?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterUShort.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.UShort?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterUShort.write(value, buf)
         }
     }
 }
@@ -10965,6 +11768,38 @@ public object FfiConverterOptionalTypeAndroidPendingExtensionVerification: FfiCo
         } else {
             buf.put(1)
             FfiConverterTypeAndroidPendingExtensionVerification.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeAndroidPersonalMix: FfiConverterRustBuffer<AndroidPersonalMix?> {
+    override fun read(buf: ByteBuffer): AndroidPersonalMix? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeAndroidPersonalMix.read(buf)
+    }
+
+    override fun allocationSize(value: AndroidPersonalMix?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeAndroidPersonalMix.allocationSize(value)
+        }
+    }
+
+    override fun write(value: AndroidPersonalMix?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeAndroidPersonalMix.write(value, buf)
         }
     }
 }
@@ -11671,6 +12506,62 @@ public object FfiConverterSequenceTypeAndroidLyricsProviderResult: FfiConverterR
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeAndroidMixExclusion: FfiConverterRustBuffer<List<AndroidMixExclusion>> {
+    override fun read(buf: ByteBuffer): List<AndroidMixExclusion> {
+        val len = buf.getInt()
+        return List<AndroidMixExclusion>(len) {
+            FfiConverterTypeAndroidMixExclusion.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<AndroidMixExclusion>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeAndroidMixExclusion.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<AndroidMixExclusion>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeAndroidMixExclusion.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeAndroidMixTrack: FfiConverterRustBuffer<List<AndroidMixTrack>> {
+    override fun read(buf: ByteBuffer): List<AndroidMixTrack> {
+        val len = buf.getInt()
+        return List<AndroidMixTrack>(len) {
+            FfiConverterTypeAndroidMixTrack.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<AndroidMixTrack>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeAndroidMixTrack.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<AndroidMixTrack>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeAndroidMixTrack.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeAndroidMoodCategory: FfiConverterRustBuffer<List<AndroidMoodCategory>> {
     override fun read(buf: ByteBuffer): List<AndroidMoodCategory> {
         val len = buf.getInt()
@@ -11745,6 +12636,34 @@ public object FfiConverterSequenceTypeAndroidMusicVideoSyncSegment: FfiConverter
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeAndroidMusicVideoSyncSegment.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeAndroidPersonalMix: FfiConverterRustBuffer<List<AndroidPersonalMix>> {
+    override fun read(buf: ByteBuffer): List<AndroidPersonalMix> {
+        val len = buf.getInt()
+        return List<AndroidPersonalMix>(len) {
+            FfiConverterTypeAndroidPersonalMix.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<AndroidPersonalMix>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeAndroidPersonalMix.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<AndroidPersonalMix>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeAndroidPersonalMix.write(it, buf)
         }
     }
 }

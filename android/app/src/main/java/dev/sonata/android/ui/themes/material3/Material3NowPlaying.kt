@@ -60,6 +60,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -114,7 +115,10 @@ import coil3.request.crossfade
 import coil3.size.Precision
 import coil3.toBitmap
 import dev.sonata.android.DetailShareIcon
+import dev.sonata.android.LocalAppBackdrop
+import dev.sonata.android.LocalGlassDarkSurface
 import dev.sonata.android.LocalNowPlayingExtras
+import dev.sonata.android.adaptiveLiquidGlass
 import dev.sonata.android.MixingStatusPill
 import dev.sonata.android.MixingVisualState
 import dev.sonata.android.PlaybackClockState
@@ -124,10 +128,9 @@ import dev.sonata.android.backdrop.backdrops.layerBackdrop
 import dev.sonata.android.backdrop.backdrops.rememberLayerBackdrop
 import dev.sonata.android.data.ActiveDownload
 import dev.sonata.android.data.CanvasMedia
-import dev.sonata.android.data.LyricFontRepository
 import dev.sonata.android.data.SonataSettingsState
 import dev.sonata.android.data.VideoQualityPreference
-import dev.sonata.android.data.rememberResolvedLyricFontFamily
+import dev.sonata.android.data.rememberResolvedLyricFont
 import dev.sonata.android.formatDurationMs
 import dev.sonata.android.playback.mapMusicToVideoMs
 import dev.sonata.android.playback.mapVideoToMusicMs
@@ -138,6 +141,8 @@ import dev.sonata.android.ui.ROW_ART_PX
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.artworkAt
 import dev.sonata.android.ui.artworkMemoryCacheKey
+import dev.sonata.android.ui.effectiveArtworkAt
+import dev.sonata.android.ui.effectiveArtworkUrl
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.i18n.ecosystemStrings
 import dev.sonata.android.ui.lyrics.EnhancedLyricsPanel
@@ -546,10 +551,7 @@ internal fun Material3ExpressiveNowPlayingScreen(
         if (isSelectingLyricsToShare || scrubbing) lyricsControlsVisible = true
     }
 
-    val lyricFontFamily = rememberResolvedLyricFontFamily(settings.lyricFontId)
-    val lyricTypeface = remember(settings.lyricFontId, context) {
-        LyricFontRepository.getInstance(context).resolveTypeface(settings.lyricFontId)
-    }
+    val (lyricFontFamily, lyricTypeface) = rememberResolvedLyricFont(settings.lyricFontId)
     val lyricPreviewLines = remember(lyricsState.lyrics) {
         lyricsState.lyrics.take(3).map { it.text.trim() }.filter { it.isNotEmpty() }
     }
@@ -565,8 +567,9 @@ internal fun Material3ExpressiveNowPlayingScreen(
     if (showPlayerOptions) BackHandler { showPlayerOptions = false }
 
     val panelOpen = lyricsState.showLyrics || showQueue
+    val effectiveArtwork = remember(track.id, track.thumbnailUrl) { track.effectiveArtworkUrl() }
     val colors = rememberExpressiveNowPlayingColors(
-        artworkUrl = track.thumbnailUrl,
+        artworkUrl = effectiveArtwork,
         panelOpen = panelOpen,
         reduceAnimation = settings.reduceAnimation,
     )
@@ -627,6 +630,7 @@ internal fun Material3ExpressiveNowPlayingScreen(
 
     val statusBarTop = rememberSafeTopInset()
     val nowPlayingBackdrop = rememberLayerBackdrop()
+    val playerSurfaceBackdrop = rememberLayerBackdrop()
     val config = LocalConfiguration.current
     val isLandscape = config.screenWidthDp > config.screenHeightDp && config.screenWidthDp >= 560
 
@@ -710,9 +714,18 @@ internal fun Material3ExpressiveNowPlayingScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .layerBackdrop(nowPlayingBackdrop)
-                .background(colors.background),
+                .layerBackdrop(nowPlayingBackdrop),
         ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .layerBackdrop(playerSurfaceBackdrop)
+                    .background(colors.background),
+            )
+            CompositionLocalProvider(
+                LocalAppBackdrop provides playerSurfaceBackdrop,
+                LocalGlassDarkSurface provides !colors.useDarkInk,
+            ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1045,6 +1058,7 @@ internal fun Material3ExpressiveNowPlayingScreen(
                     }
                 }
             }
+            }
         }
 
         // Shared Now Playing overlays (Options sheet, Video dialogs, Lyric Font Picker)
@@ -1062,6 +1076,7 @@ internal fun Material3ExpressiveNowPlayingScreen(
             audioPipelineSummary = audioPipelineSummary,
             connectDeviceName = connectDeviceName,
             nowPlayingBackdrop = nowPlayingBackdrop,
+            forceDarkGlass = !colors.useDarkInk,
             showPlayerOptions = showPlayerOptions,
             showVideoWarningDialog = showVideoWarningDialog,
             showVideoQualityDialog = showVideoQualityDialog,
@@ -1149,15 +1164,21 @@ private fun M3ExpressiveTopBar(
     val extras = LocalNowPlayingExtras.current
     val eco = remember(extras.settings.appLanguage) { ecosystemStrings(extras.settings.appLanguage) }
     Box(modifier = modifier.height(54.dp)) {
-        IconButton(
-            onClick = onDismiss,
-            modifier = Modifier.align(Alignment.CenterStart),
+        val glassFallback = colors.onBackground.copy(alpha = 0.12f)
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .size(40.dp)
+                .adaptiveLiquidGlass(shape = CircleShape, fallbackColor = glassFallback)
+                .clip(CircleShape)
+                .clickable(onClick = onDismiss),
+            contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = M3ChevronDownIcon,
                 contentDescription = strings.close,
                 tint = colors.onBackground,
-                modifier = Modifier.size(26.dp),
+                modifier = Modifier.size(22.dp),
             )
         }
         Column(
@@ -1203,32 +1224,54 @@ private fun M3ExpressiveTopBar(
         Row(
             modifier = Modifier.align(Alignment.CenterEnd),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (showShareLyricsAction) {
-                IconButton(onClick = onToggleShareLyrics) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .adaptiveLiquidGlass(shape = CircleShape, fallbackColor = glassFallback)
+                        .clip(CircleShape)
+                        .clickable(onClick = onToggleShareLyrics),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Icon(
                         imageVector = DetailShareIcon,
                         contentDescription = strings.lyricShare.shareLyricsAction,
                         tint = if (isSelectingLyricsToShare) colors.onBackground else colors.onBackgroundMuted,
-                        modifier = Modifier.size(21.dp),
+                        modifier = Modifier.size(19.dp),
                     )
                 }
             } else {
-                IconButton(onClick = onOpenConnectDevices) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .adaptiveLiquidGlass(shape = CircleShape, fallbackColor = glassFallback)
+                        .clip(CircleShape)
+                        .clickable(onClick = onOpenConnectDevices),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Icon(
                         imageVector = M3CastIcon,
                         contentDescription = eco.connectDevicesTitle,
                         tint = if (connectActive) colors.onBackground else colors.onBackground.copy(alpha = 0.90f),
-                        modifier = Modifier.size(23.dp),
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
-            IconButton(onClick = onOpenOptions) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .adaptiveLiquidGlass(shape = CircleShape, fallbackColor = glassFallback)
+                    .clip(CircleShape)
+                    .clickable(onClick = onOpenOptions),
+                contentAlignment = Alignment.Center,
+            ) {
                 Icon(
                     imageVector = SonataIcons.MoreVert,
                     contentDescription = strings.options,
                     tint = colors.onBackground,
-                    modifier = Modifier.size(23.dp),
+                    modifier = Modifier.size(20.dp),
                 )
             }
         }
@@ -1247,7 +1290,7 @@ private fun M3PanelCompactTrackHeader(
     onOpenLyricsProviderPicker: () -> Unit = {},
     onClick: () -> Unit,
 ) {
-    val thumbUrl = remember(track.thumbnailUrl) { track.thumbnailUrl.artworkAt(ROW_ART_PX) }
+    val thumbUrl = remember(track.id, track.thumbnailUrl) { track.effectiveArtworkAt(ROW_ART_PX) }
     val thumbReq = rememberArtworkRequest(thumbUrl, ROW_ART_PX, ROW_ART_PX)
     Row(
         modifier = Modifier
@@ -1427,7 +1470,7 @@ private fun M3StageContent(
         }
         videoState.videoModeEnabled && !videoState.videoFullscreen -> {
             InlineMusicVideoStage(
-                artworkUrl = videoState.musicVideoCandidate?.thumbnailUrl ?: track.thumbnailUrl,
+                artworkUrl = videoState.musicVideoCandidate?.thumbnailUrl ?: track.effectiveArtworkUrl(),
                 qualityLabel = videoState.activeVideoQualityLabel,
                 isBuffering = playbackState.isBuffering,
                 videoLoading = videoState.videoLoading,
@@ -1482,13 +1525,13 @@ private fun M3PeekingArtworkCarousel(
     val scope = rememberCoroutineScope()
     val dragOffsetX = remember(track.id) { Animatable(0f) }
 
-    val heroUrl = remember(track.thumbnailUrl) { track.thumbnailUrl.artworkAt(PLAYER_ART_PX) }
-    val heroPlaceholderKey = remember(track.thumbnailUrl) {
-        artworkMemoryCacheKey(track.thumbnailUrl.artworkAt(CARD_ART_PX), 360, 360)
+    val heroUrl = remember(track.id, track.thumbnailUrl) { track.effectiveArtworkAt(PLAYER_ART_PX) }
+    val heroPlaceholderKey = remember(track.id, track.thumbnailUrl) {
+        artworkMemoryCacheKey(track.effectiveArtworkAt(CARD_ART_PX), 360, 360)
     }
     val heroReq = rememberArtworkRequest(heroUrl, 1024, 1024, placeholderKey = heroPlaceholderKey)
-    val prevReq = rememberArtworkRequest(prevTrack?.thumbnailUrl?.artworkAt(CARD_ART_PX), 512, 512)
-    val nextReq = rememberArtworkRequest(nextTrack?.thumbnailUrl?.artworkAt(CARD_ART_PX), 512, 512)
+    val prevReq = rememberArtworkRequest(prevTrack?.effectiveArtworkAt(CARD_ART_PX), 512, 512)
+    val nextReq = rememberArtworkRequest(nextTrack?.effectiveArtworkAt(CARD_ART_PX), 512, 512)
 
     val cardShape = RoundedCornerShape(16.dp)
 

@@ -75,13 +75,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import dev.sonata.android.HomeShelfLayout
+import dev.sonata.android.MoodCategoryPlatformTile
 import dev.sonata.android.PinnedCollectionEntry
 import dev.sonata.android.TrackScrollActivity
 import dev.sonata.android.VideoShelfCard
 import dev.sonata.android.classifyHomeShelfLayout
+import dev.sonata.android.collectHomeMoodFallbackArt
 import dev.sonata.android.data.AppLanguage
 import dev.sonata.android.data.SonataSettingsState
-import dev.sonata.android.mergeNewReleaseShelves
+import dev.sonata.android.HOME_TRACK_ROWS
+import dev.sonata.android.HomeChartCard
+import dev.sonata.android.HomeChartTrack
+import dev.sonata.android.orderedHomeShelves
+import dev.sonata.android.ui.i18n.homeChart
+import dev.sonata.android.ui.i18n.localizeHomeSubtitle
+import dev.sonata.android.ui.i18n.localizeShelfTitle
 import dev.sonata.android.resolveShelfTrackItems
 import dev.sonata.android.ui.CARD_ART_PX
 import dev.sonata.android.ui.HEADER_ART_PX
@@ -92,12 +100,14 @@ import dev.sonata.android.ui.SonataSectionDivider
 import dev.sonata.android.ui.SonataShimmerHost
 import dev.sonata.android.ui.artworkAt
 import dev.sonata.android.ui.components.MoodCoverArtwork
+import dev.sonata.android.ui.effectiveArtworkAt
 import dev.sonata.android.ui.feedSkeleton
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.i18n.localizeMoodTitle
+import dev.sonata.android.ui.player.CardCanvasSurface
+import dev.sonata.android.ui.player.rememberCardCanvas
 import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.rememberLayoutBoundsHolder
-import dev.sonata.android.ui.screens.RadioMixesScreen
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import dev.sonata.android.viewmodel.AuthUiState
 import dev.sonata.android.viewmodel.HomeExploreUiState
@@ -198,7 +208,7 @@ internal fun CrimsonHomeScreen(
     }
 
     val shelves = remember(homeState.shelves) {
-        mergeNewReleaseShelves(homeState.shelves)
+        orderedHomeShelves(homeState.shelves)
             .filter { it.cards.any { c -> c.kind != AndroidHomeCardKind.MOOD } || it.tracks.isNotEmpty() }
             .distinctBy { it.title.trim().lowercase() }
     }
@@ -246,6 +256,9 @@ internal fun CrimsonHomeScreen(
                                 val (card, shelfTracks) = heroItems[page]
                             CrimsonAsymmetricHeroCard(
                                 card = card,
+                                shelfTracks = shelfTracks,
+                                animatedArtwork = settings.animatedArtwork,
+                                reduceAnimation = settings.reduceAnimation,
                                 onOpen = { onOpenCard(card, shelfTracks) },
                                 onPlay = {
                                     if (card.track != null) {
@@ -362,68 +375,54 @@ internal fun CrimsonHomeScreen(
                     }
                 }
 
-                // 5. Find Your Mood Artwork Shelf
-                if (!settings.hideHomeMoods && homeState.moodCategories.isNotEmpty()) {
+                // 5. Find Your Mood (Home-only: exactly 2 side-by-side full-width cards + "See all")
+                if (!settings.hideHomeMoods && !serversState.personalOnlyMode && homeState.moodCategories.isNotEmpty()) {
                     item(key = "crimson_moods_hdr", contentType = "section_hdr") {
                         Spacer(Modifier.height(6.dp))
                         CrimsonSectionHeader(
                             title = strings.findYourMood,
+                            actionLabel = strings.seeAll,
                             onClick = onShowAllMoods,
                         )
                     }
                     item(key = "crimson_moods_row", contentType = "moods_row") {
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        val moodPreviewItems = remember(homeState.moodCategories) {
+                            homeState.moodCategories.take(2)
+                        }
+                        val moodFallbackArt = remember(homeState.shelves, homeState.exploreShelves, libraryState.lastPlayedTracks) {
+                            collectHomeMoodFallbackArt(
+                                shelves = homeState.shelves,
+                                exploreShelves = homeState.exploreShelves,
+                                tracks = libraryState.lastPlayedTracks,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = PAGE_GUTTER),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            itemsIndexed(homeState.moodCategories.take(16), key = { _, it -> "cm_${it.title}" }) { idx, cat ->
+                            moodPreviewItems.forEachIndexed { idx, cat ->
                                 val title = localizeMoodTitle(cat.title, strings)
-                                Box(
-                                    modifier = Modifier
-                                        .width(156.dp)
-                                        .height(98.dp)
-                                        .clip(CrimsonCardShape)
-                                        .border(0.75.dp, tokens.cardStroke, CrimsonCardShape)
-                                        .clickable {
-                                            if (cat.browseId.isNotBlank()) {
-                                                onOpenMoodCategory(cat.title, cat.browseId, cat.params)
-                                            } else {
-                                                onOpenMood(cat.title)
-                                            }
-                                        },
-                                ) {
-                                    MoodCoverArtwork(
-                                        titleOrId = cat.title,
-                                        animated = settings.animatedArtwork,
-                                        slotIndex = idx,
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentDescription = title,
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .background(
-                                                Brush.verticalGradient(
-                                                    0f to Color.Transparent,
-                                                    0.45f to tokens.eclipseBase.copy(alpha = 0.25f),
-                                                    1f to tokens.eclipseBase.copy(alpha = 0.84f),
-                                                ),
-                                            ),
-                                    )
-                                    Text(
-                                        text = title,
-                                        style = MaterialTheme.typography.labelLarge.copy(
-                                            fontFamily = FontFamily.Serif,
-                                            fontWeight = FontWeight.SemiBold,
-                                        ),
-                                        color = Color.White,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier
-                                            .align(Alignment.BottomStart)
-                                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                                    )
-                                }
+                                MoodCategoryPlatformTile(
+                                    titleOrId = cat.title,
+                                    displayTitle = title,
+                                    artworkUrl = cat.thumbnailUrl,
+                                    fallbackArtworkUrl = moodFallbackArt.getOrNull(idx % moodFallbackArt.size.coerceAtLeast(1)),
+                                    animated = settings.animatedArtwork,
+                                    slotIndex = idx,
+                                    onClick = {
+                                        if (cat.browseId.isNotBlank()) {
+                                            onOpenMoodCategory(cat.title, cat.browseId, cat.params)
+                                        } else {
+                                            onOpenMood(cat.title)
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            if (moodPreviewItems.size == 1) {
+                                Spacer(Modifier.weight(1f))
                             }
                         }
                     }
@@ -461,13 +460,19 @@ internal fun CrimsonHomeScreen(
                     }
                     val layout = classifyHomeShelfLayout(shelf, galleryCards)
                     val listTracks = resolveShelfTrackItems(shelf)
-                    val isTopPickShelf = sIdx == 0 || "pick" in shelf.title.lowercase() || "seçilen" in shelf.title.lowercase()
+                    val ranked = homeChart(shelf.title) != null
+                    val isTopPickShelf = ranked || sIdx == 0 ||
+                        "pick" in shelf.title.lowercase() ||
+                        "seçilen" in shelf.title.lowercase() ||
+                        "выбор" in shelf.title.lowercase() ||
+                        "подбор" in shelf.title.lowercase() ||
+                        "для вас" in shelf.title.lowercase()
                     val cardWidth = if (isTopPickShelf) 168.dp else 144.dp
                     if (layout == HomeShelfLayout.LIST && listTracks.isNotEmpty()) {
-                        val trackColumns = listTracks.chunked(4)
+                        val trackColumns = listTracks.chunked(HOME_TRACK_ROWS)
                         item(key = "cs_hdr_${sIdx}_${shelf.title}", contentType = "section_hdr") {
                             SonataSectionDivider(modifier = Modifier.padding(vertical = 4.dp))
-                            CrimsonSectionHeader(title = shelf.title)
+                            CrimsonSectionHeader(title = localizeShelfTitle(shelf.title, strings))
                         }
                         item(key = "cs_list_${sIdx}_${shelf.title}", contentType = "shelf_list_row") {
                             val colWidth = trackColumnWidth(LocalConfiguration.current.screenWidthDp.dp)
@@ -482,18 +487,21 @@ internal fun CrimsonHomeScreen(
                                 itemsIndexed(
                                     items = trackColumns,
                                     key = { cIdx, col -> "csl_${sIdx}_${cIdx}_${col.firstOrNull()?.id.orEmpty()}" },
-                                ) { _, colTracks ->
+                                ) { page, colTracks ->
                                     Column(Modifier.width(colWidth)) {
                                         colTracks.forEachIndexed { tIdx, tr ->
-                                            CrimsonTrackRow(
-                                                track = tr,
-                                                isCurrent = tr.id == activeTrackId,
-                                                isPlaying = isPlaying,
-                                                onClick = { onPlayTrack(tr, listTracks) },
-                                                onOptions = { bounds -> onTrackOptions(tr, bounds) },
-                                                onLongClick = { bounds -> onTrackLongClick(tr, bounds) },
-                                                showDivider = tIdx < colTracks.lastIndex,
-                                            )
+                                            HomeChartTrack(ranked, page, tIdx) {
+                                                CrimsonTrackRow(
+                                                    track = tr,
+                                                    isCurrent = tr.id == activeTrackId,
+                                                    isPlaying = isPlaying,
+                                                    onClick = { onPlayTrack(tr, listTracks) },
+                                                    onOptions = { bounds -> onTrackOptions(tr, bounds) },
+                                                    onLongClick = { bounds -> onTrackLongClick(tr, bounds) },
+                                                    showDivider = tIdx < colTracks.lastIndex,
+                                                    showLikeButton = false,
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -503,44 +511,47 @@ internal fun CrimsonHomeScreen(
                         val isVideoShelf = layout == HomeShelfLayout.VIDEO
                         item(key = "cs_hdr_${sIdx}_${shelf.title}", contentType = "section_hdr") {
                             SonataSectionDivider(modifier = Modifier.padding(vertical = 4.dp))
-                            CrimsonSectionHeader(title = shelf.title)
+                            CrimsonSectionHeader(title = localizeShelfTitle(shelf.title, strings))
                         }
                         item(key = "cs_row_${sIdx}_${shelf.title}", contentType = "shelf_row") {
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                items(galleryCards, key = { c -> "cc_${sIdx}_${c.id}_${c.title}" }) { card ->
+                                itemsIndexed(galleryCards, key = { _, c -> "cc_${sIdx}_${c.id}_${c.title}" }) { index, card ->
                                     val dispatchCard = if (isVideoShelf && card.track != null && card.kind != AndroidHomeCardKind.VIDEO) {
                                         card.copy(kind = AndroidHomeCardKind.VIDEO)
                                     } else {
                                         card
                                     }
-                                    if (isVideoShelf) {
-                                        val isCurrent = activeTrackId != null && card.track?.id == activeTrackId
-                                        VideoShelfCard(
-                                            card = card,
-                                            isCurrent = isCurrent,
-                                            isPlaying = isCurrent && isPlaying,
-                                            onClick = { onOpenCard(dispatchCard, shelf.tracks) },
-                                            onLongClick = { bounds ->
-                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                onCardLongClick(dispatchCard, strings.videos.uppercase(), false, bounds)
-                                            },
-                                            squareThumbnails = settings.squareVideoThumbnails,
-                                        )
-                                    } else {
-                                        CrimsonGalleryCard(
-                                            title = card.title,
-                                            subtitle = card.subtitle,
-                                            artworkUrl = card.thumbnailUrl,
-                                            onClick = { onOpenCard(dispatchCard, shelf.tracks) },
-                                            onLongClick = { bounds ->
-                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                onCardLongClick(card, null, false, bounds)
-                                            },
-                                            modifier = Modifier.width(cardWidth),
-                                        )
+                                    HomeChartCard(ranked && !isVideoShelf, index) {
+                                        if (isVideoShelf) {
+                                            val isCurrent = activeTrackId != null && card.track?.id == activeTrackId
+                                            VideoShelfCard(
+                                                card = card,
+                                                isCurrent = isCurrent,
+                                                isPlaying = isCurrent && isPlaying,
+                                                onClick = { onOpenCard(dispatchCard, shelf.tracks) },
+                                                onLongClick = { bounds ->
+                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    onCardLongClick(dispatchCard, strings.videos.uppercase(), false, bounds)
+                                                },
+                                                squareThumbnails = settings.squareVideoThumbnails,
+                                            )
+                                        } else {
+                                            CrimsonGalleryCard(
+                                                title = card.title,
+                                                subtitle = localizeHomeSubtitle(card.subtitle, card.kind, strings),
+                                                artistPortrait = ranked && card.kind == AndroidHomeCardKind.ARTIST,
+                                                artworkUrl = card.thumbnailUrl,
+                                                onClick = { onOpenCard(dispatchCard, shelf.tracks) },
+                                                onLongClick = { bounds ->
+                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    onCardLongClick(card, null, false, bounds)
+                                                },
+                                                modifier = Modifier.width(cardWidth),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -548,7 +559,7 @@ internal fun CrimsonHomeScreen(
                     } else if (shelf.tracks.isNotEmpty()) {
                         item(key = "cst_hdr_${sIdx}_${shelf.title}", contentType = "section_hdr") {
                             Spacer(Modifier.height(8.dp))
-                            CrimsonSectionHeader(title = shelf.title)
+                            CrimsonSectionHeader(title = localizeShelfTitle(shelf.title, strings))
                         }
                         itemsIndexed(
                             items = shelf.tracks.take(5),
@@ -576,6 +587,9 @@ internal fun CrimsonHomeScreen(
 @Composable
 private fun CrimsonAsymmetricHeroCard(
     card: AndroidHomeCard,
+    shelfTracks: List<AndroidTrack> = emptyList(),
+    animatedArtwork: Boolean = true,
+    reduceAnimation: Boolean = dev.sonata.android.LocalReduceAnimation.current,
     onOpen: () -> Unit,
     onPlay: () -> Unit,
     onLongClick: (Rect?) -> Unit,
@@ -584,8 +598,14 @@ private fun CrimsonAsymmetricHeroCard(
     val strings = LocalSonataStrings.current
     val haptics = LocalHapticFeedback.current
     val cardBounds = rememberLayoutBoundsHolder()
-    val artUrl = remember(card.thumbnailUrl) { card.thumbnailUrl.artworkAt(HEADER_ART_PX) }
+    val artUrl = remember(card.id, card.thumbnailUrl) { card.effectiveArtworkAt(HEADER_ART_PX) }
     val artReq = rememberArtworkRequest(artUrl, 512, 512)
+    val cardCanvas = rememberCardCanvas(
+        card = card,
+        shelfTracks = shelfTracks,
+        animatedArtwork = animatedArtwork,
+        reduceAnimation = reduceAnimation,
+    )
     val typeTag = when (card.kind) {
         AndroidHomeCardKind.ALBUM -> strings.albumLabel.uppercase()
         AndroidHomeCardKind.PLAYLIST -> strings.playlistLabel.uppercase()
@@ -631,6 +651,14 @@ private fun CrimsonAsymmetricHeroCard(
                     modifier = Modifier.size(40.dp),
                 )
             }
+            if (cardCanvas != null && animatedArtwork && !reduceAnimation) {
+                CardCanvasSurface(
+                    media = cardCanvas,
+                    isVisible = true,
+                    reduceAnimation = reduceAnimation,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
 
         Column(
@@ -657,7 +685,7 @@ private fun CrimsonAsymmetricHeroCard(
             )
             if (card.subtitle.isNotBlank()) {
                 Text(
-                    text = card.subtitle,
+                    text = localizeHomeSubtitle(card.subtitle, card.kind, strings),
                     style = MaterialTheme.typography.bodySmall,
                     color = tokens.onSurfaceSecondary,
                     maxLines = 1,
@@ -724,7 +752,7 @@ private fun CrimsonTriptychCard(
     val tokens = LocalLunariaColors.current
     val haptics = LocalHapticFeedback.current
     val bounds = rememberLayoutBoundsHolder()
-    val artUrl = remember(card.thumbnailUrl) { card.thumbnailUrl.artworkAt(CARD_ART_PX) }
+    val artUrl = remember(card.id, card.thumbnailUrl) { card.effectiveArtworkAt(CARD_ART_PX) }
     val artReq = rememberArtworkRequest(artUrl, 320, 320)
 
     Box(
@@ -836,7 +864,13 @@ internal fun CrimsonGalleryCard(
     onClick: () -> Unit,
     onLongClick: ((Rect?) -> Unit)?,
     modifier: Modifier = Modifier.width(142.dp),
+    artistPortrait: Boolean = false,
 ) {
+    val shape = if (artistPortrait) {
+        RoundedCornerShape(topStartPercent = 50, topEndPercent = 50, bottomStartPercent = 6, bottomEndPercent = 6)
+    } else {
+        CrimsonCardShape
+    }
     val tokens = LocalLunariaColors.current
     val haptics = LocalHapticFeedback.current
     val bounds = rememberLayoutBoundsHolder()
@@ -844,6 +878,7 @@ internal fun CrimsonGalleryCard(
     val artReq = rememberArtworkRequest(artUrl, 360, 360)
 
     Column(
+        horizontalAlignment = if (artistPortrait) Alignment.CenterHorizontally else Alignment.Start,
         modifier = modifier
             .onGloballyPositioned { bounds.coordinates = it }
             .combinedClickable(
@@ -860,9 +895,14 @@ internal fun CrimsonGalleryCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
-                .clip(CrimsonCardShape)
-                .background(tokens.eclipseCard)
-                .border(0.75.dp, tokens.cardStroke, CrimsonCardShape),
+                .clip(shape)
+                .then(
+                    if (artReq == null) {
+                        Modifier.background(tokens.eclipseCard)
+                    } else {
+                        Modifier
+                    },
+                ),
             contentAlignment = Alignment.Center,
         ) {
             if (artReq != null) {
@@ -929,7 +969,6 @@ internal fun CrimsonExploreScreen(
 ) {
     val tokens = LocalLunariaColors.current
     val strings = LocalSonataStrings.current
-    var selectedSegment by remember { mutableIntStateOf(0) } // 0 = Explore, 1 = Radio & Mixes
     val topPadding = contentPadding.calculateTopPadding() + 46.dp
     val effectivePadding = PaddingValues(
         top = topPadding,
@@ -937,49 +976,28 @@ internal fun CrimsonExploreScreen(
     )
 
     Column(modifier = modifier.fillMaxSize()) {
-        if (selectedSegment == 1 && !personalOnlyMode) {
-            Box(Modifier.fillMaxSize()) {
-                RadioMixesScreen(
-                    homeShelves = homeState.shelves,
-                    radioMixShelves = homeState.radioMixShelves,
-                    activeTrack = activeTrack,
-                    contentPadding = PaddingValues(
-                        top = topPadding + 52.dp,
-                        bottom = contentPadding.calculateBottomPadding() + 28.dp,
-                    ),
-                    onStartQuickRadio = { onStartQuickRadio(activeTrack) },
-                    onCardClick = { card -> onOpenCard(card, emptyList()) },
-                    onCardLongClick = onCardLongClick,
-                    onMoodQueryClick = { title, query -> onOpenMood(title.ifBlank { query }) },
-                    listState = listState,
-                    lastPlayedTracks = lastPlayedTracks,
-                    refreshing = homeState.refreshing,
-                    onRefresh = onRefresh,
-                    onStartTrackRadio = { tr -> onStartQuickRadio(tr) },
-                    onStartPersonalStation = onStartPersonalStation,
-                    onStartDiscoveryStation = onStartDiscoveryStation,
-                    personalOnlyMode = personalOnlyMode,
-                    appLanguage = appLanguage,
-                    animatedArtwork = animatedArtwork,
-                )
-                CrimsonExploreTopBar(
-                    selectedSegment = selectedSegment,
-                    onSelectSegment = { selectedSegment = it },
-                    modifier = Modifier.padding(top = topPadding),
-                )
+        val shelves = remember(homeState.exploreShelves, homeState.radioMixShelves, homeState.shelves) {
+            val combined = ArrayList<AndroidHomeShelf>(
+                homeState.exploreShelves.size + homeState.radioMixShelves.size + homeState.shelves.size,
+            )
+            val seen = HashSet<String>()
+            for (shelf in homeState.exploreShelves + homeState.radioMixShelves + homeState.shelves) {
+                val key = shelf.title.trim().lowercase()
+                if (key.isNotBlank() &&
+                    "forgotten" !in key && "unutulan" !in key && "забыт" !in key &&
+                    seen.add(key)
+                ) {
+                    combined.add(shelf)
+                }
             }
-            return
-        }
-
-        val shelves = remember(homeState.exploreShelves, homeState.shelves) {
-            if (homeState.exploreShelves.isNotEmpty()) homeState.exploreShelves else homeState.shelves
-        }
-        val viralTracks = remember(shelves, homeState.tracks) {
-            shelves.flatMap { it.tracks }.ifEmpty { homeState.tracks }.distinctBy { it.id }.take(8)
+            orderedHomeShelves(combined)
         }
         val spotlightCard = remember(shelves) {
             shelves.flatMap { s -> s.cards.map { it to s.tracks } }
-                .firstOrNull { (c, _) -> c.kind != AndroidHomeCardKind.MOOD && !c.thumbnailUrl.isNullOrBlank() }
+                .firstOrNull { (c, _) ->
+                    (c.kind == AndroidHomeCardKind.PLAYLIST || c.kind == AndroidHomeCardKind.ALBUM) &&
+                        !c.thumbnailUrl.isNullOrBlank()
+                }
         }
 
         TrackScrollActivity(listState)
@@ -988,32 +1006,18 @@ internal fun CrimsonExploreScreen(
             onRefresh = onRefresh,
             modifier = Modifier.fillMaxSize(),
         ) {
-            BoxWithConstraints(Modifier.fillMaxSize()) {
-                val columns = if (maxWidth >= 600.dp) 3 else 2
-                val moodRows = remember(homeState.moodCategories, columns) {
-                    homeState.moodCategories.chunked(columns)
-                }
-
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = effectivePadding,
-                ) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = effectivePadding,
+            ) {
                     item(key = "crimson_explore_header", contentType = "explore_header") {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                text = strings.exploreHeading,
-                                style = MaterialTheme.typography.displayLarge.copy(fontFamily = FontFamily.Serif),
-                                color = tokens.onSurfacePrimary,
-                                modifier = Modifier.padding(horizontal = PAGE_GUTTER, vertical = 6.dp),
-                            )
-                            if (!personalOnlyMode) {
-                                CrimsonExploreTopBar(
-                                    selectedSegment = selectedSegment,
-                                    onSelectSegment = { selectedSegment = it },
-                                )
-                            }
-                        }
+                        Text(
+                            text = strings.exploreHeading,
+                            style = MaterialTheme.typography.displayLarge.copy(fontFamily = FontFamily.Serif),
+                            color = tokens.onSurfacePrimary,
+                            modifier = Modifier.padding(horizontal = PAGE_GUTTER, vertical = 6.dp),
+                        )
                     }
 
                     if (spotlightCard != null) {
@@ -1021,6 +1025,7 @@ internal fun CrimsonExploreScreen(
                             Spacer(Modifier.height(10.dp))
                             CrimsonAsymmetricHeroCard(
                                 card = spotlightCard.first,
+                                shelfTracks = spotlightCard.second,
                                 onOpen = { onOpenCard(spotlightCard.first, spotlightCard.second) },
                                 onPlay = {
                                     spotlightCard.first.track?.let { onPlayTrack(it, spotlightCard.second) }
@@ -1032,163 +1037,99 @@ internal fun CrimsonExploreScreen(
                         }
                     }
 
-                    if (moodRows.isNotEmpty()) {
-                        item(key = "crimson_explore_moods_hdr", contentType = "section_hdr") {
-                            CrimsonSectionHeader(title = strings.findYourMood)
-                        }
-                        itemsIndexed(
-                            items = moodRows,
-                            key = { rIdx, _ -> "cmood_row_$rIdx" },
-                            contentType = { _, _ -> "mood_row" },
-                        ) { rIdx, pair ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = PAGE_GUTTER, vertical = 5.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                pair.forEachIndexed { colIdx, cat ->
-                                    val moodTitle = localizeMoodTitle(cat.title, strings)
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(78.dp)
-                                            .clip(CrimsonCardShape)
-                                            .border(0.75.dp, tokens.cardStroke, CrimsonCardShape)
-                                            .clickable {
-                                                if (cat.browseId.isNotBlank()) {
-                                                    onOpenMoodCategory(cat.title, cat.browseId, cat.params)
-                                                } else {
-                                                    onOpenMood(cat.title)
+                    // Full Explore shelves from all providers (Top Songs, Top Worldwide, Top Artists, Playlists, Mixes, Albums, Releases)
+                    shelves.forEachIndexed { sIdx, shelf ->
+                        val galleryCards = shelf.cards.filter { it.kind != AndroidHomeCardKind.MOOD }
+                        val layout = classifyHomeShelfLayout(shelf, galleryCards)
+                        val listTracks = resolveShelfTrackItems(shelf)
+                        val ranked = homeChart(shelf.title) != null
+                        val cardWidth = if (ranked || sIdx == 0) 160.dp else 144.dp
+                        if (layout == HomeShelfLayout.LIST && listTracks.isNotEmpty()) {
+                            val trackColumns = listTracks.chunked(HOME_TRACK_ROWS)
+                            item(key = "ce_hdr_${sIdx}_${shelf.title}", contentType = "section_hdr") {
+                                SonataSectionDivider(modifier = Modifier.padding(vertical = 4.dp))
+                                CrimsonSectionHeader(title = localizeShelfTitle(shelf.title, strings))
+                            }
+                            item(key = "ce_list_${sIdx}_${shelf.title}", contentType = "shelf_list_row") {
+                                val colWidth = trackColumnWidth(LocalConfiguration.current.screenWidthDp.dp)
+                                val rowState = rememberLazyListState()
+                                val snap = rememberSnapFlingBehavior(lazyListState = rowState)
+                                LazyRow(
+                                    state = rowState,
+                                    flingBehavior = snap,
+                                    contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    itemsIndexed(
+                                        items = trackColumns,
+                                        key = { cIdx, col -> "cel_${sIdx}_${cIdx}_${col.firstOrNull()?.id.orEmpty()}" },
+                                    ) { page, colTracks ->
+                                        Column(Modifier.width(colWidth)) {
+                                            colTracks.forEachIndexed { tIdx, tr ->
+                                                val globalIdx = page * HOME_TRACK_ROWS + tIdx + 1
+                                                HomeChartTrack(ranked, page, tIdx) {
+                                                    CrimsonTrackRow(
+                                                        track = tr,
+                                                        isCurrent = tr.id == activeTrackId,
+                                                        isPlaying = isPlaying,
+                                                        onClick = { onPlayTrack(tr, listTracks) },
+                                                        onOptions = { bounds -> onTrackOptions(tr, bounds) },
+                                                        onLongClick = { bounds -> onTrackLongClick(tr, globalIdx, bounds) },
+                                                        showDivider = tIdx < colTracks.lastIndex,
+                                                    )
                                                 }
-                                            },
-                                    ) {
-                                        MoodCoverArtwork(
-                                            titleOrId = cat.title,
-                                            animated = animatedArtwork,
-                                            slotIndex = rIdx * columns + colIdx,
-                                            modifier = Modifier.fillMaxSize(),
-                                            contentDescription = moodTitle,
-                                        )
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .background(
-                                                    Brush.verticalGradient(
-                                                        0f to Color.Transparent,
-                                                        0.45f to tokens.eclipseBase.copy(alpha = 0.25f),
-                                                        1f to tokens.eclipseBase.copy(alpha = 0.82f),
-                                                    ),
-                                                ),
-                                        )
-                                        Text(
-                                            text = moodTitle,
-                                            style = MaterialTheme.typography.titleSmall.copy(
-                                                fontFamily = FontFamily.Serif,
-                                                fontWeight = FontWeight.SemiBold,
-                                            ),
-                                            color = Color.White,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier
-                                                .align(Alignment.BottomStart)
-                                                .padding(horizontal = 12.dp, vertical = 9.dp),
-                                        )
-                                    }
-                                }
-                                if (pair.size < columns) {
-                                    repeat(columns - pair.size) {
-                                        Spacer(Modifier.weight(1f))
+                                            }
+                                        }
                                     }
                                 }
                             }
-                        }
-                    }
-
-                    if (viralTracks.isNotEmpty()) {
-                        item(key = "crimson_explore_viral_hdr", contentType = "section_hdr") {
-                            SonataSectionDivider(modifier = Modifier.padding(vertical = 4.dp))
-                            CrimsonSectionHeader(title = strings.trendingViralHits)
-                        }
-                        itemsIndexed(
-                            items = viralTracks,
-                            key = { idx, tr -> "cviral_${tr.id}_$idx" },
-                            contentType = { _, _ -> "crimson_track_row" },
-                        ) { idx, track ->
-                            CrimsonTrackRow(
-                                track = track,
-                                isCurrent = track.id == activeTrackId,
-                                isPlaying = isPlaying,
-                                indexBadge = idx + 1,
-                                onClick = { onPlayTrack(track, viralTracks) },
-                                onOptions = { bounds -> onTrackOptions(track, bounds) },
-                                onLongClick = { bounds -> onTrackLongClick(track, idx + 1, bounds) },
-                                showDivider = idx < viralTracks.lastIndex,
-                            )
+                        } else if (galleryCards.isNotEmpty()) {
+                            val isVideoShelf = layout == HomeShelfLayout.VIDEO
+                            item(key = "ce_hdr_${sIdx}_${shelf.title}", contentType = "section_hdr") {
+                                SonataSectionDivider(modifier = Modifier.padding(vertical = 4.dp))
+                                CrimsonSectionHeader(title = localizeShelfTitle(shelf.title, strings))
+                            }
+                            item(key = "ce_row_${sIdx}_${shelf.title}", contentType = "shelf_row") {
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    itemsIndexed(
+                                        items = galleryCards,
+                                        key = { cIdx, c -> "cec_${sIdx}_${cIdx}_${c.id}_${c.title}" },
+                                    ) { index, card ->
+                                        val dispatchCard = if (isVideoShelf && card.track != null && card.kind != AndroidHomeCardKind.VIDEO) {
+                                            card.copy(kind = AndroidHomeCardKind.VIDEO)
+                                        } else {
+                                            card
+                                        }
+                                        HomeChartCard(ranked && !isVideoShelf, index) {
+                                            if (isVideoShelf) {
+                                                val isCurrent = activeTrackId != null && card.track?.id == activeTrackId
+                                                VideoShelfCard(
+                                                    card = card,
+                                                    isCurrent = isCurrent,
+                                                    isPlaying = isCurrent && isPlaying,
+                                                    onClick = { onOpenCard(dispatchCard, shelf.tracks) },
+                                                    onLongClick = { bounds -> onCardLongClick(dispatchCard, bounds) },
+                                                )
+                                            } else {
+                                                CrimsonGalleryCard(
+                                                    title = card.title,
+                                                    subtitle = localizeHomeSubtitle(card.subtitle, card.kind, strings),
+                                                    artistPortrait = card.kind == AndroidHomeCardKind.ARTIST,
+                                                    artworkUrl = card.thumbnailUrl,
+                                                    onClick = { onOpenCard(dispatchCard, shelf.tracks) },
+                                                    onLongClick = { bounds -> onCardLongClick(card, bounds) },
+                                                    modifier = Modifier.width(cardWidth),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CrimsonExploreTopBar(
-    selectedSegment: Int,
-    onSelectSegment: (Int) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val tokens = LocalLunariaColors.current
-    val strings = LocalSonataStrings.current
-    val haptics = LocalHapticFeedback.current
-    val segments = listOf(strings.exploreSegmentExplore, strings.exploreSegmentRadio)
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = PAGE_GUTTER, vertical = 6.dp)
-            .clip(CircleShape)
-            .background(tokens.eclipseCard)
-            .border(0.75.dp, tokens.cardStroke, CircleShape)
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        segments.forEachIndexed { idx, label ->
-            val selected = idx == selectedSegment
-            val pillBg by animateColorAsState(
-                targetValue = if (selected) tokens.petalLavender else Color.Transparent,
-                animationSpec = tween(180),
-                label = "crimsonExploreSegBg",
-            )
-            val textColor by animateColorAsState(
-                targetValue = if (selected) Color.White else tokens.onSurfaceSecondary,
-                animationSpec = tween(180),
-                label = "crimsonExploreSegText",
-            )
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 38.dp)
-                    .clip(CircleShape)
-                    .background(pillBg)
-                    .clickable {
-                        if (!selected) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSelectSegment(idx)
-                        }
-                    }
-                    .padding(vertical = 8.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    ),
-                    color = textColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
         }
     }

@@ -100,6 +100,7 @@ import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.SonataShimmerHost
 import dev.sonata.android.ui.artworkAt
 import dev.sonata.android.ui.components.ScrollActivityTracker
+import dev.sonata.android.ui.effectiveArtworkAt
 import dev.sonata.android.ui.rememberArtworkPalette
 import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.rememberLayoutBoundsHolder
@@ -1136,7 +1137,7 @@ private fun ArtistSongRow(
     val rowBounds = rememberLayoutBoundsHolder()
     val optionsBounds = rememberLayoutBoundsHolder()
     val artReq = rememberArtworkRequest(
-        url = track.thumbnailUrl.artworkAt(ROW_ART_PX),
+        url = track.effectiveArtworkAt(ROW_ART_PX),
         widthPx = ROW_ART_PX,
         heightPx = ROW_ART_PX,
     )
@@ -1251,6 +1252,13 @@ private fun ArtistSongRow(
             }
         }
 
+        dev.sonata.android.ui.TrackRowLikeButton(
+            trackId = track.id,
+            likedTint = MaterialTheme.colorScheme.primary,
+            unlikedTint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+            buttonSize = 34.dp,
+            iconSize = 17.dp,
+        )
         IconButton(
             onClick = { onOptionsClick(optionsBounds.boundsInRoot()) },
             modifier = Modifier

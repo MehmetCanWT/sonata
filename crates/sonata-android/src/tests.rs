@@ -319,11 +319,16 @@ fn artist_page_stream_and_update_info_conversions() {
         browse_id: "FEmusic_moods_and_genres_category".to_string(),
         params: "ggMPOg1uX1JOQWZ".to_string(),
         accent_rgb: (0x12, 0x34, 0x56),
+        thumbnail_url: Some("https://cdn.example.com/focus.jpg".to_string()),
     });
     assert_eq!(mood.title, "Focus");
     assert_eq!(mood.browse_id, "FEmusic_moods_and_genres_category");
     assert_eq!(mood.params, "ggMPOg1uX1JOQWZ");
     assert_eq!(mood.accent_color, 0xFF12_3456);
+    assert_eq!(
+        mood.thumbnail_url.as_deref(),
+        Some("https://cdn.example.com/focus.jpg")
+    );
 }
 
 struct MockJsCipherSolver {

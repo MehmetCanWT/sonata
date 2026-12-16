@@ -38,6 +38,7 @@ pub(crate) const MAX_DEEZER_JSON_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) struct DeezerGwContext {
     pub api_token: String,
     pub sid: String,
+    pub account_lang: Option<String>,
 }
 
 /// First-class native Deezer client with persisted `0o600` ARL session and native FLAC decryption.
@@ -75,8 +76,19 @@ impl DeezerClient {
     }
 
     pub async fn set_language(&self, lang: &str) {
-        let mut guard = self.language.write().await;
-        *guard = normalize_deezer_lang(lang);
+        let normalized = normalize_deezer_lang(lang);
+        let changed = {
+            let mut guard = self.language.write().await;
+            if *guard != normalized {
+                *guard = normalized;
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            *self.gw_ctx.write().await = DeezerGwContext::default();
+        }
     }
 
     pub fn is_authenticated_sync(&self) -> bool {
@@ -188,10 +200,11 @@ impl DeezerClient {
         method: &str,
         body: Value,
     ) -> Result<Value> {
+        let lang = self.language.read().await.clone();
         let cookie = if ctx.sid.is_empty() {
-            format!("arl={arl}")
+            format!("arl={arl}; dz_lang={lang}")
         } else {
-            format!("arl={arl}; sid={}", ctx.sid)
+            format!("arl={arl}; sid={}; dz_lang={lang}", ctx.sid)
         };
         let accept_lang = self.language_header().await;
         let resp = self
@@ -219,11 +232,77 @@ impl DeezerClient {
         parse_deezer_json_response(resp, method).await
     }
 
+    /// Calls Deezer's public gateway (`gw-light.php`) without an ARL cookie so public editorial
+    /// pages (`channels/*`) honor Sonata's active `Accept-Language` / `dz_lang` even if the user's
+    /// Deezer web account profile is set to a different language.
+    pub(crate) async fn gw_call_public_localized(
+        &self,
+        method: &str,
+        body: Value,
+    ) -> Result<Value> {
+        let lang = self.language.read().await.clone();
+        let accept_lang = self.language_header().await;
+        let ud_resp = self
+            .http
+            .post(DEEZER_GW_API_URL)
+            .query(&[
+                ("method", "deezer.getUserData"),
+                ("input", "3"),
+                ("api_version", "1.0"),
+                ("api_token", ""),
+            ])
+            .header("Cookie", format!("dz_lang={lang}"))
+            .header("Accept-Language", &accept_lang)
+            .header("Origin", "https://www.deezer.com")
+            .header("Referer", "https://www.deezer.com/")
+            .json(&json!({}))
+            .send()
+            .await
+            .map_err(|err| CoreError::from_reqwest("deezer", &err))?;
+
+        let sid = extract_sid_cookie(&ud_resp).unwrap_or_default();
+        let ud_raw = parse_deezer_json_response(ud_resp, "deezer.getUserData").await?;
+        let ud_results = extract_gw_results(ud_raw, "deezer.getUserData")?;
+        let api_token = ud_results
+            .get("checkForm")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+
+        let cookie = if sid.is_empty() {
+            format!("dz_lang={lang}")
+        } else {
+            format!("sid={sid}; dz_lang={lang}")
+        };
+        let resp = self
+            .http
+            .post(DEEZER_GW_API_URL)
+            .query(&[
+                ("method", method),
+                ("input", "3"),
+                ("api_version", "1.0"),
+                ("api_token", api_token.as_str()),
+            ])
+            .header("Cookie", cookie)
+            .header("Accept-Language", &accept_lang)
+            .header("Origin", "https://www.deezer.com")
+            .header("Referer", "https://www.deezer.com/")
+            .json(&body)
+            .send()
+            .await
+            .map_err(|err| CoreError::from_reqwest("deezer", &err))?;
+
+        let raw = parse_deezer_json_response(resp, method).await?;
+        extract_gw_results(raw, method)
+    }
+
     pub(crate) async fn fetch_user_data_with_arl(
         &self,
         arl: &str,
     ) -> Result<(DeezerSession, DeezerGwContext)> {
         let clean_arl = arl.trim();
+        let lang = self.language.read().await.clone();
         let accept_lang = self.language_header().await;
         let resp = self
             .http
@@ -234,7 +313,7 @@ impl DeezerClient {
                 ("api_version", "1.0"),
                 ("api_token", ""),
             ])
-            .header("Cookie", format!("arl={clean_arl}"))
+            .header("Cookie", format!("arl={clean_arl}; dz_lang={lang}"))
             .header("Accept-Language", accept_lang)
             .header("Origin", "https://www.deezer.com")
             .header("Referer", "https://www.deezer.com/")
@@ -253,7 +332,16 @@ impl DeezerClient {
             .unwrap_or_default()
             .trim()
             .to_string();
-        let ctx = DeezerGwContext { api_token, sid };
+        let account_lang = results
+            .get("SETTING_LANG")
+            .or_else(|| results.pointer("/USER/OPTIONS/lang"))
+            .and_then(Value::as_str)
+            .map(normalize_deezer_lang);
+        let ctx = DeezerGwContext {
+            api_token,
+            sid,
+            account_lang,
+        };
 
         *self.session.write().await = Some(session.clone());
         *self.gw_ctx.write().await = ctx.clone();

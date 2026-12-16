@@ -14,6 +14,14 @@ class ScrobbleAndStatsTracker {
         val sourceTag: String = "",
     )
 
+    data class FinalizedPlayOutcome(
+        val track: AndroidTrack,
+        val sourceTag: String,
+        val playedSecs: Long,
+        val startedAtUnixSecs: Long,
+        val manualSelect: Boolean,
+    )
+
     private var activeGeneration: Long = 0L
     private var activeTrack: AndroidTrack? = null
     private var activeSourceTag: String = "YTM"
@@ -21,15 +29,19 @@ class ScrobbleAndStatsTracker {
     private var accumulatedMs: Long = 0L
     private var nowPlayingSent: Boolean = false
     private var thresholdTriggered: Boolean = false
+    private var outcomeRecorded: Boolean = false
+    private var activeManualSelect: Boolean = false
 
     fun onTrackStarted(
         generation: Long,
         track: AndroidTrack,
         sourceTag: String,
         startedAtUnixSecs: Long,
-    ) {
-        if (generation <= 0L) return
-        if (activeGeneration == generation && activeTrack?.id == track.id) return
+        manualSelect: Boolean = false,
+    ): FinalizedPlayOutcome? {
+        if (generation <= 0L) return null
+        if (activeGeneration == generation && activeTrack?.id == track.id) return null
+        val prev = finalizeActiveOutcome()
         activeGeneration = generation
         activeTrack = track
         activeSourceTag = sourceTag
@@ -37,6 +49,28 @@ class ScrobbleAndStatsTracker {
         accumulatedMs = 0L
         nowPlayingSent = false
         thresholdTriggered = false
+        outcomeRecorded = false
+        activeManualSelect = manualSelect
+        return prev
+    }
+
+    /**
+     * Finalizes the active track once using its real accumulated playback duration (seek-safe).
+     * Returns non-null only if at least 3 seconds were actively played and not yet finalized.
+     */
+    fun finalizeActiveOutcome(): FinalizedPlayOutcome? {
+        if (outcomeRecorded) return null
+        val track = activeTrack ?: return null
+        val playedSecs = accumulatedMs / 1_000L
+        if (playedSecs < 3L) return null
+        outcomeRecorded = true
+        return FinalizedPlayOutcome(
+            track = track,
+            sourceTag = activeSourceTag,
+            playedSecs = playedSecs,
+            startedAtUnixSecs = startedAtUnixSecs,
+            manualSelect = activeManualSelect,
+        )
     }
 
     /**
@@ -89,6 +123,8 @@ class ScrobbleAndStatsTracker {
         accumulatedMs = 0L
         nowPlayingSent = false
         thresholdTriggered = false
+        outcomeRecorded = false
+        activeManualSelect = false
     }
 
     companion object {

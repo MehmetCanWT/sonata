@@ -141,6 +141,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -202,10 +203,13 @@ import dev.sonata.android.SquirclePillShape
 import dev.sonata.android.data.CanvasMedia
 import dev.sonata.android.data.AppLanguage
 import dev.sonata.android.data.DesignTheme
+import dev.sonata.android.data.SonataThumbnailInterceptor
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.i18n.resolveSonataStrings
+import dev.sonata.android.adaptiveLiquidGlass
 import dev.sonata.android.lightweightLiquidGlass
 import dev.sonata.android.ui.player.CardCanvasSurface
+import dev.sonata.android.ui.theme.CrimsonPalette
 import dev.sonata.android.ui.theme.CrimsonReliquaryTypography
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import dev.sonata.android.ui.theme.Material3ExpressiveTypography
@@ -220,7 +224,9 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import uniffi.sonata_android.AndroidHomeCard
 import uniffi.sonata_android.AndroidLyricWord
+import uniffi.sonata_android.AndroidTrack
 import java.util.Locale
 import java.util.TimeZone
 import kotlin.math.PI
@@ -248,6 +254,28 @@ fun sonataThemeAccent(): Color = when (LocalLunariaColors.current.designTheme) {
     DesignTheme.BASIC -> LocalLunariaColors.current.onSurfacePrimary
     DesignTheme.CRIMSON_RELIQUARY -> LocalLunariaColors.current.petalLavender
     DesignTheme.MATERIAL_3 -> MaterialTheme.colorScheme.primary
+}
+
+/** High-contrast foreground color (ink or white) for content placed on [background]. */
+fun contrastingForegroundFor(background: Color): Color =
+    if (background.luminance() > 0.48f) Color(0xFF111114) else Color.White
+
+/** High-contrast foreground color for content sitting on [sonataThemeAccent]. */
+@Composable
+fun sonataOnAccent(): Color = contrastingForegroundFor(sonataThemeAccent())
+
+/**
+ * Luminous accent color guaranteed to stay legible on dark Now Playing and artwork-backed
+ * surfaces even when the app itself is in Light Mode.
+ */
+@Composable
+fun nowPlayingAccent(): Color = when (LocalLunariaColors.current.designTheme) {
+    DesignTheme.BASIC -> Color.White
+    DesignTheme.CRIMSON_RELIQUARY -> CrimsonPalette.CrimsonGlow
+    DesignTheme.MATERIAL_3 -> {
+        val primary = MaterialTheme.colorScheme.primary
+        if (primary.luminance() > 0.36f) primary else lerp(primary, Color.White, 0.56f)
+    }
 }
 
 /**
@@ -359,12 +387,20 @@ fun SonataTheme(
     designTheme: DesignTheme = DesignTheme.BASIC,
     appLanguage: AppLanguage = AppLanguage.SYSTEM,
     materialDynamicColor: Boolean = true,
+    materialCustomSeedArgb: Long = 0L,
+    materialCustomSecondaryArgb: Long = 0L,
+    materialCustomTertiaryArgb: Long = 0L,
+    materialPaletteStyle: dev.sonata.android.data.MaterialPaletteStyle = dev.sonata.android.data.MaterialPaletteStyle.TONAL_SPOT,
     content: @Composable () -> Unit,
 ) {
     val colorScheme = when (designTheme) {
         DesignTheme.MATERIAL_3 -> resolveMaterial3ColorScheme(
             darkTheme = darkTheme || amoled,
             dynamicColor = materialDynamicColor,
+            customSeedArgb = materialCustomSeedArgb,
+            customSecondaryArgb = materialCustomSecondaryArgb,
+            customTertiaryArgb = materialCustomTertiaryArgb,
+            paletteStyle = materialPaletteStyle,
         )
         else -> lunariaColorScheme(
             darkTheme = darkTheme,
@@ -497,6 +533,21 @@ fun String?.artworkAt(px: Int): String? {
     }
 }
 
+/**
+ * Resolves the effective artwork URL for [AndroidTrack], falling back to a synthetic
+ * `sonata-itunes://` URI when the track has no platform cover URL so iTunes fallback runs.
+ */
+fun AndroidTrack.effectiveArtworkUrl(): String? =
+    SonataThumbnailInterceptor.effectiveCoverUrl(this)
+
+/** Sizes the track's effective artwork URL (including universal iTunes fallback when blank). */
+fun AndroidTrack.effectiveArtworkAt(px: Int): String? =
+    effectiveArtworkUrl().artworkAt(px)
+
+/** Sizes the card's effective artwork URL (including iTunes fallback for track/album cards). */
+fun AndroidHomeCard.effectiveArtworkAt(px: Int): String? =
+    SonataThumbnailInterceptor.effectiveCardCoverUrl(this).artworkAt(px)
+
 /** Requests a server-cropped portrait or square artwork variant when supported. */
 fun String?.croppedAt(width: Int, height: Int = width): String? {
     if (this == null) return null
@@ -612,33 +663,44 @@ fun ArtistCollageArt(
 ) {
     val tokens = LocalLunariaColors.current
     val palette = BasicCollagePalettes[abs(title.hashCode()) % BasicCollagePalettes.size]
-    val cardCorner = 14.dp
+    val artPalette = rememberArtworkPalette(images.firstOrNull(), animated = false)
+    val accentGlow = if (artPalette.accent != Color.Unspecified) artPalette.accent else Color(0xFF8B7CF6)
+    val baseTop = lerp(palette.top, accentGlow, 0.24f)
+    val baseBottom = lerp(palette.bottom, Color(0xFF0A0A0E), 0.55f)
+    val cardCorner = 16.dp
     val shape = remember(cardCorner) { RoundedCornerShape(cardCorner) }
     val w = cardWidth ?: 244.dp
     val h = cardHeight ?: 330.dp
-    val borderColor = tokens.glassRimTopLeft.copy(alpha = 0.65f)
+    val borderColor = Color.White.copy(alpha = if (tokens.isDark) 0.16f else 0.22f)
     Box(
         modifier
             .width(w)
             .height(h)
             .clip(shape)
-            .background(Brush.verticalGradient(listOf(palette.top, palette.bottom)))
+            .background(Brush.verticalGradient(listOf(baseTop, lerp(baseTop, baseBottom, 0.45f), baseBottom)))
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(accentGlow.copy(alpha = 0.36f), Color.Transparent),
+                    center = Offset(0.45f * w.value * 2.5f, 0.28f * h.value * 2.5f),
+                    radius = (w.value * 2.6f),
+                ),
+            )
             .border(1.dp, borderColor, shape),
     ) {
         val slots = when (images.size) {
             0 -> emptyList()
-            1 -> listOf(Triple(0.5f, 0.31f, 0.60f))
-            2 -> listOf(Triple(0.38f, 0.25f, 0.54f), Triple(0.72f, 0.44f, 0.32f))
+            1 -> listOf(Triple(0.50f, 0.30f, 0.56f))
+            2 -> listOf(Triple(0.38f, 0.25f, 0.50f), Triple(0.70f, 0.42f, 0.31f))
             else -> listOf(
-                Triple(0.36f, 0.22f, 0.54f),
-                Triple(0.75f, 0.40f, 0.30f),
-                Triple(0.46f, 0.49f, 0.24f),
+                Triple(0.36f, 0.23f, 0.50f),
+                Triple(0.73f, 0.38f, 0.30f),
+                Triple(0.46f, 0.46f, 0.24f),
             )
         }
         slots.zip(images).forEach { (slot, url) ->
             val (cx, cy, d) = slot
             val diameter = w * d
-            val targetPx = if (d > 0.5f) 320 else 200
+            val targetPx = if (d > 0.45f) 320 else 200
             val sizedUrl = remember(url, targetPx) { url.croppedAt(targetPx) }
             val req = rememberArtworkRequest(sizedUrl, targetPx, targetPx)
             AsyncImage(
@@ -648,16 +710,16 @@ fun ArtistCollageArt(
                 modifier = Modifier
                     .offset(x = w * cx - diameter / 2, y = h * cy - diameter / 2)
                     .size(diameter)
-                    .clip(CircleShape)
-                    .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape)
-                    .background(Color(0xFF0C0C10).copy(alpha = 0.18f)),
+                    .shadow(6.dp, CircleShape, clip = true)
+                    .border(1.5.dp, Color.White.copy(alpha = 0.34f), CircleShape)
+                    .background(Color(0xFF0C0C10).copy(alpha = 0.22f)),
             )
         }
         if (showBrandLogo) {
             Icon(
                 painter = painterResource(R.drawable.ic_sonata_moon),
                 contentDescription = null,
-                tint = Color.White,
+                tint = Color.White.copy(alpha = 0.90f),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(top = 14.dp, end = 14.dp)
@@ -669,11 +731,11 @@ fun ArtistCollageArt(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .height(h * 0.48f)
+                .height(h * 0.50f)
                 .background(
                     smoothScrimBrush(
-                        from = palette.bottom.copy(alpha = 0f),
-                        to = palette.bottom.copy(alpha = 0.94f),
+                        from = baseBottom.copy(alpha = 0f),
+                        to = baseBottom.copy(alpha = 0.96f),
                     ),
                 ),
         )
@@ -682,20 +744,27 @@ fun ArtistCollageArt(
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
                 .padding(start = 18.dp, end = 18.dp, bottom = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text(
-                text = eyebrow,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontSize = 11.5.sp,
-                    lineHeight = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.8.sp,
-                ),
-                color = palette.eyebrow,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color.White.copy(alpha = 0.14f))
+                    .padding(horizontal = 7.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = eyebrow,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        lineHeight = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.9.sp,
+                    ),
+                    color = Color.White.copy(alpha = 0.92f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium.copy(
@@ -711,7 +780,7 @@ fun ArtistCollageArt(
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 16.sp),
-                    color = Color.White.copy(alpha = 0.86f),
+                    color = Color.White.copy(alpha = 0.84f),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -741,41 +810,63 @@ fun ReleaseArt(
     cardHeight: Dp? = null,
 ) {
     val tokens = LocalLunariaColors.current
-    val cardCorner = 14.dp
+    val cardCorner = 16.dp
     val cardShape = remember(cardCorner) { RoundedCornerShape(cardCorner) }
     val resolvedWidth = cardWidth ?: 244.dp
     val resolvedHeight = cardHeight ?: 330.dp
-    val borderColor = tokens.glassRimTopLeft.copy(alpha = 0.65f)
-    val scrimColor = tokens.heroCardScrimColor
-    val scrimBrush = remember(scrimColor) {
-        smoothScrimBrush(
-            from = scrimColor.copy(alpha = 0f),
-            to = scrimColor.copy(alpha = 0.96f),
-            startFraction = 0.40f,
-        )
-    }
-    val coverUrl = remember(artworkUrl) { artworkUrl.croppedAt(CARD_ART_PX) }
+    val borderColor = Color.White.copy(alpha = if (tokens.isDark) 0.16f else 0.22f)
+    val artPalette = rememberArtworkPalette(artworkUrl, animated = false)
+    val washTop = lerp(artPalette.wash, Color(0xFF121216), 0.36f)
+    val washBottom = lerp(artPalette.background, Color(0xFF09090D), 0.52f)
+    val sleeveShape = remember { RoundedCornerShape(12.dp) }
+    val sleeveSize = (resolvedWidth - 44.dp).coerceAtMost(resolvedHeight * 0.56f).coerceAtLeast(132.dp)
+    val coverUrl = remember(artworkUrl) { artworkUrl.artworkAt(CARD_ART_PX) }
     val coverRequest = rememberArtworkRequest(coverUrl, CARD_ART_PX, CARD_ART_PX)
     Box(
         modifier
             .width(resolvedWidth)
             .height(resolvedHeight)
             .clip(cardShape)
-            .background(tokens.eclipseCard)
+            .background(Brush.verticalGradient(listOf(washTop, washBottom, Color(0xFF08080C))))
             .border(1.dp, borderColor, cardShape),
     ) {
-        AsyncImage(
-            model = coverRequest,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
+        // Soft ambient color-matched aura from the artwork itself (zero harsh side-cropping).
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.radialGradient(
+                        listOf(artPalette.accent.copy(alpha = 0.32f), Color.Transparent),
+                    ),
+                ),
         )
-        if (canvasMedia != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1f),
-            ) {
+        // Framed uncropped 1:1 album/playlist cover (keeps text & faces 100% intact).
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 18.dp)
+                .size(sleeveSize)
+                .shadow(8.dp, sleeveShape, clip = true)
+                .background(Color(0xFF141418))
+                .border(0.75.dp, Color.White.copy(alpha = 0.24f), sleeveShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (coverRequest != null) {
+                AsyncImage(
+                    model = coverRequest,
+                    contentDescription = title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Icon(
+                    imageVector = SonataIcons.MusicNote,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.45f),
+                    modifier = Modifier.size(36.dp),
+                )
+            }
+            if (canvasMedia != null) {
                 CardCanvasSurface(
                     media = canvasMedia,
                     isVisible = canvasActive,
@@ -783,20 +874,15 @@ fun ReleaseArt(
                 )
             }
         }
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(scrimBrush),
-        )
         if (showBrandLogo) {
             Icon(
                 painter = painterResource(R.drawable.ic_sonata_moon),
                 contentDescription = null,
-                tint = Color.White,
+                tint = Color.White.copy(alpha = 0.88f),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = 14.dp, end = 14.dp)
-                    .height(15.dp)
+                    .padding(top = 12.dp, end = 12.dp)
+                    .height(14.dp)
                     .aspectRatio(1f),
             )
         }
@@ -804,26 +890,33 @@ fun ReleaseArt(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
-                .padding(start = 18.dp, end = 18.dp, bottom = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
+                .padding(start = 18.dp, end = 18.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text(
-                text = eyebrow,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontSize = 11.5.sp,
-                    lineHeight = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.8.sp,
-                ),
-                color = Color.White.copy(alpha = 0.72f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color.White.copy(alpha = 0.14f))
+                    .padding(horizontal = 7.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = eyebrow,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        lineHeight = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.9.sp,
+                    ),
+                    color = Color.White.copy(alpha = 0.92f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium.copy(
-                    fontSize = 17.5.sp,
-                    lineHeight = 22.sp,
+                    fontSize = 17.sp,
+                    lineHeight = 21.sp,
                     fontWeight = FontWeight.Bold,
                 ),
                 color = Color.White,
@@ -834,7 +927,7 @@ fun ReleaseArt(
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 16.sp),
-                    color = Color.White.copy(alpha = 0.86f),
+                    color = Color.White.copy(alpha = 0.82f),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -860,6 +953,7 @@ fun ReplayCreditCard(
     detail: String? = null,
     artworkUrl: String? = null,
     @androidx.annotation.DrawableRes backgroundDrawableRes: Int? = null,
+    @androidx.annotation.RawRes motionRawRes: Int? = null,
     holder: String = dev.sonata.android.ui.i18n.LocalSonataStrings.current.sonataListenerPlaceholder,
     memberSince: String? = "09/26",
     cardIndex: Int = 0,
@@ -868,6 +962,7 @@ fun ReplayCreditCard(
 ) {
     val tokens = LocalLunariaColors.current
     val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
+    val motionEnabled = !LocalReduceAnimation.current && dev.sonata.android.LocalAnimatedArtwork.current
     val cardCorner = 16.dp
     val cardShape = remember(cardCorner) { RoundedCornerShape(cardCorner) }
     val scrimTint = Color(0xFF0E0E13)
@@ -881,20 +976,36 @@ fun ReplayCreditCard(
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
     ) {
         if (backgroundDrawableRes != null) {
-            Image(
-                painter = painterResource(backgroundDrawableRes),
+            val posterCtx = androidx.compose.ui.platform.LocalContext.current
+            val posterReq = remember(posterCtx, backgroundDrawableRes) {
+                coil3.request.ImageRequest.Builder(posterCtx)
+                    .data(backgroundDrawableRes)
+                    .size(960, 600)
+                    .crossfade(false)
+                    .build()
+            }
+            AsyncImage(
+                model = posterReq,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
+            if (motionRawRes != null && motionEnabled) {
+                dev.sonata.android.ui.player.BundledMotionBackground(
+                    rawRes = motionRawRes,
+                    isActive = true,
+                    fallbackAspect = 1.586f,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
             Box(
                 Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            0.0f to scrimTint.copy(alpha = 0.28f),
-                            0.48f to scrimTint.copy(alpha = 0.40f),
-                            1.0f to scrimTint.copy(alpha = 0.72f),
+                            0.0f to scrimTint.copy(alpha = 0.34f),
+                            0.48f to scrimTint.copy(alpha = 0.46f),
+                            1.0f to scrimTint.copy(alpha = 0.78f),
                         ),
                     ),
             )
@@ -1251,7 +1362,11 @@ fun LosslessLabel(
 ) {
     Row(
         modifier = modifier
-            .lightweightLiquidGlass(LosslessPillShape, fallbackColor = Color.White.copy(alpha = 0.14f))
+            .adaptiveLiquidGlass(
+                shape = LosslessPillShape,
+                fallbackColor = Color.White.copy(alpha = 0.14f),
+            )
+            .clip(LosslessPillShape)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(start = 10.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
         horizontalArrangement = Arrangement.Center,
@@ -1683,6 +1798,7 @@ fun CircleGlyph(
     active: Boolean = false,
     modifier: Modifier = Modifier,
     tint: Color = LocalLunariaColors.current.onSurfacePrimary,
+    useLiquidGlass: Boolean = false,
 ) {
     val tokens = LocalLunariaColors.current
     val haptics = LocalHapticFeedback.current
@@ -1697,13 +1813,15 @@ fun CircleGlyph(
         targetValue = if (active) 0.24f else 0.12f,
         label = "glyphDisc",
     )
-    Box(
-        modifier = modifier
-            .size(38.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
+    val surfaceModifier = if (useLiquidGlass) {
+        Modifier
+            .adaptiveLiquidGlass(
+                shape = CircleShape,
+                fallbackColor = tokens.onSurfacePrimary.copy(alpha = discAlpha),
+            )
+            .clip(CircleShape)
+    } else {
+        Modifier
             .clip(CircleShape)
             .background(tokens.onSurfacePrimary.copy(alpha = discAlpha))
             .border(
@@ -1711,6 +1829,15 @@ fun CircleGlyph(
                 color = tokens.cardStroke.copy(alpha = if (active) 0.85f else 0.45f),
                 shape = CircleShape,
             )
+    }
+    Box(
+        modifier = modifier
+            .size(38.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .then(surfaceModifier)
             .clickable(
                 interactionSource = interactionSource,
                 indication = androidx.compose.material3.ripple(),
@@ -2266,3 +2393,35 @@ class LayoutBoundsHolder {
 
 @Composable
 fun rememberLayoutBoundsHolder(): LayoutBoundsHolder = remember { LayoutBoundsHolder() }
+
+@Composable
+fun TrackRowLikeButton(
+    trackId: String,
+    likedTint: Color,
+    unlikedTint: Color,
+    modifier: Modifier = Modifier,
+    buttonSize: androidx.compose.ui.unit.Dp = 32.dp,
+    iconSize: androidx.compose.ui.unit.Dp = 17.dp,
+) {
+    val onToggleLike = dev.sonata.android.LocalOnToggleTrackLike.current ?: return
+    val liked = trackId in dev.sonata.android.LocalLikedTrackIds.current
+    val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    Box(
+        modifier = modifier
+            .size(buttonSize)
+            .clip(CircleShape)
+            .clickable {
+                haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                onToggleLike(trackId)
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = if (liked) SonataIcons.HeartFilled else SonataIcons.Heart,
+            contentDescription = if (liked) strings.unlike else strings.like,
+            tint = if (liked) likedTint else unlikedTint,
+            modifier = Modifier.size(iconSize),
+        )
+    }
+}

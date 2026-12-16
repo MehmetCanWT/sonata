@@ -55,6 +55,7 @@ import dev.sonata.android.data.VideoDownloadQuality
 import dev.sonata.android.discord.DiscordActivityType
 import dev.sonata.android.discord.DiscordRpcStatus
 import dev.sonata.android.ui.SonataIcons
+import dev.sonata.android.ui.contrastingForegroundFor
 import dev.sonata.android.ui.i18n.EcosystemStrings
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.i18n.SonataStrings
@@ -273,10 +274,13 @@ internal fun ScrobblingCategoryContent(
                 )
                 Button(
                     onClick = saveCurrent,
-                    colors = ButtonDefaults.buttonColors(containerColor = accentTint),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = accentTint,
+                        contentColor = contrastingForegroundFor(accentTint),
+                    ),
                     modifier = Modifier.align(Alignment.End),
                 ) {
-                    Text(strings.save, color = cardBg)
+                    Text(strings.save)
                 }
             }
         }
@@ -338,10 +342,13 @@ internal fun ScrobblingCategoryContent(
                 )
                 Button(
                     onClick = saveCurrent,
-                    colors = ButtonDefaults.buttonColors(containerColor = accentTint),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = accentTint,
+                        contentColor = contrastingForegroundFor(accentTint),
+                    ),
                     modifier = Modifier.align(Alignment.End),
                 ) {
-                    Text(strings.save, color = cardBg)
+                    Text(strings.save)
                 }
             }
         }

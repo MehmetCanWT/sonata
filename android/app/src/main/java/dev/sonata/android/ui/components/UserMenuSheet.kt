@@ -142,7 +142,7 @@ fun UserMenuSheet(
                         .fillMaxWidth()
                         .heightIn(max = 680.dp)
                         .shadow(24.dp, sheetShape, clip = false, ambientColor = tokens.glassShadowColor, spotColor = tokens.glassShadowColor)
-                        .liquidGlass(shape = sheetShape, surfaceTint = tokens.glassTint)
+                        .liquidGlass(shape = sheetShape, surfaceTint = dev.sonata.android.glassMenuSurfaceTint())
                         .sonataSpecularRim(shape = sheetShape, strokeWidth = 0.75.dp)
                 } else {
                     Modifier

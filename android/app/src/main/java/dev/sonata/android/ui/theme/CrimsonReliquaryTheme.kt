@@ -68,6 +68,11 @@ val CrimsonDarkColorScheme: ColorScheme = darkColorScheme(
     onSurface = CrimsonPalette.DarkTextPrimary,
     surfaceVariant = CrimsonPalette.DarkSurfaceCard,
     onSurfaceVariant = CrimsonPalette.DarkTextSecondary,
+    surfaceContainerLowest = CrimsonPalette.DarkBackground,
+    surfaceContainerLow = CrimsonPalette.DarkSurface,
+    surfaceContainer = CrimsonPalette.DarkSurface,
+    surfaceContainerHigh = CrimsonPalette.DarkSurfaceCard,
+    surfaceContainerHighest = CrimsonPalette.DarkSurfaceElevated,
     outline = CrimsonPalette.DarkHairline,
     outlineVariant = CrimsonPalette.DarkHairline,
 )
@@ -89,6 +94,11 @@ val CrimsonLightColorScheme: ColorScheme = lightColorScheme(
     onSurface = CrimsonPalette.LightTextPrimary,
     surfaceVariant = CrimsonPalette.LightSurfaceCard,
     onSurfaceVariant = CrimsonPalette.LightTextSecondary,
+    surfaceContainerLowest = CrimsonPalette.LightBackground,
+    surfaceContainerLow = CrimsonPalette.LightSurface,
+    surfaceContainer = CrimsonPalette.LightSurface,
+    surfaceContainerHigh = CrimsonPalette.LightSurfaceCard,
+    surfaceContainerHighest = CrimsonPalette.LightSurfaceElevated,
     outline = CrimsonPalette.LightHairline,
     outlineVariant = CrimsonPalette.LightHairline,
 )

@@ -79,12 +79,44 @@ impl YtMusicClient {
             return Ok(());
         }
 
-        let actions: Vec<Value> = unique_ids
+        // Filter out tracks already in this playlist before mutating to prevent duplicates.
+        let browse_key = format!("VL{raw_id}");
+        let existing_ids: std::collections::HashSet<String> = {
+            let mut cached_ids = {
+                let guard = self.playlist_cache.lock().await;
+                guard
+                    .get(&browse_key)
+                    .map(|(_, tracks)| tracks.iter().map(|t| t.id.clone()).collect())
+            };
+            if cached_ids.is_none() {
+                let mut fetched = Vec::new();
+                if self
+                    .fetch_playlist_tracks_progressive(&browse_key, |batch, _| {
+                        fetched.extend(batch);
+                    })
+                    .await
+                    .is_ok()
+                {
+                    cached_ids = Some(fetched.into_iter().map(|t| t.id).collect());
+                }
+            }
+            cached_ids.unwrap_or_default()
+        };
+        let to_add: Vec<String> = unique_ids
+            .into_iter()
+            .filter(|vid| !existing_ids.contains(vid))
+            .collect();
+        if to_add.is_empty() {
+            return Ok(());
+        }
+
+        let actions: Vec<Value> = to_add
             .iter()
             .map(|vid| {
                 json!({
                     "action": "ACTION_ADD_VIDEO",
-                    "addedVideoId": vid
+                    "addedVideoId": vid,
+                    "dedupeOption": "DEDUPE_OPTION_SKIP"
                 })
             })
             .collect();

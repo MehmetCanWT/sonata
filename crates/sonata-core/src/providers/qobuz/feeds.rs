@@ -5,7 +5,8 @@ use super::{
     format_qobuz_playlist_id, parse_qobuz_track, qobuz_id_str, QobuzClient,
 };
 use crate::providers::catalog::{
-    ExploreFeed, HomeCard, HomeCardKind, HomeShelf, MoodCategoryTile, MoodChip,
+    fill_mood_thumbnails_from_shelves, ExploreFeed, HomeCard, HomeCardKind, HomeShelf,
+    MoodCategoryTile, MoodChip,
 };
 use crate::providers::{
     parse_qobuz_track_id, Track, QOBUZ_ARTIST_PREFIX, QOBUZ_ARTIST_RADIO_PREFIX, QOBUZ_GENRE_PREFIX,
@@ -26,7 +27,8 @@ const QOBUZ_GENRE_ACCENTS: [(u8, u8, u8); 8] = [
 ];
 
 impl QobuzClient {
-    /// Fetches Qobuz Home shelves from featured albums and curated playlists.
+    /// Fetches Qobuz Home shelves (Top Tracks, Top Artists, Most Streamed, New Releases,
+    /// Qobuz Curated Playlists, Ideal Discography).
     pub async fn fetch_home_feed(&self) -> Result<Vec<HomeShelf>> {
         let _ = self.require_session().await?;
         let q_new = [
@@ -53,7 +55,65 @@ impl QobuzClient {
             self.get_json("playlist/getFeatured", &q_playlists),
         );
 
+        let streamed_val = streamed_res.ok();
+        let pl_val = pl_res.ok();
+
+        // Populate Top Tracks from the top featured Qobuz playlist so Qobuz Home has a real chart track shelf.
+        let top_tracks: Vec<Track> = if let Some(ref pv) = pl_val {
+            let first_pid = pv
+                .pointer("/playlists/items/0/id")
+                .or_else(|| pv.pointer("/items/0/id"))
+                .and_then(qobuz_id_str);
+            if let Some(pid) = first_pid {
+                let q_pl = [
+                    ("playlist_id", pid),
+                    ("extra", "tracks".to_string()),
+                    ("limit", "20".to_string()),
+                ];
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(4),
+                    self.get_json("playlist/get", &q_pl),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .map(|v| {
+                    v.pointer("/tracks/items")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|item| parse_qobuz_track(item, None))
+                                .take(20)
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                })
+                .unwrap_or_default()
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+
         let mut shelves = Vec::new();
+        if !top_tracks.is_empty() {
+            shelves.push(HomeShelf {
+                title: "Top Tracks".to_string(),
+                tracks: top_tracks,
+                cards: Vec::new(),
+            });
+        }
+        if let Some(ref v) = streamed_val {
+            let top_artists = extract_qobuz_chart_artists(v, 12);
+            if !top_artists.is_empty() {
+                shelves.push(HomeShelf {
+                    title: "Top Artists".to_string(),
+                    tracks: Vec::new(),
+                    cards: top_artists,
+                });
+            }
+        }
         if let Ok(v) = new_res {
             let cards = parse_qobuz_album_cards(&v);
             if !cards.is_empty() {
@@ -64,8 +124,8 @@ impl QobuzClient {
                 });
             }
         }
-        if let Ok(v) = pl_res {
-            let cards = parse_qobuz_playlist_cards(&v);
+        if let Some(ref v) = pl_val {
+            let cards = parse_qobuz_playlist_cards(v);
             if !cards.is_empty() {
                 shelves.push(HomeShelf {
                     title: "Qobuz Curated Playlists".to_string(),
@@ -74,8 +134,8 @@ impl QobuzClient {
                 });
             }
         }
-        if let Ok(v) = streamed_res {
-            let cards = parse_qobuz_album_cards(&v);
+        if let Some(ref v) = streamed_val {
+            let cards = parse_qobuz_album_cards(v);
             if !cards.is_empty() {
                 shelves.push(HomeShelf {
                     title: "Most Streamed".to_string(),
@@ -97,24 +157,127 @@ impl QobuzClient {
         Ok(shelves)
     }
 
-    /// Fetches Qobuz Explore shelves (press awards + featured playlists) and top-level genres.
+    /// Fetches Qobuz Explore shelves (Top Tracks, Top Artists, New Releases, Most Streamed,
+    /// Qobuz Curated Playlists, Press Awards, Fresh Playlists) and top-level genres.
     pub async fn fetch_explore_feed(&self) -> Result<ExploreFeed> {
         let _ = self.require_session().await?;
+        let q_new = [
+            ("type", "new-releases".to_string()),
+            ("limit", "20".to_string()),
+        ];
+        let q_streamed = [
+            ("type", "most-streamed".to_string()),
+            ("limit", "20".to_string()),
+        ];
         let q_awards = [
             ("type", "press-awards".to_string()),
+            ("limit", "20".to_string()),
+        ];
+        let q_picks = [
+            ("type", "editor-picks".to_string()),
             ("limit", "20".to_string()),
         ];
         let q_recent = [
             ("type", "last-created".to_string()),
             ("limit", "20".to_string()),
         ];
-        let (awards_res, recent_res, genres_res) = tokio::join!(
+        let (new_res, streamed_res, awards_res, picks_res, recent_res, genres_res) = tokio::join!(
+            self.get_json("album/getFeatured", &q_new),
+            self.get_json("album/getFeatured", &q_streamed),
             self.get_json("album/getFeatured", &q_awards),
+            self.get_json("playlist/getFeatured", &q_picks),
             self.get_json("playlist/getFeatured", &q_recent),
             self.get_json("genre/list", &[]),
         );
 
+        let streamed_val = streamed_res.ok();
+        let picks_val = picks_res.ok();
+
+        let top_tracks: Vec<Track> = if let Some(ref pv) = picks_val {
+            let first_pid = pv
+                .pointer("/playlists/items/0/id")
+                .or_else(|| pv.pointer("/items/0/id"))
+                .and_then(qobuz_id_str);
+            if let Some(pid) = first_pid {
+                let q_pl = [
+                    ("playlist_id", pid),
+                    ("extra", "tracks".to_string()),
+                    ("limit", "20".to_string()),
+                ];
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(4),
+                    self.get_json("playlist/get", &q_pl),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .map(|v| {
+                    v.pointer("/tracks/items")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|item| parse_qobuz_track(item, None))
+                                .take(20)
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                })
+                .unwrap_or_default()
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+
         let mut shelves = Vec::new();
+        if !top_tracks.is_empty() {
+            shelves.push(HomeShelf {
+                title: "Top Tracks".to_string(),
+                tracks: top_tracks,
+                cards: Vec::new(),
+            });
+        }
+        if let Some(ref v) = streamed_val {
+            let top_artists = extract_qobuz_chart_artists(v, 12);
+            if !top_artists.is_empty() {
+                shelves.push(HomeShelf {
+                    title: "Top Artists".to_string(),
+                    tracks: Vec::new(),
+                    cards: top_artists,
+                });
+            }
+        }
+        if let Some(ref v) = picks_val {
+            let cards = parse_qobuz_playlist_cards(v);
+            if !cards.is_empty() {
+                shelves.push(HomeShelf {
+                    title: "Qobuz Curated Playlists".to_string(),
+                    tracks: Vec::new(),
+                    cards,
+                });
+            }
+        }
+        if let Ok(v) = new_res {
+            let cards = parse_qobuz_album_cards(&v);
+            if !cards.is_empty() {
+                shelves.push(HomeShelf {
+                    title: "New Releases".to_string(),
+                    tracks: Vec::new(),
+                    cards,
+                });
+            }
+        }
+        if let Some(ref v) = streamed_val {
+            let cards = parse_qobuz_album_cards(v);
+            if !cards.is_empty() {
+                shelves.push(HomeShelf {
+                    title: "Most Streamed".to_string(),
+                    tracks: Vec::new(),
+                    cards,
+                });
+            }
+        }
         if let Ok(v) = awards_res {
             let cards = parse_qobuz_album_cards(&v);
             if !cards.is_empty() {
@@ -135,9 +298,10 @@ impl QobuzClient {
                 });
             }
         }
-        let moods = genres_res
+        let mut moods = genres_res
             .map(|v| parse_qobuz_genre_tiles(&v))
             .unwrap_or_default();
+        fill_mood_thumbnails_from_shelves(&mut moods, &shelves);
         Ok(ExploreFeed { shelves, moods })
     }
 
@@ -206,7 +370,7 @@ impl QobuzClient {
         Ok(shelves)
     }
 
-    /// Fetches Qobuz editorial playlists for the Radio & Mixes tab.
+    /// Fetches Qobuz editorial stations, curated mixes, and popular radio playlists for the Radio & Mixes tab.
     pub async fn fetch_radio_mixes(&self) -> Result<Vec<HomeShelf>> {
         let _ = self.require_session().await?;
         let q_picks = [
@@ -217,9 +381,14 @@ impl QobuzClient {
             ("type", "last-created".to_string()),
             ("limit", "20".to_string()),
         ];
-        let (picks_res, recent_res) = tokio::join!(
+        let q_streamed = [
+            ("type", "most-streamed".to_string()),
+            ("limit", "20".to_string()),
+        ];
+        let (picks_res, recent_res, streamed_res) = tokio::join!(
             self.get_json("playlist/getFeatured", &q_picks),
             self.get_json("playlist/getFeatured", &q_recent),
+            self.get_json("album/getFeatured", &q_streamed),
         );
         let mut shelves = Vec::new();
         if let Ok(v) = picks_res {
@@ -239,6 +408,16 @@ impl QobuzClient {
                     title: "Curated Mixes".to_string(),
                     tracks: Vec::new(),
                     cards,
+                });
+            }
+        }
+        if let Ok(v) = streamed_res {
+            let artists = extract_qobuz_chart_artists(&v, 12);
+            if !artists.is_empty() {
+                shelves.push(HomeShelf {
+                    title: "Top Artists".to_string(),
+                    tracks: Vec::new(),
+                    cards: artists,
                 });
             }
         }
@@ -448,6 +627,56 @@ pub(crate) fn parse_qobuz_playlist_cards(val: &Value) -> Vec<HomeCard> {
         .collect()
 }
 
+pub(crate) fn extract_qobuz_chart_artists(val: &Value, limit: usize) -> Vec<HomeCard> {
+    let items = val
+        .pointer("/albums/items")
+        .and_then(Value::as_array)
+        .or_else(|| val.get("items").and_then(Value::as_array));
+    let Some(arr) = items else {
+        return Vec::new();
+    };
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for album in arr {
+        let Some(artist) = album.get("artist") else {
+            continue;
+        };
+        let Some(id) = artist.get("id").and_then(qobuz_id_str) else {
+            continue;
+        };
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let Some(name) = artist
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case("various artists") {
+            continue;
+        }
+        let thumbnail_url = artist
+            .get("image")
+            .and_then(extract_qobuz_image)
+            .or_else(|| album.get("image").and_then(extract_qobuz_image));
+        out.push(HomeCard {
+            kind: HomeCardKind::Artist,
+            id: format_qobuz_artist_id(&id),
+            title: name.to_string(),
+            subtitle: "Artist".to_string(),
+            thumbnail_url,
+            track: None,
+        });
+        if out.len() >= limit {
+            break;
+        }
+    }
+    out
+}
+
 pub(crate) fn parse_qobuz_artist_cards(val: &Value) -> Vec<HomeCard> {
     let items = val
         .pointer("/artists/items")
@@ -490,11 +719,13 @@ pub(crate) fn parse_qobuz_genre_tiles(val: &Value) -> Vec<MoodCategoryTile> {
                 return None;
             }
             let browse_id = format_qobuz_genre_id(&id);
+            let thumbnail_url = g.get("image").and_then(extract_qobuz_image);
             Some(MoodCategoryTile {
                 title,
                 browse_id: browse_id.clone(),
                 params: browse_id,
                 accent_rgb: QOBUZ_GENRE_ACCENTS[idx % QOBUZ_GENRE_ACCENTS.len()],
+                thumbnail_url,
             })
         })
         .collect()

@@ -9,13 +9,16 @@
 use crate::media_types::{AndroidHomeCard, AndroidTrack};
 use serde::{Deserialize, Serialize};
 use sonata_core::automix::{AutomixModelsStatus, TrackAnalysis, TransitionKind, TransitionPlan};
+use sonata_core::mixes::{MixKind, MixReason, MixSnapshot, MixTrack, TimeBucket};
 use sonata_core::playlists::PersonalPlaylist;
 use sonata_core::providers::servers::{
     ServerHealthReport, ServerKind, ServerLibrary, ServerProfile, ServerSearchResult,
     ServerSpeedTestReport,
 };
 use sonata_core::scrobble::{LastFmConfig, ListenBrainzConfig, ScrobbleConfig};
-use sonata_core::stats::{AlbumStat, ArtistStat, SourceStat, StatsSummary, StatsWindow, TrackStat};
+use sonata_core::stats::{
+    AlbumStat, ArtistStat, MixExclusion, SourceStat, StatsSummary, StatsWindow, TrackStat,
+};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
@@ -721,6 +724,168 @@ impl From<TransitionPlan> for AndroidTransitionPlan {
             loop_start_secs,
             loop_end_secs,
             reason: plan.reason,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+pub enum AndroidMixKind {
+    OnRepeat,
+    ForgottenFavorites,
+    Discovery,
+    TimeOfDay,
+    TasteCluster,
+    ChillFocus,
+    EnergyBoost,
+}
+
+impl From<MixKind> for AndroidMixKind {
+    fn from(k: MixKind) -> Self {
+        match k {
+            MixKind::OnRepeat => Self::OnRepeat,
+            MixKind::ForgottenFavorites => Self::ForgottenFavorites,
+            MixKind::Discovery => Self::Discovery,
+            MixKind::TimeOfDay => Self::TimeOfDay,
+            MixKind::TasteCluster => Self::TasteCluster,
+            MixKind::ChillFocus => Self::ChillFocus,
+            MixKind::EnergyBoost => Self::EnergyBoost,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+pub enum AndroidTimeBucket {
+    Morning,
+    Afternoon,
+    Evening,
+    LateNight,
+}
+
+impl From<TimeBucket> for AndroidTimeBucket {
+    fn from(b: TimeBucket) -> Self {
+        match b {
+            TimeBucket::Morning => Self::Morning,
+            TimeBucket::Afternoon => Self::Afternoon,
+            TimeBucket::Evening => Self::Evening,
+            TimeBucket::LateNight => Self::LateNight,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+pub enum AndroidMixReason {
+    PlayedRecently {
+        count: u32,
+        days: u32,
+    },
+    ForgottenFavorite {
+        days_since_last: u32,
+        total_completed: u32,
+    },
+    LikedFavorite,
+    SessionNeighbor {
+        seed_title: String,
+    },
+    SimilarArtistInLibrary {
+        seed_artist: String,
+    },
+    AcousticMatch {
+        bpm: Option<u32>,
+    },
+    TimeOfDayFit {
+        bucket: AndroidTimeBucket,
+    },
+    ColdStartRecentlyAdded,
+}
+
+impl From<MixReason> for AndroidMixReason {
+    fn from(r: MixReason) -> Self {
+        match r {
+            MixReason::PlayedRecently { count, days } => Self::PlayedRecently { count, days },
+            MixReason::ForgottenFavorite {
+                days_since_last,
+                total_completed,
+            } => Self::ForgottenFavorite {
+                days_since_last,
+                total_completed,
+            },
+            MixReason::LikedFavorite => Self::LikedFavorite,
+            MixReason::SessionNeighbor { seed_title } => Self::SessionNeighbor { seed_title },
+            MixReason::SimilarArtistInLibrary { seed_artist } => {
+                Self::SimilarArtistInLibrary { seed_artist }
+            }
+            MixReason::AcousticMatch { bpm } => Self::AcousticMatch { bpm },
+            MixReason::TimeOfDayFit { bucket } => Self::TimeOfDayFit {
+                bucket: bucket.into(),
+            },
+            MixReason::ColdStartRecentlyAdded => Self::ColdStartRecentlyAdded,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct AndroidMixTrack {
+    pub track: AndroidTrack,
+    pub score: f32,
+    pub reason: AndroidMixReason,
+    pub cluster_id: Option<u16>,
+}
+
+impl From<MixTrack> for AndroidMixTrack {
+    fn from(mt: MixTrack) -> Self {
+        Self {
+            track: mt.track.into(),
+            score: mt.score,
+            reason: mt.reason.into(),
+            cluster_id: mt.cluster_id,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct AndroidPersonalMix {
+    pub id: String,
+    pub kind: AndroidMixKind,
+    pub title: String,
+    pub subtitle: String,
+    pub seed: u64,
+    pub generated_at_unix: u64,
+    pub is_personalized: bool,
+    pub skipped_missing_count: u32,
+    pub tracks: Vec<AndroidMixTrack>,
+}
+
+impl From<MixSnapshot> for AndroidPersonalMix {
+    fn from(s: MixSnapshot) -> Self {
+        Self {
+            id: s.id,
+            kind: s.kind.into(),
+            title: s.title,
+            subtitle: s.subtitle,
+            seed: s.seed,
+            generated_at_unix: s.generated_at_unix,
+            is_personalized: s.is_personalized,
+            skipped_missing_count: s.skipped_missing_count,
+            tracks: s.tracks.into_iter().map(AndroidMixTrack::from).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidMixExclusion {
+    pub scope: String,
+    pub key: String,
+    pub display_label: String,
+    pub created_at_unix: u64,
+}
+
+impl From<MixExclusion> for AndroidMixExclusion {
+    fn from(ex: MixExclusion) -> Self {
+        Self {
+            scope: ex.scope,
+            key: ex.key,
+            display_label: ex.display_label,
+            created_at_unix: ex.created_at_unix,
         }
     }
 }

@@ -42,6 +42,7 @@ import dev.sonata.android.ui.components.SonataArtistCircleCard
 import dev.sonata.android.ui.components.SonataEditorialCard
 import dev.sonata.android.ui.feedSkeleton
 import dev.sonata.android.ui.i18n.LocalSonataStrings
+import dev.sonata.android.ui.i18n.localizeHomeSubtitle
 import dev.sonata.android.ui.i18n.localizeMoodTitle
 import dev.sonata.android.ui.i18n.localizeShelfTitle
 import dev.sonata.android.ui.theme.LocalLunariaColors
@@ -189,7 +190,7 @@ internal fun MoodCategoryScreen(
                                             )
                                             else -> SonataEditorialCard(
                                                 title = card.title,
-                                                subtitle = card.subtitle,
+                                                subtitle = localizeHomeSubtitle(card.subtitle, card.kind, strings),
                                                 artworkUrl = card.thumbnailUrl,
                                                 badgeLabel = when (card.kind) {
                                                     AndroidHomeCardKind.ALBUM -> strings.albumLabel

@@ -48,6 +48,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -87,6 +88,8 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
+import dev.sonata.android.LocalAppBackdrop
+import dev.sonata.android.LocalGlassDarkSurface
 import dev.sonata.android.LocalNowPlayingExtras
 import dev.sonata.android.MixingStatusPill
 import dev.sonata.android.MixingVisualState
@@ -98,11 +101,10 @@ import dev.sonata.android.backdrop.backdrops.layerBackdrop
 import dev.sonata.android.backdrop.backdrops.rememberLayerBackdrop
 import dev.sonata.android.data.ActiveDownload
 import dev.sonata.android.data.CanvasMedia
-import dev.sonata.android.data.LyricFontRepository
 import dev.sonata.android.data.PlayerBackdropMode
 import dev.sonata.android.data.SonataSettingsState
 import dev.sonata.android.data.VideoQualityPreference
-import dev.sonata.android.data.rememberResolvedLyricFontFamily
+import dev.sonata.android.data.rememberResolvedLyricFont
 import dev.sonata.android.formatDurationMs
 import dev.sonata.android.playback.mapMusicToVideoMs
 import dev.sonata.android.playback.mapVideoToMusicMs
@@ -117,6 +119,8 @@ import dev.sonata.android.ui.ROW_ART_PX
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.artworkAt
 import dev.sonata.android.ui.artworkMemoryCacheKey
+import dev.sonata.android.ui.effectiveArtworkAt
+import dev.sonata.android.ui.effectiveArtworkUrl
 import dev.sonata.android.ui.lyrics.EnhancedLyricsPanel
 import dev.sonata.android.ui.lyrics.LyricShareLineItem
 import dev.sonata.android.ui.lyrics.LyricShareSelectionOverlay
@@ -274,10 +278,7 @@ internal fun SharedThemedNowPlayingScreen(
         }
     }
 
-    val lyricFontFamily = rememberResolvedLyricFontFamily(settings.lyricFontId)
-    val lyricTypeface = remember(settings.lyricFontId, context) {
-        LyricFontRepository.getInstance(context).resolveTypeface(settings.lyricFontId)
-    }
+    val (lyricFontFamily, lyricTypeface) = rememberResolvedLyricFont(settings.lyricFontId)
     val lyricPreviewLines = remember(lyricsState.lyrics) {
         lyricsState.lyrics.take(3).map { it.text.trim() }.filter { it.isNotEmpty() }
     }
@@ -293,7 +294,8 @@ internal fun SharedThemedNowPlayingScreen(
     if (showPlayerOptions) BackHandler { showPlayerOptions = false }
 
     val panelOpen = lyricsState.showLyrics || showQueue
-    val palette = rememberArtworkPalette(artworkUrl = track.thumbnailUrl, dark = true, artPx = CARD_ART_PX)
+    val effectiveArtwork = remember(track.id, track.thumbnailUrl) { track.effectiveArtworkUrl() }
+    val palette = rememberArtworkPalette(artworkUrl = effectiveArtwork, dark = true, artPx = CARD_ART_PX)
     val smoothClockMs = rememberSmoothLyricClock(
         clock = clock,
         isPlaying = playbackState.isPlaying,
@@ -341,9 +343,9 @@ internal fun SharedThemedNowPlayingScreen(
         }
     }
 
-    val heroUrl = remember(track.thumbnailUrl) { track.thumbnailUrl.artworkAt(PLAYER_ART_PX) }
-    val heroPlaceholderKey = remember(track.thumbnailUrl) {
-        artworkMemoryCacheKey(track.thumbnailUrl.artworkAt(CARD_ART_PX), 360, 360)
+    val heroUrl = remember(track.id, track.thumbnailUrl) { track.effectiveArtworkAt(PLAYER_ART_PX) }
+    val heroPlaceholderKey = remember(track.id, track.thumbnailUrl) {
+        artworkMemoryCacheKey(track.effectiveArtworkAt(CARD_ART_PX), 360, 360)
     }
     val heroRequest = rememberArtworkRequest(heroUrl, 1024, 1024, placeholderKey = heroPlaceholderKey)
     val coverScale by animateFloatAsState(
@@ -369,6 +371,7 @@ internal fun SharedThemedNowPlayingScreen(
     val showPortraitHero = playerFillsWindow && !panelOpen
     val statusBarTop = rememberSafeTopInset()
     val nowPlayingBackdrop = rememberLayerBackdrop()
+    val playerSurfaceBackdrop = rememberLayerBackdrop()
 
     var portraitColumnWidthPx by remember { mutableIntStateOf(0) }
     var portraitColumnHeightPx by remember { mutableIntStateOf(0) }
@@ -447,6 +450,11 @@ internal fun SharedThemedNowPlayingScreen(
                 .layerBackdrop(nowPlayingBackdrop)
                 .background(palette.background),
         ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .layerBackdrop(playerSurfaceBackdrop),
+            ) {
             Crossfade(
                 targetState = panelOpen to settings.playerBackdropMode,
                 animationSpec = tween(320, easing = FastOutSlowInEasing),
@@ -455,7 +463,7 @@ internal fun SharedThemedNowPlayingScreen(
                 if (blurred || mode == PlayerBackdropMode.BLURRED_COVER) {
                     Box(Modifier.fillMaxSize()) {
                         FullArtworkBlurBackdrop(
-                            artworkUrl = track.thumbnailUrl.artworkAt(CARD_ART_PX),
+                            artworkUrl = track.effectiveArtworkAt(CARD_ART_PX),
                             modifier = Modifier.fillMaxSize(),
                         )
                         Box(
@@ -466,7 +474,7 @@ internal fun SharedThemedNowPlayingScreen(
                     }
                 } else if (mode == PlayerBackdropMode.ARTWORK_MESH) {
                     BakedArtworkMeshBackdrop(
-                        artworkUrl = track.thumbnailUrl.artworkAt(CARD_ART_PX),
+                        artworkUrl = track.effectiveArtworkAt(CARD_ART_PX),
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else {
@@ -552,7 +560,12 @@ internal fun SharedThemedNowPlayingScreen(
                     )
                 }
             }
+            }
 
+            CompositionLocalProvider(
+                LocalAppBackdrop provides playerSurfaceBackdrop,
+                LocalGlassDarkSurface provides true,
+            ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -730,8 +743,8 @@ internal fun SharedThemedNowPlayingScreen(
                                                 .height(headerHeight),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
-                                            val thumbUrl = remember(track.thumbnailUrl) {
-                                                track.thumbnailUrl.artworkAt(ROW_ART_PX)
+                                            val thumbUrl = remember(track.id, track.thumbnailUrl) {
+                                                track.effectiveArtworkAt(ROW_ART_PX)
                                             }
                                             val thumbRequest = rememberArtworkRequest(thumbUrl, ROW_ART_PX, ROW_ART_PX)
                                             Box(
@@ -870,7 +883,7 @@ internal fun SharedThemedNowPlayingScreen(
                                                 if (videoState.videoModeEnabled && !videoState.videoFullscreen) {
                                                     InlineMusicVideoStage(
                                                         artworkUrl = videoState.musicVideoCandidate?.thumbnailUrl
-                                                            ?: track.thumbnailUrl,
+                                                            ?: track.effectiveArtworkUrl(),
                                                         qualityLabel = videoState.activeVideoQualityLabel,
                                                         isBuffering = playbackState.isBuffering,
                                                         videoLoading = videoState.videoLoading,
@@ -1089,6 +1102,7 @@ internal fun SharedThemedNowPlayingScreen(
                     }
                 }
             }
+            }
         }
 
         NowPlayingOverlays(
@@ -1258,7 +1272,7 @@ private fun ThemedNowPlayingStage(
         }
         videoState.videoModeEnabled && !videoState.videoFullscreen -> {
             InlineMusicVideoStage(
-                artworkUrl = videoState.musicVideoCandidate?.thumbnailUrl ?: track.thumbnailUrl,
+                artworkUrl = videoState.musicVideoCandidate?.thumbnailUrl ?: track.effectiveArtworkUrl(),
                 qualityLabel = videoState.activeVideoQualityLabel,
                 isBuffering = playbackState.isBuffering,
                 videoLoading = videoState.videoLoading,

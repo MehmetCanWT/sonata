@@ -122,11 +122,9 @@ import dev.sonata.android.backdrop.backdrops.layerBackdrop
 import dev.sonata.android.backdrop.backdrops.rememberLayerBackdrop
 import dev.sonata.android.data.ActiveDownload
 import dev.sonata.android.data.CanvasMedia
-import dev.sonata.android.data.LyricFontRepository
 import dev.sonata.android.data.PlayerBackdropMode
 import dev.sonata.android.data.SonataSettingsState
 import dev.sonata.android.data.VideoQualityPreference
-import dev.sonata.android.data.rememberResolvedLyricFontFamily
 import dev.sonata.android.formatDurationMs
 import dev.sonata.android.playback.mapMusicToVideoMs
 import dev.sonata.android.playback.mapVideoToMusicMs
@@ -264,7 +262,19 @@ internal fun Material3DetailScreen(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(bleedHeight + topInset),
+                                    .height(bleedHeight + topInset)
+                                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                                    .drawWithCache {
+                                        val fadeBrush = Brush.verticalGradient(
+                                            colorStops = HERO_FADE_STOPS,
+                                            startY = size.height * 0.42f,
+                                            endY = size.height,
+                                        )
+                                        onDrawWithContent {
+                                            drawContent()
+                                            drawRect(brush = fadeBrush, blendMode = BlendMode.DstIn)
+                                        }
+                                    },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 if (artReq != null) {
@@ -321,18 +331,6 @@ internal fun Material3DetailScreen(
                                             dev.sonata.android.ui.smoothScrimBrush(
                                                 from = Color.Black.copy(alpha = 0.45f),
                                                 to = Color.Black.copy(alpha = 0f),
-                                            ),
-                                        ),
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .fillMaxHeight(0.55f)
-                                        .align(Alignment.BottomCenter)
-                                        .background(
-                                            dev.sonata.android.ui.smoothScrimBrush(
-                                                from = scheme.surfaceContainerLow.copy(alpha = 0f),
-                                                to = scheme.surfaceContainerLow,
                                             ),
                                         ),
                                 )
@@ -401,7 +399,9 @@ internal fun Material3DetailScreen(
                             )
                         }
                         val meta = listOfNotNull(
-                            detailState.collectionKindLabel?.takeIf { it.isNotBlank() },
+                            detailState.collectionKindLabel?.takeIf { it.isNotBlank() }?.let {
+                                dev.sonata.android.ui.i18n.localizeKindLabel(it, strings)
+                            },
                             detailState.collectionYear?.takeIf { it.isNotBlank() },
                             detailState.collectionTracks.size.takeIf { it > 0 }?.let { strings.tracksCount(it) },
                         ).joinToString(" · ")

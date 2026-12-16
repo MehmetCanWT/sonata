@@ -75,7 +75,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -103,9 +102,11 @@ import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.viewmodel.LyricsUiState
 import dev.sonata.android.viewmodel.PlaybackUiState
 import dev.sonata.android.viewmodel.VideoModeUiState
-import dev.sonata.android.ui.sonataThemeAccent
+import dev.sonata.android.ui.nowPlayingAccent
 import dev.sonata.android.ui.artworkAt
 import dev.sonata.android.ui.artworkMemoryCacheKey
+import dev.sonata.android.ui.effectiveArtworkAt
+import dev.sonata.android.ui.effectiveArtworkUrl
 import dev.sonata.android.ui.rememberArtworkPalette
 import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.rememberSafeTopInset
@@ -114,10 +115,9 @@ import dev.sonata.android.ui.toMeshPalette
 import dev.sonata.android.data.ActiveDownload
 import dev.sonata.android.data.CanvasMedia
 import dev.sonata.android.data.DesignTheme
-import dev.sonata.android.data.LyricFontRepository
 import dev.sonata.android.data.PlayerBackdropMode
 import dev.sonata.android.data.SonataSettingsState
-import dev.sonata.android.data.rememberResolvedLyricFontFamily
+import dev.sonata.android.data.rememberResolvedLyricFont
 import dev.sonata.android.ui.lyrics.EnhancedLyricsPanel
 import dev.sonata.android.ui.lyrics.LyricShareLineItem
 import dev.sonata.android.ui.lyrics.LyricShareSelectionOverlay
@@ -172,6 +172,10 @@ internal data class NowPlayingExtras(
 )
 
 internal val LocalDownloadedTrackIds = androidx.compose.runtime.compositionLocalOf<Set<String>> { emptySet() }
+
+internal val LocalLikedTrackIds = androidx.compose.runtime.compositionLocalOf<Set<String>> { emptySet() }
+
+internal val LocalOnToggleTrackLike = androidx.compose.runtime.compositionLocalOf<((String) -> Unit)?> { null }
 
 internal val LocalNowPlayingExtras = androidx.compose.runtime.compositionLocalOf { NowPlayingExtras() }
 
@@ -407,11 +411,7 @@ internal fun NowPlayingScreen(
         }
     }
 
-    val context = LocalContext.current
-    val lyricFontFamily = rememberResolvedLyricFontFamily(settings.lyricFontId)
-    val lyricTypeface = remember(settings.lyricFontId, context) {
-        LyricFontRepository.getInstance(context).resolveTypeface(settings.lyricFontId)
-    }
+    val (lyricFontFamily, lyricTypeface) = rememberResolvedLyricFont(settings.lyricFontId)
     val lyricPreviewLines = remember(lyricsState.lyrics) {
         lyricsState.lyrics.take(3).map { it.text.trim() }.filter { it.isNotEmpty() }
     }
@@ -437,8 +437,9 @@ internal fun NowPlayingScreen(
     }
 
     val panelOpen = lyricsState.showLyrics || showQueue
+    val effectiveArtwork = remember(track.id, track.thumbnailUrl) { track.effectiveArtworkUrl() }
     val palette = rememberArtworkPalette(
-        artworkUrl = track.thumbnailUrl,
+        artworkUrl = effectiveArtwork,
         dark = true,
         artPx = CARD_ART_PX,
     )
@@ -515,10 +516,10 @@ internal fun NowPlayingScreen(
             }
         }
     }
-    val heroUrl = remember(track.thumbnailUrl) { track.thumbnailUrl.artworkAt(PLAYER_ART_PX) }
-    val heroPlaceholderKey = remember(track.thumbnailUrl) {
-        artworkMemoryCacheKey(track.thumbnailUrl.artworkAt(CARD_ART_PX), 360, 360)
-            ?: artworkMemoryCacheKey(track.thumbnailUrl.artworkAt(ROW_ART_PX), ROW_ART_PX, ROW_ART_PX)
+    val heroUrl = remember(track.id, track.thumbnailUrl) { track.effectiveArtworkAt(PLAYER_ART_PX) }
+    val heroPlaceholderKey = remember(track.id, track.thumbnailUrl) {
+        artworkMemoryCacheKey(track.effectiveArtworkAt(CARD_ART_PX), 360, 360)
+            ?: artworkMemoryCacheKey(track.effectiveArtworkAt(ROW_ART_PX), ROW_ART_PX, ROW_ART_PX)
     }
     val heroRequest = rememberArtworkRequest(heroUrl, 1024, 1024, placeholderKey = heroPlaceholderKey)
     val hasArtwork = heroRequest != null
@@ -574,6 +575,7 @@ internal fun NowPlayingScreen(
     )
 
     val nowPlayingBackdrop = rememberLayerBackdrop()
+    val playerSurfaceBackdrop = rememberLayerBackdrop()
 
     Box(
         modifier = Modifier
@@ -600,6 +602,11 @@ internal fun NowPlayingScreen(
                 .layerBackdrop(nowPlayingBackdrop)
                 .background(palette.background),
         ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .layerBackdrop(playerSurfaceBackdrop),
+        ) {
 
         // Smooth crossfade between selected Now Playing backdrop and FullArtworkBlurBackdrop (lyrics/queue mode)
         Crossfade(
@@ -610,7 +617,7 @@ internal fun NowPlayingScreen(
             if (blurred || backdropMode == PlayerBackdropMode.BLURRED_COVER) {
                 Box(Modifier.fillMaxSize()) {
                     FullArtworkBlurBackdrop(
-                        artworkUrl = track.thumbnailUrl.artworkAt(CARD_ART_PX),
+                        artworkUrl = track.effectiveArtworkAt(CARD_ART_PX),
                         modifier = Modifier.fillMaxSize(),
                     )
                     Box(
@@ -621,7 +628,7 @@ internal fun NowPlayingScreen(
                 }
             } else if (backdropMode == PlayerBackdropMode.ARTWORK_MESH) {
                 BakedArtworkMeshBackdrop(
-                    artworkUrl = track.thumbnailUrl.artworkAt(CARD_ART_PX),
+                    artworkUrl = track.effectiveArtworkAt(CARD_ART_PX),
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {
@@ -716,7 +723,12 @@ internal fun NowPlayingScreen(
                 )
             }
         }
+        }
 
+        CompositionLocalProvider(
+            LocalAppBackdrop provides playerSurfaceBackdrop,
+            LocalGlassDarkSurface provides true,
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -913,6 +925,7 @@ internal fun NowPlayingScreen(
             }
         }
         }
+        }
 
         NowPlayingOverlays(
             track = track,
@@ -1011,9 +1024,11 @@ internal fun MixingStatusPill(
 
     Row(
         modifier = modifier
-            .clip(CircleShape)
-            .background(Color.White.copy(alpha = 0.14f))
-            .border(0.75.dp, Color.White.copy(alpha = 0.28f), CircleShape)
+            .adaptiveLiquidGlass(
+                shape = CapsulePillShape,
+                fallbackColor = Color.White.copy(alpha = 0.14f),
+            )
+            .clip(CapsulePillShape)
             .padding(horizontal = 12.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1163,7 +1178,7 @@ internal fun NowPlayingLandscapeLayout(
                 val extras = LocalNowPlayingExtras.current
                 if (videoState.videoModeEnabled && !videoState.videoFullscreen) {
                     dev.sonata.android.ui.player.InlineMusicVideoStage(
-                        artworkUrl = videoState.musicVideoCandidate?.thumbnailUrl ?: track.thumbnailUrl,
+                        artworkUrl = videoState.musicVideoCandidate?.thumbnailUrl ?: track.effectiveArtworkUrl(),
                         qualityLabel = videoState.activeVideoQualityLabel,
                         isBuffering = playbackState.isBuffering,
                         videoLoading = videoState.videoLoading,
@@ -1420,13 +1435,16 @@ internal fun NowPlayingLandscapeLayout(
                                 icon = if (isLiked) SonataIcons.StarFilled else SonataIcons.Star,
                                 contentDescription = LocalSonataStrings.current.favorite,
                                 active = isLiked,
-                                tint = if (isLiked) sonataThemeAccent() else Color.White,
+                                tint = if (isLiked) nowPlayingAccent() else Color.White,
+                                useLiquidGlass = true,
                                 onClick = onToggleStar,
                             )
                             Spacer(Modifier.width(10.dp))
                             CircleGlyph(
                                 icon = SonataIcons.MoreHoriz,
                                 contentDescription = LocalSonataStrings.current.options,
+                                tint = Color.White,
+                                useLiquidGlass = true,
                                 onClick = onOpenSettings,
                             )
                             if (lyricsState.showLyrics && !showQueue) {
@@ -1561,7 +1579,7 @@ internal fun NowPlayingPortraitLayout(
                                 .height(headerHeight),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            val thumbUrl = remember(track.thumbnailUrl) { track.thumbnailUrl.artworkAt(ROW_ART_PX) }
+                            val thumbUrl = remember(track.id, track.thumbnailUrl) { track.effectiveArtworkAt(ROW_ART_PX) }
                             val thumbRequest = rememberArtworkRequest(thumbUrl, ROW_ART_PX, ROW_ART_PX)
                             Box(
                                 modifier = Modifier
@@ -1618,6 +1636,7 @@ internal fun NowPlayingPortraitLayout(
                                     contentDescription = LocalSonataStrings.current.lyricShare.shareLyricsAction,
                                     active = isSelectingLyricsToShare,
                                     tint = Color.White,
+                                    useLiquidGlass = true,
                                     onClick = {
                                         if (isSelectingLyricsToShare) {
                                             onCancelLyricShareSelection()
@@ -1632,7 +1651,8 @@ internal fun NowPlayingPortraitLayout(
                                     icon = if (isLiked) SonataIcons.StarFilled else SonataIcons.Star,
                                     contentDescription = LocalSonataStrings.current.favorite,
                                     active = isLiked,
-                                    tint = if (isLiked) sonataThemeAccent() else Color.White,
+                                    tint = if (isLiked) nowPlayingAccent() else Color.White,
+                                    useLiquidGlass = true,
                                     onClick = onToggleStar,
                                 )
                                 Spacer(Modifier.width(8.dp))
@@ -1640,6 +1660,8 @@ internal fun NowPlayingPortraitLayout(
                             CircleGlyph(
                                 icon = SonataIcons.MoreHoriz,
                                 contentDescription = LocalSonataStrings.current.options,
+                                tint = Color.White,
+                                useLiquidGlass = true,
                                 onClick = onOpenSettings,
                             )
                             if (lyricsState.showLyrics && !showQueue) {
@@ -1729,7 +1751,7 @@ internal fun NowPlayingPortraitLayout(
                                 val portraitExtras = LocalNowPlayingExtras.current
                                 if (videoState.videoModeEnabled && !videoState.videoFullscreen) {
                                     dev.sonata.android.ui.player.InlineMusicVideoStage(
-                                        artworkUrl = videoState.musicVideoCandidate?.thumbnailUrl ?: track.thumbnailUrl,
+                                        artworkUrl = videoState.musicVideoCandidate?.thumbnailUrl ?: track.effectiveArtworkUrl(),
                                         qualityLabel = videoState.activeVideoQualityLabel,
                                         isBuffering = playbackState.isBuffering,
                                         videoLoading = videoState.videoLoading,
@@ -1826,13 +1848,16 @@ internal fun NowPlayingPortraitLayout(
                                 icon = if (isLiked) SonataIcons.StarFilled else SonataIcons.Star,
                                 contentDescription = LocalSonataStrings.current.favorite,
                                 active = isLiked,
-                                tint = if (isLiked) sonataThemeAccent() else Color.White,
+                                tint = if (isLiked) nowPlayingAccent() else Color.White,
+                                useLiquidGlass = true,
                                 onClick = onToggleStar,
                             )
                             Spacer(Modifier.width(10.dp))
                             CircleGlyph(
                                 icon = SonataIcons.MoreHoriz,
                                 contentDescription = LocalSonataStrings.current.options,
+                                tint = Color.White,
+                                useLiquidGlass = true,
                                 onClick = onOpenSettings,
                             )
                             if (lyricsState.showLyrics && !showQueue) {

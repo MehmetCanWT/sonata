@@ -6,17 +6,19 @@
 //!    and local file ReplayGain tag extraction.
 
 use crate::domain_types::{
-    AndroidDeduplicateResult, AndroidPersonalPlaylist, AndroidScrobbleConfig, AndroidStatsSummary,
-    AndroidStatsWindow,
+    AndroidDeduplicateResult, AndroidMixExclusion, AndroidPersonalMix, AndroidPersonalPlaylist,
+    AndroidScrobbleConfig, AndroidStatsSummary, AndroidStatsWindow,
 };
 use crate::error::SonataAndroidError;
 use crate::media_types::{AndroidReplayGain, AndroidTrack};
 use crate::{run_blocking, SonataAndroidEngine};
 use sonata_core::error::CoreError;
+use sonata_core::mixes::{AcousticHint, MixBuildInput, MixEngine, DEFAULT_MIX_TRACK_LIMIT};
 use sonata_core::providers::local::parse_replaygain_tags;
 use sonata_core::providers::Track;
 use sonata_core::scrobble::{ScrobbleConfig, ScrobbleTrack};
-use sonata_core::stats::StatsWindow;
+use sonata_core::stats::{PlayOutcome, StatsWindow};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -290,6 +292,196 @@ impl SonataAndroidEngine {
         })
         .await?;
         Ok(AndroidStatsSummary::from(summary))
+    }
+
+    /// Records an implicit-feedback playback outcome (`Completed`, `Partial`, `EarlySkip`, `Browsed`)
+    /// with actual listened seconds, local wall-clock hour, and manual-select signal.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn record_play_outcome(
+        &self,
+        track: AndroidTrack,
+        source_tag: String,
+        played_secs: u64,
+        local_hour: Option<u8>,
+        manual_select: bool,
+        played_at_unix: Option<u64>,
+    ) -> Result<(), SonataAndroidError> {
+        let stats_db = Arc::clone(&self.stats_db);
+        let paths = self.paths.clone();
+        let core_track: Track = track.into();
+        let trimmed_tag = source_tag.trim();
+        let resolved_tag = if trimmed_tag.is_empty() {
+            core_track.source_tag().to_string()
+        } else {
+            trimmed_tag.to_string()
+        };
+        let duration_secs = core_track.duration_secs.unwrap_or(0);
+        let outcome = PlayOutcome::classify(duration_secs, played_secs);
+        if outcome == PlayOutcome::Browsed {
+            return Ok(());
+        }
+        let timestamp = played_at_unix.unwrap_or_else(Self::current_unix_secs);
+        run_blocking("Play outcome record", move || {
+            let db = Self::open_or_get_stats_db_blocking(&stats_db, &paths)?;
+            db.record_play_with_outcome(
+                &core_track.id,
+                &core_track.title,
+                &core_track.artist,
+                &core_track.album,
+                &resolved_tag,
+                duration_secs,
+                played_secs,
+                timestamp,
+                outcome,
+                local_hour,
+                manual_select,
+            )?;
+            Ok::<(), SonataAndroidError>(())
+        })
+        .await
+    }
+
+    /// Generates offline-first Personalized User Mixes (On Repeat, Forgotten Favorites, Discovery,
+    /// Time of Day, and Taste Cluster Mixes) from local `stats.db` + active candidate pool.
+    pub async fn get_personal_mixes(
+        &self,
+        candidates: Vec<AndroidTrack>,
+        liked_track_ids: Vec<String>,
+        local_hour: Option<u8>,
+        force_refresh: bool,
+    ) -> Result<Vec<AndroidPersonalMix>, SonataAndroidError> {
+        let stats_db = Arc::clone(&self.stats_db);
+        let paths = self.paths.clone();
+        let core_candidates: Vec<Track> = candidates.into_iter().map(Track::from).collect();
+        let liked_set: HashSet<String> = liked_track_ids.into_iter().collect();
+        let mixes = run_blocking("Personal mixes generate", move || {
+            let db = Self::open_or_get_stats_db_blocking(&stats_db, &paths)?;
+            let acoustic_by_track_id: HashMap<String, AcousticHint> = HashMap::new();
+            let input = MixBuildInput {
+                candidates: core_candidates,
+                liked_track_ids: liked_set,
+                acoustic_by_track_id,
+                local_hour,
+                now_unix: None,
+                track_limit: DEFAULT_MIX_TRACK_LIMIT,
+            };
+            MixEngine::new(&db)
+                .generate_all(&input, force_refresh)
+                .map_err(SonataAndroidError::from)
+        })
+        .await?;
+        Ok(mixes.into_iter().map(AndroidPersonalMix::from).collect())
+    }
+
+    /// Rotates the deterministic seed for a single personalized mix without touching playback.
+    pub async fn refresh_personal_mix(
+        &self,
+        mix_id: String,
+        candidates: Vec<AndroidTrack>,
+        liked_track_ids: Vec<String>,
+        local_hour: Option<u8>,
+    ) -> Result<Option<AndroidPersonalMix>, SonataAndroidError> {
+        let stats_db = Arc::clone(&self.stats_db);
+        let paths = self.paths.clone();
+        let core_candidates: Vec<Track> = candidates.into_iter().map(Track::from).collect();
+        let liked_set: HashSet<String> = liked_track_ids.into_iter().collect();
+        let refreshed = run_blocking("Personal mix refresh", move || {
+            let db = Self::open_or_get_stats_db_blocking(&stats_db, &paths)?;
+            let input = MixBuildInput {
+                candidates: core_candidates,
+                liked_track_ids: liked_set,
+                acoustic_by_track_id: HashMap::new(),
+                local_hour,
+                now_unix: None,
+                track_limit: DEFAULT_MIX_TRACK_LIMIT,
+            };
+            MixEngine::new(&db)
+                .refresh_one(&mix_id, &input)
+                .map_err(SonataAndroidError::from)
+        })
+        .await?;
+        Ok(refreshed.map(AndroidPersonalMix::from))
+    }
+
+    /// Adds a track or artist exclusion ("Don't recommend again") and invalidates cached mix snapshots.
+    pub async fn exclude_from_mixes(
+        &self,
+        scope: String,
+        key: String,
+        display_label: String,
+    ) -> Result<(), SonataAndroidError> {
+        let stats_db = Arc::clone(&self.stats_db);
+        let paths = self.paths.clone();
+        run_blocking("Mix exclusion add", move || {
+            let db = Self::open_or_get_stats_db_blocking(&stats_db, &paths)?;
+            db.add_mix_exclusion(&scope, &key, &display_label)
+                .map_err(SonataAndroidError::from)
+        })
+        .await
+    }
+
+    /// Removes a previously added mix exclusion.
+    pub async fn remove_mix_exclusion(
+        &self,
+        scope: String,
+        key: String,
+    ) -> Result<(), SonataAndroidError> {
+        let stats_db = Arc::clone(&self.stats_db);
+        let paths = self.paths.clone();
+        run_blocking("Mix exclusion remove", move || {
+            let db = Self::open_or_get_stats_db_blocking(&stats_db, &paths)?;
+            db.remove_mix_exclusion(&scope, &key)
+                .map_err(SonataAndroidError::from)
+        })
+        .await
+    }
+
+    /// Lists all active "Don't recommend again" track/artist exclusions.
+    pub async fn list_mix_exclusions(
+        &self,
+    ) -> Result<Vec<AndroidMixExclusion>, SonataAndroidError> {
+        let stats_db = Arc::clone(&self.stats_db);
+        let paths = self.paths.clone();
+        let items = run_blocking("Mix exclusions list", move || {
+            let db = Self::open_or_get_stats_db_blocking(&stats_db, &paths)?;
+            db.list_mix_exclusions().map_err(SonataAndroidError::from)
+        })
+        .await?;
+        Ok(items.into_iter().map(AndroidMixExclusion::from).collect())
+    }
+
+    /// Returns whether local listening history recording is currently paused.
+    pub async fn is_mix_history_paused(&self) -> Result<bool, SonataAndroidError> {
+        let stats_db = Arc::clone(&self.stats_db);
+        let paths = self.paths.clone();
+        run_blocking("Mix history paused read", move || {
+            let db = Self::open_or_get_stats_db_blocking(&stats_db, &paths)?;
+            db.is_mix_history_paused().map_err(SonataAndroidError::from)
+        })
+        .await
+    }
+
+    /// Pauses or resumes local listening history recording for mixes and stats.
+    pub async fn set_mix_history_paused(&self, paused: bool) -> Result<(), SonataAndroidError> {
+        let stats_db = Arc::clone(&self.stats_db);
+        let paths = self.paths.clone();
+        run_blocking("Mix history paused write", move || {
+            let db = Self::open_or_get_stats_db_blocking(&stats_db, &paths)?;
+            db.set_mix_history_paused(paused)
+                .map_err(SonataAndroidError::from)
+        })
+        .await
+    }
+
+    /// Clears all local listening history and mix snapshots (clean cold-start reset).
+    pub async fn clear_mix_history(&self) -> Result<(), SonataAndroidError> {
+        let stats_db = Arc::clone(&self.stats_db);
+        let paths = self.paths.clone();
+        run_blocking("Mix history clear", move || {
+            let db = Self::open_or_get_stats_db_blocking(&stats_db, &paths)?;
+            db.clear_mix_history().map_err(SonataAndroidError::from)
+        })
+        .await
     }
 
     /// Reads ReplayGain (or RFC 7845 Opus R128) loudness and peak tags from a local audio file.
