@@ -30,7 +30,7 @@ ksni = "0.3.9"
 mpris-server = { version = "0.11.0", features = ["tokio"] }
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic"] }
 ratatui = "0.30"
-ratatui-image = { version = "10.0", default-features = false, features = ["crossterm"] }
+ratatui-image = { version = "12.0.0", default-features = false, features = ["crossterm"] }
 regex = "1"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "form", "rustls", "cookies", "gzip"] }
 roxmltree = "0.21"

@@ -1139,7 +1139,7 @@ impl App {
         let transparent = self.effective_transparent_bg();
         self.theme = TuiTheme::from_core(&self.base_theme.with_transparency(transparent));
         if let Color::Rgb(r, g, b) = self.theme.bg {
-            self.picker.set_background_color([r, g, b, 255]);
+            self.picker.set_background_color(Some([r, g, b, 255]));
         }
         if let Some(addr) = self.ensure_hyprland_window() {
             let opacity = if transparent {

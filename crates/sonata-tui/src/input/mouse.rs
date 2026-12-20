@@ -989,7 +989,9 @@ fn resize_split(app: &mut App, target: SplitTarget, x: u16, y: u16) {
         }
         SplitTarget::ArtLyrics if app.ui_rects.left_col_area.height > 0 => {
             let area = app.ui_rects.left_col_area;
-            let (fw, fh) = app.picker.font_size();
+            let font_size = app.picker.font_size();
+            let fw = font_size.width;
+            let fh = font_size.height;
             let inner_w = area.width.saturating_sub(2) as u32;
             let ideal_art_h = ((inner_w * fw.max(1) as u32) / fh.max(1) as u32) as i32 + 2;
             let desired_h = y.saturating_sub(area.y) as i32;

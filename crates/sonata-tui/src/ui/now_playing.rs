@@ -10,12 +10,14 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Wrap};
 use ratatui::Frame;
 use ratatui_image::picker::ProtocolType;
-use ratatui_image::{FilterType, Resize, StatefulImage};
+use ratatui_image::{FilterType, FontSize, Resize, StatefulImage};
 use sonata_core::lyrics::{active_line_index, LyricLine, LyricVoice, LyricsState};
 
 pub(crate) fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     app.ui_rects.left_col_area = area;
-    let (fw, fh) = app.picker.font_size();
+    let font_size = app.picker.font_size();
+    let fw = font_size.width;
+    let fh = font_size.height;
     let inner_w = area.width.saturating_sub(2) as u32;
     let ideal_art_h = ((inner_w * fw.max(1) as u32) / fh.max(1) as u32) as i32 + 2;
     let max_art_h = area.height.saturating_sub(6).max(8) as i32;
@@ -32,9 +34,9 @@ pub(crate) fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     render_lyrics(frame, chunks[1], app);
 }
 
-fn center_square_area(inner: Rect, font_size: (u16, u16)) -> Rect {
-    let fw = font_size.0.max(1) as u32;
-    let fh = font_size.1.max(1) as u32;
+fn center_square_area(inner: Rect, font_size: FontSize) -> Rect {
+    let fw = font_size.width.max(1) as u32;
+    let fh = font_size.height.max(1) as u32;
     let avail_w = (inner.width as u32) * fw;
     let avail_h = (inner.height as u32) * fh;
     let side = avail_w.min(avail_h);

@@ -239,7 +239,9 @@ fn render_mini_layout(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
                 .direction(Direction::Vertical)
                 .constraints([Constraint::Min(5), Constraint::Length(5)])
                 .split(area);
-            let (fw, fh) = app.picker.font_size();
+            let font_size = app.picker.font_size();
+            let fw = font_size.width;
+            let fh = font_size.height;
             let inner_h = root[0].height.saturating_sub(2) as u32;
             let ideal_art_w = ((inner_h * fh.max(1) as u32) / fw.max(1) as u32) as u16 + 2;
             let max_art_w = (root[0].width * 55 / 100).max(16);

@@ -339,7 +339,7 @@ fn resolve_picker_protocol(
     reason = "tmux stdio query falls back to hardcoded 8x16; TIOCGWINSZ provides real cell pixel ratio"
 )]
 fn picker_from_font_size(size: (u16, u16)) -> Picker {
-    Picker::from_fontsize(size)
+    Picker::from_fontsize(size.into())
 }
 
 fn detect_picker() -> Picker {
@@ -367,7 +367,8 @@ fn detect_picker() -> Picker {
         in_tmux,
         tmux_passthrough,
     );
-    if in_tmux && picker.font_size() == (8, 16) {
+    let font_size = picker.font_size();
+    if in_tmux && font_size.width == 8 && font_size.height == 16 {
         if let Some(real_font_size) = ui::kitty::query_tty_font_size() {
             picker = picker_from_font_size(real_font_size);
         }
