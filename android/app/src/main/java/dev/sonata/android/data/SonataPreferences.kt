@@ -621,7 +621,7 @@ data class SonataSettingsState(
     // Android Auto & Car Experience
     val carLyricsEnabled: Boolean = true,
     val carLyricsOnPhoneEnabled: Boolean = false,
-    val carLyricsStyle: CarLyricsStyle = CarLyricsStyle.KARAOKE,
+    val carLyricsStyle: CarLyricsStyle = CarLyricsStyle.TEXT,
     val carLyricsKeepTitle: Boolean = true,
     val carLyricsLines: CarLyricsLines = CarLyricsLines.WRAP_TWO,
     val carLyricsTranslationEnabled: Boolean = false,

@@ -113,7 +113,7 @@ class AndroidAutoEnhancementsTest {
         val settings = SonataSettingsState()
         assertTrue(settings.carLyricsEnabled)
         assertFalse(settings.carLyricsOnPhoneEnabled)
-        assertEquals(CarLyricsStyle.KARAOKE, settings.carLyricsStyle)
+        assertEquals(CarLyricsStyle.TEXT, settings.carLyricsStyle)
         val line = "Is there anyone who can make me see, help me breathe?"
         val text = carLyricPages(line, "Title", "Artist", keepTitle = false, linesMode = settings.carLyricsLines).single()
         assertEquals("Is there anyone who can make me", text.title)
