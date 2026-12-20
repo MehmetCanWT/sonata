@@ -32,9 +32,9 @@ ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "
 ratatui = "0.30"
 ratatui-image = { version = "10.0", default-features = false, features = ["crossterm"] }
 regex = "1"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "cookies", "gzip"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "form", "rustls", "cookies", "gzip"] }
 roxmltree = "0.21"
-rusqlite = { version = "0.41", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.10"
