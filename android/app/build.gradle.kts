@@ -214,8 +214,8 @@ dependencies {
     debugImplementation("androidx.wear.compose:compose-ui-tooling:1.7.2")
 
     // Google Cast & Wear Data Layer (isolated strictly to the gms distribution flavor)
-    "gmsImplementation"("com.google.android.gms:play-services-cast-framework:22.2.0")
-    "gmsImplementation"("com.google.android.gms:play-services-wearable:19.0.0")
+    "gmsImplementation"("com.google.android.gms:play-services-cast-framework:23.0.0")
+    "gmsImplementation"("com.google.android.gms:play-services-wearable:20.0.1")
     "gmsImplementation"("androidx.mediarouter:mediarouter:1.9.1")
     "gmsImplementation"("androidx.fragment:fragment:1.9.2")
     "gmsImplementation"("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.11.0")
