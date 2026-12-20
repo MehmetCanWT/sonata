@@ -74,3 +74,6 @@ skills-lock.json
 REDDIT_POSTS*.md
 /N3ON/
 /scripts/colab/artifacts/
+
+# sonata-gpui: local-only Sonora GPUI frontend experiment (never pushed)
+/crates/sonata-gpui/
