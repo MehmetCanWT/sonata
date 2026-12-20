@@ -10,6 +10,8 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.RadialGradient
+import android.graphics.RectF
 import android.graphics.Shader
 import android.net.Uri
 import android.os.ParcelFileDescriptor
@@ -123,32 +125,100 @@ class SonataAutoArtworkProvider : ContentProvider() {
             SonataAutoBrowser.ICON_DJ -> R.drawable.ic_auto_dj
             else -> return null
         }
-        return cachedImage(ctx, "$RES_PREFIX$name@v3@${BuildConfig.VERSION_CODE}", png = tab) {
+        return cachedImage(ctx, "$RES_PREFIX$name@v4@${BuildConfig.VERSION_CODE}", png = tab) {
             val drawable = ContextCompat.getDrawable(ctx, resId) ?: return@cachedImage null
             val bitmap = Bitmap.createBitmap(TILE_PX, TILE_PX, Bitmap.Config.ARGB_8888)
             try {
                 val canvas = Canvas(bitmap)
-                drawable.mutate().setTint(Color.WHITE)
                 if (tab) {
-                    canvas.scale(1.35f, 1.35f, TILE_PX / 2f, TILE_PX / 2f)
+                    drawable.mutate().setTint(Color.WHITE)
+                    canvas.scale(1.22f, 1.22f, TILE_PX / 2f, TILE_PX / 2f)
+                    drawable.setBounds(0, 0, TILE_PX, TILE_PX)
+                    drawable.draw(canvas)
                 } else {
+                    val sizeF = TILE_PX.toFloat()
                     val baseColor = tileColorFor(name)
-                    val topColor = Color.rgb(
-                        (Color.red(baseColor) + ((255 - Color.red(baseColor)) * 0.18f).toInt()).coerceIn(0, 255),
-                        (Color.green(baseColor) + ((255 - Color.green(baseColor)) * 0.18f).toInt()).coerceIn(0, 255),
-                        (Color.blue(baseColor) + ((255 - Color.blue(baseColor)) * 0.18f).toInt()).coerceIn(0, 255),
+                    val topLeft = shiftColor(baseColor, +0.22f)
+                    val bottomRight = shiftColor(baseColor, -0.24f)
+
+                    // Diagonal rich gradient base.
+                    canvas.drawRect(
+                        0f,
+                        0f,
+                        sizeF,
+                        sizeF,
+                        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            shader = LinearGradient(
+                                0f, 0f, sizeF, sizeF,
+                                topLeft, bottomRight,
+                                Shader.TileMode.CLAMP,
+                            )
+                        },
                     )
-                    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        shader = LinearGradient(
-                            0f, 0f, 0f, TILE_PX.toFloat(),
-                            topColor, baseColor,
-                            Shader.TileMode.CLAMP,
-                        )
+                    // Soft upper-right white radial glow.
+                    canvas.drawRect(
+                        0f,
+                        0f,
+                        sizeF,
+                        sizeF,
+                        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            shader = RadialGradient(
+                                sizeF * 0.86f, sizeF * 0.14f, sizeF * 0.72f,
+                                Color.argb(72, 255, 255, 255),
+                                Color.TRANSPARENT,
+                                Shader.TileMode.CLAMP,
+                            )
+                        },
+                    )
+                    // Soft dark bottom-left depth vignette.
+                    canvas.drawRect(
+                        0f,
+                        0f,
+                        sizeF,
+                        sizeF,
+                        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            shader = RadialGradient(
+                                sizeF * 0.08f, sizeF * 0.92f, sizeF * 0.65f,
+                                Color.argb(72, 0, 0, 0),
+                                Color.TRANSPARENT,
+                                Shader.TileMode.CLAMP,
+                            )
+                        },
+                    )
+                    // Subtle concentric arc/circle accents.
+                    val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        style = Paint.Style.STROKE
+                        strokeWidth = 3f
+                        color = Color.argb(24, 255, 255, 255)
                     }
-                    canvas.drawRect(0f, 0f, TILE_PX.toFloat(), TILE_PX.toFloat(), bgPaint)
+                    canvas.drawCircle(sizeF * 0.84f, sizeF * 0.16f, sizeF * 0.42f, arcPaint)
+                    canvas.drawCircle(sizeF * 0.84f, sizeF * 0.16f, sizeF * 0.66f, arcPaint)
+                    // Inner hairline border.
+                    val borderInset = 10f
+                    canvas.drawRoundRect(
+                        RectF(borderInset, borderInset, sizeF - borderInset, sizeF - borderInset),
+                        18f,
+                        18f,
+                        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            style = Paint.Style.STROKE
+                            strokeWidth = 1.5f
+                            color = Color.argb(38, 255, 255, 255)
+                        },
+                    )
+                    // Centered white vector icon (~56% of tile size) with subtle +3f y dark shadow.
+                    val iconSize = (TILE_PX * 0.56f).toInt()
+                    val left = (TILE_PX - iconSize) / 2
+                    val top = (TILE_PX - iconSize) / 2
+                    val icon = drawable.mutate()
+                    icon.setBounds(left, top, left + iconSize, top + iconSize)
+                    canvas.save()
+                    canvas.translate(0f, 3f)
+                    icon.setTint(Color.argb(64, 0, 0, 0))
+                    icon.draw(canvas)
+                    canvas.restore()
+                    icon.setTint(Color.WHITE)
+                    icon.draw(canvas)
                 }
-                drawable.setBounds(0, 0, TILE_PX, TILE_PX)
-                drawable.draw(canvas)
                 ByteArrayOutputStream().use { out ->
                     val format = if (tab) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
                     bitmap.compress(format, 92, out)
@@ -202,7 +272,7 @@ class SonataAutoArtworkProvider : ContentProvider() {
     companion object {
         const val RES_PREFIX = "res:"
         internal const val TAB_PREFIX = "res:tab/"
-        private const val TAB_PATH = "tab-v1"
+        private const val TAB_PATH = "tab-v2"
 
         internal fun tabUri(name: String): Uri =
             Uri.parse("content://${authority()}/$TAB_PATH/$name")
@@ -243,8 +313,28 @@ class SonataAutoArtworkProvider : ContentProvider() {
             val encoded = java.util.Base64.getUrlEncoder().withoutPadding()
                 .encodeToString(targetUrl.toByteArray(Charsets.UTF_8))
             // Keep old negative icon-cache entries on the host from hiding updated resources.
-            val path = if (targetUrl.startsWith(RES_PREFIX)) "icon-v3/" else ""
+            val path = if (targetUrl.startsWith(RES_PREFIX)) "icon-v4/" else ""
             return "content://${authority()}/$path$encoded"
+        }
+
+        private fun shiftColor(color: Int, delta: Float): Int {
+            val r = Color.red(color)
+            val g = Color.green(color)
+            val b = Color.blue(color)
+            return if (delta >= 0f) {
+                Color.rgb(
+                    (r + ((255 - r) * delta).toInt()).coerceIn(0, 255),
+                    (g + ((255 - g) * delta).toInt()).coerceIn(0, 255),
+                    (b + ((255 - b) * delta).toInt()).coerceIn(0, 255),
+                )
+            } else {
+                val factor = (1f + delta).coerceIn(0f, 1f)
+                Color.rgb(
+                    (r * factor).toInt().coerceIn(0, 255),
+                    (g * factor).toInt().coerceIn(0, 255),
+                    (b * factor).toInt().coerceIn(0, 255),
+                )
+            }
         }
 
         internal fun tileColorFor(name: String): Int = when (name) {

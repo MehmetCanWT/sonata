@@ -109,11 +109,11 @@ class AndroidAutoEnhancementsTest {
     }
 
     @Test
-    fun `car defaults keep album artwork and wrap the lyric across title and subtitle`() {
+    fun `car defaults enable karaoke split card and wrap the lyric across title and subtitle`() {
         val settings = SonataSettingsState()
         assertTrue(settings.carLyricsEnabled)
         assertFalse(settings.carLyricsOnPhoneEnabled)
-        assertEquals(CarLyricsStyle.TEXT, settings.carLyricsStyle)
+        assertEquals(CarLyricsStyle.KARAOKE, settings.carLyricsStyle)
         val line = "Is there anyone who can make me see, help me breathe?"
         val text = carLyricPages(line, "Title", "Artist", keepTitle = false, linesMode = settings.carLyricsLines).single()
         assertEquals("Is there anyone who can make me", text.title)
@@ -386,7 +386,7 @@ class AndroidAutoEnhancementsTest {
     }
 
     @Test
-    fun `artwork provider assigns distinct opaque prism colors for all 13 auto icons and uses icon-v3 path`() {
+    fun `artwork provider assigns distinct opaque prism colors for all 13 auto icons and uses icon-v4 path`() {
         val allIcons = listOf(
             SonataAutoBrowser.ICON_HOME,
             SonataAutoBrowser.ICON_FORYOU,
@@ -415,7 +415,7 @@ class AndroidAutoEnhancementsTest {
         assertEquals(13, colors.distinct().size)
 
         val uriStr = SonataAutoArtworkProvider.contentUriString("res:ic_auto_home")
-        assertTrue("expected icon-v3/ in $uriStr", uriStr.contains("icon-v3/"))
+        assertTrue("expected icon-v4/ in $uriStr", uriStr.contains("icon-v4/"))
     }
 
     @Test

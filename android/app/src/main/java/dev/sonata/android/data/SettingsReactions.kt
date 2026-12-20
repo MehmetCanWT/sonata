@@ -126,7 +126,7 @@ data class SettingsEcosystemSlice(
     val listenBrainzEnabled: Boolean,
     val carLyricsEnabled: Boolean = true,
     val carLyricsOnPhoneEnabled: Boolean = false,
-    val carLyricsStyle: CarLyricsStyle = CarLyricsStyle.TEXT,
+    val carLyricsStyle: CarLyricsStyle = CarLyricsStyle.KARAOKE,
     val carLyricsKeepTitle: Boolean = true,
     val carLyricsLines: CarLyricsLines = CarLyricsLines.WRAP_TWO,
     val carLyricsTranslationEnabled: Boolean = false,

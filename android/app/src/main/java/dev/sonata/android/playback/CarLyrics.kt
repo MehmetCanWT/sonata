@@ -8,10 +8,13 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.net.Uri
@@ -277,22 +280,55 @@ object CarLyricsCard {
             .getOrNull(sungWords - 1)?.endChar ?: 0
     }
 
-    suspend fun loadBlurredBackground(context: Context, thumbnailUrl: String?): Bitmap? {
+    suspend fun loadCoverAndBlur(context: Context, thumbnailUrl: String?): Pair<Bitmap, Bitmap>? {
         val url = thumbnailUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val request = ImageRequest.Builder(context)
             .data(url)
-            .size(226)
+            .size(256)
             .allowHardware(false)
             .build()
         val raw = (SingletonImageLoader.get(context).execute(request) as? SuccessResult)?.image?.toBitmap()
             ?: return null
-        // Fast smooth blur via downscale + upscale with bilinear filtering.
-        val tiny = Bitmap.createScaledBitmap(raw, 12, 12, true)
-        val mid = Bitmap.createScaledBitmap(tiny, 90, 90, true)
-        val final = Bitmap.createScaledBitmap(mid, SIZE, SIZE, true)
-        if (tiny !== raw && tiny !== final) tiny.recycle()
-        if (mid !== tiny && mid !== final) mid.recycle()
-        return final
+        if (raw.width <= 0 || raw.height <= 0 || raw.isRecycled) return null
+        var crisp: Bitmap? = null
+        var tiny: Bitmap? = null
+        var mid: Bitmap? = null
+        var blurred: Bitmap? = null
+        return try {
+            val side = minOf(raw.width, raw.height)
+            val cropX = (raw.width - side) / 2
+            val cropY = (raw.height - side) / 2
+            val cropped = Bitmap.createBitmap(raw, cropX, cropY, side, side)
+            crisp = if (cropped.width == 256 && cropped.height == 256 && cropped !== raw) {
+                cropped
+            } else {
+                val scaled = Bitmap.createScaledBitmap(cropped, 256, 256, true)
+                if (cropped !== raw && cropped !== scaled) cropped.recycle()
+                if (scaled === raw) scaled.copy(Bitmap.Config.ARGB_8888, false) else scaled
+            }
+            // Fast smooth blur via downscale + upscale with bilinear filtering.
+            tiny = Bitmap.createScaledBitmap(crisp, 12, 12, true)
+            mid = Bitmap.createScaledBitmap(tiny, 90, 90, true)
+            blurred = Bitmap.createScaledBitmap(mid, SIZE, SIZE, true)
+            if (tiny !== crisp && tiny !== blurred) tiny.recycle()
+            if (mid !== tiny && mid !== crisp && mid !== blurred) mid.recycle()
+            if (blurred === crisp) {
+                blurred = crisp.copy(Bitmap.Config.ARGB_8888, false)
+            }
+            crisp to blurred
+        } catch (error: Throwable) {
+            tiny?.takeIf { it !== raw && it !== crisp && it !== blurred && !it.isRecycled }?.recycle()
+            mid?.takeIf { it !== raw && it !== crisp && it !== blurred && !it.isRecycled }?.recycle()
+            blurred?.takeIf { it !== raw && it !== crisp && !it.isRecycled }?.recycle()
+            crisp?.takeIf { it !== raw && !it.isRecycled }?.recycle()
+            null
+        }
+    }
+
+    suspend fun loadBlurredBackground(context: Context, thumbnailUrl: String?): Bitmap? {
+        val pair = loadCoverAndBlur(context, thumbnailUrl) ?: return null
+        if (!pair.first.isRecycled) pair.first.recycle()
+        return pair.second
     }
 
     fun render(
@@ -301,6 +337,7 @@ object CarLyricsCard {
         index: Int,
         sungWords: Int,
         translation: String? = null,
+        coverArt: Bitmap? = null,
     ): Bitmap {
         val out = Bitmap.createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
@@ -317,27 +354,12 @@ object CarLyricsCard {
                 },
             )
         }
-        canvas.drawColor(Color.argb(125, 0, 0, 0))
-        canvas.drawPaint(
-            Paint().apply {
-                shader = LinearGradient(
-                    0f, 0f, 0f, SIZE.toFloat(),
-                    Color.argb(40, 0, 0, 0),
-                    Color.argb(155, 0, 0, 0),
-                    Shader.TileMode.CLAMP,
-                )
-            },
-        )
-
-        val margin = 56
-        val width = SIZE - margin * 2
         val currentLine = lines[index]
         val prevText = lines.take(index).lastOrNull { it.text.isNotBlank() }?.text
         val nextText = lines.drop(index + 1).firstOrNull { it.text.isNotBlank() }?.text
         val translated = translation?.trim()?.takeIf {
             it.isNotEmpty() && !it.equals(currentLine.text.trim(), ignoreCase = true)
         }
-
         val mainText: CharSequence = if (sungWords >= 0 && currentLine.words.isNotEmpty()) {
             val sungLen = sungTextEnd(currentLine, sungWords)
             SpannableString(currentLine.text).apply {
@@ -353,6 +375,26 @@ object CarLyricsCard {
         } else {
             currentLine.text
         }
+
+        if (coverArt != null && !coverArt.isRecycled) {
+            renderSplitLayout(canvas, currentLine, mainText, prevText, nextText, translated, coverArt)
+            return out
+        }
+
+        canvas.drawColor(Color.argb(125, 0, 0, 0))
+        canvas.drawPaint(
+            Paint().apply {
+                shader = LinearGradient(
+                    0f, 0f, 0f, SIZE.toFloat(),
+                    Color.argb(40, 0, 0, 0),
+                    Color.argb(155, 0, 0, 0),
+                    Shader.TileMode.CLAMP,
+                )
+            },
+        )
+
+        val margin = 56
+        val width = SIZE - margin * 2
 
         val mainPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = bold
@@ -410,6 +452,162 @@ object CarLyricsCard {
         transLayout?.let { draw(it) }
         nextLayout?.let { draw(it) }
         return out
+    }
+
+    private fun renderSplitLayout(
+        canvas: Canvas,
+        currentLine: AndroidLyricLine,
+        mainText: CharSequence,
+        prevText: String?,
+        nextText: String?,
+        translated: String?,
+        coverArt: Bitmap,
+    ) {
+        val sizeF = SIZE.toFloat()
+        canvas.drawColor(Color.argb(95, 0, 0, 0))
+        // Smooth dark left scrim for high lyric contrast on bright album covers.
+        canvas.drawPaint(
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    0f, 0f, sizeF * 0.80f, 0f,
+                    intArrayOf(
+                        Color.argb(214, 0, 0, 0),
+                        Color.argb(188, 0, 0, 0),
+                        Color.argb(92, 0, 0, 0),
+                        Color.argb(38, 0, 0, 0),
+                    ),
+                    floatArrayOf(0f, 0.56f, 0.84f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+            },
+        )
+        canvas.drawPaint(
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    0f, 0f, 0f, sizeF,
+                    Color.argb(24, 0, 0, 0),
+                    Color.argb(100, 0, 0, 0),
+                    Shader.TileMode.CLAMP,
+                )
+            },
+        )
+
+        // Left column (~58%): left-aligned synced/karaoke lyrics.
+        val leftX = 42f
+        val leftWidth = 402
+        val maxMainHeight = if (translated != null) SIZE * 0.42f else SIZE * 0.52f
+        val mainPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = bold
+            color = Color.WHITE
+        }
+        var mainTextSize = if (currentLine.text.length > 52) 48f else 56f
+        var currentLayout: StaticLayout
+        while (true) {
+            mainPaint.textSize = mainTextSize
+            currentLayout = buildLayout(mainText, mainPaint, leftWidth, 4)
+            if ((currentLayout.lineCount <= 4 && currentLayout.height <= maxMainHeight) || mainTextSize <= 30f) {
+                break
+            }
+            mainTextSize -= 4f
+        }
+
+        val prevPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = medium
+            textSize = 26f
+            color = Color.argb(115, 255, 255, 255)
+        }
+        val prevLayout = prevText?.let { buildLayout(it, prevPaint, leftWidth, 2) }
+        val transPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = medium
+            textSize = 27f
+            color = Color.argb(215, 255, 255, 255)
+        }
+        val transLayout = translated?.let { buildLayout(it, transPaint, leftWidth, 2) }
+        val nextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = bold
+            textSize = 28f
+            color = Color.argb(160, 255, 255, 255)
+        }
+        val nextLayout = nextText?.let { buildLayout(it, nextPaint, leftWidth, 2) }
+
+        val gap = 24
+        val transGap = 12
+        val total = (prevLayout?.height?.plus(gap) ?: 0) +
+            currentLayout.height +
+            (transLayout?.height?.plus(transGap) ?: 0) +
+            (nextLayout?.height?.plus(gap) ?: 0)
+        var y = ((SIZE - total) / 2f).coerceAtLeast(36f)
+
+        fun drawLeft(layout: StaticLayout, after: Int = gap) {
+            canvas.save()
+            canvas.translate(leftX, y)
+            layout.draw(canvas)
+            canvas.restore()
+            y += layout.height + after
+        }
+
+        prevLayout?.let { drawLeft(it) }
+        drawLeft(currentLayout, if (transLayout != null) transGap else gap)
+        transLayout?.let { drawLeft(it) }
+        nextLayout?.let { drawLeft(it) }
+
+        // Right column (~34%): crisp rounded 210x210 mini album cover.
+        val coverSize = 210f
+        val coverLeft = 468f
+        val coverTop = (SIZE - coverSize) / 2f
+        val coverRect = RectF(coverLeft, coverTop, coverLeft + coverSize, coverTop + coverSize)
+        val cornerRadius = 24f
+
+        // Soft layered drop shadow for crisp separation without hardware-layer quirks.
+        val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.argb(38, 0, 0, 0)
+        }
+        canvas.drawRoundRect(
+            RectF(coverRect.left - 6f, coverRect.top + 6f, coverRect.right + 6f, coverRect.bottom + 18f),
+            cornerRadius + 6f,
+            cornerRadius + 6f,
+            shadowPaint,
+        )
+        shadowPaint.color = Color.argb(56, 0, 0, 0)
+        canvas.drawRoundRect(
+            RectF(coverRect.left - 2f, coverRect.top + 4f, coverRect.right + 2f, coverRect.bottom + 12f),
+            cornerRadius + 2f,
+            cornerRadius + 2f,
+            shadowPaint,
+        )
+
+        // Center-crop cover art using BitmapShader for smooth anti-aliased rounded corners.
+        val srcW = coverArt.width.toFloat()
+        val srcH = coverArt.height.toFloat()
+        val scale = maxOf(coverSize / srcW, coverSize / srcH)
+        val dx = coverLeft + (coverSize - srcW * scale) / 2f
+        val dy = coverTop + (coverSize - srcH * scale) / 2f
+        val matrix = Matrix().apply {
+            setScale(scale, scale)
+            postTranslate(dx, dy)
+        }
+        val coverShader = BitmapShader(coverArt, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+            setLocalMatrix(matrix)
+        }
+        val coverPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            shader = coverShader
+        }
+        canvas.drawRoundRect(coverRect, cornerRadius, cornerRadius, coverPaint)
+
+        // Thin white rim stroke.
+        val inset = 0.75f
+        val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1.5f
+            color = Color.argb(56, 255, 255, 255)
+        }
+        canvas.drawRoundRect(
+            RectF(coverRect.left + inset, coverRect.top + inset, coverRect.right - inset, coverRect.bottom - inset),
+            cornerRadius - inset,
+            cornerRadius - inset,
+            rimPaint,
+        )
     }
 
     fun encodeJpeg(bitmap: Bitmap): ByteArray = ByteArrayOutputStream().use { out ->
@@ -521,7 +719,7 @@ object CarLyricsCard {
 data class CarLyricsConfig(
     val inCarEnabled: Boolean = true,
     val onPhoneEnabled: Boolean = false,
-    val style: CarLyricsStyle = CarLyricsStyle.TEXT,
+    val style: CarLyricsStyle = CarLyricsStyle.KARAOKE,
     val keepTitle: Boolean = false,
     val linesMode: CarLyricsLines = CarLyricsLines.WRAP_TWO,
     val translationEnabled: Boolean = false,
@@ -564,7 +762,9 @@ internal class CarLyricsDriver(
     private var pages: List<CarLyricText> = emptyList()
     private var translationKey: String? = null
     private var translatedLines: List<String>? = null
+    private val artworkLock = Any()
     private var background: Bitmap? = null
+    private var coverArt: Bitmap? = null
     private var loadJob: Job? = null
     private var translateJob: Job? = null
     private var tickJob: Job? = null
@@ -603,7 +803,7 @@ internal class CarLyricsDriver(
         loadJob = null
         translateJob = null
         tickJob = null
-        background = null
+        replaceArtwork(null, null)
     }
 
     fun toggle() {
@@ -633,7 +833,7 @@ internal class CarLyricsDriver(
             return
         }
         if (current.id != trackId) loadTrack(current)
-        if (configProvider().style != CarLyricsStyle.TEXT && background == null && loadJob == null) {
+        if (configProvider().style != CarLyricsStyle.TEXT && !hasArtwork() && loadJob == null) {
             loadBackground(current)
         }
         val currentLines = lyricsProvider(current)
@@ -673,7 +873,7 @@ internal class CarLyricsDriver(
         lines = emptyList()
         translationKey = null
         translatedLines = null
-        background = null
+        replaceArtwork(null, null)
         lastKey = null
         onOverlayChanged(null)
         loadJob?.cancel()
@@ -681,16 +881,36 @@ internal class CarLyricsDriver(
         loadJob = null
     }
 
+    private fun hasArtwork(): Boolean = synchronized(artworkLock) {
+        background != null && coverArt != null
+    }
+
+    private fun replaceArtwork(nextCover: Bitmap?, nextBg: Bitmap?) {
+        synchronized(artworkLock) {
+            val oldBg = background
+            val oldCover = coverArt
+            background = nextBg
+            coverArt = nextCover
+            if (oldBg != null && oldBg !== nextBg && oldBg !== nextCover && !oldBg.isRecycled) {
+                oldBg.recycle()
+            }
+            if (oldCover != null && oldCover !== nextCover && oldCover !== nextBg && !oldCover.isRecycled) {
+                oldCover.recycle()
+            }
+        }
+    }
+
     private fun loadBackground(next: AndroidTrack) {
         loadJob = scope.launch {
-            val bg = withContext(Dispatchers.IO) {
-                runCatching { CarLyricsCard.loadBlurredBackground(context, next.thumbnailUrl) }.getOrNull()
+            val pair = withContext(Dispatchers.IO) {
+                runCatching { CarLyricsCard.loadCoverAndBlur(context, next.thumbnailUrl) }.getOrNull()
             }
             if (trackId != next.id) {
-                bg?.takeIf { !it.isRecycled }?.recycle()
+                pair?.first?.takeIf { !it.isRecycled }?.recycle()
+                pair?.second?.takeIf { !it.isRecycled }?.recycle()
                 return@launch
             }
-            background = bg
+            replaceArtwork(pair?.first, pair?.second)
             lastKey = null
         }
     }
@@ -775,7 +995,9 @@ internal class CarLyricsDriver(
             null
         } else {
             withContext(Dispatchers.Default) {
-                val bmp = CarLyricsCard.render(background, activeLines, idx, sung, translated)
+                val bmp = synchronized(artworkLock) {
+                    CarLyricsCard.render(background, activeLines, idx, sung, translated, coverArt = coverArt)
+                }
                 try {
                     CarLyricsCard.encodeJpeg(bmp)
                 } finally {
