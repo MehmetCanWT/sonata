@@ -17,12 +17,12 @@ repository = "https://github.com/MehmetCanWT/sonata"
 
 [workspace.dependencies]
 anyhow = "1"
-base64 = "0.22"
+base64 = "0.23.1"
 boa_engine = { version = "0.22", default-features = false, features = ["jsvalue-enum"] }
 crossterm = "0.29"
-dirs = "6"
+dirs = "7.0.0"
 flate2 = "1"
-getrandom = "0.3"
+getrandom = "0.4.4"
 hmac = "0.12"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 libc = "0.2"
@@ -46,7 +46,7 @@ tauri-build = { version = "2", features = [] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net", "fs"] }
 tokio-util = { version = "0.7", features = ["rt"] }
-toml = "0.8"
+toml = "1.2.3"
 tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
