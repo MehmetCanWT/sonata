@@ -109,7 +109,7 @@ class AndroidAutoEnhancementsTest {
     }
 
     @Test
-    fun `car defaults enable karaoke split card and wrap the lyric across title and subtitle`() {
+    fun `car defaults keep native text artwork and wrap the lyric across title and subtitle`() {
         val settings = SonataSettingsState()
         assertTrue(settings.carLyricsEnabled)
         assertFalse(settings.carLyricsOnPhoneEnabled)

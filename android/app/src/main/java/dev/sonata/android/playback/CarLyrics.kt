@@ -531,7 +531,8 @@ data class CarLyricsConfig(
 
 /**
  * Drives periodic synced/word-synced lyric overlays onto [MediaLibrarySession] without mutating
- * the underlying ExoPlayer or Sonata's in-app Now Playing state.
+ * the underlying ExoPlayer or Sonata's in-app Now Playing state. TEXT keeps native artwork and
+ * changes only title/subtitle metadata, so Gearhead owns its wide or stacked layout.
  */
 internal class CarLyricsDriver(
     private val context: Context,
@@ -771,6 +772,7 @@ internal class CarLyricsDriver(
         val now = android.os.SystemClock.elapsedRealtime()
         if (sameLine && previous?.page == page && now - lastArtAt < 280L) return
         val text = pages[page]
+        // TEXT mirrors Prism: lyric text travels through native metadata while base artwork stays untouched.
         val artJpeg = if (cfg.style == CarLyricsStyle.TEXT) {
             null
         } else {
