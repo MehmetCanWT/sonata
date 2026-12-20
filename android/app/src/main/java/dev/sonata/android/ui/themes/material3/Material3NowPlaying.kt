@@ -122,6 +122,7 @@ import dev.sonata.android.adaptiveLiquidGlass
 import dev.sonata.android.MixingStatusPill
 import dev.sonata.android.MixingVisualState
 import dev.sonata.android.PlaybackClockState
+import dev.sonata.android.PlaybackService
 import dev.sonata.android.Shape8
 import dev.sonata.android.SonataViewModel
 import dev.sonata.android.SonataSessionOwner
@@ -1891,6 +1892,7 @@ private fun M3ExpressiveControlStack(
                 if (!sliderScrubbing) {
                     sliderScrubbing = true
                     onScrubbingChanged(true)
+                    PlaybackService.setScrubbingModeEnabled(true)
                 }
                 scrubFraction = f
             },
@@ -1898,11 +1900,17 @@ private fun M3ExpressiveControlStack(
                 onSeekFraction(scrubFraction)
                 sliderScrubbing = false
                 onScrubbingChanged(false)
+                PlaybackService.setScrubbingModeEnabled(false)
             },
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = contentPad),
         )
+        DisposableEffect(Unit) {
+            onDispose {
+                if (sliderScrubbing) PlaybackService.setScrubbingModeEnabled(false)
+            }
+        }
 
         if (!panelOpen) {
             Spacer(Modifier.height(14.dp))

@@ -83,6 +83,130 @@ fun isGlassDarkSurface(forceDark: Boolean = false): Boolean =
     forceDark || (LocalGlassDarkSurface.current ?: LocalLunariaColors.current.isDark)
 
 /**
+ * Pure, JVM-testable resolver for [glassMenuSurfaceTint].
+ *
+ * Guarantees the glass menu surface polarity matches [darkSurface] even when it differs from
+ * the surrounding app theme (e.g. bright pastel Now Playing cover in Dark Mode, or dark Now
+ * Playing backdrop in Light Mode), preventing black-on-dark or white-on-light text collapse.
+ */
+internal fun resolveGlassMenuSurfaceTint(
+    darkSurface: Boolean,
+    isThemeDark: Boolean,
+    designTheme: dev.sonata.android.data.DesignTheme,
+    schemeDarkSurface: Color,
+    schemeLightSurface: Color,
+): Color = if (darkSurface) {
+    val base = if (isThemeDark && relativeLuminance(schemeDarkSurface) < 0.12) {
+        schemeDarkSurface
+    } else {
+        when (designTheme) {
+            dev.sonata.android.data.DesignTheme.CRIMSON_RELIQUARY -> Color(0xFF1A0D12)
+            dev.sonata.android.data.DesignTheme.MATERIAL_3 -> Color(0xFF141118)
+            dev.sonata.android.data.DesignTheme.BASIC -> Color(0xFF0C0C10)
+        }
+    }
+    base.copy(alpha = 0.84f)
+} else {
+    val base = if (!isThemeDark && relativeLuminance(schemeLightSurface) > 0.78) {
+        schemeLightSurface
+    } else {
+        when (designTheme) {
+            dev.sonata.android.data.DesignTheme.CRIMSON_RELIQUARY -> Color(0xFFFAF2F0)
+            dev.sonata.android.data.DesignTheme.MATERIAL_3 -> Color(0xFFF6F2F8)
+            dev.sonata.android.data.DesignTheme.BASIC -> Color(0xFFF6F6FA)
+        }
+    }
+    base.copy(alpha = 0.88f)
+}
+
+/**
+ * Pure Kotlin WCAG 2.1 relative luminance (0.0 .. 1.0) using sRGB transfer math.
+ * Safe in plain JVM unit tests without Android framework stubs.
+ */
+internal fun relativeLuminance(color: Color): Double {
+    fun linearize(channel: Float): Double {
+        val c = channel.coerceIn(0f, 1f).toDouble()
+        return if (c <= 0.04045) c / 12.92 else Math.pow((c + 0.055) / 1.055, 2.4)
+    }
+    return 0.2126 * linearize(color.red) +
+        0.7152 * linearize(color.green) +
+        0.0722 * linearize(color.blue)
+}
+
+/**
+ * Pure Kotlin WCAG 2.1 contrast ratio (1.0 .. 21.0) between two opaque colors.
+ */
+internal fun wcagContrast(fg: Color, bg: Color): Double {
+    val l1 = relativeLuminance(fg)
+    val l2 = relativeLuminance(bg)
+    val lighter = maxOf(l1, l2)
+    val darker = minOf(l1, l2)
+    return (lighter + 0.05) / (darker + 0.05)
+}
+
+/**
+ * Pure Kotlin HSL-based ink contrast guard for accents rendered on Liquid Glass menus.
+ *
+ * Clamps lightness to `<= 0.38f` on light surfaces and `>= 0.68f` on dark surfaces, then
+ * nudges lightness further if needed (e.g. high-luminance yellows on light glass) so the
+ * returned ink achieves at least WCAG AA 4.5:1 contrast while preserving hue and saturation.
+ */
+internal fun ensureContrastInk(accent: Color, onDarkSurface: Boolean): Color {
+    val r = accent.red.coerceIn(0f, 1f)
+    val g = accent.green.coerceIn(0f, 1f)
+    val b = accent.blue.coerceIn(0f, 1f)
+    val max = maxOf(r, g, b)
+    val min = minOf(r, g, b)
+    val delta = max - min
+
+    var h = 0f
+    var l = (max + min) * 0.5f
+    val s = if (delta == 0f) {
+        0f
+    } else {
+        h = when (max) {
+            r -> ((g - b) / delta + if (g < b) 6f else 0f) * 60f
+            g -> ((b - r) / delta + 2f) * 60f
+            else -> ((r - g) / delta + 4f) * 60f
+        }
+        if (l > 0.5f) delta / (2f - max - min) else delta / (max + min)
+    }
+
+    l = if (onDarkSurface) l.coerceAtLeast(0.68f) else l.coerceAtMost(0.38f)
+    val refBg = if (onDarkSurface) Color(0xFF141118) else Color(0xFFF6F2F8)
+    var candidate = hslToComposeColor(h, s, l, accent.alpha)
+    var guard = 0
+    while (wcagContrast(candidate, refBg) < 4.5 && guard < 50) {
+        l = if (onDarkSurface) (l + 0.02f).coerceAtMost(1f) else (l - 0.02f).coerceAtLeast(0f)
+        candidate = hslToComposeColor(h, s, l, accent.alpha)
+        if (l <= 0f || l >= 1f) break
+        guard++
+    }
+    return candidate
+}
+
+private fun hslToComposeColor(h: Float, s: Float, l: Float, alpha: Float): Color {
+    val c = (1f - kotlin.math.abs(2f * l - 1f)) * s
+    val hp = ((h % 360f) + 360f) % 360f / 60f
+    val x = c * (1f - kotlin.math.abs(hp % 2f - 1f))
+    val (r1, g1, b1) = when {
+        hp < 1f -> Triple(c, x, 0f)
+        hp < 2f -> Triple(x, c, 0f)
+        hp < 3f -> Triple(0f, c, x)
+        hp < 4f -> Triple(0f, x, c)
+        hp < 5f -> Triple(x, 0f, c)
+        else -> Triple(c, 0f, x)
+    }
+    val m = l - c * 0.5f
+    return Color(
+        red = (r1 + m).coerceIn(0f, 1f),
+        green = (g1 + m).coerceIn(0f, 1f),
+        blue = (b1 + m).coerceIn(0f, 1f),
+        alpha = alpha.coerceIn(0f, 1f),
+    )
+}
+
+/**
  * Adaptive high-contrast surface tint for Liquid Glass floating menus/sheets.
  * Preserves the exact refractive lens + vibrancy pipeline of the Home bottom bar while
  * guaranteeing WCAG-legible text even over pure white or pure black artwork behind the glass.
@@ -91,19 +215,13 @@ fun isGlassDarkSurface(forceDark: Boolean = false): Boolean =
 fun glassMenuSurfaceTint(forceDark: Boolean = false): Color {
     val tokens = LocalLunariaColors.current
     val dark = isGlassDarkSurface(forceDark)
-    return if (dark) {
-        when (tokens.designTheme) {
-            dev.sonata.android.data.DesignTheme.CRIMSON_RELIQUARY -> Color(0xFF1A0D12).copy(alpha = 0.68f)
-            dev.sonata.android.data.DesignTheme.MATERIAL_3 -> MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.68f)
-            dev.sonata.android.data.DesignTheme.BASIC -> Color(0xFF0C0C10).copy(alpha = 0.64f)
-        }
-    } else {
-        when (tokens.designTheme) {
-            dev.sonata.android.data.DesignTheme.CRIMSON_RELIQUARY -> Color(0xFFFAF2F0).copy(alpha = 0.78f)
-            dev.sonata.android.data.DesignTheme.MATERIAL_3 -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.80f)
-            dev.sonata.android.data.DesignTheme.BASIC -> Color(0xFFF6F6FA).copy(alpha = 0.76f)
-        }
-    }
+    return resolveGlassMenuSurfaceTint(
+        darkSurface = dark,
+        isThemeDark = tokens.isDark,
+        designTheme = tokens.designTheme,
+        schemeDarkSurface = MaterialTheme.colorScheme.surfaceContainerLowest,
+        schemeLightSurface = MaterialTheme.colorScheme.surfaceContainerHigh,
+    )
 }
 
 /** Crisp primary ink color for text and icons rendered on Liquid Glass menus/sheets. */
@@ -213,15 +331,37 @@ fun Modifier.liquidGlass(
     chromaticAberration: Boolean = false,
 ): Modifier {
     val tokens = LocalLunariaColors.current
+    val darkSurface = isGlassDarkSurface()
+    val polarityMismatch = darkSurface != tokens.isDark
     if (!LocalLiquidGlassEnabled.current || !isGlassSupported()) {
+        val fallbackBg = if (polarityMismatch) {
+            if (darkSurface) Color(0xFF141418) else Color(0xFFF6F2F8)
+        } else {
+            tokens.eclipseSurface
+        }
+        val fallbackBorder = if (polarityMismatch) {
+            if (darkSurface) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.12f)
+        } else {
+            tokens.cardStroke
+        }
         return clip(shape)
-            .background(tokens.eclipseSurface, shape)
-            .border(GLASS_EDGE_WIDTH, tokens.cardStroke, shape)
+            .background(fallbackBg, shape)
+            .border(GLASS_EDGE_WIDTH, fallbackBorder, shape)
     }
     if (LocalReduceDynamicBlur.current) {
+        val reducedBg = if (polarityMismatch) {
+            if (darkSurface) Color(0xFF141418) else Color(0xFFF6F2F8)
+        } else {
+            MaterialTheme.colorScheme.surface
+        }
+        val reducedBorder = if (polarityMismatch) {
+            if (darkSurface) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.12f)
+        } else {
+            GLASS_EDGE_COLOR
+        }
         return clip(shape)
-            .background(MaterialTheme.colorScheme.surface, shape)
-            .border(GLASS_EDGE_WIDTH, GLASS_EDGE_COLOR, shape)
+            .background(reducedBg, shape)
+            .border(GLASS_EDGE_WIDTH, reducedBorder, shape)
     }
     val glassPerformance = LocalGlassPerformance.current
     val backdrop = LocalAppBackdrop.current
@@ -232,8 +372,12 @@ fun Modifier.liquidGlass(
     val blurPx = with(density) { blurRadiusDp.dp.toPx() } * resolutionScale
     val lensHeightPx = with(density) { (LENS_HEIGHT * LENS_MAX_DP).dp.toPx() } * resolutionScale
     val lensAmountPx = with(density) { (LENS_AMOUNT * LENS_MAX_DP).dp.toPx() } * resolutionScale
-    // Keep floating controls translucent even when the theme uses a denser tint for menus.
-    val surfaceTintColor = surfaceTint ?: tokens.glassTint.copy(alpha = if (tokens.isDark) 0.28f else 0.34f)
+    // Keep floating controls translucent and polarity-matched even when the theme uses a denser tint for menus.
+    val surfaceTintColor = surfaceTint ?: if (polarityMismatch) {
+        if (darkSurface) Color(0xFF121216).copy(alpha = 0.34f) else Color(0xFFF6F2F8).copy(alpha = 0.44f)
+    } else {
+        tokens.glassTint.copy(alpha = if (darkSurface) 0.28f else 0.34f)
+    }
 
     val shapeBlock: () -> Shape = remember(shape) { { shape } }
     val effectsBlock: dev.sonata.android.backdrop.BackdropEffectScope.() -> Unit = remember(

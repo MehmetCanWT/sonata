@@ -36,6 +36,29 @@ internal object HomeFeedSwrCache {
     private const val MAX_ARTIST_DISK_ENTRIES = 24
     private val fileLock = Any()
 
+    @Volatile
+    private var pageCacheStore: PageCacheStore? = null
+
+    fun attachStore(store: PageCacheStore?) {
+        pageCacheStore = store
+    }
+
+    fun storeOrNull(): PageCacheStore? = pageCacheStore
+
+    fun clearLegacySwrFiles(cacheDir: File?) {
+        val dir = cacheDir ?: return
+        synchronized(fileLock) {
+            for (key in listOf("ytm", "tidal", "qobuz", "deezer")) {
+                runCatching { homeCacheFile(dir, key).delete() }
+                runCatching { File(dir, "${HOME_CACHE_FILE_PREFIX}_$key.json.tmp").delete() }
+            }
+            runCatching { File(dir, "sonata_home_swr.json").delete() }
+            runCatching { File(dir, "sonata_home_swr.json.tmp").delete() }
+            runCatching { File(dir, ARTIST_CACHE_FILE).delete() }
+            runCatching { File(dir, "$ARTIST_CACHE_FILE.tmp").delete() }
+        }
+    }
+
     private fun normalizeProviderKey(providerKey: String): String =
         when (providerKey.trim().lowercase()) {
             "tidal" -> "tidal"
@@ -53,6 +76,13 @@ internal object HomeFeedSwrCache {
         langCode: String,
         providerKey: String = "ytm",
     ): HomeSwrSnapshot? {
+        pageCacheStore?.let { store ->
+            val key = PageCacheStore.buildKey(providerKey, signedIn, langCode, PageCacheKind.HOME)
+            val entry = store.get(key, PageCacheKind.HOME) ?: return null
+            val decoded = PageCacheCodecs.decodeHomeSwrSnapshot(entry.payload) ?: return null
+            if (decoded.shelves.isEmpty() && decoded.exploreShelves.isEmpty()) return null
+            return if (decoded.savedAtMs > 0L) decoded else decoded.copy(savedAtMs = entry.fetchedAtMs)
+        }
         val dir = cacheDir ?: return null
         val normProvider = normalizeProviderKey(providerKey)
         val file = homeCacheFile(dir, normProvider)
@@ -100,8 +130,24 @@ internal object HomeFeedSwrCache {
         homeMoodChips: List<AndroidMoodChip>,
         providerKey: String = "ytm",
     ) {
-        val dir = cacheDir ?: return
         if (shelves.isEmpty() && exploreShelves.isEmpty()) return
+        pageCacheStore?.let { store ->
+            val normProvider = PageCacheStore.normalizeProvider(providerKey)
+            val snapshot = HomeSwrSnapshot(
+                providerKey = normProvider,
+                signedIn = signedIn,
+                langCode = langCode,
+                savedAtMs = System.currentTimeMillis(),
+                shelves = shelves,
+                exploreShelves = exploreShelves,
+                moodCategories = moodCategories,
+                homeMoodChips = homeMoodChips,
+            )
+            val key = PageCacheStore.buildKey(normProvider, signedIn, langCode, PageCacheKind.HOME)
+            store.put(key, PageCacheKind.HOME, normProvider, PageCacheCodecs.encodeHomeSwrSnapshot(snapshot))
+            return
+        }
+        val dir = cacheDir ?: return
         val normProvider = normalizeProviderKey(providerKey)
         val payload = runCatching {
             JSONObject().apply {
@@ -119,6 +165,9 @@ internal object HomeFeedSwrCache {
     }
 
     fun clearHomeExploreSwr(cacheDir: File?, providerKey: String? = null) {
+        pageCacheStore?.let { store ->
+            store.invalidateKind(PageCacheKind.HOME, providerKey)
+        }
         val dir = cacheDir ?: return
         synchronized(fileLock) {
             if (providerKey != null) {
@@ -137,10 +186,16 @@ internal object HomeFeedSwrCache {
         key: String,
         providerKey: String = "ytm",
     ): Pair<Long, AndroidArtistPage>? {
-        val dir = cacheDir ?: return null
-        val normProvider = normalizeProviderKey(providerKey)
         val normKey = key.trim().lowercase()
         if (normKey.isBlank()) return null
+        pageCacheStore?.let { store ->
+            val cacheKey = PageCacheStore.buildKey(providerKey, signedIn = false, langCode = "", kind = PageCacheKind.ARTIST, id = normKey)
+            val entry = store.get(cacheKey, PageCacheKind.ARTIST) ?: return null
+            val page = PageCacheCodecs.decodeArtistPage(entry.payload) ?: return null
+            return entry.fetchedAtMs to page
+        }
+        val dir = cacheDir ?: return null
+        val normProvider = normalizeProviderKey(providerKey)
         val namespacedKey = "$normProvider:$normKey"
         val file = File(dir, ARTIST_CACHE_FILE)
         if (!file.exists()) return null
@@ -163,8 +218,23 @@ internal object HomeFeedSwrCache {
         queryName: String = "",
         providerKey: String = "ytm",
     ) {
-        val dir = cacheDir ?: return
         if (page.id.isBlank() && page.name.isBlank()) return
+        pageCacheStore?.let { store ->
+            val normProvider = PageCacheStore.normalizeProvider(providerKey)
+            val payload = PageCacheCodecs.encodeArtistPage(page)
+            val ids = buildList {
+                page.id.trim().lowercase().takeIf { it.isNotBlank() }?.let { add(it) }
+                page.channelId?.trim()?.lowercase()?.takeIf { it.isNotBlank() }?.let { add(it) }
+                page.name.trim().lowercase().takeIf { it.isNotBlank() }?.let { add("name:$it") }
+                queryName.trim().lowercase().takeIf { it.isNotBlank() }?.let { add("name:$it") }
+            }.distinct()
+            for (id in ids) {
+                val cacheKey = PageCacheStore.buildKey(normProvider, signedIn = false, langCode = "", kind = PageCacheKind.ARTIST, id = id)
+                store.put(cacheKey, PageCacheKind.ARTIST, normProvider, payload)
+            }
+            return
+        }
+        val dir = cacheDir ?: return
         val normProvider = normalizeProviderKey(providerKey)
         val now = System.currentTimeMillis()
         val encodedPage = encodeArtistPage(page)
@@ -211,6 +281,7 @@ internal object HomeFeedSwrCache {
     }
 
     fun clearArtistsSwr(cacheDir: File?) {
+        pageCacheStore?.invalidateKind(PageCacheKind.ARTIST)
         val dir = cacheDir ?: return
         synchronized(fileLock) {
             runCatching { File(dir, ARTIST_CACHE_FILE).delete() }

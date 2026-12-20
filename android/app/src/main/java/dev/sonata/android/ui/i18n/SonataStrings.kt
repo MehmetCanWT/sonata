@@ -670,6 +670,7 @@ data class SettingsStrings(
     val downloadedSongs: String,
     val clearAudioCache: String,
     val clearAudioCacheDesc: String,
+    val pageCacheLabel: String,
     val clearImageCache: String,
     val clearImageCacheDesc: String,
     val hdrPlayerSystem: String,
@@ -980,6 +981,18 @@ data class AudioOutputStrings(
     val transportSpeaker: String = "Speaker",
     val transportFallback: String = "Audio Output",
     val codecA2dpSystem: String = "A2DP (System BT Codec)",
+    val stageSourceQuality: String = "Source & Quality",
+    val stageDecoderOutput: String = "Decoder & Output",
+    val stageMixerDsp: String = "Mixer & DSP",
+    val pipelineTechnicalDetails: String = "Technical Details",
+    val pipelineMixerCapability: String = "Mixer Capability",
+    val pipelineDspStatus: String = "DSP Status",
+    val pipelineDspBypassedBitPerfect: String = "Bypassed (Bit-Perfect)",
+    val pipelineDspClean: String = "Off (Bit-Transparent)",
+    val pipelineDspBandsCount: (Int) -> String = { count -> if (count == 1) "1 band" else "$count bands" },
+    val pipelineMixerNoUsb: String = "Shared mixer (no USB DAC)",
+    val pipelineMixerHalLimit: String = "Bit-Perfect unsupported (HAL limit)",
+    val pipelineMixerBitPerfectReady: String = "UAC 2.0 Bit-Perfect ready",
 )
 
 data class OnboardingStrings(
@@ -1259,6 +1272,18 @@ private val EnglishAudioOutputStrings = AudioOutputStrings(
     transportSpeaker = "Speaker",
     transportFallback = "Audio Output",
     codecA2dpSystem = "A2DP (System BT Codec)",
+    stageSourceQuality = "Source & Quality",
+    stageDecoderOutput = "Decoder & Output",
+    stageMixerDsp = "Mixer & DSP",
+    pipelineTechnicalDetails = "Technical Details",
+    pipelineMixerCapability = "Mixer Capability",
+    pipelineDspStatus = "DSP Status",
+    pipelineDspBypassedBitPerfect = "Bypassed (Bit-Perfect)",
+    pipelineDspClean = "Off (Bit-Transparent)",
+    pipelineDspBandsCount = { count -> if (count == 1) "1 band" else "$count bands" },
+    pipelineMixerNoUsb = "Shared mixer (no USB DAC)",
+    pipelineMixerHalLimit = "Bit-Perfect unsupported (HAL limit)",
+    pipelineMixerBitPerfectReady = "UAC 2.0 Bit-Perfect ready",
 )
 
 private val EnglishOnboardingStrings = OnboardingStrings(
@@ -1450,6 +1475,18 @@ private val TurkishAudioOutputStrings = AudioOutputStrings(
     transportSpeaker = "Hoparlör",
     transportFallback = "Ses Çıkışı",
     codecA2dpSystem = "A2DP (Sistem BT Kodeği)",
+    stageSourceQuality = "Kaynak ve Kalite",
+    stageDecoderOutput = "Çözücü ve Çıkış",
+    stageMixerDsp = "Mikser ve DSP",
+    pipelineTechnicalDetails = "Teknik Ayrıntılar",
+    pipelineMixerCapability = "Mikser Yeteneği",
+    pipelineDspStatus = "DSP Durumu",
+    pipelineDspBypassedBitPerfect = "Bypass (Bit-Perfect nedeniyle)",
+    pipelineDspClean = "Kapalı (Birebir)",
+    pipelineDspBandsCount = { count -> "$count bant" },
+    pipelineMixerNoUsb = "Paylaşılan mikser (USB DAC yok)",
+    pipelineMixerHalLimit = "Bit-Perfect desteklenmiyor (HAL sınırı)",
+    pipelineMixerBitPerfectReady = "UAC 2.0 Bit-Perfect hazır",
 )
 
 private val TurkishOnboardingStrings = OnboardingStrings(
@@ -1635,6 +1672,27 @@ private val RussianAudioOutputStrings = AudioOutputStrings(
     transportSpeaker = "Динамик",
     transportFallback = "Аудиовыход",
     codecA2dpSystem = "A2DP (Системный BT-кодек)",
+    stageSourceQuality = "Источник и качество",
+    stageDecoderOutput = "Декодер и вывод",
+    stageMixerDsp = "Микшер и DSP",
+    pipelineTechnicalDetails = "Технические детали",
+    pipelineMixerCapability = "Возможности микшера",
+    pipelineDspStatus = "Статус DSP",
+    pipelineDspBypassedBitPerfect = "Обход (Bit-Perfect)",
+    pipelineDspClean = "Выкл. (Без изменений)",
+    pipelineDspBandsCount = { count ->
+        val mod10 = count % 10
+        val mod100 = count % 100
+        val unit = when {
+            mod10 == 1 && mod100 != 11 -> "полоса"
+            mod10 in 2..4 && mod100 !in 12..14 -> "полосы"
+            else -> "полос"
+        }
+        "$count $unit"
+    },
+    pipelineMixerNoUsb = "Общий микшер (нет USB-ЦАП)",
+    pipelineMixerHalLimit = "Bit-Perfect не поддерживается (ограничение HAL)",
+    pipelineMixerBitPerfectReady = "UAC 2.0 Bit-Perfect готов",
 )
 
 private val RussianOnboardingStrings = OnboardingStrings(
@@ -2702,6 +2760,7 @@ data class SonataStrings(
     val downloadedSongs: String get() = settings.downloadedSongs
     val clearAudioCache: String get() = settings.clearAudioCache
     val clearAudioCacheDesc: String get() = settings.clearAudioCacheDesc
+    val pageCacheLabel: String get() = settings.pageCacheLabel
     val clearImageCache: String get() = settings.clearImageCache
     val clearImageCacheDesc: String get() = settings.clearImageCacheDesc
     val hdrPlayerSystem: String get() = settings.hdrPlayerSystem
@@ -3658,6 +3717,7 @@ val EnglishSonataStrings = SonataStrings(
         downloadedSongs = "Downloaded Songs",
         clearAudioCache = "Clear Audio & Lyrics Cache",
         clearAudioCacheDesc = "Free cached audio segments and synced lyrics",
+        pageCacheLabel = "Page Cache",
         clearImageCache = "Clear Image Cache",
         clearImageCacheDesc = "Clear cached album covers and thumbnails from memory and disk",
         hdrPlayerSystem = "Player & System",
@@ -4569,6 +4629,7 @@ val TurkishSonataStrings = SonataStrings(
         downloadedSongs = "İndirilen Şarkılar",
         clearAudioCache = "Ses ve Söz Önbelleğini Temizle",
         clearAudioCacheDesc = "Önbelleğe alınmış ses parçalarını ve şarkı sözlerini temizle",
+        pageCacheLabel = "Sayfa Önbelleği",
         clearImageCache = "Görsel Önbelleğini Temizle",
         clearImageCacheDesc = "Bellekteki ve diskteki albüm kapaklarını temizle",
         hdrPlayerSystem = "Oynatıcı ve Sistem",
@@ -5527,6 +5588,7 @@ val RussianSonataStrings = SonataStrings(
         downloadedSongs = "Скачанные треки",
         clearAudioCache = "Очистить кэш аудио и текстов",
         clearAudioCacheDesc = "Удалить кэшированные аудиосегменты и тексты песен",
+        pageCacheLabel = "Кэш страниц",
         clearImageCache = "Очистить кэш обложек",
         clearImageCacheDesc = "Удалить кэшированные обложки из памяти и с диска",
         hdrPlayerSystem = "Плеер и система",

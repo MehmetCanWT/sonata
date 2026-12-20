@@ -447,7 +447,7 @@ internal class PlaybackQueueController(
                     putBounded(
                         activeCacheKeysByTrackId,
                         track.id,
-                        "${track.id}:${upgradedStream.badge}",
+                        dev.sonata.android.playback.MediaPipelineStore.stableStreamCacheKey(track.id, upgradedStream.badge),
                         MAX_ACTIVE_CACHE_KEY_ENTRIES,
                     )
                     upgradedStreamQualityByTrackId[track.id] = qualitySig
@@ -467,7 +467,11 @@ internal class PlaybackQueueController(
                     pendingRecoveryRawCacheKey = null
                     val oldBadge = pendingRecoveryOldBadge
                     pendingRecoveryOldBadge = ""
-                    if (oldBadge.isNotBlank()) PlaybackService.evictCacheKey("${track.id}:$oldBadge")
+                    if (oldBadge.isNotBlank()) {
+                        PlaybackService.evictCacheKey(
+                            dev.sonata.android.playback.MediaPipelineStore.stableStreamCacheKey(track.id, oldBadge),
+                        )
+                    }
                     if (isGenerationActive(generation, track.id)) {
                         _playbackState.update { it.copy(isBuffering = true) }
                         statusEmitter(stringsProvider().recoveringStreamStatus)
@@ -1725,7 +1729,7 @@ internal class PlaybackQueueController(
             }
             val isSmbStream = resolved.url.startsWith("${SmbClient.STREAM_SCHEME}://", ignoreCase = true)
             val streamUri = if (resolved.url.contains("://")) Uri.parse(resolved.url) else Uri.fromFile(File(resolved.url))
-            val cacheKey = "${targetTrack.id}:${resolved.badge}"
+            val cacheKey = dev.sonata.android.playback.MediaPipelineStore.stableStreamCacheKey(targetTrack.id, resolved.badge)
             if (!isSmbStream) {
                 putBounded(activeCacheKeysByTrackId, targetTrack.id, cacheKey, MAX_ACTIVE_CACHE_KEY_ENTRIES)
             }
@@ -2070,7 +2074,7 @@ internal class PlaybackQueueController(
         cancelPrevious: Boolean = true,
         expectedGeneration: Long? = null,
     ) {
-        val candidates = tracks.distinctBy { it.id }.take(2)
+        val candidates = tracks.distinctBy { it.id }.take(3)
         if (candidates.isEmpty()) return
         if (cancelPrevious) speculativePrefetchJob?.cancel()
         val job = scope.launch(prefetchDispatcher) {
@@ -2303,12 +2307,13 @@ internal class PlaybackQueueController(
             val bestStream = getCachedStream(track.id) ?: baseStream
             if (bestStream != null && bestStream.url.startsWith("http", ignoreCase = true)) {
                 val headersMap = bestStream.headers.associate { it.name to it.value }
-                val cacheKey = "${track.id}:${bestStream.badge}"
+                val cacheKey = dev.sonata.android.playback.MediaPipelineStore.stableStreamCacheKey(track.id, bestStream.badge)
                 dev.sonata.android.playback.MediaPipelineStore.prewarmStreamCache(
                     context = application,
                     url = bestStream.url,
                     cacheKey = cacheKey,
                     headers = headersMap,
+                    maxBytes = dev.sonata.android.playback.MediaPipelineStore.prewarmMaxBytesForBadge(bestStream.badge),
                 )
             }
         }
@@ -2891,7 +2896,7 @@ internal class PlaybackQueueController(
         }
         val isSmbStream = stream.url.startsWith("${SmbClient.STREAM_SCHEME}://", ignoreCase = true)
         val uri = if (stream.url.contains("://")) Uri.parse(stream.url) else Uri.fromFile(File(stream.url))
-        val cacheKey = "${track.id}:${stream.badge}"
+        val cacheKey = dev.sonata.android.playback.MediaPipelineStore.stableStreamCacheKey(track.id, stream.badge)
         if (!isSmbStream && publishCacheKey) {
             putBounded(activeCacheKeysByTrackId, track.id, cacheKey, MAX_ACTIVE_CACHE_KEY_ENTRIES)
         }
@@ -3932,6 +3937,10 @@ internal class PlaybackQueueController(
     fun seekToFraction(fraction: Float) {
         val duration = playbackClock.durationMs
         if (duration > 0L) seekTo((fraction.coerceIn(0f, 1f) * duration).toLong())
+    }
+
+    fun setScrubbingModeEnabled(enabled: Boolean) {
+        PlaybackService.setScrubbingModeEnabled(enabled)
     }
 
     fun toggleLyrics() {

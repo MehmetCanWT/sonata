@@ -5,6 +5,8 @@
 package dev.sonata.android.ui.player
 
 import android.media.AudioManager
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,10 +15,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -39,10 +39,14 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -59,7 +63,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.sonata.android.data.AudioPipelineInfo
 import dev.sonata.android.data.NormalizationMode
+import dev.sonata.android.data.formatDspSummaryText
+import dev.sonata.android.data.formatMixerSummaryText
 import dev.sonata.android.data.formatPcmEncodingLabel
+import dev.sonata.android.data.formatPipelineHeroHeadline
 import dev.sonata.android.data.pcmEncodingToBitDepth
 import dev.sonata.android.playback.AndroidBitPerfectState
 import dev.sonata.android.ui.SonataIcons
@@ -74,18 +81,11 @@ private data class PipelineFieldRow(
     val value: String,
 )
 
-private data class PipelineTimelineStage(
-    val title: String,
-    val icon: ImageVector,
-    val highlighted: Boolean,
-    val fields: List<PipelineFieldRow>,
-)
-
 /**
- * Displays the live vertical audio signal path from Track Info -> Decoder -> Resampler -> DSP
- * with circular frosted node badges and a connecting vertical spine.
+ * Displays a scannable, zero-overflow Audio Pipeline ("Ses Hattı") modal with a centered
+ * hero summary card, 3 full-width signal-path stage cards, and collapsible technical details.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AudioPipelineModal(
     info: AudioPipelineInfo,
@@ -97,6 +97,7 @@ fun AudioPipelineModal(
     val strings = LocalSonataStrings.current
     val outStrings = strings.audioOutput
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var showTechnical by remember { mutableStateOf(false) }
 
     val sheetSurface = remember(themeTokens) {
         if (themeTokens.isDark) {
@@ -107,6 +108,8 @@ fun AudioPipelineModal(
     }
     val activeAccent = themeTokens.petalLavender
     val hairlineColor = themeTokens.onSurfacePrimary.copy(alpha = if (themeTokens.isDark) 0.12f else 0.09f)
+    val cardBg = themeTokens.onSurfacePrimary.copy(alpha = if (themeTokens.isDark) 0.075f else 0.048f)
+    val cardBorder = themeTokens.onSurfacePrimary.copy(alpha = if (themeTokens.isDark) 0.11f else 0.08f)
 
     val deviceOutputRateHz = remember(context) {
         runCatching {
@@ -136,12 +139,18 @@ fun AudioPipelineModal(
         localizedSource
     }
 
-    val bitDepthDisplay = if (info.bitDepthBits > 0) "${info.bitDepthBits}-bit" else "—"
-    val bitrateDisplay = when {
+    val formatBitrateDisplay = when {
+        effectiveCodec != null && info.bitrateKbps > 0 -> "$effectiveCodec · ${info.bitrateKbps} kbps"
+        effectiveCodec != null -> "$effectiveCodec · VBR"
         info.bitrateKbps > 0 -> "${info.bitrateKbps} kbps"
-        effectiveCodec != null -> "VBR"
         else -> "—"
     }
+    val sampleSpecDisplay = buildList {
+        if (info.bitDepthBits > 0) add("${info.bitDepthBits}-bit")
+        if (info.sampleRateHz > 0) add(info.sampleRateLabel)
+        if (info.channelCount > 0) add(info.channelLabel)
+    }.joinToString(" · ").ifBlank { "—" }
+
     val pcmDataRateDisplay = if (info.sampleRateHz > 0 && info.channelCount > 0) {
         val pcmKbps = ((info.sampleRateHz.toLong() * info.channelCount * pcmBitDepth) / 1000L).toInt()
         "$pcmKbps kbps"
@@ -156,8 +165,8 @@ fun AudioPipelineModal(
     val outputEncodingLabel = formatPcmEncodingLabel(info.decoderOutputEncoding).ifBlank {
         if (info.bitDepthBits > 0) "${info.bitDepthBits}-bit PCM" else "32-bit Float PCM"
     }
-    val decoderOutputFormatDisplay = if (decoderRateHz > 0) {
-        "$outputEncodingLabel · ${formatHzDisplay(decoderRateHz)} · ${info.channelLabel}"
+    val pcmOutputDisplay = if (decoderRateHz > 0) {
+        "$outputEncodingLabel · ${formatHzDisplay(decoderRateHz)}"
     } else {
         "—"
     }
@@ -166,10 +175,10 @@ fun AudioPipelineModal(
         ?: deviceOutputRateHz
         ?: decoderRateHz
     val isResampling = !info.usbBitPerfectActive && decoderRateHz > 0 && outputRateHz > 0 && decoderRateHz != outputRateHz
-    val resamplerIoRateDisplay = if (decoderRateHz > 0 && outputRateHz > 0) {
-        "${formatHzDisplay(decoderRateHz)} → ${formatHzDisplay(outputRateHz)}"
-    } else {
-        "—"
+    val rateDisplay = when {
+        decoderRateHz <= 0 || outputRateHz <= 0 -> "—"
+        isResampling -> "${formatHzDisplay(decoderRateHz)} → ${formatHzDisplay(outputRateHz)}"
+        else -> "${formatHzDisplay(decoderRateHz)} · ${outStrings.qualityBitExact}"
     }
     val resamplerTypeDisplay = when {
         decoderRateHz <= 0 -> "—"
@@ -187,79 +196,55 @@ fun AudioPipelineModal(
         else -> outStrings.qualityBitExact
     }
 
-    val activeDspEffects = buildList {
-        if (info.eqActive) add(strings.pipelineEqualizer)
-        if (info.normalizationMode != NormalizationMode.OFF) {
-            add(localizedNormalizationLabel(info.normalizationMode, info.normalizationGainDb, strings))
-        } else if (info.loudnessNormActive) {
-            add(strings.pipelineLoudnessNorm)
-        }
-        if (info.crossfadeSeconds > 0) add("${strings.crossfade} (${info.crossfadeSeconds}s)")
-        if (info.skipSilenceActive) add(strings.skipSilence)
-        if (info.playbackSpeed != 1.0f) {
-            add(outStrings.dspPlaybackSpeed(String.format(Locale.US, "%.2fx", info.playbackSpeed)))
+    val heroHeadline = formatPipelineHeroHeadline(info)
+    val mixerSummary = formatMixerSummaryText(
+        info = info,
+        noUsbLabel = outStrings.pipelineMixerNoUsb,
+        bitPerfectReadyLabel = outStrings.pipelineMixerBitPerfectReady,
+        bitPerfectActiveLabel = outStrings.bitPerfectActiveLabel,
+        rateMatchedLabel = outStrings.bitPerfectRateMatchedLabel,
+        halLimitLabel = outStrings.pipelineMixerHalLimit,
+    )
+    val normLabelForSummary = if (info.normalizationMode != NormalizationMode.OFF) {
+        localizedNormalizationLabel(info.normalizationMode, null, strings)
+    } else {
+        strings.pipelineLoudnessNorm
+    }
+    val dspSummary = formatDspSummaryText(
+        info = info,
+        bypassedLabel = outStrings.pipelineDspBypassedBitPerfect,
+        cleanLabel = outStrings.pipelineDspClean,
+        eqLabel = strings.pipelineEqualizer,
+        bandsSuffix = outStrings.pipelineDspBandsCount,
+        loudnessNormLabel = normLabelForSummary,
+        crossfadeLabel = strings.crossfade,
+        skipSilenceLabel = strings.skipSilence,
+        speedLabel = outStrings.dspPlaybackSpeed,
+    )
+
+    val outputStatePill = when (info.bitPerfectState) {
+        AndroidBitPerfectState.ACTIVE -> outStrings.bitPerfectActiveLabel
+        AndroidBitPerfectState.RATE_MATCHED_SHARED -> outStrings.bitPerfectRateMatchedLabel
+        AndroidBitPerfectState.UNSUPPORTED_BY_DEVICE_OR_OS -> outStrings.bitPerfectUnsupportedLabel
+        AndroidBitPerfectState.RESAMPLED -> outStrings.resamplerActive
+        AndroidBitPerfectState.BYPASSED_BY_DSP -> outStrings.stageDsp
+        AndroidBitPerfectState.DISABLED -> if (decoderRateHz > 0) {
+            if (isResampling) outStrings.resamplerActive else outStrings.qualityBitExact
+        } else {
+            null
         }
     }
 
-    val stages = buildList {
-        add(
-            PipelineTimelineStage(
-                title = outStrings.stageTrackInfo,
-                icon = SonataIcons.MusicNote,
-                highlighted = false,
-                fields = listOf(
-                    PipelineFieldRow(strings.audioPipelineSource, sourceDisplay),
-                    PipelineFieldRow(outStrings.fieldFormat, effectiveCodec ?: "—"),
-                    PipelineFieldRow(outStrings.fieldBitDepth, bitDepthDisplay),
-                    PipelineFieldRow(strings.audioPipelineSampleRate, info.sampleRateLabel),
-                    PipelineFieldRow(strings.audioPipelineBitrate, bitrateDisplay),
-                    PipelineFieldRow(outStrings.fieldPcmDataRate, pcmDataRateDisplay),
-                    PipelineFieldRow(outStrings.fieldChannels, info.channelLabel),
-                ),
-            ),
-        )
-        add(
-            PipelineTimelineStage(
-                title = outStrings.stageDecoder,
-                icon = DecoderChipGlyph,
-                highlighted = false,
-                fields = listOf(
-                    PipelineFieldRow(outStrings.fieldDecoderName, decoderNameDisplay),
-                    PipelineFieldRow(outStrings.fieldOutputFormat, decoderOutputFormatDisplay),
-                ),
-            ),
-        )
-        add(
-            PipelineTimelineStage(
-                title = outStrings.stageResampler,
-                icon = SonataIcons.Tune,
-                highlighted = isResampling,
-                fields = buildList {
-                    add(PipelineFieldRow(outStrings.fieldIoRate, resamplerIoRateDisplay))
-                    add(PipelineFieldRow(outStrings.fieldType, resamplerTypeDisplay))
-                    add(PipelineFieldRow(outStrings.fieldCutoffFrequency, cutoffDisplay))
-                    add(PipelineFieldRow(outStrings.fieldQuality, resamplerQualityDisplay))
-                    add(PipelineFieldRow(strings.audioPipelineOutput, info.outputPath.ifBlank { "Media3 AudioTrack" }))
-                    if (info.outputTransport.isNotBlank()) {
-                        add(PipelineFieldRow(outStrings.fieldTransport, info.outputTransport))
-                    }
-                    if (info.outputHardwareProfile.isNotBlank()) {
-                        add(PipelineFieldRow(outStrings.fieldOutputCodecHw, info.outputHardwareProfile))
-                    }
-                },
-            ),
-        )
-        if (!info.isBitTransparentDsp && activeDspEffects.isNotEmpty()) {
-            add(
-                PipelineTimelineStage(
-                    title = outStrings.stageDsp,
-                    icon = SonataIcons.GraphicEq,
-                    highlighted = true,
-                    fields = listOf(
-                        PipelineFieldRow(outStrings.dspActiveEffects, activeDspEffects.joinToString(" · ")),
-                    ),
-                ),
-            )
+    val technicalFields = buildList {
+        add(PipelineFieldRow(outStrings.fieldPcmDataRate, pcmDataRateDisplay))
+        add(PipelineFieldRow(outStrings.fieldCutoffFrequency, cutoffDisplay))
+        add(PipelineFieldRow(outStrings.fieldType, resamplerTypeDisplay))
+        add(PipelineFieldRow(outStrings.fieldQuality, resamplerQualityDisplay))
+        if (info.outputTransport.isNotBlank()) {
+            add(PipelineFieldRow(outStrings.fieldTransport, info.outputTransport))
+        }
+        if (info.outputHardwareProfile.isNotBlank()) {
+            add(PipelineFieldRow(outStrings.fieldOutputCodecHw, info.outputHardwareProfile))
         }
     }
 
@@ -287,7 +272,7 @@ fun AudioPipelineModal(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 12.dp),
         ) {
-            // Centered Header
+            // Centered Modal Title
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -310,36 +295,169 @@ fun AudioPipelineModal(
                     color = themeTokens.onSurfaceSecondary,
                     textAlign = TextAlign.Center,
                 )
-                val bpBadgeLabel = when (info.bitPerfectState) {
-                    AndroidBitPerfectState.ACTIVE -> outStrings.bitPerfectActiveLabel
-                    AndroidBitPerfectState.RATE_MATCHED_SHARED -> outStrings.bitPerfectRateMatchedLabel
-                    AndroidBitPerfectState.UNSUPPORTED_BY_DEVICE_OR_OS -> outStrings.bitPerfectUnsupportedLabel
-                    AndroidBitPerfectState.RESAMPLED -> outStrings.resamplerActive
-                    AndroidBitPerfectState.BYPASSED_BY_DSP -> outStrings.stageDsp
-                    AndroidBitPerfectState.DISABLED -> null
-                }
-                if (bpBadgeLabel != null) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    StatusBadge(
-                        label = bpBadgeLabel,
-                        highlighted = info.bitPerfectState == AndroidBitPerfectState.ACTIVE,
-                        accent = activeAccent,
-                    )
-                }
             }
 
             Spacer(modifier = Modifier.height(14.dp))
             HorizontalDivider(color = hairlineColor, thickness = 0.75.dp)
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Vertical Signal-Path Timeline
-            stages.forEachIndexed { index, stage ->
-                PipelineTimelineNode(
-                    stage = stage,
-                    hasNext = index < stages.lastIndex,
-                    activeAccent = activeAccent,
-                    hairlineColor = hairlineColor,
+            // Hero Summary Card
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(cardBg)
+                    .border(0.75.dp, cardBorder, RoundedCornerShape(20.dp))
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = heroHeadline,
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = themeTokens.onSurfacePrimary,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
                 )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    StatusBadge(
+                        label = sourceDisplay,
+                        highlighted = false,
+                        accent = activeAccent,
+                    )
+                    if (outputStatePill != null) {
+                        StatusBadge(
+                            label = outputStatePill,
+                            highlighted = info.bitPerfectState == AndroidBitPerfectState.ACTIVE,
+                            accent = activeAccent,
+                        )
+                    }
+                    StatusBadge(
+                        label = dspSummary,
+                        highlighted = !info.isBitTransparentDsp && !info.usbBitPerfectActive,
+                        accent = activeAccent,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Stage 1: Source & Quality
+            PipelineStageCard(
+                title = outStrings.stageSourceQuality,
+                icon = SonataIcons.MusicNote,
+                highlighted = false,
+                activeAccent = activeAccent,
+                cardBg = cardBg,
+                cardBorder = cardBorder,
+                fields = listOf(
+                    PipelineFieldRow(strings.audioPipelineSource, sourceDisplay),
+                    PipelineFieldRow(outStrings.fieldFormat, formatBitrateDisplay),
+                    PipelineFieldRow(strings.audioPipelineSampleRate, sampleSpecDisplay),
+                ),
+            )
+
+            PipelineFlowArrow()
+
+            // Stage 2: Decoder & Output
+            PipelineStageCard(
+                title = outStrings.stageDecoderOutput,
+                icon = DecoderChipGlyph,
+                highlighted = isResampling,
+                activeAccent = activeAccent,
+                cardBg = cardBg,
+                cardBorder = cardBorder,
+                fields = listOf(
+                    PipelineFieldRow(outStrings.fieldDecoderName, decoderNameDisplay),
+                    PipelineFieldRow(outStrings.fieldOutputFormat, pcmOutputDisplay),
+                    PipelineFieldRow(outStrings.fieldIoRate, rateDisplay),
+                    PipelineFieldRow(strings.audioPipelineOutput, info.outputPath.ifBlank { "Media3 AudioTrack" }),
+                ),
+            )
+
+            PipelineFlowArrow()
+
+            // Stage 3: Mixer & DSP
+            PipelineStageCard(
+                title = outStrings.stageMixerDsp,
+                icon = SonataIcons.GraphicEq,
+                highlighted = info.usbBitPerfectActive || !info.isBitTransparentDsp,
+                activeAccent = activeAccent,
+                cardBg = cardBg,
+                cardBorder = cardBorder,
+                fields = listOf(
+                    PipelineFieldRow(outStrings.pipelineMixerCapability, mixerSummary),
+                    PipelineFieldRow(outStrings.pipelineDspStatus, dspSummary),
+                ),
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Collapsible Technical Details Card
+            val chevronRotation by animateFloatAsState(
+                targetValue = if (showTechnical) 180f else 0f,
+                label = "technicalDetailsChevron",
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(cardBg)
+                    .border(0.6.dp, cardBorder, RoundedCornerShape(18.dp)),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showTechnical = !showTechnical }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = outStrings.pipelineTechnicalDetails,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = themeTokens.onSurfacePrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        imageVector = DownArrowGlyph,
+                        contentDescription = null,
+                        tint = themeTokens.onSurfaceSecondary,
+                        modifier = Modifier
+                            .size(16.dp)
+                            .rotate(chevronRotation),
+                    )
+                }
+
+                AnimatedVisibility(visible = showTechnical) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        HorizontalDivider(color = hairlineColor, thickness = 0.6.dp)
+                        Spacer(modifier = Modifier.height(2.dp))
+                        technicalFields.forEach { field ->
+                            PipelineKeyValueRow(label = field.label, value = field.value)
+                        }
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.height(14.dp))
@@ -400,115 +518,148 @@ fun AudioPipelineModal(
 }
 
 @Composable
-private fun PipelineTimelineNode(
-    stage: PipelineTimelineStage,
-    hasNext: Boolean,
+private fun PipelineFlowArrow() {
+    val themeTokens = LocalLunariaColors.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = DownArrowGlyph,
+            contentDescription = null,
+            tint = themeTokens.onSurfaceSecondary.copy(alpha = 0.6f),
+            modifier = Modifier.size(16.dp),
+        )
+    }
+}
+
+@Composable
+private fun PipelineStageCard(
+    title: String,
+    icon: ImageVector,
+    highlighted: Boolean,
     activeAccent: Color,
-    hairlineColor: Color,
+    cardBg: Color,
+    cardBorder: Color,
+    fields: List<PipelineFieldRow>,
 ) {
     val themeTokens = LocalLunariaColors.current
-    val nodeBg = if (stage.highlighted) {
+    val resolvedBorder = if (highlighted) activeAccent.copy(alpha = 0.42f) else cardBorder
+    val badgeBg = if (highlighted) {
         activeAccent.copy(alpha = if (themeTokens.isDark) 0.18f else 0.14f)
     } else {
         themeTokens.onSurfacePrimary.copy(alpha = if (themeTokens.isDark) 0.09f else 0.06f)
     }
-    val nodeBorder = if (stage.highlighted) {
-        activeAccent.copy(alpha = 0.48f)
-    } else {
-        themeTokens.onSurfacePrimary.copy(alpha = if (themeTokens.isDark) 0.16f else 0.12f)
-    }
-    val cardBg = themeTokens.onSurfacePrimary.copy(alpha = if (themeTokens.isDark) 0.075f else 0.048f)
-    val cardBorder = themeTokens.onSurfacePrimary.copy(alpha = if (themeTokens.isDark) 0.11f else 0.08f)
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(IntrinsicSize.Min),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+            .clip(RoundedCornerShape(18.dp))
+            .background(cardBg)
+            .border(0.6.dp, resolvedBorder, RoundedCornerShape(18.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Left spine + circular frosted node badge
-        Column(
-            modifier = Modifier
-                .width(34.dp)
-                .fillMaxHeight(),
-            horizontalAlignment = Alignment.CenterHorizontally,
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(26.dp)
                     .clip(CircleShape)
-                    .background(nodeBg)
-                    .border(0.75.dp, nodeBorder, CircleShape),
+                    .background(badgeBg),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = stage.icon,
+                    imageVector = icon,
                     contentDescription = null,
-                    tint = if (stage.highlighted) activeAccent else themeTokens.onSurfacePrimary,
-                    modifier = Modifier.size(16.dp),
+                    tint = if (highlighted) activeAccent else themeTokens.onSurfacePrimary,
+                    modifier = Modifier.size(14.dp),
                 )
             }
-            if (hasNext) {
-                Box(
-                    modifier = Modifier
-                        .width(1.5.dp)
-                        .weight(1f)
-                        .padding(vertical = 4.dp)
-                        .background(hairlineColor),
-                )
-            }
-        }
-
-        // Right stage card
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(bottom = if (hasNext) 14.dp else 0.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .background(cardBg)
-                .border(0.6.dp, cardBorder, RoundedCornerShape(18.dp))
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
             Text(
-                text = stage.title.uppercase(Locale.ROOT),
+                text = title.uppercase(Locale.ROOT),
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.85.sp,
                 ),
-                color = if (stage.highlighted) activeAccent else themeTokens.onSurfaceSecondary,
+                color = if (highlighted) activeAccent else themeTokens.onSurfaceSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
+        }
 
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                stage.fields.forEach { field ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = field.label,
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                            color = themeTokens.onSurfaceSecondary,
-                            modifier = Modifier.padding(end = 12.dp),
-                        )
-                        Text(
-                            text = field.value,
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                fontFeatureSettings = "tnum",
-                            ),
-                            color = themeTokens.onSurfacePrimary,
-                            textAlign = TextAlign.End,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                    }
-                }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            fields.forEach { field ->
+                PipelineKeyValueRow(label = field.label, value = field.value)
             }
+        }
+    }
+}
+
+@Composable
+private fun PipelineKeyValueRow(
+    label: String,
+    value: String,
+) {
+    val themeTokens = LocalLunariaColors.current
+    if (value.length > 26) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                color = themeTokens.onSurfaceSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = themeTokens.onSurfacePrimary,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    } else {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                color = themeTokens.onSurfaceSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(0.42f),
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = themeTokens.onSurfacePrimary,
+                textAlign = TextAlign.End,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(0.58f),
+            )
         }
     }
 }
@@ -791,6 +942,9 @@ private fun StatusBadge(
             style = MaterialTheme.typography.labelSmall,
             color = fg,
             fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -938,6 +1092,30 @@ private val DecoderChipGlyph: ImageVector by lazy(LazyThreadSafetyMode.NONE) {
             horizontalLineTo(20.5f)
             moveTo(17.5f, 14.5f)
             horizontalLineTo(20.5f)
+        }
+    }.build()
+}
+
+private val DownArrowGlyph: ImageVector by lazy(LazyThreadSafetyMode.NONE) {
+    ImageVector.Builder(
+        name = "PipelineDownArrow",
+        defaultWidth = 16.dp,
+        defaultHeight = 16.dp,
+        viewportWidth = 16f,
+        viewportHeight = 16f,
+    ).apply {
+        val stroke = SolidColor(Color.Black)
+        path(
+            stroke = stroke,
+            strokeLineWidth = 1.7f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ) {
+            moveTo(8f, 3f)
+            verticalLineTo(12.5f)
+            moveTo(4.25f, 8.75f)
+            lineTo(8f, 12.5f)
+            lineTo(11.75f, 8.75f)
         }
     }.build()
 }

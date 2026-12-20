@@ -32,6 +32,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 private const val MESH_GRID = 6
@@ -165,13 +166,10 @@ fun generateBakedArtworkMesh(bitmap: Bitmap, seedKey: String): Bitmap {
         boxBlurVertical(tmpB, upB, MESH_SIZE, radius = 2)
     }
 
-    // Slightly darken and preserve saturation for legible white player chrome
+    // Darken bright/pastel covers while preserving hue and saturation for legible white player chrome
     val outPixels = IntArray(MESH_SIZE * MESH_SIZE)
     for (i in outPixels.indices) {
-        val r = (upR[i] * 0.58f).roundToInt().coerceIn(0, 255)
-        val g = (upG[i] * 0.58f).roundToInt().coerceIn(0, 255)
-        val b = (upB[i] * 0.58f).roundToInt().coerceIn(0, 255)
-        outPixels[i] = AndroidColor.rgb(r, g, b)
+        outPixels[i] = clampDarkBackdropRgb(upR[i], upG[i], upB[i])
     }
 
     val result = Bitmap.createBitmap(outPixels, MESH_SIZE, MESH_SIZE, Bitmap.Config.ARGB_8888)
@@ -312,3 +310,43 @@ private fun boxBlurVertical(src: FloatArray, dst: FloatArray, size: Int, radius:
         }
     }
 }
+
+/**
+ * Pure Kotlin luminance clamp for dark artwork-backed player backdrops.
+ *
+ * Applies a subtle 0.78x dim cap and scales linear sRGB channels down uniformly whenever
+ * relative luminance exceeds [maxLuminance], preserving hue/saturation and returning packed
+ * ARGB without relying on Android framework APIs.
+ */
+internal fun clampDarkBackdropRgb(
+    r: Float,
+    g: Float,
+    b: Float,
+    maxLuminance: Float = 0.16f,
+): Int {
+    val dim = 0.78f
+    var rn = (r * dim / 255f).coerceIn(0f, 1f)
+    var gn = (g * dim / 255f).coerceIn(0f, 1f)
+    var bn = (b * dim / 255f).coerceIn(0f, 1f)
+    val rl0 = srgbToLinear(rn.toDouble())
+    val gl0 = srgbToLinear(gn.toDouble())
+    val bl0 = srgbToLinear(bn.toDouble())
+    val lum = 0.2126 * rl0 + 0.7152 * gl0 + 0.0722 * bl0
+    val cap = maxLuminance.coerceIn(0.01f, 1f).toDouble()
+    if (lum > cap) {
+        val scale = cap / lum
+        rn = linearToSrgb(rl0 * scale).toFloat().coerceIn(0f, 1f)
+        gn = linearToSrgb(gl0 * scale).toFloat().coerceIn(0f, 1f)
+        bn = linearToSrgb(bl0 * scale).toFloat().coerceIn(0f, 1f)
+    }
+    val ri = (rn * 255f).roundToInt().coerceIn(0, 255)
+    val gi = (gn * 255f).roundToInt().coerceIn(0, 255)
+    val bi = (bn * 255f).roundToInt().coerceIn(0, 255)
+    return (0xFF shl 24) or (ri shl 16) or (gi shl 8) or bi
+}
+
+private fun srgbToLinear(c: Double): Double =
+    if (c <= 0.04045) c / 12.92 else ((c + 0.055) / 1.055).pow(2.4)
+
+private fun linearToSrgb(c: Double): Double =
+    if (c <= 0.0031308) c * 12.92 else 1.055 * c.pow(1.0 / 2.4) - 0.055

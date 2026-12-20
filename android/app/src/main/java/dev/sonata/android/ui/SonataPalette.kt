@@ -384,15 +384,15 @@ private val MeshSmoothAlphaSteps = FloatArray(FADE_CURVE_STOPS + 1) { i ->
 }
 private val MeshReadabilityScrim = Brush.verticalGradient(
     colors = listOf(
-        Color(0xFF0A0A0E).copy(alpha = 0.10f),
-        Color(0xFF0A0A0E).copy(alpha = 0.38f),
+        Color(0xFF0A0A0E).copy(alpha = 0.28f),
+        Color(0xFF0A0A0E).copy(alpha = 0.54f),
     ),
 )
 
 private fun Color.meshTuned(): Color {
     val hsl = FloatArray(3).also { ColorUtils.colorToHSL(toArgb(), it) }
-    hsl[1] = (hsl[1] * 1.35f).coerceAtMost(1f)
-    hsl[2] = hsl[2].coerceIn(0.28f, 0.58f)
+    hsl[1] = (hsl[1] * 1.20f).coerceAtMost(1f)
+    hsl[2] = hsl[2].coerceIn(0.18f, 0.38f)
     return Color(ColorUtils.HSLToColor(hsl))
 }
 
@@ -525,9 +525,9 @@ fun MeshGradientBackground(
 private val FullArtworkBlurCache = LruCache<String, ImageBitmap>(8)
 private val FullArtworkBackdropFallback = Color(0xFF121212)
 private val FullArtworkScrim = Brush.verticalGradient(
-    0f to Color(0xFF0A0A0E).copy(alpha = 0.34f),
-    0.55f to Color(0xFF0A0A0E).copy(alpha = 0.48f),
-    1f to Color(0xFF0A0A0E).copy(alpha = 0.64f),
+    0f to Color(0xFF0A0A0E).copy(alpha = 0.44f),
+    0.55f to Color(0xFF0A0A0E).copy(alpha = 0.54f),
+    1f to Color(0xFF0A0A0E).copy(alpha = 0.68f),
 )
 
 @Composable

@@ -15,12 +15,14 @@ import androidx.media3.container.MdtaMetadataEntry
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -41,6 +43,9 @@ import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.Locale
+import java.util.concurrent.TimeUnit
+import okhttp3.ConnectionPool
+import okhttp3.OkHttpClient
 import kotlin.math.pow
 
 internal data class ParsedReplayGainTags(
@@ -180,8 +185,21 @@ fun computeReplayGainLinearGain(
 @OptIn(UnstableApi::class)
 internal object MediaPipelineStore {
     private const val EXO_CACHE_BYTES = 512L * 1024L * 1024L
+    internal const val LOSSLESS_PREWARM_MAX_BYTES = 3L * 1024L * 1024L
+    internal const val LOSSY_PREWARM_MAX_BYTES = 2L * 1024L * 1024L
+    internal const val PREWARM_SKIP_THRESHOLD_BYTES = 1536L * 1024L
     private const val MAX_CONTENT_BYTES_ENTRIES = 64
     private const val MAX_HTTP_FACTORIES_BY_UA = 16
+
+    private val sharedOkHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(false)
+            .build()
+    }
 
     private val contentBytesLock = Any()
     private val measuredContentBytesByUri = object : LinkedHashMap<String, Long>(64, 0.75f, true) {
@@ -194,30 +212,52 @@ internal object MediaPipelineStore {
     }
 
     private val httpFactoriesLock = Any()
-    private val httpFactoriesByUa = object : LinkedHashMap<String, DefaultHttpDataSource.Factory>(
+    private val httpFactoriesByUa = object : LinkedHashMap<String, HttpDataSource.Factory>(
         MAX_HTTP_FACTORIES_BY_UA,
         0.75f,
         true,
     ) {
         override fun removeEldestEntry(
-            eldest: MutableMap.MutableEntry<String, DefaultHttpDataSource.Factory>?,
+            eldest: MutableMap.MutableEntry<String, HttpDataSource.Factory>?,
         ): Boolean = size > MAX_HTTP_FACTORIES_BY_UA
     }
 
     @Volatile
     private var sharedCache: SimpleCache? = null
 
-    fun getOrCreateHttpFactory(userAgent: String): DefaultHttpDataSource.Factory {
+    fun getOrCreateHttpFactory(userAgent: String): HttpDataSource.Factory {
         synchronized(httpFactoriesLock) {
             return httpFactoriesByUa.getOrPut(userAgent) {
-                DefaultHttpDataSource.Factory()
-                    .setAllowCrossProtocolRedirects(false)
-                    .setConnectTimeoutMs(8_000)
-                    .setReadTimeoutMs(15_000)
+                OkHttpDataSource.Factory(sharedOkHttpClient)
                     .setUserAgent(userAgent)
             }
         }
     }
+
+    fun isLosslessQualityBadge(badge: String): Boolean {
+        val lower = badge.lowercase(Locale.ROOT)
+        return lower.contains("flac") ||
+            lower.contains("alac") ||
+            lower.contains("hi-res") ||
+            lower.contains("hires") ||
+            lower.contains("24-bit") ||
+            lower.contains("24bit") ||
+            lower.contains("32-bit") ||
+            lower.contains("32bit") ||
+            lower.contains("lossless") ||
+            lower.contains("wav") ||
+            lower.contains("dsd")
+    }
+
+    fun stableStreamCacheKey(trackId: String, badge: String): String {
+        val cleanId = trackId.trim()
+        if (cleanId.isEmpty()) return ""
+        val tier = if (isLosslessQualityBadge(badge)) "lossless" else "lossy"
+        return "$cleanId:$tier"
+    }
+
+    fun prewarmMaxBytesForBadge(badge: String): Long =
+        if (isLosslessQualityBadge(badge)) LOSSLESS_PREWARM_MAX_BYTES else LOSSY_PREWARM_MAX_BYTES
 
     fun getOrCreateCache(context: Context): SimpleCache {
         sharedCache?.let { return it }
@@ -245,32 +285,31 @@ internal object MediaPipelineStore {
         url: String,
         cacheKey: String,
         headers: Map<String, String> = emptyMap(),
-        maxBytes: Long = 16L * 1024L * 1024L,
+        maxBytes: Long = LOSSY_PREWARM_MAX_BYTES,
     ) {
-        if (!url.startsWith("http", ignoreCase = true) || cacheKey.isBlank()) return
+        if (!url.startsWith("http", ignoreCase = true) || cacheKey.isBlank() || maxBytes <= 0L) return
         runCatching {
             val cache = getOrCreateCache(context)
             val alreadyCached = cache.getCachedBytes(cacheKey, 0L, maxBytes)
-            if (alreadyCached >= 256L * 1024L) return
-            val httpFactory = androidx.media3.datasource.DefaultHttpDataSource.Factory()
-                .setConnectTimeoutMs(15_000)
-                .setReadTimeoutMs(30_000)
-                .setAllowCrossProtocolRedirects(true)
-            if (headers.isNotEmpty()) {
-                httpFactory.setDefaultRequestProperties(headers)
-            }
-            val cacheDataSource = androidx.media3.datasource.cache.CacheDataSource.Factory()
+            if (alreadyCached >= minOf(PREWARM_SKIP_THRESHOLD_BYTES, maxBytes)) return
+            val upstreamFactory = ChunkedDataSource.Factory(
+                upstream = ClientAwareHttpDataSourceFactory(
+                    headersProvider = { headers },
+                    onContentBytesMeasured = { _, _ -> },
+                ),
+            )
+            val cacheDataSource = CacheDataSource.Factory()
                 .setCache(cache)
-                .setUpstreamDataSourceFactory(httpFactory)
-                .setFlags(androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                .setUpstreamDataSourceFactory(upstreamFactory)
+                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
                 .createDataSource()
-            val spec = androidx.media3.datasource.DataSpec.Builder()
-                .setUri(android.net.Uri.parse(url))
+            val spec = DataSpec.Builder()
+                .setUri(Uri.parse(url))
                 .setKey(cacheKey)
                 .setPosition(0L)
                 .setLength(maxBytes)
                 .build()
-            val writer = androidx.media3.datasource.cache.CacheWriter(
+            val writer = CacheWriter(
                 cacheDataSource,
                 spec,
                 ByteArray(64 * 1024),
@@ -734,7 +773,7 @@ internal class ClientAwareHttpDataSource(
     private val onContentBytesMeasured: (String, Long) -> Unit,
 ) : DataSource {
     private val transferListeners = mutableListOf<TransferListener>()
-    private var delegate: DefaultHttpDataSource? = null
+    private var delegate: HttpDataSource? = null
 
     override fun addTransferListener(transferListener: TransferListener) {
         transferListeners += transferListener

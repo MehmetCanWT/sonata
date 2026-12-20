@@ -34,6 +34,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
@@ -61,6 +62,7 @@ import androidx.media3.common.Player
 import dev.sonata.android.CapsulePillShape
 import dev.sonata.android.LocalNowPlayingExtras
 import dev.sonata.android.PlaybackClockState
+import dev.sonata.android.PlaybackService
 import dev.sonata.android.R
 import dev.sonata.android.adaptiveLiquidGlass
 import dev.sonata.android.viewmodel.PlaybackUiState
@@ -317,6 +319,12 @@ internal fun NowPlayingProgressSection(
     var scrubbing by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableFloatStateOf(0f) }
 
+    DisposableEffect(Unit) {
+        onDispose {
+            if (scrubbing) PlaybackService.setScrubbingModeEnabled(false)
+        }
+    }
+
     val durationMs = clock.durationMs
     val positionMs = clock.positionMs
     val playbackFraction = if (durationMs > 0L) {
@@ -334,6 +342,7 @@ internal fun NowPlayingProgressSection(
             if (!scrubbing) {
                 scrubbing = true
                 onScrubbingChanged(true)
+                PlaybackService.setScrubbingModeEnabled(true)
             }
             scrubFraction = frac
         },
@@ -341,6 +350,7 @@ internal fun NowPlayingProgressSection(
             onSeekFraction(scrubFraction)
             scrubbing = false
             onScrubbingChanged(false)
+            PlaybackService.setScrubbingModeEnabled(false)
         },
         loading = isBuffering,
     )

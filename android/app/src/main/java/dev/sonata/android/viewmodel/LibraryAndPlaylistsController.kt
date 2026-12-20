@@ -11,10 +11,16 @@ import dev.sonata.android.PinnedCollectionEntry
 import dev.sonata.android.SavedExternalPlaylist
 import dev.sonata.android.ServerSourceSummary
 import dev.sonata.android.SonataViewModel
+import dev.sonata.android.data.CacheFreshness
+import dev.sonata.android.data.CollectionDetailCacheSnapshot
 import dev.sonata.android.data.DownloadedTrackRecord
 import dev.sonata.android.data.HomeFeedSwrCache
+import dev.sonata.android.data.InFlightCoalescer
 import dev.sonata.android.data.LocalMusicLibrary
 import dev.sonata.android.data.CatalogAuthGateway
+import dev.sonata.android.data.PageCacheCodecs
+import dev.sonata.android.data.PageCacheKind
+import dev.sonata.android.data.PageCacheStore
 import dev.sonata.android.data.PersonalStatsGateway
 import dev.sonata.android.data.ServersGateway
 import dev.sonata.android.data.SmbClient
@@ -22,6 +28,7 @@ import dev.sonata.android.data.SonataDownloadManager
 import dev.sonata.android.data.SonataPreferences
 import dev.sonata.android.data.isLocalTrackId
 import dev.sonata.android.data.isPersonalTrackId
+import dev.sonata.android.data.resolveEffectiveLanguageCode
 import dev.sonata.android.data.resolveYtmFallbackCoverUrl
 import dev.sonata.android.data.runSuspendCatching
 import dev.sonata.android.isSelfHostedId
@@ -231,8 +238,33 @@ internal class LibraryAndPlaylistsController(
     fun initSavedLikedCoverUrl(url: String?) {
         latestLikedCoverUrl = url?.takeIf { it.isNotBlank() }
     }
+    private val artistCoalescer = InFlightCoalescer<String, AndroidArtistPage>()
+    private val collectionCoalescer = InFlightCoalescer<String, List<AndroidTrack>>()
+
+    private fun currentLangCode(): String =
+        resolveEffectiveLanguageCode(preferences.state.value.appLanguage).trim().lowercase(Locale.ROOT).ifEmpty { "en" }
+
+    private fun invalidatePlaylistCache(playlistId: String) {
+        val store = HomeFeedSwrCache.storeOrNull() ?: return
+        val providerKey = activeProviderKeyProvider()
+        val langCode = currentLangCode()
+        val rawId = playlistId.trim()
+        val normId = normalizeCollectionId(rawId)
+        val ids = buildSet {
+            if (rawId.isNotBlank()) add(rawId)
+            if (normId.isNotBlank()) add(normId)
+            if (rawId.startsWith("PL")) add("VL$rawId")
+            if (rawId.startsWith("VLPL")) add(rawId.removePrefix("VL"))
+        }
+        for (id in ids) {
+            store.invalidate(PageCacheStore.buildKey(providerKey, true, langCode, PageCacheKind.PLAYLIST, id))
+            store.invalidate(PageCacheStore.buildKey(providerKey, false, langCode, PageCacheKind.PLAYLIST, id))
+        }
+    }
+
     override fun clearArtistPageCache() {
         artistPageCache.clear()
+        HomeFeedSwrCache.storeOrNull()?.invalidateKind(PageCacheKind.ARTIST)
     }
     override fun resolveTrackCollectionContext(trackId: String): String? = trackCollectionContext[trackId]
     override fun clearTrackCollectionContext(trackId: String) {
@@ -768,6 +800,10 @@ internal class LibraryAndPlaylistsController(
         key.trim().lowercase().takeIf { it.isNotBlank() }?.let { artistPageCache.get(it) }
 
     fun putCachedArtistPage(page: AndroidArtistPage, queryName: String = "") {
+        putCachedArtistPageReturningChanged(page, queryName)
+    }
+
+    private fun putCachedArtistPageReturningChanged(page: AndroidArtistPage, queryName: String = ""): Boolean {
         if (page.id.isNotBlank()) {
             artistPageCache.put(page.id.trim().lowercase(), page)
         }
@@ -777,8 +813,32 @@ internal class LibraryAndPlaylistsController(
         if (queryName.isNotBlank()) {
             artistPageCache.put("name:${queryName.trim().lowercase()}", page)
         }
-        cacheDirProvider?.invoke()?.let { dir ->
-            HomeFeedSwrCache.saveArtistPageSwr(dir, page, queryName, activeProviderKeyProvider())
+        val providerKey = activeProviderKeyProvider()
+        val store = HomeFeedSwrCache.storeOrNull()
+        var anyChanged = true
+        if (store != null) {
+            val signedIn = signedInProvider()
+            val langCode = currentLangCode()
+            val payload = PageCacheCodecs.encodeArtistPage(page)
+            val ids = buildList {
+                page.id.trim().lowercase().takeIf { it.isNotBlank() }?.let { add(it) }
+                page.channelId?.trim()?.lowercase()?.takeIf { it.isNotBlank() }?.let { add(it) }
+                page.name.trim().lowercase().takeIf { it.isNotBlank() }?.let { add("name:$it") }
+                queryName.trim().lowercase().takeIf { it.isNotBlank() }?.let { add("name:$it") }
+            }.distinct()
+            if (ids.isNotEmpty()) {
+                anyChanged = false
+                for (id in ids) {
+                    val key = PageCacheStore.buildKey(providerKey, signedIn, langCode, PageCacheKind.ARTIST, id)
+                    if (store.put(key, PageCacheKind.ARTIST, providerKey, payload).changed) {
+                        anyChanged = true
+                    }
+                }
+            }
+        } else {
+            cacheDirProvider?.invoke()?.let { dir ->
+                HomeFeedSwrCache.saveArtistPageSwr(dir, page, queryName, providerKey)
+            }
         }
         val primaryKey = page.name.trim().lowercase()
         if (primaryKey.isNotBlank() && isRemoteArtistId(page.id)) {
@@ -797,6 +857,7 @@ internal class LibraryAndPlaylistsController(
                 }
             }
         }
+        return anyChanged
     }
 
     private fun seedArtistCardsFromShelves(shelves: List<AndroidHomeShelf>) {
@@ -1322,6 +1383,23 @@ internal class LibraryAndPlaylistsController(
                 null
             }
         }
+        HomeFeedSwrCache.storeOrNull()?.let { store ->
+            val providerKey = activeProviderKeyProvider()
+            val signedIn = signedInProvider()
+            val langCode = currentLangCode()
+            for (id in keysToCheck) {
+                val key = PageCacheStore.buildKey(providerKey, signedIn, langCode, PageCacheKind.ARTIST, id)
+                val existing = store.get(key, PageCacheKind.ARTIST)?.let { PageCacheCodecs.decodeArtistPage(it.payload) }
+                if (existing != null) {
+                    store.put(
+                        key,
+                        PageCacheKind.ARTIST,
+                        providerKey,
+                        PageCacheCodecs.encodeArtistPage(existing.copy(isSubscribed = isSubscribed)),
+                    )
+                }
+            }
+        }
     }
 
     fun toggleArtistSubscription(
@@ -1671,6 +1749,7 @@ internal class LibraryAndPlaylistsController(
                     storage.saveCustomPlaylistOrder(op.browseId, op.snapshot.map { it.id })
                     if (playlistReorderGen.get() == op.generation) {
                         putAutoPlaylistTracks(op.browseId, op.snapshot)
+                        invalidatePlaylistCache(op.browseId)
                     }
                 }
             }
@@ -1801,6 +1880,7 @@ internal class LibraryAndPlaylistsController(
             runSuspendCatching { engine.removeTrackFromPlaylist(browseId, track.id, null) }
                 .onSuccess {
                     putAutoPlaylistTracks(browseId, nextTracks)
+                    invalidatePlaylistCache(browseId)
                     onCollectionTrackRemoved(browseId, track.id)
                     statusMessageFlow.value = s.removedFromPlaylistStatus
                 }
@@ -2161,6 +2241,7 @@ internal class LibraryAndPlaylistsController(
                                 if (isLikedMusicPlaylistId(plId)) {
                                     likedTracksCache = updatedCache
                                 }
+                                invalidatePlaylistCache(plId)
                             }
                             true
                         }
@@ -2556,6 +2637,7 @@ internal class LibraryAndPlaylistsController(
         collectionFetchedAtMs.remove(cleanId)
         autoPlaylistTracksCache.remove(cleanId)
         autoPlaylistTracksCache.remove(normTarget)
+        invalidatePlaylistCache(cleanId)
         if (normalizeCollectionId(_detailState.value.collectionBrowseId) == normTarget) {
             val refreshed = runSuspendCatching { engine.fetchCollectionTracks(cleanId) }.getOrNull()
             if (refreshed != null) {
@@ -2639,6 +2721,7 @@ internal class LibraryAndPlaylistsController(
         autoPlaylistTracksCache.remove(norm)
         collectionFetchedAtMs.remove(cleanId)
         pendingSavedPlaylistOverrides.remove(norm)
+        invalidatePlaylistCache(cleanId)
         val updatedPinned = synchronized(storage.pinnedSavedLock) {
             val nextPinned = storage.cachedPinnedCollections.filterNot { normalizeCollectionId(it.id) == norm }
             if (nextPinned != storage.cachedPinnedCollections) {
@@ -2925,6 +3008,7 @@ internal class LibraryAndPlaylistsController(
                 }
             }
             val refreshedRemote = runSuspendCatching { engine.fetchLibraryPlaylists() }.getOrNull()
+            invalidatePlaylistCache(cleanId)
             val normalizedId = cleanId.removePrefix("VL")
             val matchedRemote = refreshedRemote?.firstOrNull {
                 it.id == cleanId || it.id.removePrefix("VL") == normalizedId
@@ -3708,26 +3792,62 @@ internal class LibraryAndPlaylistsController(
             }
 
             // Disk SWR fast-path for Artist pages after app restart
+            val providerKey = activeProviderKeyProvider()
+            val signedInHint = signedInProvider()
+            val langCode = currentLangCode()
             val diskLookupKey = canonicalBrowseId.takeIf(::isRemoteArtistId)
                 ?: cleanBrowseId.takeIf(::isRemoteArtistId)
-                ?: rawName.takeIf { it.isNotBlank() }?.let { "name:$it" }
-            val diskCached = diskLookupKey?.let { key ->
-                HomeFeedSwrCache.loadArtistPageSwr(cacheDirProvider?.invoke(), key, activeProviderKeyProvider())
+                ?: rawName.takeIf { it.isNotBlank() }?.let { "name:${it.lowercase()}" }
+            val pageStore = HomeFeedSwrCache.storeOrNull()
+            val artistStoreKey = diskLookupKey?.let { key ->
+                PageCacheStore.buildKey(providerKey, signedInHint, langCode, PageCacheKind.ARTIST, key)
             }
-            if (diskCached != null) {
-                val (savedAtMs, cachedArtist) = diskCached
-                val cacheKey = canonicalArtistSubscriptionKey(cachedArtist.id, cachedArtist.channelId)
-                val mergedSubscribed = resolveProviderArtistSubscriptionState(
-                    canonicalKey = cacheKey,
-                    remoteIsSubscribed = cachedArtist.isSubscribed,
-                    signedIn = signedInProvider(),
-                )
-                val resolvedCachedArtist = cachedArtist.copy(isSubscribed = mergedSubscribed)
-                putCachedArtistPage(resolvedCachedArtist, rawName)
-                _detailState.update { it.copy(artistLoading = false, artistPage = resolvedCachedArtist) }
-                statusMessageFlow.value = resolvedCachedArtist.name
-                if ((System.currentTimeMillis() - savedAtMs) <= ARTIST_CACHE_TTL_MS) {
-                    return@launch
+            var renderedFromStaleCache = false
+            if (pageStore != null && artistStoreKey != null) {
+                val entry = pageStore.get(artistStoreKey, PageCacheKind.ARTIST)
+                val cachedArtist = entry?.let { PageCacheCodecs.decodeArtistPage(it.payload) }
+                if (cachedArtist != null) {
+                    val cacheKey = canonicalArtistSubscriptionKey(cachedArtist.id, cachedArtist.channelId)
+                    val mergedSubscribed = resolveProviderArtistSubscriptionState(
+                        canonicalKey = cacheKey,
+                        remoteIsSubscribed = cachedArtist.isSubscribed,
+                        signedIn = signedInHint,
+                    )
+                    val resolvedCachedArtist = cachedArtist.copy(isSubscribed = mergedSubscribed)
+                    if (resolvedCachedArtist.id.isNotBlank()) {
+                        artistPageCache.put(resolvedCachedArtist.id.trim().lowercase(), resolvedCachedArtist)
+                    }
+                    if (resolvedCachedArtist.name.isNotBlank()) {
+                        artistPageCache.put("name:${resolvedCachedArtist.name.trim().lowercase()}", resolvedCachedArtist)
+                    }
+                    _detailState.update { it.copy(artistLoading = false, artistPage = resolvedCachedArtist) }
+                    statusMessageFlow.value = resolvedCachedArtist.name
+                    if (entry?.freshness == CacheFreshness.FRESH) {
+                        onPrefetchTracks(resolvedCachedArtist.popularTracks.take(2), 1_000L)
+                        return@launch
+                    }
+                    renderedFromStaleCache = true
+                }
+            } else {
+                val diskCached = diskLookupKey?.let { key ->
+                    HomeFeedSwrCache.loadArtistPageSwr(cacheDirProvider?.invoke(), key, providerKey)
+                }
+                if (diskCached != null) {
+                    val (savedAtMs, cachedArtist) = diskCached
+                    val cacheKey = canonicalArtistSubscriptionKey(cachedArtist.id, cachedArtist.channelId)
+                    val mergedSubscribed = resolveProviderArtistSubscriptionState(
+                        canonicalKey = cacheKey,
+                        remoteIsSubscribed = cachedArtist.isSubscribed,
+                        signedIn = signedInHint,
+                    )
+                    val resolvedCachedArtist = cachedArtist.copy(isSubscribed = mergedSubscribed)
+                    putCachedArtistPage(resolvedCachedArtist, rawName)
+                    _detailState.update { it.copy(artistLoading = false, artistPage = resolvedCachedArtist) }
+                    statusMessageFlow.value = resolvedCachedArtist.name
+                    if ((System.currentTimeMillis() - savedAtMs) <= ARTIST_CACHE_TTL_MS) {
+                        return@launch
+                    }
+                    renderedFromStaleCache = true
                 }
             }
 
@@ -3737,9 +3857,12 @@ internal class LibraryAndPlaylistsController(
                 return@launch
             }
             val signedIn = runCatching { engine.isSignedIn() }.getOrDefault(false)
+            val coalesceKey = artistStoreKey ?: (canonicalBrowseId.ifBlank { rawName })
             val result = runSuspendCatching {
-                if (isRemoteArtistId(canonicalBrowseId)) engine.fetchArtistPage(canonicalBrowseId)
-                else engine.fetchArtistByName(rawName)
+                artistCoalescer.getOrAwait(coalesceKey) {
+                    if (isRemoteArtistId(canonicalBrowseId)) engine.fetchArtistPage(canonicalBrowseId)
+                    else engine.fetchArtistByName(rawName)
+                }
             }
             result
                 .onSuccess { page ->
@@ -3762,13 +3885,19 @@ internal class LibraryAndPlaylistsController(
                     if (nextSubscribedIds != _libraryState.value.subscribedArtistIds) {
                         persistSubscribedArtists(nextSubscribedIds)
                     }
-                    putCachedArtistPage(resolvedPage, rawName)
+                    val artistChanged = putCachedArtistPageReturningChanged(resolvedPage, rawName)
                     _libraryState.update { it.copy(subscribedArtistIds = nextSubscribedIds) }
-                    _detailState.update { it.copy(artistLoading = false, artistPage = resolvedPage) }
-                    statusMessageFlow.value = resolvedPage.name
-                    onPrefetchTracks(resolvedPage.popularTracks.take(2), 1_200L)
+                    if (!renderedFromStaleCache || artistChanged) {
+                        _detailState.update { it.copy(artistLoading = false, artistPage = resolvedPage) }
+                        statusMessageFlow.value = resolvedPage.name
+                        onPrefetchTracks(resolvedPage.popularTracks.take(2), 1_200L)
+                    }
                 }
                 .onFailure { err ->
+                    if (renderedFromStaleCache) {
+                        _detailState.update { it.copy(artistLoading = false) }
+                        return@onFailure
+                    }
                     val personalFallback = runSuspendCatching { buildPersonalArtistPage(cleanBrowseId, rawName) }.getOrNull()
                     if (personalFallback != null) {
                         _detailState.update { it.copy(artistLoading = false, artistPage = personalFallback) }
@@ -4101,30 +4230,63 @@ internal class LibraryAndPlaylistsController(
             return
         }
         collectionJob?.cancel()
+        val canUsePageCache = !id.startsWith("smb:") && !isSelfHostedId(id)
+        val cacheKind = if (isRemoteAlbumCollection(id, kindLabel.orEmpty())) {
+            PageCacheKind.ALBUM
+        } else {
+            PageCacheKind.PLAYLIST
+        }
+        val providerKey = activeProviderKeyProvider()
+        val signedInHint = signedInProvider()
+        val langCode = currentLangCode()
+        val pageStore = HomeFeedSwrCache.storeOrNull()
+        val collectionStoreKey = if (canUsePageCache) {
+            PageCacheStore.buildKey(
+                provider = providerKey,
+                signedIn = signedInHint,
+                langCode = langCode,
+                kind = cacheKind,
+                id = normalizeCollectionId(id).ifBlank { id.trim() },
+            )
+        } else {
+            null
+        }
+        val storeEntry = collectionStoreKey?.let { key -> pageStore?.get(key, cacheKind) }
+        val storeSnap = storeEntry?.let { PageCacheCodecs.decodeCollectionDetail(it.payload) }
+            ?.takeIf { it.tracks.isNotEmpty() }
+
         val cachedCollection = autoPlaylistTracksCache[id]
-        val hasCachedTracks = !cachedCollection.isNullOrEmpty()
+        val hasRamCache = !cachedCollection.isNullOrEmpty()
+        val hasCachedTracks = hasRamCache || storeSnap != null
         val fetchedAgeMs = SystemClock.elapsedRealtime() - (collectionFetchedAtMs[id] ?: 0L)
         if (hasCachedTracks) {
-            val cachedTracks = cachedCollection!!
+            val cachedTracks = if (hasRamCache) cachedCollection!! else storeSnap!!.tracks
+            if (!hasRamCache && storeSnap != null) {
+                putAutoPlaylistTracks(id, cachedTracks)
+            }
             val firstCachedCover = cachedTracks.firstNotNullOfOrNull { resolveTrackCoverUrl(it) }
-            val resolvedCover = coverUrl ?: firstCachedCover
+            val resolvedCover = coverUrl ?: storeSnap?.coverUrl ?: firstCachedCover
+            val resolvedTitle = title.ifBlank { storeSnap?.title.orEmpty() }
+            val resolvedSubtitle = subtitle ?: storeSnap?.subtitle?.takeIf { it.isNotBlank() }
+            val resolvedKind = kindLabel ?: storeSnap?.kindLabel?.takeIf { it.isNotBlank() }
+            val resolvedYear = year ?: storeSnap?.year
             _detailState.update {
                 it.copy(
                     artistPage = null,
                     artistLoading = false,
                     collectionBrowseId = id,
-                    collectionTitle = title,
+                    collectionTitle = resolvedTitle,
                     collectionCoverUrl = resolvedCover,
-                    collectionSubtitle = subtitle,
-                    collectionKindLabel = kindLabel,
-                    collectionYear = year,
+                    collectionSubtitle = resolvedSubtitle,
+                    collectionKindLabel = resolvedKind,
+                    collectionYear = resolvedYear,
                     collectionTracks = cachedTracks,
                     loading = false,
                 )
             }
-            statusMessageFlow.value = s.tracksInCollectionStatus(cachedTracks.size, title)
+            statusMessageFlow.value = s.tracksInCollectionStatus(cachedTracks.size, resolvedTitle)
             onPrefetchTracks(cachedTracks.take(2), 1_000L)
-            if (fetchedAgeMs in 0..120_000L) {
+            if ((hasRamCache && fetchedAgeMs in 0..120_000L) || storeEntry?.freshness == CacheFreshness.FRESH) {
                 return
             }
         }
@@ -4174,7 +4336,9 @@ internal class LibraryAndPlaylistsController(
                 } else if (isSelfHostedId(id)) {
                     serversGatewayProvider()!!.getServerPlaylistTracks(id)
                 } else {
-                    catalogAuthProvider()!!.fetchCollectionTracks(id)
+                    collectionCoalescer.getOrAwait(collectionStoreKey ?: id) {
+                        catalogAuthProvider()!!.fetchCollectionTracks(id)
+                    }
                 }
             }.onSuccess { rawTracks ->
                 collectionFetchedAtMs[id] = SystemClock.elapsedRealtime()
@@ -4214,21 +4378,41 @@ internal class LibraryAndPlaylistsController(
                     _detailState.value.collectionCoverUrl ?: fallbackCover
                 }
                 syncCollectionMetadataToSavedAndPinned(id, title, subtitle, resolvedHeaderCover)
-                _detailState.update {
-                    it.copy(
-                        loading = false,
-                        collectionBrowseId = id,
-                        collectionTitle = title,
-                        collectionCoverUrl = resolvedHeaderCover,
-                        collectionTracks = effectiveTracks,
+                val collectionChanged = if (collectionStoreKey != null && effectiveTracks.isNotEmpty()) {
+                    val payload = PageCacheCodecs.encodeCollectionDetail(
+                        CollectionDetailCacheSnapshot(
+                            id = id,
+                            title = title,
+                            subtitle = subtitle.orEmpty(),
+                            coverUrl = resolvedHeaderCover,
+                            kindLabel = kindLabel.orEmpty(),
+                            year = year,
+                            tracks = effectiveTracks,
+                        ),
                     )
+                    pageStore?.put(collectionStoreKey, cacheKind, providerKey, payload)?.changed ?: true
+                } else {
+                    true
                 }
-                statusMessageFlow.value = s.tracksInCollectionStatus(effectiveTracks.size, title)
+                if (!hasCachedTracks || collectionChanged || _detailState.value.collectionTracks != effectiveTracks) {
+                    _detailState.update {
+                        it.copy(
+                            loading = false,
+                            collectionBrowseId = id,
+                            collectionTitle = title,
+                            collectionCoverUrl = resolvedHeaderCover,
+                            collectionTracks = effectiveTracks,
+                        )
+                    }
+                    statusMessageFlow.value = s.tracksInCollectionStatus(effectiveTracks.size, title)
+                    onPrefetchTracks(effectiveTracks.take(2), 1_500L)
+                }
                 onReconcileSyncedCollection(id, effectiveTracks)
-                onPrefetchTracks(effectiveTracks.take(2), 1_500L)
             }.onFailure { err ->
                 _detailState.update { it.copy(loading = false) }
-                statusMessageFlow.value = s.collectionErrorStatus(err.message.orEmpty())
+                if (!hasCachedTracks) {
+                    statusMessageFlow.value = s.collectionErrorStatus(err.message.orEmpty())
+                }
             }
         }
     }
@@ -4266,6 +4450,7 @@ internal class LibraryAndPlaylistsController(
         autoPlaylistTracksCache.clear()
         collectionFetchedAtMs.clear()
         albumBrowseIdCache.clear()
+        HomeFeedSwrCache.storeOrNull()?.invalidateProvider(activeProviderKeyProvider())
         HomeFeedSwrCache.clearArtistsSwr(cacheDirProvider?.invoke())
         latestLikedCoverUrl = null
         synchronized(storage.pinnedSavedLock) {
@@ -4314,6 +4499,7 @@ internal class LibraryAndPlaylistsController(
         artistPageCache.clear()
         resolvedArtistCardCache.clear()
         albumBrowseIdCache.clear()
+        HomeFeedSwrCache.storeOrNull()?.invalidateKind(PageCacheKind.ARTIST)
         HomeFeedSwrCache.clearArtistsSwr(cacheDirProvider?.invoke())
     }
 

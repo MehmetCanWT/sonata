@@ -29,6 +29,7 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
@@ -80,6 +81,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import java.lang.ref.WeakReference
 
 typealias MixingVisualState = dev.sonata.android.playback.MixingVisualState
 typealias StagedCrossfadeNext = dev.sonata.android.playback.StagedCrossfadeNext
@@ -187,6 +189,7 @@ open class PlaybackService : MediaLibraryService(), AudioServicePort {
     override fun onCreate() {
         super.onCreate()
         isServiceDestroyed = false
+        activeInstance = WeakReference(this)
         PlaybackServices.running = javaClass
         val prefs = SonataPreferences(applicationContext).also { servicePrefs = it }
         SonataStringsResolver.registerProvider { resolveAppSonataStrings(applicationContext) }
@@ -244,6 +247,7 @@ open class PlaybackService : MediaLibraryService(), AudioServicePort {
         }
 
         coordinator.attachService(this)
+        publishPipelineDiagnostics()
 
         setMediaNotificationProvider(
             DefaultMediaNotificationProvider.Builder(this)
@@ -766,6 +770,7 @@ open class PlaybackService : MediaLibraryService(), AudioServicePort {
             exoPlayerInstance = newDeck.player
             dspProcessor = newDeck.dsp
             endedTransitionGuard.clear()
+            publishPipelineDiagnostics()
         }
 
         override fun onPromotedMediaItem(
@@ -873,9 +878,15 @@ open class PlaybackService : MediaLibraryService(), AudioServicePort {
                 enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean,
             ): AudioSink {
+                val bufferSizeProvider = DefaultAudioTrackBufferSizeProvider.Builder()
+                    .setMinPcmBufferDurationUs(300_000)
+                    .setMaxPcmBufferDurationUs(750_000)
+                    .setPcmBufferMultiplicationFactor(4)
+                    .build()
                 return DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(!preferIntegerPcmForBitPerfect)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioTrackBufferSizeProvider(bufferSizeProvider)
                     .setAudioProcessors(arrayOf(processor))
                     .build()
             }
@@ -1154,6 +1165,29 @@ open class PlaybackService : MediaLibraryService(), AudioServicePort {
     override fun applyEqualizerInternal(state: EqualizerState) {
         dspProcessor?.updateEqualizer(state)
         crossfadeController?.applyEqualizer(state)
+        publishPipelineDiagnostics()
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun setScrubbingModeEnabledInternal(enabled: Boolean) {
+        postOnPlayer {
+            if (isServiceDestroyed) return@postOnPlayer
+            val player = exoPlayerInstance ?: return@postOnPlayer
+            runCatching {
+                if (player.isScrubbingModeEnabled != enabled) {
+                    player.isScrubbingModeEnabled = enabled
+                }
+            }
+        }
+    }
+
+    private fun publishPipelineDiagnostics() {
+        val activeProcessor = dspProcessor
+        coordinator.updateDiagnostics(
+            mixerCapabilityLabel = usbBitPerfectController?.capabilitySummary().orEmpty(),
+            dspActiveBandCount = activeProcessor?.activeBandCount(),
+            dspPreampDb = activeProcessor?.preampDb(),
+        )
     }
 
     @OptIn(UnstableApi::class)
@@ -1214,6 +1248,7 @@ open class PlaybackService : MediaLibraryService(), AudioServicePort {
             }
         }
         renegotiateUsbBitPerfect()
+        publishPipelineDiagnostics()
     }
 
     private fun renegotiateUsbBitPerfect() {
@@ -1230,6 +1265,7 @@ open class PlaybackService : MediaLibraryService(), AudioServicePort {
 
     private fun onUsbBitPerfectTelemetryChanged(telemetry: UsbBitPerfectTelemetry) {
         coordinator.dispatch(AudioPipelineEvent.UsbBitPerfectTelemetryChanged(telemetry))
+        publishPipelineDiagnostics()
     }
 
     override fun carPlaybackPositionMs(trackId: String): Long? {
@@ -1416,6 +1452,9 @@ open class PlaybackService : MediaLibraryService(), AudioServicePort {
     override fun onDestroy() {
         clearCarSessionStoreOnMain()
         isServiceDestroyed = true
+        if (activeInstance?.get() === this) {
+            activeInstance = null
+        }
         carSeedJob?.cancel()
         carSeedJob = null
         if (PlaybackServices.running == javaClass) {
@@ -1500,6 +1539,14 @@ open class PlaybackService : MediaLibraryService(), AudioServicePort {
         }
 
         @OptIn(UnstableApi::class)
+        @Volatile
+        private var activeInstance: WeakReference<PlaybackService>? = null
+
+        @OptIn(UnstableApi::class)
+        fun setScrubbingModeEnabled(enabled: Boolean) {
+            activeInstance?.get()?.setScrubbingModeEnabledInternal(enabled)
+        }
+
         fun clearMediaCache(context: Context) {
             MediaPipelineStore.clearMediaCache(context)
         }

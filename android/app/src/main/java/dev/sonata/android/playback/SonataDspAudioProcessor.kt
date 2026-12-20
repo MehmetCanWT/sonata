@@ -153,6 +153,28 @@ class SonataDspAudioProcessor : BaseAudioProcessor() {
 
     fun currentNormalizationGainDb(): Float? = currentAppliedGainDb
 
+    fun activeBandCount(): Int = synchronized(paramLock) {
+        if (!eqState.enabled || bitPerfectBypass) {
+            0
+        } else {
+            eqState.bands.count { band ->
+                band.enabled && (
+                    band.type == EqFilterType.LOW_PASS ||
+                        band.type == EqFilterType.HIGH_PASS ||
+                        abs(band.gainDb) >= 0.05f
+                    )
+            }
+        }
+    }
+
+    fun preampDb(): Float = synchronized(paramLock) {
+        if (!eqState.enabled || bitPerfectBypass) {
+            0f
+        } else {
+            eqState.preampDb.takeIf { it.isFinite() } ?: 0f
+        }
+    }
+
     fun setSpectrumEnabled(enabled: Boolean) {
         spectrumEnabled = enabled
         if (!enabled) {

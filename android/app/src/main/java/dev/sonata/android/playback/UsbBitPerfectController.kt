@@ -205,6 +205,44 @@ class UsbBitPerfectController(
         return telemetry
     }
 
+    fun capabilitySummary(): String {
+        val dev = activeUsbDevice ?: return ""
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            return "USB DAC (Android 14+ required)"
+        }
+        val am = audioManager ?: runCatching { context.getSystemService(AudioManager::class.java) }.getOrNull()
+            ?: return ""
+        return capabilitySummaryApi34(am, dev)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private fun capabilitySummaryApi34(am: AudioManager, device: AudioDeviceInfo): String {
+        val supportedAttrs = runCatching { am.getSupportedMixerAttributes(device) }.getOrDefault(emptyList())
+        val bitPerfectRates = supportedAttrs
+            .filter { it.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT }
+            .map { it.format.sampleRate }
+            .filter { it > 0 }
+            .distinct()
+            .sorted()
+        if (bitPerfectRates.isEmpty()) {
+            return "Bit-Perfect unsupported (HAL limit)"
+        }
+        val preferred = runCatching { am.getPreferredMixerAttributes(musicAttributes, device) }.getOrNull()
+        return if (preferred?.mixerBehavior == AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT &&
+            preferred.format.sampleRate > 0
+        ) {
+            val rateHz = preferred.format.sampleRate
+            val rateKhz = if (rateHz % 1000 == 0) {
+                "${rateHz / 1000} kHz"
+            } else {
+                String.format(java.util.Locale.US, "%.1f kHz", rateHz / 1000.0)
+            }
+            "UAC 2.0 · Bit-Perfect active ($rateKhz)"
+        } else {
+            "UAC 2.0 · Bit-Perfect supported"
+        }
+    }
+
     fun release() {
         val am = audioManager
         val dev = activeUsbDevice

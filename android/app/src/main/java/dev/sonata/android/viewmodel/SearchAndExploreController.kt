@@ -7,12 +7,19 @@ package dev.sonata.android.viewmodel
 import android.os.SystemClock
 import android.util.Log
 import dev.sonata.android.SonataViewModel
+import dev.sonata.android.data.CacheFreshness
 import dev.sonata.android.data.CatalogAuthGateway
 import dev.sonata.android.data.ExtensionsGateway
 import dev.sonata.android.data.HomeFeedSwrCache
+import dev.sonata.android.data.InFlightCoalescer
 import dev.sonata.android.data.LocalAudioTrack
 import dev.sonata.android.data.MediaStreamGateway
+import dev.sonata.android.data.PageCacheCodecs
+import dev.sonata.android.data.PageCacheKind
+import dev.sonata.android.data.PageCacheStore
+import dev.sonata.android.data.SearchCacheSnapshot
 import dev.sonata.android.data.ServersGateway
+import dev.sonata.android.data.ShelvesCacheSnapshot
 import dev.sonata.android.data.SmbClient
 import dev.sonata.android.data.SonataPreferences
 import dev.sonata.android.data.runSuspendCatching
@@ -35,6 +42,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import uniffi.sonata_android.AndroidExploreFeed
 import uniffi.sonata_android.AndroidHomeCard
 import uniffi.sonata_android.AndroidHomeShelf
 import uniffi.sonata_android.AndroidPlaylist
@@ -43,6 +51,7 @@ import uniffi.sonata_android.AndroidServerProfile
 import uniffi.sonata_android.AndroidServerSearchResult
 import uniffi.sonata_android.AndroidTrack
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 
 internal class SearchAndExploreController(
@@ -123,6 +132,14 @@ internal class SearchAndExploreController(
     @Volatile private var radioFetchInFlight: Boolean = false
     @Volatile private var fullHomeShelves: List<AndroidHomeShelf> = emptyList()
     private val homeFetchSequence = AtomicLong(0L)
+    private val homeCoalescer = InFlightCoalescer<String, List<AndroidHomeShelf>>()
+    private val exploreCoalescer = InFlightCoalescer<String, AndroidExploreFeed>()
+    private val mixCoalescer = InFlightCoalescer<String, List<AndroidHomeShelf>>()
+    private val moodCategoryCoalescer = InFlightCoalescer<String, List<AndroidHomeShelf>>()
+    private val searchCoalescer = InFlightCoalescer<String, AndroidHomeShelf>()
+
+    private fun currentLangCode(): String =
+        languageCodeProvider().trim().lowercase(Locale.ROOT).ifEmpty { "en" }
 
     private var refreshJob: Job? = null
     private var radioRefreshJob: Job? = null
@@ -379,6 +396,66 @@ internal class SearchAndExploreController(
                 return@launch
             }
 
+            val canUseSearchCache = !personalOnly &&
+                selectedExtAtStart.isNullOrBlank() &&
+                !q.startsWith("ext:", ignoreCase = true)
+            val searchCacheKey = if (canUseSearchCache) {
+                PageCacheStore.buildKey(
+                    provider = providerKey,
+                    signedIn = signedInHintProvider(),
+                    langCode = currentLangCode(),
+                    kind = PageCacheKind.SEARCH,
+                    id = q.lowercase(Locale.ROOT),
+                )
+            } else {
+                null
+            }
+            val cachedSearchEntry = searchCacheKey?.let { key ->
+                HomeFeedSwrCache.storeOrNull()?.get(key, PageCacheKind.SEARCH)
+            }
+            val cachedSearchSnap = cachedSearchEntry
+                ?.let { entry -> PageCacheCodecs.decodeSearchSnapshot(entry.payload) }
+                ?.takeIf { it.tracks.isNotEmpty() || it.catalogCards.isNotEmpty() }
+            if (cachedSearchSnap != null) {
+                val cachedTitle = cachedSearchSnap.listTitle.ifBlank { s.searchResultsHeader(q) }
+                _searchState.update { state ->
+                    if (state.query.trim() == q) {
+                        state.copy(
+                            loading = false,
+                            tracks = cachedSearchSnap.tracks,
+                            catalogCards = cachedSearchSnap.catalogCards,
+                            listTitle = cachedTitle,
+                        )
+                    } else {
+                        state
+                    }
+                }
+                if (_searchState.value.query.trim() == q) {
+                    statusEmitter(
+                        if (cachedSearchSnap.tracks.isEmpty() && cachedSearchSnap.catalogCards.isNotEmpty()) {
+                            cachedTitle
+                        } else {
+                            s.songsFoundCount(cachedSearchSnap.tracks.size)
+                        },
+                    )
+                    onPrefetchSearchResults(cachedSearchSnap.tracks.take(2))
+                }
+                if (cachedSearchEntry?.freshness == CacheFreshness.FRESH) {
+                    if (hasEnabledServers) {
+                        val srvResult = serversGatewayProvider()?.let { queryAllServers(it, q, true) }
+                        if (!isActive) return@launch
+                        _searchState.update { state ->
+                            if (state.query.trim() == q) {
+                                state.copy(serverSearchResult = srvResult, serverSearchLoading = false)
+                            } else {
+                                state
+                            }
+                        }
+                    }
+                    return@launch
+                }
+            }
+
             val serverJob = if (hasEnabledServers) {
                 launch {
                     val srvResult = serversGatewayProvider()?.let { queryAllServers(it, q, true) }
@@ -395,7 +472,15 @@ internal class SearchAndExploreController(
                 null
             }
             val (catalogResult, jioTracks, extTracks) = coroutineScope {
-                val catalogDeferred = async { runSuspendCatching { engine.searchCatalog(q) } }
+                val catalogDeferred = async {
+                    runSuspendCatching {
+                        if (searchCacheKey != null) {
+                            searchCoalescer.getOrAwait(searchCacheKey) { engine.searchCatalog(q) }
+                        } else {
+                            engine.searchCatalog(q)
+                        }
+                    }
+                }
                 val jioDeferred = if (includeJioSaavn) {
                     async {
                         val media = mediaProvider() ?: return@async emptyList<AndroidTrack>()
@@ -439,25 +524,44 @@ internal class SearchAndExploreController(
                         }
                         (extraExt + catalogTracks + extraJio + offlinePool).distinctBy { it.id }
                     }
-                    _searchState.update { state ->
-                        if (state.query.trim() != q) return@update state
-                        state.copy(
-                            loading = false,
-                            tracks = merged,
-                            catalogCards = shelf.cards,
-                            listTitle = s.searchResultsHeader(q),
+                    val resolvedListTitle = s.searchResultsHeader(q)
+                    val searchChanged = if (searchCacheKey != null && (catalogTracks.isNotEmpty() || shelf.cards.isNotEmpty())) {
+                        val payload = PageCacheCodecs.encodeSearchSnapshot(
+                            SearchCacheSnapshot(
+                                query = q,
+                                tracks = merged,
+                                catalogCards = shelf.cards,
+                                listTitle = resolvedListTitle,
+                            ),
                         )
+                        HomeFeedSwrCache.storeOrNull()
+                            ?.put(searchCacheKey, PageCacheKind.SEARCH, providerKey, payload)
+                            ?.changed
+                            ?: true
+                    } else {
+                        true
                     }
-                    if (_searchState.value.query.trim() == q) {
-                        val statusText = if (merged.isEmpty() && shelf.cards.isNotEmpty()) {
-                            s.searchResultsHeader(q)
-                        } else if (providerKey == "ytm" && includeJioSaavn && jioTracks.isNotEmpty()) {
-                            s.songsFoundYtmJioCount(merged.size)
-                        } else {
-                            s.songsFoundCount(merged.size)
+                    if (cachedSearchSnap == null || searchChanged) {
+                        _searchState.update { state ->
+                            if (state.query.trim() != q) return@update state
+                            state.copy(
+                                loading = false,
+                                tracks = merged,
+                                catalogCards = shelf.cards,
+                                listTitle = resolvedListTitle,
+                            )
                         }
-                        statusEmitter(statusText)
-                        onPrefetchSearchResults(catalogTracks.take(2))
+                        if (_searchState.value.query.trim() == q) {
+                            val statusText = if (merged.isEmpty() && shelf.cards.isNotEmpty()) {
+                                resolvedListTitle
+                            } else if (providerKey == "ytm" && includeJioSaavn && jioTracks.isNotEmpty()) {
+                                s.songsFoundYtmJioCount(merged.size)
+                            } else {
+                                s.songsFoundCount(merged.size)
+                            }
+                            statusEmitter(statusText)
+                            onPrefetchSearchResults(catalogTracks.take(2))
+                        }
                     }
                 }
                 .onFailure { err ->
@@ -474,7 +578,7 @@ internal class SearchAndExploreController(
                         if (_searchState.value.query.trim() == q) {
                             statusEmitter(s.songsFoundCount(fallback.size))
                         }
-                    } else {
+                    } else if (cachedSearchSnap == null) {
                         _searchState.update { state ->
                             if (state.query.trim() != q) return@update state
                             state.copy(loading = false)
@@ -583,11 +687,65 @@ internal class SearchAndExploreController(
                 }
                 val signedIn = runCatching { engine.isSignedIn() }.getOrDefault(false)
                 val requestProviderKey = activeProviderKeyProvider()
+                val reqLangCode = currentLangCode()
+                val pageStore = HomeFeedSwrCache.storeOrNull()
                 signedInHintRecorder(signedIn)
 
+                val homeCacheKey = PageCacheStore.buildKey(requestProviderKey, signedIn, reqLangCode, PageCacheKind.HOME)
+                val exploreCacheKey = PageCacheStore.buildKey(requestProviderKey, signedIn, reqLangCode, PageCacheKind.EXPLORE)
+                val cachedHomeEntry = pageStore?.get(homeCacheKey, PageCacheKind.HOME)
+                val cachedHomeSnap = cachedHomeEntry?.let { entry ->
+                    PageCacheCodecs.decodeHomeSwrSnapshot(entry.payload)
+                }?.takeIf { it.shelves.isNotEmpty() || it.exploreShelves.isNotEmpty() }
+                if (cachedHomeSnap != null && _homeExploreState.value.shelves.isEmpty()) {
+                    val disliked = dislikedTrackIdsProvider()
+                    val cShelves = filterDislikedFromShelves(cachedHomeSnap.shelves, disliked)
+                    val cExplore = filterDislikedFromShelves(cachedHomeSnap.exploreShelves, disliked)
+                    if (cShelves.isNotEmpty()) fullHomeShelves = cShelves
+                    val cFirstTracks = cShelves.firstOrNull { it.tracks.isNotEmpty() }?.tracks.orEmpty()
+                    _homeExploreState.update { state ->
+                        if (state.shelves.isNotEmpty()) state
+                        else state.copy(
+                            loading = false,
+                            shelves = cShelves,
+                            exploreShelves = if (state.exploreShelves.isEmpty()) cExplore else state.exploreShelves,
+                            moodCategories = if (state.moodCategories.isEmpty()) cachedHomeSnap.moodCategories else state.moodCategories,
+                            homeMoodChips = if (state.homeMoodChips.isEmpty()) cachedHomeSnap.homeMoodChips else state.homeMoodChips,
+                            tracks = if (state.tracks.isEmpty()) cFirstTracks else state.tracks,
+                        )
+                    }
+                    if (cShelves.isNotEmpty()) {
+                        onEnsureActiveTrackFromHome(cFirstTracks)
+                        onHomeDisplayShelvesUpdated(cShelves)
+                    }
+                }
+                val skipHomeNetwork = !forceBypassCooldown &&
+                    cachedHomeEntry?.freshness == CacheFreshness.FRESH &&
+                    cachedHomeSnap?.shelves?.isNotEmpty() == true &&
+                    _homeExploreState.value.shelves.isNotEmpty()
+
+                val cachedExploreEntry = pageStore?.get(exploreCacheKey, PageCacheKind.EXPLORE)
+                val cachedExploreSnap = cachedExploreEntry?.let { entry ->
+                    PageCacheCodecs.decodeShelvesSnapshot(entry.payload)
+                }?.takeIf { it.shelves.isNotEmpty() }
+                if (cachedExploreSnap != null && _homeExploreState.value.exploreShelves.isEmpty()) {
+                    val cExplore = filterDislikedFromShelves(cachedExploreSnap.shelves, dislikedTrackIdsProvider())
+                    _homeExploreState.update { state ->
+                        if (state.exploreShelves.isNotEmpty()) state else state.copy(exploreShelves = cExplore)
+                    }
+                }
+                val skipExploreNetwork = !forceBypassCooldown &&
+                    cachedExploreEntry?.freshness == CacheFreshness.FRESH &&
+                    cachedExploreSnap != null &&
+                    _homeExploreState.value.exploreShelves.isNotEmpty() &&
+                    _homeExploreState.value.moodCategories.isNotEmpty()
+
                 // Launch Home FIRST so Explore / playlists / history never contend with critical Home paint.
-                val homeJob = launch {
-                    runSuspendCatching { engine.fetchHomeFeed() }
+                val homeJob = if (skipHomeNetwork) {
+                    _homeExploreState.update { it.copy(loading = false, refreshing = false) }
+                    null
+                } else launch {
+                    runSuspendCatching { homeCoalescer.getOrAwait(homeCacheKey) { engine.fetchHomeFeed() } }
                         .onSuccess { rawShelves ->
                             lastHomeExploreFetchAtMs = SystemClock.elapsedRealtime()
                             val cleanedShelves = filterDislikedFromShelves(
@@ -596,11 +754,17 @@ internal class SearchAndExploreController(
                             )
                             fullHomeShelves = cleanedShelves
                             val existingShelves = _homeExploreState.value.shelves
-                            val shelves = if (cleanedShelves == existingShelves) existingShelves else cleanedShelves
+                            val shelvesChanged = cleanedShelves != existingShelves || existingShelves.isEmpty()
                             val activeMoodFilter = if (forceBypassCooldown) null else _homeExploreState.value.selectedHomeMoodParams
-                            val displayShelves = if (activeMoodFilter == null) shelves else existingShelves
-                            val firstTracks = shelves.firstOrNull { it.tracks.isNotEmpty() }?.tracks.orEmpty()
-                            onEnsureActiveTrackFromHome(firstTracks)
+                            val displayShelves = if (activeMoodFilter == null) {
+                                if (shelvesChanged) cleanedShelves else existingShelves
+                            } else {
+                                existingShelves
+                            }
+                            val firstTracks = cleanedShelves.firstOrNull { it.tracks.isNotEmpty() }?.tracks.orEmpty()
+                            if (shelvesChanged || existingShelves.isEmpty()) {
+                                onEnsureActiveTrackFromHome(firstTracks)
+                            }
                             _homeExploreState.update {
                                 it.copy(
                                     loading = false,
@@ -610,10 +774,12 @@ internal class SearchAndExploreController(
                                     tracks = if (it.tracks.isEmpty()) firstTracks else it.tracks,
                                 )
                             }
-                            onHomeDisplayShelvesUpdated(displayShelves)
-                            statusEmitter(stringsProvider().personalizedShelvesCount(displayShelves.size))
                             saveSwrSnapshot(signedIn)
-                            onScheduleWarmupAndPrefetch(displayShelves)
+                            if (shelvesChanged || existingShelves.isEmpty()) {
+                                onHomeDisplayShelvesUpdated(displayShelves)
+                                statusEmitter(stringsProvider().personalizedShelvesCount(displayShelves.size))
+                                onScheduleWarmupAndPrefetch(displayShelves)
+                            }
                         }
                         .onFailure { err ->
                             handleRateLimitIfNeeded(err)
@@ -626,40 +792,54 @@ internal class SearchAndExploreController(
                 }
 
                 // Secondary Explore & Home Mood Chips run independently without blocking Home.
-                launch {
-                    delay(120L)
-                    runSuspendCatching { engine.fetchExploreFeed() }
-                        .onSuccess { explore ->
-                            val cleanedExplore = filterDislikedFromShelves(
-                                SonataViewModel.normalizeAndMergeHomeShelves(explore.shelves),
-                                dislikedTrackIdsProvider(),
-                            )
-                            _homeExploreState.update { state ->
-                                state.copy(
-                                    exploreShelves = cleanedExplore,
-                                    moodCategories = explore.moods,
+                if (!skipExploreNetwork) {
+                    launch {
+                        delay(120L)
+                        runSuspendCatching { exploreCoalescer.getOrAwait(exploreCacheKey) { engine.fetchExploreFeed() } }
+                            .onSuccess { explore ->
+                                val cleanedExplore = filterDislikedFromShelves(
+                                    SonataViewModel.normalizeAndMergeHomeShelves(explore.shelves),
+                                    dislikedTrackIdsProvider(),
                                 )
-                            }
-                            saveSwrSnapshot(signedIn)
-                        }
-                        .onFailure { err ->
-                            handleRateLimitIfNeeded(err)
-                            Log.w("SonataExplore", "Explore feed fetch failed: ${err.message}")
-                        }
-                }
-                launch {
-                    delay(180L)
-                    runSuspendCatching { engine.fetchHomeMoodChips() }
-                        .onSuccess { chips ->
-                            if (chips.isNotEmpty()) {
-                                _homeExploreState.update { state -> state.copy(homeMoodChips = chips) }
+                                val exploreChanged = pageStore?.put(
+                                    exploreCacheKey,
+                                    PageCacheKind.EXPLORE,
+                                    requestProviderKey,
+                                    PageCacheCodecs.encodeShelvesSnapshot(ShelvesCacheSnapshot(cleanedExplore)),
+                                )?.changed ?: true
+                                if (exploreChanged || _homeExploreState.value.exploreShelves.isEmpty() || _homeExploreState.value.moodCategories != explore.moods) {
+                                    _homeExploreState.update { state ->
+                                        state.copy(
+                                            exploreShelves = if (exploreChanged || state.exploreShelves.isEmpty()) cleanedExplore else state.exploreShelves,
+                                            moodCategories = explore.moods,
+                                        )
+                                    }
+                                }
                                 saveSwrSnapshot(signedIn)
                             }
-                        }
-                        .onFailure { err ->
-                            handleRateLimitIfNeeded(err)
-                            Log.w("SonataExplore", "Home mood chips fetch failed: ${err.message}")
-                        }
+                            .onFailure { err ->
+                                handleRateLimitIfNeeded(err)
+                                Log.w("SonataExplore", "Explore feed fetch failed: ${err.message}")
+                            }
+                    }
+                }
+                if (!skipHomeNetwork || _homeExploreState.value.homeMoodChips.isEmpty()) {
+                    launch {
+                        delay(180L)
+                        runSuspendCatching { engine.fetchHomeMoodChips() }
+                            .onSuccess { chips ->
+                                if (chips.isNotEmpty()) {
+                                    _homeExploreState.update { state ->
+                                        if (state.homeMoodChips == chips) state else state.copy(homeMoodChips = chips)
+                                    }
+                                    saveSwrSnapshot(signedIn)
+                                }
+                            }
+                            .onFailure { err ->
+                                handleRateLimitIfNeeded(err)
+                                Log.w("SonataExplore", "Home mood chips fetch failed: ${err.message}")
+                            }
+                    }
                 }
 
                 if (signedIn) {
@@ -751,7 +931,7 @@ internal class SearchAndExploreController(
                     }
                 }
 
-                homeJob.join()
+                homeJob?.join()
             } finally {
                 if (homeFetchSequence.get() == fetchSeq) {
                     homeFetchInFlight = false
@@ -763,6 +943,26 @@ internal class SearchAndExploreController(
     override fun refreshRadioRateLimited(forceManual: Boolean) {
         if (preferences.state.value.personalOnlyMode) {
             radioFetchInFlight = false
+            return
+        }
+        val providerKey = activeProviderKeyProvider()
+        val mixCacheKey = PageCacheStore.buildKey(
+            provider = providerKey,
+            signedIn = signedInHintProvider(),
+            langCode = currentLangCode(),
+            kind = PageCacheKind.MIX,
+        )
+        val pageStore = HomeFeedSwrCache.storeOrNull()
+        val cachedMixEntry = pageStore?.get(mixCacheKey, PageCacheKind.MIX)
+        val cachedMixSnap = cachedMixEntry?.let { entry ->
+            PageCacheCodecs.decodeShelvesSnapshot(entry.payload)
+        }?.takeIf { it.shelves.isNotEmpty() }
+        if (cachedMixSnap != null && _homeExploreState.value.radioMixShelves.isEmpty()) {
+            _homeExploreState.update { state ->
+                if (state.radioMixShelves.isNotEmpty()) state else state.copy(radioMixShelves = cachedMixSnap.shelves)
+            }
+        }
+        if (!forceManual && cachedMixEntry?.freshness == CacheFreshness.FRESH && cachedMixSnap != null) {
             return
         }
         val now = SystemClock.elapsedRealtime()
@@ -777,12 +977,25 @@ internal class SearchAndExploreController(
             try {
                 val engine = catalogAuthProvider() ?: return@launch
                 lastRadioFetchAtMs = SystemClock.elapsedRealtime()
-                runSuspendCatching { engine.fetchRadioMixes() }
+                runSuspendCatching { mixCoalescer.getOrAwait(mixCacheKey) { engine.fetchRadioMixes() } }
                     .onSuccess { rawMixes ->
                         lastRadioFetchAtMs = SystemClock.elapsedRealtime()
                         val mixes = SonataViewModel.normalizeRadioMixShelves(rawMixes)
                         val existingMixes = _homeExploreState.value.radioMixShelves
-                        if ((mixes.isNotEmpty() || existingMixes.isEmpty()) && mixes != existingMixes) {
+                        val mixChanged = if (mixes.isNotEmpty()) {
+                            pageStore?.put(
+                                mixCacheKey,
+                                PageCacheKind.MIX,
+                                providerKey,
+                                PageCacheCodecs.encodeShelvesSnapshot(ShelvesCacheSnapshot(mixes)),
+                            )?.changed ?: true
+                        } else {
+                            false
+                        }
+                        if ((mixChanged || existingMixes.isEmpty()) &&
+                            (mixes.isNotEmpty() || existingMixes.isEmpty()) &&
+                            mixes != existingMixes
+                        ) {
                             _homeExploreState.update { it.copy(radioMixShelves = mixes) }
                         }
                     }
@@ -946,22 +1159,61 @@ internal class SearchAndExploreController(
             }
 
             if (resolvedBrowseId.isNotBlank()) {
+                val providerKey = activeProviderKeyProvider()
+                val moodCacheKey = PageCacheStore.buildKey(
+                    provider = providerKey,
+                    signedIn = signedInHintProvider(),
+                    langCode = currentLangCode(),
+                    kind = PageCacheKind.MOOD_CATEGORY,
+                    id = "$resolvedBrowseId|$resolvedParams",
+                )
+                val pageStore = HomeFeedSwrCache.storeOrNull()
+                val cachedMoodEntry = pageStore?.get(moodCacheKey, PageCacheKind.MOOD_CATEGORY)
+                val cachedMoodShelves = cachedMoodEntry
+                    ?.let { entry -> PageCacheCodecs.decodeShelvesSnapshot(entry.payload)?.shelves }
+                    ?.takeIf { it.isNotEmpty() }
+                val renderedFromCache = cachedMoodShelves != null
+                if (cachedMoodShelves != null) {
+                    _homeExploreState.update {
+                        it.copy(
+                            moodCategoryTitle = displayTitle,
+                            moodCategoryShelves = cachedMoodShelves,
+                            moodCategoryLoading = false,
+                        )
+                    }
+                    statusEmitter(displayTitle)
+                    if (cachedMoodEntry?.freshness == CacheFreshness.FRESH) {
+                        return@launch
+                    }
+                }
                 val rawShelves = runSuspendCatching {
-                    engine.fetchMoodCategory(resolvedBrowseId, resolvedParams)
+                    moodCategoryCoalescer.getOrAwait(moodCacheKey) {
+                        engine.fetchMoodCategory(resolvedBrowseId, resolvedParams)
+                    }
                 }.onFailure { err ->
                     handleRateLimitIfNeeded(err)
                 }.getOrDefault(emptyList())
                 if (!isActive) return@launch
                 val cleaned = SonataViewModel.normalizeAndMergeHomeShelves(rawShelves)
                 if (cleaned.isNotEmpty()) {
-                    _homeExploreState.update {
-                        it.copy(
-                            moodCategoryTitle = displayTitle,
-                            moodCategoryShelves = cleaned,
-                            moodCategoryLoading = false,
-                        )
+                    val moodChanged = pageStore?.put(
+                        moodCacheKey,
+                        PageCacheKind.MOOD_CATEGORY,
+                        providerKey,
+                        PageCacheCodecs.encodeShelvesSnapshot(ShelvesCacheSnapshot(cleaned)),
+                    )?.changed ?: true
+                    if (!renderedFromCache || moodChanged) {
+                        _homeExploreState.update {
+                            it.copy(
+                                moodCategoryTitle = displayTitle,
+                                moodCategoryShelves = cleaned,
+                                moodCategoryLoading = false,
+                            )
+                        }
+                        statusEmitter(displayTitle)
                     }
-                    statusEmitter(displayTitle)
+                    return@launch
+                } else if (renderedFromCache) {
                     return@launch
                 }
             }
@@ -1061,6 +1313,13 @@ internal class SearchAndExploreController(
 
     override fun clearSwrCaches() {
         HomeFeedSwrCache.clearHomeExploreSwr(env.cacheDirProvider?.invoke())
+        HomeFeedSwrCache.storeOrNull()?.let { store ->
+            store.invalidateKind(PageCacheKind.HOME)
+            store.invalidateKind(PageCacheKind.EXPLORE)
+            store.invalidateKind(PageCacheKind.MIX)
+            store.invalidateKind(PageCacheKind.MOOD_CATEGORY)
+            store.invalidateKind(PageCacheKind.SEARCH)
+        }
     }
 
     override fun invalidateFeedCooldowns() {

@@ -231,6 +231,12 @@ sealed interface AudioPipelineEvent {
         val gainDb: Float?,
     ) : AudioPipelineEvent
 
+    data class DiagnosticsUpdated(
+        val mixerCapabilityLabel: String? = null,
+        val dspActiveBandCount: Int? = null,
+        val dspPreampDb: Float? = null,
+    ) : AudioPipelineEvent
+
     data object Reset : AudioPipelineEvent
 }
 
@@ -450,6 +456,14 @@ object AudioPipelineReducer {
                 current
             }
 
+            is AudioPipelineEvent.DiagnosticsUpdated -> {
+                current.copy(
+                    mixerCapabilityLabel = event.mixerCapabilityLabel?.trim() ?: current.mixerCapabilityLabel,
+                    dspActiveBandCount = event.dspActiveBandCount?.coerceAtLeast(0) ?: current.dspActiveBandCount,
+                    dspPreampDb = event.dspPreampDb?.takeIf { it.isFinite() } ?: current.dspPreampDb,
+                )
+            }
+
             AudioPipelineEvent.Reset -> {
                 dynamicGainOverride = null
                 AudioPipelineInfo(
@@ -460,6 +474,7 @@ object AudioPipelineReducer {
                     usbDacConnected = current.usbDacConnected,
                     negotiatedMixerBitPerfect = current.negotiatedMixerBitPerfect,
                     negotiatedMixerSampleRateHz = current.negotiatedMixerSampleRateHz,
+                    mixerCapabilityLabel = current.mixerCapabilityLabel,
                 )
             }
         }
@@ -689,6 +704,18 @@ class AudioPipelineCoordinator(
     fun resetPipeline() {
         dispatch(AudioPipelineEvent.Reset)
     }
+
+    fun updateDiagnostics(
+        mixerCapabilityLabel: String? = null,
+        dspActiveBandCount: Int? = null,
+        dspPreampDb: Float? = null,
+    ): AudioPipelineInfo = dispatch(
+        AudioPipelineEvent.DiagnosticsUpdated(
+            mixerCapabilityLabel = mixerCapabilityLabel,
+            dspActiveBandCount = dspActiveBandCount,
+            dspPreampDb = dspPreampDb,
+        ),
+    )
 
     fun updateOutputDevice(info: AudioOutputDeviceInfo) {
         if (_activeOutputDevice.value != info) {

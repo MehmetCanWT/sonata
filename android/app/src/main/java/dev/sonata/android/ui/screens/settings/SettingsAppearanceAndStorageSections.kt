@@ -27,19 +27,23 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.sonata.android.data.DesignTheme
+import dev.sonata.android.data.PageCacheStore
 import dev.sonata.android.data.SonataDownloadManager
 import dev.sonata.android.data.SonataSettingsState
 import dev.sonata.android.data.ThemeMode
@@ -55,6 +59,9 @@ import dev.sonata.android.ui.theme.BasicPalette
 import dev.sonata.android.ui.theme.CrimsonPalette
 import dev.sonata.android.ui.theme.Material3FallbackDarkColorScheme
 import dev.sonata.android.ui.theme.Material3FallbackLightColorScheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import uniffi.sonata_android.AndroidStatsSummary
 import kotlin.math.roundToInt
 
@@ -648,6 +655,14 @@ internal fun StorageCategoryContent(
     onClearImageCache: () -> Unit,
 ) {
     val strings = LocalSonataStrings.current
+    val context = LocalContext.current
+    var pageCacheRefreshTick by remember { mutableIntStateOf(0) }
+    val pageCacheBytes by produceState(initialValue = 0L, key1 = context, key2 = pageCacheRefreshTick) {
+        if (pageCacheRefreshTick > 0) delay(400L)
+        value = withContext(Dispatchers.IO) {
+            runCatching { PageCacheStore.getInstance(context).totalDiskBytes() }.getOrDefault(0L)
+        }
+    }
     SettingsGroup(
         cardBg = cardBg,
         dividerColor = dividerColor,
@@ -670,13 +685,17 @@ internal fun StorageCategoryContent(
                 onClick = onOpenDownloads,
             )
         }
-        if (search.matches("Audio Cache", "Media Cache", "Lyrics Cache", "Clear")) {
+        if (search.matches("Audio Cache", "Media Cache", "Lyrics Cache", "Page Cache", "Sayfa Önbelleği", "Кэш страниц", "Clear")) {
+            val cacheSubtitle = "${strings.clearAudioCacheDesc} · ${strings.pageCacheLabel}: ${formatStorageBytes(pageCacheBytes)}"
             SettingsActionRow(
                 title = strings.clearAudioCache,
-                subtitle = strings.clearAudioCacheDesc,
+                subtitle = cacheSubtitle,
                 titleColor = primaryText,
                 secondaryText = secondaryText,
-                onClick = onClearMediaCache,
+                onClick = {
+                    onClearMediaCache()
+                    pageCacheRefreshTick++
+                },
             )
         }
         if (search.matches("Image Cache", "Artwork Cache", "Clear")) {

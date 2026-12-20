@@ -45,6 +45,9 @@ data class AudioPipelineInfo(
     val bitPerfectState: AndroidBitPerfectState = AndroidBitPerfectState.DISABLED,
     val negotiatedMixerSampleRateHz: Int = 0,
     val negotiatedMixerBitPerfect: Boolean = false,
+    val mixerCapabilityLabel: String = "",
+    val dspActiveBandCount: Int = 0,
+    val dspPreampDb: Float = 0f,
 ) {
     val isBitTransparentDsp: Boolean
         get() = (usbBitPerfectRequested && usbDacConnected) || (
@@ -556,4 +559,120 @@ fun formatCompactQualityBadge(rawBadge: String, fallbackBaseBadge: String = ""):
         if (!effectiveProvider.isNullOrBlank()) add(effectiveProvider)
     }
     return parts.joinToString(" · ")
+}
+
+/**
+ * Formats the centered hero headline for the Audio Pipeline ("Ses Hattı") modal, e.g.:
+ * - `"FLAC · 24-bit / 88.2 kHz"`
+ * - `"OPUS · 160 kbps"`
+ * - `"AAC · 256 kbps"`
+ * - `"—"` when idle.
+ */
+fun formatPipelineHeroHeadline(info: AudioPipelineInfo): String {
+    val codec = info.codec.trim()
+        .takeIf { it.isNotBlank() && it != "—" }
+        ?.uppercase(Locale.ROOT)
+        ?: return "—"
+    val rateText = info.sampleRateLabel.takeIf { it != "—" }
+    val depthText = if (info.bitDepthBits > 0) "${info.bitDepthBits}-bit" else null
+
+    return if (isLosslessAudioCodec(codec)) {
+        when {
+            depthText != null && rateText != null -> "$codec · $depthText / $rateText"
+            rateText != null -> "$codec · $rateText"
+            depthText != null -> "$codec · $depthText"
+            info.bitrateKbps > 0 -> "$codec · ${info.bitrateKbps} kbps"
+            else -> codec
+        }
+    } else {
+        when {
+            info.bitrateKbps > 0 -> "$codec · ${info.bitrateKbps} kbps"
+            rateText != null -> "$codec · $rateText"
+            else -> codec
+        }
+    }
+}
+
+/**
+ * Pure JVM-testable summary of active software DSP stages for the Audio Pipeline modal.
+ */
+fun formatDspSummaryText(
+    info: AudioPipelineInfo,
+    bypassedLabel: String,
+    cleanLabel: String,
+    eqLabel: String,
+    bandsSuffix: (Int) -> String,
+    loudnessNormLabel: String,
+    crossfadeLabel: String,
+    skipSilenceLabel: String,
+    speedLabel: ((String) -> String)? = null,
+): String {
+    if ((info.usbBitPerfectRequested && info.usbDacConnected) ||
+        info.usbBitPerfectActive ||
+        info.bitPerfectState == AndroidBitPerfectState.ACTIVE
+    ) {
+        return bypassedLabel
+    }
+
+    val effects = buildList {
+        if (info.eqActive) {
+            val eqDetails = buildList {
+                if (info.dspActiveBandCount > 0) {
+                    add(bandsSuffix(info.dspActiveBandCount))
+                }
+                if (info.dspPreampDb.isFinite() && kotlin.math.abs(info.dspPreampDb) >= 0.05f) {
+                    add(String.format(Locale.US, "%+.1f dB", info.dspPreampDb))
+                }
+            }
+            if (eqDetails.isNotEmpty()) {
+                add("$eqLabel (${eqDetails.joinToString(", ")})")
+            } else {
+                add(eqLabel)
+            }
+        }
+        if (info.normalizationMode != NormalizationMode.OFF || info.loudnessNormActive) {
+            val gainDb = info.normalizationGainDb
+            if (gainDb != null && gainDb.isFinite()) {
+                add("$loudnessNormLabel (${String.format(Locale.US, "%+.1f dB", gainDb)})")
+            } else {
+                add(loudnessNormLabel)
+            }
+        }
+        if (info.crossfadeSeconds > 0) {
+            add("$crossfadeLabel (${info.crossfadeSeconds}s)")
+        }
+        if (info.skipSilenceActive) {
+            add(skipSilenceLabel)
+        }
+        if (info.playbackSpeed.isFinite() && kotlin.math.abs(info.playbackSpeed - 1.0f) > 0.005f) {
+            val formattedSpeed = String.format(Locale.US, "%.2fx", info.playbackSpeed)
+            add(speedLabel?.invoke(formattedSpeed) ?: formattedSpeed)
+        }
+    }
+
+    return if (effects.isEmpty()) cleanLabel else effects.joinToString(" · ")
+}
+
+/**
+ * Pure JVM-testable summary of the OS mixer / USB DAC capability for the Audio Pipeline modal.
+ */
+fun formatMixerSummaryText(
+    info: AudioPipelineInfo,
+    noUsbLabel: String,
+    bitPerfectReadyLabel: String,
+    bitPerfectActiveLabel: String,
+    rateMatchedLabel: String,
+    halLimitLabel: String,
+): String {
+    val customLabel = info.mixerCapabilityLabel.trim()
+    if (customLabel.isNotEmpty()) return customLabel
+    return when {
+        info.bitPerfectState == AndroidBitPerfectState.ACTIVE || info.usbBitPerfectActive -> bitPerfectActiveLabel
+        !info.usbDacConnected -> noUsbLabel
+        info.bitPerfectState == AndroidBitPerfectState.UNSUPPORTED_BY_DEVICE_OR_OS -> halLimitLabel
+        info.negotiatedMixerBitPerfect -> bitPerfectReadyLabel
+        info.bitPerfectState == AndroidBitPerfectState.RATE_MATCHED_SHARED -> rateMatchedLabel
+        info.usbBitPerfectRequested -> halLimitLabel
+        else -> rateMatchedLabel
+    }
 }

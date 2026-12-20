@@ -27,9 +27,11 @@ import dev.sonata.android.data.DownloadResumeScheduler
 import dev.sonata.android.data.DownloadRuntimeBridge
 import dev.sonata.android.data.DownloadedTrackInput
 import dev.sonata.android.data.DownloadedTrackRecord
+import dev.sonata.android.data.HomeFeedSwrCache
 import dev.sonata.android.data.LosslessUpgradeStatus
 import dev.sonata.android.data.MANUAL_DOWNLOAD_OWNER
 import dev.sonata.android.data.OfflineVideoMedia
+import dev.sonata.android.data.PageCacheStore
 import dev.sonata.android.data.SmbClient
 import dev.sonata.android.data.SmbProfileRegistry
 import dev.sonata.android.data.SmartOfflineSyncCoordinator
@@ -146,6 +148,7 @@ internal class DownloadsController(
     private var likedSyncJob: Job? = null
 
     init {
+        HomeFeedSwrCache.attachStore(PageCacheStore.getInstance(application))
         DownloadRuntimeBridge.notificationBuilder = { downloadNotifications.buildForegroundNotification() }
         DownloadRuntimeBridge.onResumeRequested = { ensureWorkerRunning() }
         DownloadRuntimeBridge.hasPendingWork = { queueCoordinator.totalQueuedCount() > 0 }
@@ -1219,6 +1222,9 @@ internal class DownloadsController(
     fun queryDownloadStorageStats(): SonataDownloadManager.DownloadStorageStats =
         downloadManager.queryStorageStats(preferences.state.value.downloadStorageLocation)
 
+    fun queryPageCacheBytes(): Long =
+        PageCacheStore.getInstance(application).totalDiskBytes()
+
     @OptIn(UnstableApi::class)
     fun removeTrackFromCache(videoId: String) {
         if (videoId.isBlank()) return
@@ -1237,6 +1243,8 @@ internal class DownloadsController(
             clearStreamCache()
             clearLyricsCacheState()
             runCatching { PlaybackService.clearMediaCache(application) }
+            runCatching { PageCacheStore.getInstance(application).clearAll() }
+            HomeFeedSwrCache.clearLegacySwrFiles(application.cacheDir)
             if (media != null) {
                 runSuspendCatching { media.clearLyricsCache() }
             }

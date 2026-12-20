@@ -63,8 +63,11 @@ import androidx.compose.ui.unit.sp
 import dev.sonata.android.LocalAppBackdrop
 import dev.sonata.android.LocalGlassDarkSurface
 import dev.sonata.android.backdrop.Backdrop
+import dev.sonata.android.ensureContrastInk
+import dev.sonata.android.glassMenuDividerColor
 import dev.sonata.android.glassMenuPrimaryInk
 import dev.sonata.android.glassMenuSecondaryInk
+import dev.sonata.android.isGlassDarkSurface
 import dev.sonata.android.data.ActiveDownload
 import dev.sonata.android.data.AppLanguage
 import dev.sonata.android.data.DesignTheme
@@ -195,7 +198,10 @@ fun NowPlayingOptionsMenu(
                     .padding(horizontal = 10.dp, vertical = 12.dp),
             ) {
                 val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
-                val menuAccent = if (forceDarkGlass) nowPlayingAccent() else themeTokens.petalLavender
+                val darkGlass = isGlassDarkSurface(forceDarkGlass)
+                val rawAccent = if (darkGlass) nowPlayingAccent() else themeTokens.petalLavender
+                val menuAccent = ensureContrastInk(rawAccent, onDarkSurface = darkGlass)
+                val connectActiveColor = ensureContrastInk(Color(0xFF34C759), onDarkSurface = darkGlass)
                 val likeTint = when {
                     !isLiked -> menuPrimaryInk
                     else -> menuAccent
@@ -247,7 +253,7 @@ fun NowPlayingOptionsMenu(
                     icon = SonataIcons.Wifi,
                     title = eco.connectDevicesTitle,
                     subtitle = connectDeviceName?.let { eco.connectPlayingOn(it) } ?: eco.connectThisPhone,
-                    tint = if (connectDeviceName != null) Color(0xFF34C759) else menuPrimaryInk,
+                    tint = if (connectDeviceName != null) connectActiveColor else menuPrimaryInk,
                     onClick = {
                         onDismiss()
                         onOpenConnectDevices()
@@ -291,7 +297,7 @@ fun NowPlayingOptionsMenu(
                             icon = SonataIcons.Download,
                             title = strings.download,
                             subtitle = "${(activeDownload.progress * 100f).roundToInt()}%",
-                            tint = themeTokens.petalLavender,
+                            tint = menuAccent,
                             onClick = { onDismiss() },
                         )
                     }
@@ -483,18 +489,22 @@ private fun PopoverSwitchRow(
     val themeTokens = LocalLunariaColors.current
     val scheme = MaterialTheme.colorScheme
     val haptics = LocalHapticFeedback.current
+    val darkGlass = isGlassDarkSurface()
     val primaryInk = glassMenuPrimaryInk()
+    val menuAccent = ensureContrastInk(
+        accent = if (darkGlass) nowPlayingAccent() else themeTokens.petalLavender,
+        onDarkSurface = darkGlass,
+    )
     val rowShape = remember(themeTokens.designTheme) { menuRowShape(themeTokens.designTheme) }
     val checkedTrack = when (themeTokens.designTheme) {
-        DesignTheme.MATERIAL_3 -> scheme.primary
-        DesignTheme.CRIMSON_RELIQUARY -> themeTokens.petalLavender
-        DesignTheme.BASIC -> if (primaryInk == Color.White) Color.White else primaryInk
+        DesignTheme.MATERIAL_3 -> ensureContrastInk(scheme.primary, onDarkSurface = darkGlass)
+        DesignTheme.CRIMSON_RELIQUARY -> menuAccent
+        DesignTheme.BASIC -> if (darkGlass) Color.White else Color(0xFF101014)
     }
-    val checkedThumb = when (themeTokens.designTheme) {
-        DesignTheme.MATERIAL_3 -> scheme.onPrimary
-        DesignTheme.CRIMSON_RELIQUARY -> Color.White
-        DesignTheme.BASIC -> if (primaryInk == Color.White) Color(0xFF111114) else Color.White
-    }
+    val checkedThumb = if (darkGlass) Color(0xFF141118) else Color.White
+    val uncheckedThumb = if (darkGlass) Color.White.copy(alpha = 0.88f) else Color(0xFF101014).copy(alpha = 0.72f)
+    val uncheckedTrack = if (darkGlass) Color.White.copy(alpha = 0.20f) else Color.Black.copy(alpha = 0.14f)
+    val uncheckedBorder = glassMenuDividerColor()
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -539,9 +549,9 @@ private fun PopoverSwitchRow(
             colors = SwitchDefaults.colors(
                 checkedThumbColor = checkedThumb,
                 checkedTrackColor = checkedTrack,
-                uncheckedThumbColor = Color.White,
-                uncheckedTrackColor = primaryInk.copy(alpha = 0.24f),
-                uncheckedBorderColor = Color.Transparent,
+                uncheckedThumbColor = uncheckedThumb,
+                uncheckedTrackColor = uncheckedTrack,
+                uncheckedBorderColor = uncheckedBorder,
             ),
         )
     }
@@ -571,11 +581,16 @@ private fun LyricsOffsetStepperRow(
 ) {
     val themeTokens = LocalLunariaColors.current
     val haptics = LocalHapticFeedback.current
+    val darkGlass = isGlassDarkSurface()
     val primaryInk = glassMenuPrimaryInk()
     val secondaryInk = glassMenuSecondaryInk()
+    val menuAccent = ensureContrastInk(
+        accent = if (darkGlass) nowPlayingAccent() else themeTokens.petalLavender,
+        onDarkSurface = darkGlass,
+    )
     val formatted = remember(offsetMs) { formatLyricOffsetLabel(offsetMs) }
-    val stepFill = primaryInk.copy(alpha = 0.14f)
-    val stepBorder = primaryInk.copy(alpha = 0.22f)
+    val stepFill = if (darkGlass) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
+    val stepBorder = glassMenuDividerColor()
     val canDecrease = offsetMs > MIN_TRACK_LYRIC_OFFSET_MS
     val canIncrease = offsetMs < MAX_TRACK_LYRIC_OFFSET_MS
     Row(
@@ -592,58 +607,53 @@ private fun LyricsOffsetStepperRow(
             Icon(
                 imageVector = SonataIcons.LyricsQuote,
                 contentDescription = null,
-                tint = if (offsetMs != 0L) themeTokens.petalLavender else primaryInk,
+                tint = if (offsetMs != 0L) menuAccent else primaryInk,
                 modifier = Modifier.size(19.5.dp),
             )
         }
-        Spacer(Modifier.width(13.dp))
+        Spacer(Modifier.width(11.dp))
         Text(
             text = dev.sonata.android.ui.i18n.LocalSonataStrings.current.lyricsTiming,
             style = MaterialTheme.typography.bodyMedium.copy(
-                fontSize = 14.sp,
+                fontSize = 13.5.sp,
+                lineHeight = 16.sp,
                 fontWeight = FontWeight.Medium,
             ),
             color = primaryInk,
             modifier = Modifier.weight(1f),
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
+        Spacer(Modifier.width(6.dp))
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(28.dp)
                     .clip(CircleShape)
+                    .background(stepFill)
+                    .border(0.65.dp, stepBorder, CircleShape)
                     .clickable(enabled = canDecrease) {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onStep(-TRACK_LYRIC_OFFSET_STEP_MS)
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(stepFill)
-                        .border(0.65.dp, stepBorder, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "−",
-                        color = if (canDecrease) primaryInk else secondaryInk.copy(alpha = 0.45f),
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
+                Text(
+                    text = "−",
+                    color = if (canDecrease) primaryInk else secondaryInk.copy(alpha = 0.45f),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                )
             }
             Box(
                 modifier = Modifier
-                    .heightIn(min = 32.dp)
+                    .heightIn(min = 28.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(
-                        if (offsetMs != 0L) themeTokens.petalLavender.copy(alpha = 0.18f) else Color.Transparent,
+                        if (offsetMs != 0L) menuAccent.copy(alpha = if (darkGlass) 0.22f else 0.14f) else Color.Transparent,
                     )
                     .combinedClickable(
                         onClick = {
@@ -669,34 +679,27 @@ private fun LyricsOffsetStepperRow(
                         fontWeight = FontWeight.SemiBold,
                         fontFeatureSettings = "tnum",
                     ),
-                    color = if (offsetMs != 0L) themeTokens.petalLavender else secondaryInk,
+                    color = if (offsetMs != 0L) menuAccent else secondaryInk,
                 )
             }
             Box(
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(28.dp)
                     .clip(CircleShape)
+                    .background(stepFill)
+                    .border(0.65.dp, stepBorder, CircleShape)
                     .clickable(enabled = canIncrease) {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onStep(TRACK_LYRIC_OFFSET_STEP_MS)
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(stepFill)
-                        .border(0.65.dp, stepBorder, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "+",
-                        color = if (canIncrease) primaryInk else secondaryInk.copy(alpha = 0.45f),
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
+                Text(
+                    text = "+",
+                    color = if (canIncrease) primaryInk else secondaryInk.copy(alpha = 0.45f),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                )
             }
         }
     }

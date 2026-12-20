@@ -109,11 +109,11 @@ import kotlin.math.roundToInt
 
 internal val TrackMenuDivider: Color
     @Composable get() {
+        val tokens = LocalLunariaColors.current
         val glassOn = LocalLiquidGlassEnabled.current && isGlassSupported() && !LocalReduceDynamicBlur.current
-        if (glassOn) {
+        if (glassOn || isGlassDarkSurface() != tokens.isDark) {
             return glassMenuDividerColor()
         }
-        val tokens = LocalLunariaColors.current
         return when (tokens.designTheme) {
             DesignTheme.MATERIAL_3 -> MaterialTheme.colorScheme.outlineVariant.copy(
                 alpha = if (tokens.isDark) 0.45f else 0.55f,
@@ -178,12 +178,14 @@ internal fun Modifier.sonataMenuSurface(
     val darkSurface = isGlassDarkSurface()
     val surfaceBg = when {
         darkSurface && !tokens.isDark -> Color(0xFF141418).copy(alpha = 0.96f)
+        !darkSurface && tokens.isDark -> Color(0xFFF6F2F8).copy(alpha = 0.97f)
         tokens.designTheme == DesignTheme.MATERIAL_3 -> scheme.surfaceContainerHigh.copy(alpha = 0.97f)
         tokens.designTheme == DesignTheme.CRIMSON_RELIQUARY -> tokens.eclipseSurface.copy(alpha = if (tokens.isDark) 0.96f else 0.97f)
         else -> tokens.eclipseSurface.copy(alpha = if (tokens.isDark) 0.95f else 0.98f)
     }
     val borderColor = when {
         darkSurface && !tokens.isDark -> Color.White.copy(alpha = 0.16f)
+        !darkSurface && tokens.isDark -> Color.Black.copy(alpha = 0.12f)
         tokens.designTheme == DesignTheme.MATERIAL_3 -> scheme.outlineVariant.copy(alpha = if (tokens.isDark) 0.50f else 0.65f)
         tokens.designTheme == DesignTheme.CRIMSON_RELIQUARY -> tokens.petalLavender.copy(alpha = if (tokens.isDark) 0.34f else 0.24f)
         else -> tokens.cardStroke.copy(alpha = if (tokens.isDark) 0.90f else 1f)
@@ -584,34 +586,36 @@ internal fun TrackQuickTile(
     }
     val glassOn = LocalLiquidGlassEnabled.current && isGlassSupported() && !LocalReduceDynamicBlur.current
     val darkGlass = isGlassDarkSurface()
-    val primaryInk = if (glassOn) glassMenuPrimaryInk() else themeTokens.onSurfacePrimary
+    val useGlassStyling = glassOn || darkGlass != themeTokens.isDark
+    val primaryInk = if (useGlassStyling) glassMenuPrimaryInk() else themeTokens.onSurfacePrimary
     val resolvedBg = when {
         active -> when {
-            themeTokens.isMaterial3 && !glassOn -> scheme.secondaryContainer
+            themeTokens.isMaterial3 && !useGlassStyling -> scheme.secondaryContainer
             themeTokens.isCrimsonReliquary -> themeTokens.petalLavender.copy(alpha = if (darkGlass) 0.26f else 0.16f)
-            glassOn -> if (darkGlass) Color.White.copy(alpha = 0.20f) else Color.Black.copy(alpha = 0.10f)
+            useGlassStyling -> if (darkGlass) Color.White.copy(alpha = 0.20f) else Color.Black.copy(alpha = 0.10f)
             else -> themeTokens.onSurfacePrimary.copy(alpha = if (themeTokens.isDark) 0.14f else 0.10f)
         }
         backgroundColor != Color.Transparent -> backgroundColor
-        glassOn -> if (darkGlass) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.055f)
+        useGlassStyling -> if (darkGlass) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.055f)
         themeTokens.isMaterial3 -> scheme.surfaceContainerHighest.copy(alpha = if (themeTokens.isDark) 0.56f else 0.72f)
         else -> themeTokens.onSurfacePrimary.copy(alpha = if (themeTokens.isDark) 0.06f else 0.045f)
     }
     val resolvedBorder = when {
         active -> when {
-            themeTokens.isMaterial3 && !glassOn -> scheme.primary.copy(alpha = 0.28f)
+            themeTokens.isMaterial3 && !useGlassStyling -> scheme.primary.copy(alpha = 0.28f)
             themeTokens.isCrimsonReliquary -> themeTokens.petalLavender.copy(alpha = 0.52f)
-            glassOn -> if (darkGlass) Color.White.copy(alpha = 0.32f) else Color.Black.copy(alpha = 0.20f)
+            useGlassStyling -> if (darkGlass) Color.White.copy(alpha = 0.32f) else Color.Black.copy(alpha = 0.20f)
             else -> themeTokens.onSurfacePrimary.copy(alpha = if (themeTokens.isDark) 0.26f else 0.20f)
         }
-        glassOn -> if (darkGlass) Color.White.copy(alpha = 0.18f) else Color.Black.copy(alpha = 0.12f)
+        useGlassStyling -> if (darkGlass) Color.White.copy(alpha = 0.18f) else Color.Black.copy(alpha = 0.12f)
         themeTokens.isMaterial3 -> scheme.outlineVariant.copy(alpha = 0.28f)
         else -> themeTokens.cardStroke.copy(alpha = if (themeTokens.isDark) 0.48f else 0.70f)
     }
     val labelColor = when {
-        active && themeTokens.isMaterial3 && !glassOn -> scheme.onSecondaryContainer
+        active && themeTokens.isMaterial3 && !useGlassStyling -> scheme.onSecondaryContainer
         else -> primaryInk
     }
+    val iconTint = if (tint == themeTokens.onSurfacePrimary) primaryInk else tint
     Column(
         modifier = modifier
             .heightIn(min = 58.dp)
@@ -637,7 +641,7 @@ internal fun TrackQuickTile(
         Icon(
             imageVector = icon,
             contentDescription = label,
-            tint = tint,
+            tint = iconTint,
             modifier = Modifier.size(20.dp),
         )
         Text(
@@ -668,15 +672,22 @@ internal fun TrackMenuRow(
     val themeTokens = LocalLunariaColors.current
     val haptics = LocalHapticFeedback.current
     val glassOn = LocalLiquidGlassEnabled.current && isGlassSupported() && !LocalReduceDynamicBlur.current
-    val primaryInk = if (glassOn || isGlassDarkSurface() != themeTokens.isDark) glassMenuPrimaryInk() else themeTokens.onSurfacePrimary
-    val secondaryInk = if (glassOn || isGlassDarkSurface() != themeTokens.isDark) glassMenuSecondaryInk() else themeTokens.onSurfaceSecondary
+    val darkGlass = isGlassDarkSurface()
+    val useGlassStyling = glassOn || darkGlass != themeTokens.isDark
+    val primaryInk = if (useGlassStyling) glassMenuPrimaryInk() else themeTokens.onSurfacePrimary
+    val secondaryInk = if (useGlassStyling) glassMenuSecondaryInk() else themeTokens.onSurfaceSecondary
+    val destructiveColor = if (useGlassStyling) {
+        if (darkGlass) Color(0xFFFF6B6B) else Color(0xFFC62828)
+    } else {
+        themeTokens.destructive
+    }
     val effectiveDestructive = isDestructive || tint == themeTokens.destructive
     val iconTint = when {
-        effectiveDestructive -> themeTokens.destructive
+        effectiveDestructive -> destructiveColor
         tint == themeTokens.onSurfacePrimary -> primaryInk
         else -> tint
     }
-    val titleColor = if (effectiveDestructive) themeTokens.destructive else primaryInk
+    val titleColor = if (effectiveDestructive) destructiveColor else primaryInk
     val rowShape = remember(cornerRadius, themeTokens.designTheme) {
         if (cornerRadius > 0.dp) RoundedCornerShape(cornerRadius) else menuRowShape(themeTokens.designTheme)
     }
@@ -722,7 +733,7 @@ internal fun TrackMenuRow(
                     text = subtitle,
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
                     color = if (effectiveDestructive) {
-                        themeTokens.destructive.copy(alpha = 0.84f)
+                        destructiveColor.copy(alpha = 0.84f)
                     } else {
                         secondaryInk
                     },

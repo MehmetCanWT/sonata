@@ -95,6 +95,7 @@ import dev.sonata.android.MixingStatusPill
 import dev.sonata.android.MixingVisualState
 import dev.sonata.android.NowPlayingBottomScrim
 import dev.sonata.android.PlaybackClockState
+import dev.sonata.android.PlaybackService
 import dev.sonata.android.Shape8
 import dev.sonata.android.SonataViewModel
 import dev.sonata.android.SonataSessionOwner
@@ -1038,6 +1039,7 @@ internal fun SharedThemedNowPlayingScreen(
                                         if (!sliderScrubbing) {
                                             sliderScrubbing = true
                                             scrubbing = true
+                                            PlaybackService.setScrubbingModeEnabled(true)
                                         }
                                         scrubFraction = f
                                     },
@@ -1045,8 +1047,14 @@ internal fun SharedThemedNowPlayingScreen(
                                         onSeekFraction(scrubFraction)
                                         sliderScrubbing = false
                                         scrubbing = false
+                                        PlaybackService.setScrubbingModeEnabled(false)
                                     },
                                 )
+                                DisposableEffect(Unit) {
+                                    onDispose {
+                                        if (sliderScrubbing) PlaybackService.setScrubbingModeEnabled(false)
+                                    }
+                                }
                                 Row(
                                     modifier = Modifier.fillMaxWidth().offset(y = (-6).dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1443,6 +1451,7 @@ private fun ThemedNowPlayingControls(
                         if (!scrubbing) {
                             scrubbing = true
                             onScrubbingChanged(true)
+                            PlaybackService.setScrubbingModeEnabled(true)
                         }
                         scrubFraction = f
                     },
@@ -1450,8 +1459,14 @@ private fun ThemedNowPlayingControls(
                         onSeekFraction(scrubFraction)
                         scrubbing = false
                         onScrubbingChanged(false)
+                        PlaybackService.setScrubbingModeEnabled(false)
                     },
                 )
+                DisposableEffect(Unit) {
+                    onDispose {
+                        if (scrubbing) PlaybackService.setScrubbingModeEnabled(false)
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth().offset(y = (-6).dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
