@@ -201,6 +201,15 @@ class SettingsSchemaAndReactionTest {
     }
 
     @Test
+    fun missingCarLyricsPreferenceUsesOffButExplicitLegacyStyleSurvives() {
+        assertEquals(CarLyricsStyle.OFF, SonataPreferences(InMemoryPrefsStore()).state.value.carLyricsStyle)
+        assertEquals(
+            CarLyricsStyle.TEXT,
+            SonataPreferences(InMemoryPrefsStore(mapOf("car_lyrics_style" to "TEXT"))).state.value.carLyricsStyle,
+        )
+    }
+
+    @Test
     fun schemaPreservesLegacyMigrationsAndBackupClamping() {
         val legacyStore = InMemoryPrefsStore(
             mapOf(

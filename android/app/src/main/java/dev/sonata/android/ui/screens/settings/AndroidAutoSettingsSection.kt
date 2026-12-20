@@ -225,10 +225,12 @@ internal fun AndroidAutoCategoryContent(
 
     val baseTitle = previewTrack?.title?.takeIf { it.isNotBlank() } ?: eco.carPreviewSampleTitle
     val baseArtist = previewTrack?.artist?.takeIf { it.isNotBlank() } ?: eco.carPreviewSampleArtist
-    val effectiveKeepTitle = settings.carLyricsKeepTitle && settings.carLyricsStyle != CarLyricsStyle.TEXT
+    val effectiveKeepTitle = settings.carLyricsKeepTitle &&
+        settings.carLyricsStyle != CarLyricsStyle.TEXT && settings.carLyricsStyle != CarLyricsStyle.OFF
 
     val (previewTitle, previewSubtitle) = remember(
         settings.carLyricsEnabled,
+        settings.carLyricsStyle,
         settings.carLyricsLines,
         effectiveKeepTitle,
         activeLine,
@@ -239,7 +241,7 @@ internal fun AndroidAutoCategoryContent(
         livePositionMs,
         hasSyncedLyrics,
     ) {
-        if (!settings.carLyricsEnabled || activeLine == null) {
+        if (!settings.carLyricsEnabled || settings.carLyricsStyle == CarLyricsStyle.OFF || activeLine == null) {
             baseTitle to baseArtist
         } else {
             val pages = carLyricPages(
@@ -300,7 +302,7 @@ internal fun AndroidAutoCategoryContent(
                     eco = eco,
                     artworkUrl = previewTrack?.thumbnailUrl,
                     cardBitmap = when {
-                        !settings.carLyricsEnabled -> null
+                        !settings.carLyricsEnabled || settings.carLyricsStyle == CarLyricsStyle.OFF -> null
                         settings.carLyricsStyle == CarLyricsStyle.LINES -> linesPreviewImage
                         settings.carLyricsStyle == CarLyricsStyle.KARAOKE -> karaokePreviewImage
                         else -> null
@@ -368,7 +370,18 @@ internal fun AndroidAutoCategoryContent(
             checked = settings.carLyricsEnabled,
             primaryText = primaryText,
             secondaryText = secondaryText,
-            onCheckedChange = { enabled -> onUpdateSettings { it.copy(carLyricsEnabled = enabled) } },
+            onCheckedChange = { enabled ->
+                onUpdateSettings {
+                    it.copy(
+                        carLyricsEnabled = enabled,
+                        carLyricsStyle = if (enabled && it.carLyricsStyle == CarLyricsStyle.OFF) {
+                            CarLyricsStyle.TEXT
+                        } else {
+                            it.carLyricsStyle
+                        },
+                    )
+                }
+            },
         )
         SettingsSwitchRow(
             title = eco.carLyricsOnPhoneTitle,
@@ -376,7 +389,18 @@ internal fun AndroidAutoCategoryContent(
             checked = settings.carLyricsOnPhoneEnabled,
             primaryText = primaryText,
             secondaryText = secondaryText,
-            onCheckedChange = { enabled -> onUpdateSettings { it.copy(carLyricsOnPhoneEnabled = enabled) } },
+            onCheckedChange = { enabled ->
+                onUpdateSettings {
+                    it.copy(
+                        carLyricsOnPhoneEnabled = enabled,
+                        carLyricsStyle = if (enabled && it.carLyricsStyle == CarLyricsStyle.OFF) {
+                            CarLyricsStyle.TEXT
+                        } else {
+                            it.carLyricsStyle
+                        },
+                    )
+                }
+            },
         )
 
         if (settings.carLyricsEnabled || settings.carLyricsOnPhoneEnabled) {
@@ -398,16 +422,19 @@ internal fun AndroidAutoCategoryContent(
                     ) {
                         CarLyricsStyle.entries.forEach { style ->
                             val title = when (style) {
+                                CarLyricsStyle.OFF -> eco.carLyricsStyleOff
                                 CarLyricsStyle.TEXT -> eco.carLyricsStyleText
                                 CarLyricsStyle.LINES -> eco.carLyricsStyleLines
                                 CarLyricsStyle.KARAOKE -> eco.carLyricsStyleKaraoke
                             }
                             val desc = when (style) {
+                                CarLyricsStyle.OFF -> eco.carLyricsStyleOffDesc
                                 CarLyricsStyle.TEXT -> eco.carLyricsStyleTextDesc
                                 CarLyricsStyle.LINES -> eco.carLyricsStyleLinesDesc
                                 CarLyricsStyle.KARAOKE -> eco.carLyricsStyleKaraokeDesc
                             }
                             val cardPreview = when (style) {
+                                CarLyricsStyle.OFF -> null
                                 CarLyricsStyle.TEXT -> null
                                 CarLyricsStyle.LINES -> linesPreviewImage
                                 CarLyricsStyle.KARAOKE -> karaokePreviewImage
@@ -430,7 +457,7 @@ internal fun AndroidAutoCategoryContent(
                 }
             }
 
-            if (settings.carLyricsStyle != CarLyricsStyle.TEXT) {
+            if (settings.carLyricsStyle != CarLyricsStyle.TEXT && settings.carLyricsStyle != CarLyricsStyle.OFF) {
                 SettingsSwitchRow(
                     title = eco.carLyricsKeepTitle,
                     subtitle = eco.carLyricsKeepTitleDescription,
@@ -441,7 +468,8 @@ internal fun AndroidAutoCategoryContent(
                 )
             }
 
-            val longLinesApply = !(settings.carLyricsKeepTitle && settings.carLyricsStyle != CarLyricsStyle.TEXT)
+            val longLinesApply = !(settings.carLyricsKeepTitle &&
+                settings.carLyricsStyle != CarLyricsStyle.TEXT && settings.carLyricsStyle != CarLyricsStyle.OFF)
             addRow(dividerStart = ROW_INSET) {
                 Column(
                     modifier = Modifier
@@ -1043,7 +1071,7 @@ private fun CarLyricsStyleCard(
     ) {
         CarArtworkThumbnail(
             artworkUrl = artworkUrl,
-            cardBitmap = if (style == CarLyricsStyle.TEXT) null else previewBitmap,
+            cardBitmap = if (style == CarLyricsStyle.LINES || style == CarLyricsStyle.KARAOKE) previewBitmap else null,
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)

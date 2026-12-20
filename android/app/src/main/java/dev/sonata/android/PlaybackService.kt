@@ -290,6 +290,11 @@ open class PlaybackService : MediaLibraryService(), AudioServicePort {
                         it.copy(
                             carLyricsEnabled = carEnabled,
                             carLyricsOnPhoneEnabled = phoneEnabled,
+                            carLyricsStyle = if (carEnabled && it.carLyricsStyle == dev.sonata.android.data.CarLyricsStyle.OFF) {
+                                dev.sonata.android.data.CarLyricsStyle.TEXT
+                            } else {
+                                it.carLyricsStyle
+                            },
                         )
                     }
             },

@@ -109,16 +109,25 @@ class AndroidAutoEnhancementsTest {
     }
 
     @Test
-    fun `car defaults keep native text artwork and wrap the lyric across title and subtitle`() {
+    fun `car defaults keep native title artist metadata and lyrics stay off`() {
         val settings = SonataSettingsState()
-        assertTrue(settings.carLyricsEnabled)
+        assertFalse(settings.carLyricsEnabled)
         assertFalse(settings.carLyricsOnPhoneEnabled)
-        assertEquals(CarLyricsStyle.TEXT, settings.carLyricsStyle)
+        assertEquals(CarLyricsStyle.OFF, settings.carLyricsStyle)
+        assertFalse(carLyricsActive(true, false, true, true, settings.carLyricsStyle))
         val line = "Is there anyone who can make me see, help me breathe?"
         val text = carLyricPages(line, "Title", "Artist", keepTitle = false, linesMode = settings.carLyricsLines).single()
         assertEquals("Is there anyone who can make me", text.title)
         assertEquals("see, help me breathe?", text.subtitle)
         assertEquals(text.subtitle, text.artist)
+    }
+
+    @Test
+    fun `explicit car lyric style remains opt in`() {
+        assertTrue(carLyricsActive(true, false, true, true, CarLyricsStyle.TEXT))
+        assertTrue(carLyricsActive(true, false, true, true, CarLyricsStyle.LINES))
+        assertTrue(carLyricsActive(true, false, true, true, CarLyricsStyle.KARAOKE))
+        assertFalse(carLyricsActive(true, false, true, true, CarLyricsStyle.OFF))
     }
 
     @Test

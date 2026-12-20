@@ -907,6 +907,7 @@ private fun SettingsRootCategoryList(
     val carStatusValue = when {
         settings.carLyricsEnabled -> {
             val styleLabel = when (settings.carLyricsStyle) {
+                CarLyricsStyle.OFF -> ecoStrings.carLyricsStyleOff
                 CarLyricsStyle.TEXT -> ecoStrings.carLyricsStyleText
                 CarLyricsStyle.LINES -> ecoStrings.carLyricsStyleLines
                 CarLyricsStyle.KARAOKE -> ecoStrings.carLyricsStyleKaraoke

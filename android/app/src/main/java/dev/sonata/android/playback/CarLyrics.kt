@@ -74,14 +74,16 @@ internal fun carLyricsActive(
     onPhone: Boolean,
     carConnected: Boolean,
     driving: Boolean,
-): Boolean = (inCar && carConnected && driving) || onPhone
+    style: CarLyricsStyle = CarLyricsStyle.TEXT,
+): Boolean = style != CarLyricsStyle.OFF && ((inCar && carConnected && driving) || onPhone)
 
 internal fun carLyricsButtonState(
     inCar: Boolean,
     onPhone: Boolean,
     driving: Boolean,
+    style: CarLyricsStyle = CarLyricsStyle.TEXT,
 ): CarLyricsButtonState {
-    val showing = carLyricsActive(inCar, onPhone, carConnected = driving, driving = driving)
+    val showing = carLyricsActive(inCar, onPhone, carConnected = driving, driving = driving, style = style)
     return if (driving) {
         CarLyricsButtonState(showing = showing, carEnabled = !showing, phoneEnabled = if (showing) false else onPhone)
     } else {
@@ -519,9 +521,9 @@ object CarLyricsCard {
 }
 
 data class CarLyricsConfig(
-    val inCarEnabled: Boolean = true,
+    val inCarEnabled: Boolean = false,
     val onPhoneEnabled: Boolean = false,
-    val style: CarLyricsStyle = CarLyricsStyle.TEXT,
+    val style: CarLyricsStyle = CarLyricsStyle.OFF,
     val keepTitle: Boolean = false,
     val linesMode: CarLyricsLines = CarLyricsLines.WRAP_TWO,
     val translationEnabled: Boolean = false,
@@ -585,13 +587,13 @@ internal class CarLyricsDriver(
     val isActive: Boolean
         get() {
             val cfg = configProvider()
-            return carLyricsActive(cfg.inCarEnabled, cfg.onPhoneEnabled, carConnected, carState.driving)
+            return carLyricsActive(cfg.inCarEnabled, cfg.onPhoneEnabled, carConnected, carState.driving, cfg.style)
         }
 
     val buttonState: CarLyricsButtonState
         get() {
             val cfg = configProvider()
-            return carLyricsButtonState(cfg.inCarEnabled, cfg.onPhoneEnabled, carConnected && carState.driving)
+            return carLyricsButtonState(cfg.inCarEnabled, cfg.onPhoneEnabled, carConnected && carState.driving, cfg.style)
         }
 
     fun start() = carState.start()

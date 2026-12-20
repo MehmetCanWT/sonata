@@ -686,6 +686,11 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                         it.copy(
                             carLyricsEnabled = carEnabled,
                             carLyricsOnPhoneEnabled = phoneEnabled,
+                            carLyricsStyle = if ((carEnabled || phoneEnabled) && it.carLyricsStyle == dev.sonata.android.data.CarLyricsStyle.OFF) {
+                                dev.sonata.android.data.CarLyricsStyle.TEXT
+                            } else {
+                                it.carLyricsStyle
+                            },
                         )
                     }
                     coordinator.refreshCarLyrics()

@@ -99,6 +99,7 @@ enum class PlayerBackdropMode {
  * How Android Auto and media session lyrics are presented.
  */
 enum class CarLyricsStyle {
+    OFF,
     TEXT,
     LINES,
     KARAOKE,
@@ -619,9 +620,9 @@ data class SonataSettingsState(
     val listenBrainzEnabled: Boolean = false,
 
     // Android Auto & Car Experience
-    val carLyricsEnabled: Boolean = true,
+    val carLyricsEnabled: Boolean = false,
     val carLyricsOnPhoneEnabled: Boolean = false,
-    val carLyricsStyle: CarLyricsStyle = CarLyricsStyle.TEXT,
+    val carLyricsStyle: CarLyricsStyle = CarLyricsStyle.OFF,
     val carLyricsKeepTitle: Boolean = true,
     val carLyricsLines: CarLyricsLines = CarLyricsLines.WRAP_TWO,
     val carLyricsTranslationEnabled: Boolean = false,

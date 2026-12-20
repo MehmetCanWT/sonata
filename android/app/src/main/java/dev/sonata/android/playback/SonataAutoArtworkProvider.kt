@@ -29,6 +29,8 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Serves cover art to Android Auto browse lists over `content://` as opaque JPEGs,
@@ -238,7 +240,7 @@ class SonataAutoArtworkProvider : ContentProvider() {
     ): ParcelFileDescriptor? {
         val dir = cacheDir(ctx)
         val digest = MessageDigest.getInstance("SHA-1")
-            .digest(key.toByteArray(Charsets.UTF_8))
+            .digest("$CACHE_VERSION:$key".toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
         val file = File(dir, if (png) "$digest.png" else "$digest.jpg")
         if (!file.exists()) {
@@ -280,6 +282,7 @@ class SonataAutoArtworkProvider : ContentProvider() {
         const val FALLBACK_PARAM = "or"
         const val LOCAL_ALBUM_ART_PREFIX = "content://media/external/audio/albumart/"
         private const val CACHE_DIR_NAME = "auto_art"
+        private const val CACHE_VERSION = "v2-square"
         private const val MAX_CACHE_BYTES = 64L * 1024L * 1024L
         private const val PRUNE_EVERY_WRITES = 24
         private const val ARTWORK_LOOKUP_MS = 1_200L
@@ -377,20 +380,31 @@ class SonataAutoArtworkProvider : ContentProvider() {
             bytes.size > 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte()
 
         internal fun toOpaqueJpeg(bytes: ByteArray): ByteArray? {
-            if (isJpegBytes(bytes)) return bytes
             val src = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
             return try {
+                val side = max(src.width, src.height)
+                if (side <= 0) return null
                 val edge = if (src.width > 0 && src.height > 0) {
                     src.getPixel(src.width / 2, minOf(1, src.height - 1))
                 } else {
                     0xFF121212.toInt()
                 }
                 val background = if (Color.alpha(edge) == 255) edge else 0xFF121212.toInt()
-                val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+                val out = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
                 try {
-                    Canvas(out).apply {
+                    val canvas = Canvas(out)
+                    canvas.apply {
                         drawColor(background)
-                        drawBitmap(src, 0f, 0f, null)
+                        val inset = side * 0.06f
+                        val scale = min(
+                            (side - inset * 2f) / src.width.toFloat(),
+                            (side - inset * 2f) / src.height.toFloat(),
+                        )
+                        val width = src.width * scale
+                        val height = src.height * scale
+                        val left = (side - width) / 2f
+                        val top = (side - height) / 2f
+                        drawBitmap(src, null, RectF(left, top, left + width, top + height), Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
                     }
                     ByteArrayOutputStream().use { stream ->
                         out.compress(Bitmap.CompressFormat.JPEG, 92, stream)
