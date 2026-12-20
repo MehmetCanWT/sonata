@@ -1306,7 +1306,9 @@ class SonataConnectClient(
         enqueue(
             object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
-                    val cancelCause = e.suppressedExceptions.firstOrNull { it is CancellationException }
+                    // OkHttp 5.x attaches non-IOException throwables via initCause() (4.x used addSuppressed()).
+                    val cancelCause = (e.cause as? CancellationException)
+                        ?: e.suppressedExceptions.firstOrNull { it is CancellationException }
                     if (cont.isActive) {
                         cont.resumeWithException(cancelCause ?: e)
                     }

@@ -774,11 +774,11 @@ jobs:
           cache-read-only: false
           gradle-home-cache-cleanup: true
 
-      - name: Ensure Android NDK & SDK 37
+      - name: Ensure Android NDK & SDK 37.1
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          if [[ ! -d "${SDK_ROOT}/ndk/${NDK_VERSION}" || ( ! -d "${SDK_ROOT}/platforms/android-37" && ! -d "${SDK_ROOT}/platforms/android-37.0" ) || ! -d "${SDK_ROOT}/build-tools/37.0.0" ]]; then
+          if [[ ! -d "${SDK_ROOT}/ndk/${NDK_VERSION}" || ! -d "${SDK_ROOT}/platforms/android-37.1" || ! -d "${SDK_ROOT}/build-tools/37.0.0" ]]; then
             SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
             if [[ ! -x "${SDKMANAGER}" ]]; then
               SDKMANAGER="$(find "${SDK_ROOT}/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)"
@@ -789,7 +789,7 @@ jobs:
             for attempt in 1 2 3; do
               if "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" \
                 "ndk;${NDK_VERSION}" \
-                "platforms;android-37.0" \
+                "platforms;android-37.1" \
                 "build-tools;37.0.0"; then
                 break
               fi

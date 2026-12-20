@@ -12,6 +12,7 @@ package dev.sonata.android.backdrop.internal
 import android.graphics.BlurMaskFilter
 import android.util.LruCache
 import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.nativePaint
 import dev.sonata.android.backdrop.RuntimeShader
 import dev.sonata.android.backdrop.asAndroidRuntimeShader
 import kotlin.math.roundToInt
@@ -19,7 +20,7 @@ import kotlin.math.roundToInt
 private val BlurMaskFilterCache = LruCache<Int, BlurMaskFilter>(16)
 
 internal fun Paint.blur(radius: Float) {
-    val frameworkPaint = this.asFrameworkPaint()
+    val frameworkPaint = this.nativePaint
     if (radius <= 0f) {
         frameworkPaint.maskFilter = null
         return
@@ -32,5 +33,5 @@ internal fun Paint.blur(radius: Float) {
 }
 
 internal fun Paint.setRuntimeShader(runtimeShader: RuntimeShader?) {
-    this.asFrameworkPaint().shader = runtimeShader?.asAndroidRuntimeShader()
+    this.nativePaint.shader = runtimeShader?.asAndroidRuntimeShader()
 }
