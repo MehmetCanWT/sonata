@@ -1,6 +1,6 @@
 # Privacy Policy
 
-**Effective Date:** December 14, 2026
+**Effective Date:** December 20, 2026
 
 **Sonata** is a local-first music player across **Android (`GMS` & `FOSS`)**, **Cross-Platform Desktop (`sonata-desktop` on Linux, macOS, and Windows)**, and **Terminal (`sonata`)**. Your music library, credentials, listening history, and playback sessions run directly on your device.
 
@@ -39,7 +39,7 @@ Depending on the providers and optional features you enable, Sonata sends direct
   - **Spotify (`open.spotify.com`):** Public embed playlists (no login needed) or optional `sp_dc` library access.
   - **JioSaavn (`jiosaavn.com`, opt-in module, default OFF):** Only queried when enabled under *Settings → Sources & Modules* (and automatically included in downloads when enabled). Automatically disabled in Personal Only Mode.
 - **Lyrics Providers:** `lrc.red`, BetterLyrics, LyricsPlus v2, Apple Music TTML catalogue proxy (`lyrics-api.binimum.org`), LRCLIB (`lrclib.net`), KuGou (`kugou.com`), NetEase (`music.163.com`), QQ Music (`c.y.qq.com`), YouTube Music native lyrics, and Genius (`genius.com`). Skipped completely in Personal Only Mode.
-- **Artwork & Motion Covers (Canvas):** Apple Music HLS (`editorialVideo`), Tidal, community Canvas manifests, Deezer (`api.deezer.com`), iTunes Search (`itunes.apple.com`), and provider CDNs.
+- **Artwork & Motion Covers (Canvas):** Sonata can send artist, song and album names to Apple’s iTunes Search service (`itunes.apple.com`) to look up artwork, including for music from other services. Artwork can load from Apple’s CDN (`mzstatic.com`) or the original provider. Motion artwork uses Apple Music HLS (`editorialVideo`), Tidal and community Canvas manifests. Personal Only Mode disables Apple catalog lookups on Android.
 - **Optional Integrations & LAN Handoff:**
   - **Discord Rich Presence (opt-in):** Uses the official Sonata Discord Application ID (`1520387624861438002`) via local IPC sockets/pipes on Desktop or opt-in WebSocket Gateway on Android.
   - **Last.fm / ListenBrainz Scrobbling (opt-in):** Submits played track metadata only when you configure an account token/session.

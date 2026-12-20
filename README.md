@@ -207,9 +207,9 @@ All project documentation, policies, changelogs, and architecture records live i
 - **Extensions & Responsibility:** Sonata does not host media. Third-party `.sflx` extensions are installed solely at the user's discretion; the project does not control or endorse external services or content. Use only media and services you have permission to access.
 - **Privacy:** Zero ad or analytics SDKs (no Firebase, no Crashlytics). Credentials and caches stay local (`0o600`/`0o700`, `AndroidKeyStore` AES-256-GCM). The optional anonymous active user counter uses SHA-256 device deduplication and can be disabled anytime in *Settings → Data & Updates*. Read the full [**Privacy Policy**](docs/PRIVACY.md).
 - **Terms of Service:** Usage terms, third-party account compliance, and warranty/liability limits are detailed in [**Terms of Service**](docs/TERMS.md).
-- **License & Notices:** Released under the [**MIT License**](LICENSE); third-party attributions live in [**Third-Party Notices**](docs/THIRD_PARTY_NOTICES.md).
+- **License & Notices:** Released under the [**GNU GPLv3 (GPL-3.0-only)**](LICENSE). See [**Third-Party Notices**](docs/THIRD_PARTY_NOTICES.md).
 
 <div align="center">
   <br/>
-  <sub><a href="docs/CHANGELOG.md">Changelog</a> · <a href="docs/CONTRIBUTING.md">Contributing</a> · <a href="docs/PRIVACY.md">Privacy Policy</a> · <a href="docs/TERMS.md">Terms of Service</a> · <a href="docs/THIRD_PARTY_NOTICES.md">Notices</a> · <a href="LICENSE">MIT License</a></sub>
+  <sub><a href="docs/CHANGELOG.md">Changelog</a> · <a href="docs/CONTRIBUTING.md">Contributing</a> · <a href="docs/PRIVACY.md">Privacy Policy</a> · <a href="docs/TERMS.md">Terms of Service</a> · <a href="docs/THIRD_PARTY_NOTICES.md">Notices</a> · <a href="LICENSE">GNU GPLv3</a></sub>
 </div>

@@ -10,7 +10,7 @@ plugins {
 
 android {
     namespace = "dev.sonata.android"
-    compileSdk = 35
+    compileSdk = 37
     ndkVersion = "27.2.12479018"
 
     val appVersionName = (project.findProperty("sonataVersion") as String?)?.trim().takeIf { !it.isNullOrEmpty() } ?: "1.2.2"
@@ -21,8 +21,8 @@ android {
 
     defaultConfig {
         applicationId = "dev.sonata.android"
-        minSdk = 31
-        targetSdk = 35
+        minSdk = 33
+        targetSdk = 37
         versionCode = appVersionCode
         versionName = appVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -186,12 +186,12 @@ dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2025.04.01")
     implementation(composeBom)
 
-    implementation("androidx.core:core-ktx:1.16.0")
-    implementation("androidx.browser:browser:1.8.0")
-    implementation("androidx.webkit:webkit:1.12.1")
-    implementation("androidx.activity:activity-compose:1.10.1")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
+    implementation("androidx.core:core-ktx:1.20.0")
+    implementation("androidx.browser:browser:1.10.0")
+    implementation("androidx.webkit:webkit:1.18.0")
+    implementation("androidx.activity:activity-compose:1.13.1")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     baselineProfile(project(":baselineprofile"))
 
@@ -202,37 +202,38 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.palette:palette-ktx:1.0.0")
 
-    // Wear OS Compose Material 3 (compatible with compileSdk = 35 and FOSS single-APK watch support)
-    implementation("androidx.wear.compose:compose-material3:1.6.2")
-    implementation("androidx.wear.compose:compose-foundation:1.6.2")
-    compileOnly("androidx.wear.compose:compose-ui-tooling:1.6.2")
-    debugImplementation("androidx.wear.compose:compose-ui-tooling:1.6.2")
+    // Wear OS Compose Material 3 (compatible with compileSdk = 37 and FOSS single-APK watch support)
+    implementation("androidx.wear.compose:compose-material3:1.7.2")
+    implementation("androidx.wear.compose:compose-foundation:1.7.2")
+    compileOnly("androidx.wear.compose:compose-ui-tooling:1.7.2")
+    debugImplementation("androidx.wear.compose:compose-ui-tooling:1.7.2")
 
     // Google Cast & Wear Data Layer (isolated strictly to the gms distribution flavor)
     "gmsImplementation"("com.google.android.gms:play-services-cast-framework:22.2.0")
     "gmsImplementation"("com.google.android.gms:play-services-wearable:19.0.0")
-    "gmsImplementation"("androidx.mediarouter:mediarouter:1.8.1")
-    "gmsImplementation"("androidx.fragment:fragment:1.8.6")
-    "gmsImplementation"("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.10.2")
+    "gmsImplementation"("androidx.mediarouter:mediarouter:1.9.1")
+    "gmsImplementation"("androidx.fragment:fragment:1.9.2")
+    "gmsImplementation"("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.11.0")
 
-    implementation("androidx.media3:media3-exoplayer:1.6.1")
-    implementation("androidx.media3:media3-exoplayer-hls:1.6.1")
-    implementation("androidx.media3:media3-exoplayer-dash:1.6.1")
-    implementation("androidx.media3:media3-database:1.6.1")
-    implementation("androidx.media3:media3-session:1.6.1")
+    val media3Version = "1.11.1"
+    implementation("androidx.media3:media3-exoplayer:$media3Version")
+    implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
+    implementation("androidx.media3:media3-exoplayer-dash:$media3Version")
+    implementation("androidx.media3:media3-database:$media3Version")
+    implementation("androidx.media3:media3-session:$media3Version")
 
-    implementation("io.coil-kt.coil3:coil-compose:3.1.0")
-    implementation("io.coil-kt.coil3:coil-network-okhttp:3.1.0")
+    implementation("io.coil-kt.coil3:coil-compose:3.3.0")
+    implementation("io.coil-kt.coil3:coil-network-okhttp:3.3.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.hierynomus:smbj:0.15.0")
 
-    implementation("net.java.dev.jna:jna:5.17.0@aar")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.21.1")
+    implementation("net.java.dev.jna:jna:5.19.1@aar")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
 
     androidTestImplementation(platform("androidx.compose:compose-bom:2025.04.01"))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")

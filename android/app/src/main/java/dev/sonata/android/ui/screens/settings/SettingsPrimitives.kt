@@ -110,7 +110,7 @@ internal fun SettingsChoiceKind.localizedTitle(strings: SonataStrings): String =
 internal fun SettingsCategory.localizedTitle(
     strings: SonataStrings,
     sources: SourcesStrings,
-    @Suppress("UNUSED_PARAMETER") eco: EcosystemStrings,
+    eco: EcosystemStrings,
 ): String = when (this) {
     SettingsCategory.APPEARANCE -> strings.settingsV2.catAppearancePerf
     SettingsCategory.PLAYBACK -> strings.settingsV2.catPlaybackContent
@@ -119,6 +119,7 @@ internal fun SettingsCategory.localizedTitle(
     SettingsCategory.DOWNLOADS -> strings.settingsV2.catDownloadsStorage
     SettingsCategory.INTEGRATIONS -> strings.settingsV2.catIntegrations
     SettingsCategory.DATA_UPDATES -> strings.settingsV2.catDataUpdates
+    SettingsCategory.ANDROID_AUTO -> eco.carSettingsTitle
     SettingsCategory.WEAR_OS -> strings.settingsV2.catWearOs
 }
 

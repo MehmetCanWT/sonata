@@ -349,17 +349,9 @@ pub async fn download_track_into_store(
         }
     };
 
-    let artwork_url = match track
-        .thumbnail_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|u| !u.is_empty())
-    {
-        Some(url) => Some(media::upscale_artwork_url(url)),
-        None => media::resolve_track_cover(ctx.http, ctx.cache_db, track)
-            .await
-            .map(|(url, _)| url),
-    };
+    let artwork_url = media::resolve_track_cover(ctx.http, ctx.cache_db, track)
+        .await
+        .map(|(url, _)| url);
 
     let artwork_bytes = match artwork_url.as_deref() {
         Some(art_url) => fetch_download_artwork(art_url, &resolved.url, &resolved.headers).await,

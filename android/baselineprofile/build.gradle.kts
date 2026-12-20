@@ -7,12 +7,12 @@ plugins {
 
 android {
     namespace = "dev.sonata.android.baselineprofile"
-    compileSdk = 35
+    compileSdk = 37
     targetProjectPath = ":app"
 
     defaultConfig {
-        minSdk = 31
-        targetSdk = 35
+        minSdk = 33
+        targetSdk = 37
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

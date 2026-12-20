@@ -1,6 +1,6 @@
 # Terms of Service
 
-**Effective Date:** December 14, 2026
+**Effective Date:** December 20, 2026
 
 These Terms of Service ("Terms") govern your use of **Sonata** — including the Android application (`GMS` and `FOSS` flavors), Cross-Platform Desktop application (`sonata-desktop`), Terminal client (`sonata`), and the Sonata project website.
 
@@ -8,7 +8,7 @@ These Terms of Service ("Terms") govern your use of **Sonata** — including the
 
 ## 1. Open-Source License & Acceptance
 
-Sonata is free and open-source software distributed under the **MIT License** (see [LICENSE](../LICENSE)). By downloading, building, or using Sonata, you agree to these Terms and the MIT License. If you do not agree, do not use the software.
+Sonata is free and open-source software under the [GNU General Public License, version 3 only](../LICENSE) (GPL-3.0-only). These terms do not limit the rights granted by that license. Third-party components retain their own licenses. See the [notices](THIRD_PARTY_NOTICES.md).
 
 ## 2. Independent Third-Party Client
 

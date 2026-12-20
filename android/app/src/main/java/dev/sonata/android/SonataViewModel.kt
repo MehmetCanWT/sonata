@@ -56,6 +56,7 @@ import dev.sonata.android.playback.AutoEqParser
 import dev.sonata.android.playback.EqDefaults
 import dev.sonata.android.playback.EqualizerState
 import dev.sonata.android.playback.LiveAutoDataProvider
+import dev.sonata.android.playback.SonataAutoBrowser
 import dev.sonata.android.playback.ScrobbleAndStatsTracker
 import dev.sonata.android.ui.i18n.SonataStrings
 import dev.sonata.android.ui.i18n.resolveSonataStrings
@@ -120,9 +121,13 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import dev.sonata.android.viewmodel.toKey
 import uniffi.sonata_android.AndroidCatalogProvider
@@ -501,6 +506,95 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 searchExploreController.homeExploreState.value.tracks +
                     libraryController.detailState.value.collectionTracks
             },
+            homeShelvesProvider = { searchExploreController.homeExploreState.value.shelves },
+            personalMixesProvider = { personalMixesState.value.mixes },
+            savedAlbumsProvider = { libraryController.libraryState.value.savedAlbums },
+            followedArtistsProvider = { libraryController.libraryState.value.followedArtists },
+            recentSearchesProvider = { searchExploreController.searchState.value.recentSearches },
+            historyPausedProvider = { personalMixesState.value.historyPaused },
+            collectionTracksProvider = { collectionId ->
+                val detail = libraryController.detailState.value
+                if (detail.collectionBrowseId == collectionId && detail.collectionTracks.isNotEmpty()) {
+                    detail.collectionTracks
+                } else {
+                    libraryController.getAutoPlaylistTracks(collectionId)
+                }
+            },
+            artistTracksProvider = { artistId ->
+                libraryController.getCachedArtistPage(artistId)?.popularTracks.orEmpty()
+            },
+            collectionLoader = { id, artist ->
+                if (artist) {
+                    if (preferences.state.value.personalOnlyMode) {
+                        emptyList()
+                    } else {
+                        val page = authEngineController.requireCatalogAuthOrNull()?.fetchArtistPage(id)
+                        if (page != null) libraryController.putCachedArtistPage(page)
+                        page?.popularTracks.orEmpty()
+                    }
+                } else {
+                    libraryController.fetchTracksForCollectionAction(id).also { tracks ->
+                        if (tracks.isNotEmpty()) libraryController.putAutoPlaylistTracks(id, tracks)
+                    }
+                }
+            },
+            catalogSearchProvider = { query ->
+                runCatching {
+                    kotlinx.coroutines.runBlocking {
+                        val engine = authEngineController.requireCatalogAuthOrNull()
+                            ?: return@runBlocking emptyList()
+                        listOf(engine.searchCatalog(query))
+                    }
+                }.getOrDefault(emptyList())
+            },
+            coldBootstrapAwaiter = {
+                ensureEngineBootstrapIfFailed()
+                kotlinx.coroutines.withTimeoutOrNull(4_500L) {
+                    authEngineController.requireCatalogAuthOrNull()
+                }
+                Unit
+            },
+            homeShelvesLoader = {
+                val current = searchExploreController.homeExploreState.value.shelves
+                if (current.isNotEmpty() || preferences.state.value.personalOnlyMode) {
+                    current
+                } else {
+                    searchExploreController.hydrateFromSwrCacheIfEmpty()
+                    if (searchExploreController.homeExploreState.value.shelves.isEmpty()) {
+                        searchExploreController.refreshHomeAndExploreRateLimited(
+                            forceManual = false,
+                            showBlockingSpinner = false,
+                        )
+                        kotlinx.coroutines.withTimeoutOrNull(3_500L) {
+                            searchExploreController.homeExploreState.first { it.shelves.isNotEmpty() }
+                        }
+                    }
+                    searchExploreController.homeExploreState.value.shelves
+                }
+            },
+            personalMixesLoader = {
+                val current = personalMixesState.value.mixes
+                if (current.isNotEmpty()) {
+                    current
+                } else {
+                    loadPersonalMixes(forceRefresh = false)
+                    kotlinx.coroutines.withTimeoutOrNull(3_500L) {
+                        personalMixesState.first { it.mixes.isNotEmpty() }
+                    }
+                    personalMixesState.value.mixes
+                }
+            },
+            playlistsLoader = {
+                val current = libraryController.libraryState.value.playlists
+                if (current.isNotEmpty()) {
+                    current
+                } else {
+                    kotlinx.coroutines.withTimeoutOrNull(3_000L) {
+                        libraryController.libraryState.first { it.playlists.isNotEmpty() }
+                    }
+                    libraryController.libraryState.value.playlists
+                }
+            },
         )
     }
 
@@ -544,8 +638,204 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         observeWidgetPlaybackState()
         observeArtworkFallbackHints()
         playbackController.startObservers()
+        wireAndroidAutoEnhancements()
         ecosystemController.startObservers()
         startColdLaunchBootstrap(application, supports120Hz)
+    }
+
+    @OptIn(kotlinx.coroutines.FlowPreview::class)
+    private fun wireAndroidAutoEnhancements() {
+        val coordinator = dev.sonata.android.playback.AudioPipelineCoordinator.shared
+        coordinator.autoBrowser.gridEnabledProvider = { preferences.state.value.carGridEnabled }
+        coordinator.autoBrowser.rootFoldersCsvProvider = { preferences.state.value.carFoldersCsv }
+        coordinator.updateQueueCallbacks { current ->
+            current.copy(
+                onToggleShuffle = { viewModelScope.launch { playbackController.toggleShuffle() } },
+                onCycleRepeat = { viewModelScope.launch { playbackController.toggleRepeatMode() } },
+                onStartRadio = {
+                    viewModelScope.launch {
+                        videoRadioController.startQuickRadio(playbackState.value.activeTrack)
+                    }
+                },
+                onDislikeCurrentTrack = {
+                    viewModelScope.launch {
+                        val active = playbackState.value.activeTrack ?: return@launch
+                        libraryController.toggleDislikeTrack(active)
+                        if (playbackState.value.hasNext) {
+                            playbackController.nextTrack()
+                        }
+                    }
+                },
+                onPlayAutoAction = { mediaId, asDjSet ->
+                    viewModelScope.launch {
+                        val resolved = coordinator.autoBrowser.resolveActionList(mediaId) ?: return@launch
+                        val tracks = resolved.second
+                        if (tracks.isEmpty()) return@launch
+                        val ordered = if (asDjSet) tracks else tracks.shuffled()
+                        preferences.update { it.copy(automixEnabled = asDjSet, shuffleEnabled = !asDjSet) }
+                        playbackController.playTrack(
+                            ordered.first(), ordered, preserveOrder = true, originalQueueOverride = tracks,
+                        )
+                    }
+                },
+                onVoiceSearch = { request, rawQuery ->
+                    resolveAutoVoiceSearch(request, rawQuery)
+                },
+                onToggleCarLyrics = { carEnabled, phoneEnabled ->
+                    preferences.update {
+                        it.copy(
+                            carLyricsEnabled = carEnabled,
+                            carLyricsOnPhoneEnabled = phoneEnabled,
+                        )
+                    }
+                    coordinator.refreshCarLyrics()
+                    coordinator.refreshCarSessionButtons()
+                },
+                onPlaybackResumption = { isForPlayback ->
+                    playbackController.resolvePlaybackResumption(isForPlayback)
+                },
+                carPreferences = preferences,
+                activeTrack = { playbackState.value.activeTrack },
+                currentLyrics = { id -> lyricsState.value.takeIf { it.trackId == id }?.lyrics.orEmpty() },
+                lyricOffsetMs = { id ->
+                    val key = trackLyricOffsetStorageKey(id, videoState.value.videoModeEnabled)
+                    preferences.state.value.lyricsOffsetMs + preferences.getTrackLyricOffsetMs(key)
+                },
+            )
+        }
+
+        // Notify Android Auto when Library / Albums / Artists / Liked / Mixes / Home finish loading or change.
+        viewModelScope.launch {
+            kotlinx.coroutines.flow.merge(
+                libraryController.libraryState.map { it.playlists }.distinctUntilChanged().drop(1).debounce(400L).map {
+                    SonataAutoBrowser.LIBRARY_ID
+                },
+                libraryController.libraryState.map { it.savedAlbums }.distinctUntilChanged().drop(1).debounce(400L).map {
+                    SonataAutoBrowser.ALBUMS_ID
+                },
+                libraryController.libraryState.map { it.followedArtists }.distinctUntilChanged().drop(1).debounce(400L).map {
+                    SonataAutoBrowser.ARTISTS_ID
+                },
+                libraryController.libraryState.map { it.likedTrackIds }.distinctUntilChanged().drop(1).debounce(400L).map {
+                    SonataAutoBrowser.LIKED_ID
+                },
+                personalMixesState.map { it.mixes }.distinctUntilChanged().drop(1).debounce(400L).map {
+                    SonataAutoBrowser.MADE_FOR_YOU_ID
+                },
+                searchExploreController.homeExploreState.map { it.shelves }.distinctUntilChanged().drop(1).debounce(400L).map {
+                    SonataAutoBrowser.HOME_ID
+                },
+                libraryController.lastPlayedTracks.drop(1).debounce(400L).map {
+                    SonataAutoBrowser.RECENT_ID
+                },
+                downloadsController.downloads.drop(1).debounce(400L).map {
+                    SonataAutoBrowser.DOWNLOADS_ID
+                },
+                serversController.serversState.map { it.localMusicLibrary.tracks }.distinctUntilChanged().drop(1).debounce(400L).map {
+                    SonataAutoBrowser.LOCAL_ID
+                },
+                combine(searchExploreController.searchState, personalMixesState) { search, mixes ->
+                    if (mixes.historyPaused) emptyList() else search.recentSearches
+                }.distinctUntilChanged().drop(1).debounce(400L).map {
+                    SonataAutoBrowser.RECENT_SEARCHES_ID
+                },
+            ).collect { folderId ->
+                coordinator.notifyAutoChildrenChanged(folderId)
+                when (folderId) {
+                    SonataAutoBrowser.ALBUMS_ID,
+                    SonataAutoBrowser.ARTISTS_ID,
+                    SonataAutoBrowser.LOCAL_ID,
+                    SonataAutoBrowser.RECENT_SEARCHES_ID ->
+                        coordinator.notifyAutoChildrenChanged(SonataAutoBrowser.LIBRARY_ID)
+                }
+            }
+        }
+    }
+
+    private suspend fun resolveAutoVoiceSearch(
+        request: dev.sonata.android.playback.VoiceRequest,
+        rawQuery: String?,
+    ): dev.sonata.android.playback.VoiceSearchOutcome {
+        val provider = autoDataProvider
+        suspend fun playList(tracks: List<AndroidTrack>, shuffle: Boolean): dev.sonata.android.playback.VoiceSearchOutcome {
+            if (tracks.isEmpty()) {
+                return dev.sonata.android.playback.VoiceSearchOutcome.NotFound(rawQuery?.ifBlank { request.toString() } ?: request.toString())
+            }
+            val ordered = if (shuffle && tracks.size > 1) tracks.shuffled() else tracks
+            withContext(Dispatchers.Main) {
+                preferences.update { it.copy(shuffleEnabled = shuffle && tracks.size > 1) }
+                playbackController.playTrack(ordered.first(), ordered, preserveOrder = true, originalQueueOverride = tracks)
+            }
+            return dev.sonata.android.playback.VoiceSearchOutcome.Found(ordered.size)
+        }
+        return when (request) {
+            dev.sonata.android.playback.VoiceRequest.Resume -> {
+                withContext(Dispatchers.Main) { playbackController.togglePlayPause() }
+                dev.sonata.android.playback.VoiceSearchOutcome.Resumed
+            }
+            is dev.sonata.android.playback.VoiceRequest.Liked ->
+                playList(provider.getLikedTracks(), request.shuffle)
+            is dev.sonata.android.playback.VoiceRequest.Downloads ->
+                playList(provider.getDownloadedTracks(), request.shuffle)
+            is dev.sonata.android.playback.VoiceRequest.Playlist -> {
+                val match = provider.getPlaylists()
+                    .map { it to dev.sonata.android.playback.VoiceSearch.names(it.name, request.name) }
+                    .filter { (_, score) -> score > 0 }
+                    .maxByOrNull { it.second }
+                    ?.first
+                if (match != null) {
+                    val tracks = provider.getPlaylistTracks(match.id)
+                    if (tracks.isNotEmpty()) return playList(tracks, request.shuffle)
+                }
+                val searchMatch = provider.searchTracks(request.name)
+                if (searchMatch.isNotEmpty()) return playList(searchMatch, request.shuffle)
+                dev.sonata.android.playback.VoiceSearchOutcome.NotFound(request.name)
+            }
+            is dev.sonata.android.playback.VoiceRequest.Artist -> {
+                val local = provider.searchTracks(request.name)
+                    .filter { it.artist.contains(request.name, ignoreCase = true) }
+                if (local.isNotEmpty()) return playList(local, request.shuffle)
+                val engine = authEngineController.requireCatalogAuthOrNull()
+                    ?: return dev.sonata.android.playback.VoiceSearchOutcome.Offline
+                val songs = runSuspendCatching { engine.searchSongs(request.name) }.getOrNull()
+                    ?: return dev.sonata.android.playback.VoiceSearchOutcome.Offline
+                playList(songs, request.shuffle)
+            }
+            is dev.sonata.android.playback.VoiceRequest.Album -> {
+                val query = listOfNotNull(request.title, request.artist).joinToString(" ")
+                val local = provider.searchTracks(request.title)
+                if (local.isNotEmpty()) return playList(local, request.shuffle)
+                val engine = authEngineController.requireCatalogAuthOrNull()
+                    ?: return dev.sonata.android.playback.VoiceSearchOutcome.Offline
+                val songs = runSuspendCatching { engine.searchSongs(query) }.getOrNull()
+                    ?: return dev.sonata.android.playback.VoiceSearchOutcome.Offline
+                playList(songs, request.shuffle)
+            }
+            is dev.sonata.android.playback.VoiceRequest.Song -> {
+                val local = provider.searchTracks(request.text)
+                if (local.isNotEmpty()) return playList(local, request.shuffle)
+                val engine = authEngineController.requireCatalogAuthOrNull()
+                    ?: return dev.sonata.android.playback.VoiceSearchOutcome.Offline
+                val songs = runSuspendCatching { engine.searchSongs(request.text) }.getOrNull()
+                    ?: return dev.sonata.android.playback.VoiceSearchOutcome.Offline
+                playList(songs, request.shuffle)
+            }
+            is dev.sonata.android.playback.VoiceRequest.Top -> {
+                val ownPlaylist = provider.getPlaylists()
+                    .firstOrNull { dev.sonata.android.playback.VoiceSearch.names(it.name, request.text) >= 3 }
+                if (ownPlaylist != null) {
+                    val tracks = provider.getPlaylistTracks(ownPlaylist.id)
+                    if (tracks.isNotEmpty()) return playList(tracks, request.shuffle)
+                }
+                val local = provider.searchTracks(request.text)
+                if (local.isNotEmpty()) return playList(local, request.shuffle)
+                val engine = authEngineController.requireCatalogAuthOrNull()
+                    ?: return dev.sonata.android.playback.VoiceSearchOutcome.Offline
+                val songs = runSuspendCatching { engine.searchSongs(request.text) }.getOrNull()
+                    ?: return dev.sonata.android.playback.VoiceSearchOutcome.Offline
+                playList(songs, request.shuffle)
+            }
+        }
     }
 
     internal fun uiStrings(): SonataStrings = resolveSonataStrings(preferences.state.value.appLanguage)
@@ -600,6 +890,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 val key = trackLyricOffsetStorageKey(trackId, video)
                 WidgetLyrics.from(trackId, lyrics.lyrics, offset + preferences.getTrackLyricOffsetMs(key))
             }.distinctUntilChanged().collect { timeline ->
+                audioCoordinator.refreshCarLyrics()
                 if (timeline != null) SonataWidgetUpdater.onLyricsChanged(getApplication(), timeline)
             }
         }
@@ -752,11 +1043,21 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             kotlinx.coroutines.withContext(Dispatchers.IO) { preferences.ensureLoadedState() }
             var prevPrefs: SonataSettingsState? = null
             preferences.state.collect { prefsState ->
+                dev.sonata.android.data.SonataThumbnailInterceptor.catalogArtworkEnabled = !prefsState.personalOnlyMode
                 val reactions = computeSettingsReactions(
                     previous = prevPrefs,
                     current = prefsState,
                     supports120Hz = supports120Hz,
                 )
+                if (prevPrefs?.carFoldersCsv != prefsState.carFoldersCsv ||
+                    prevPrefs?.carGridEnabled != prefsState.carGridEnabled ||
+                    prevPrefs?.appLanguage != prefsState.appLanguage
+                ) {
+                    audioCoordinator.notifyAutoChildrenChanged(SonataAutoBrowser.ROOT_ID)
+                }
+                if (prevPrefs?.carGridEnabled != prefsState.carGridEnabled) {
+                    audioCoordinator.refreshCarSessionExtras()
+                }
                 dispatchSettingsReactions(prefsState, reactions)
                 prevPrefs = prefsState
             }
@@ -768,6 +1069,9 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         reactions: SettingsReactions,
     ) {
         playbackController.syncPreferences(prefsState, reactions)
+        val coordinator = dev.sonata.android.playback.AudioPipelineCoordinator.shared
+        coordinator.refreshCarLyrics()
+        coordinator.refreshCarSessionButtons()
         if (reactions.syncVisualFlags) {
             ecosystemController.syncPreferenceVisualFlags(prefsState.liquidGlassEnabled, reactions.resolvedFps)
         }

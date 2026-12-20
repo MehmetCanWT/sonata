@@ -27,7 +27,7 @@
         commonMeta = {
           description = "High-fidelity native music player for YouTube Music, Spotify and JioSaavn";
           homepage = "https://github.com/MehmetCanWT/sonata";
-          license = pkgs.lib.licenses.mit;
+          license = pkgs.lib.licenses.gpl3Only;
           platforms = pkgs.lib.platforms.linux;
         };
       in

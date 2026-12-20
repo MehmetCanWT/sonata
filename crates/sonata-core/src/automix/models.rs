@@ -14,6 +14,7 @@ use crate::error::CoreError;
 use crate::redaction::sensitive_text;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -167,6 +168,8 @@ pub struct AutomixModelManifestEntry {
     pub url: String,
     pub sha256: String,
     pub size_bytes: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mirrors: Vec<String>,
 }
 
 /// Release manifest describing downloadable Automix ONNX models and their SHA-256 digests.
@@ -188,8 +191,38 @@ pub struct AutomixModelsStatus {
     pub last_error: Option<String>,
 }
 
-/// Computes the lowercase hex SHA-256 digest of `path` using streaming 64 KiB reads.
+fn ensure_regular_non_symlink(path: &Path, label: &str) -> Result<fs::Metadata, CoreError> {
+    let meta = fs::symlink_metadata(path).map_err(|err| {
+        CoreError::io(format!(
+            "failed to inspect {label} ({}): {err}",
+            path.display()
+        ))
+    })?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(CoreError::invalid_response(
+            "automix-models",
+            format!(
+                "{label} must be a regular non-symlink file: {}",
+                path.display()
+            ),
+        ));
+    }
+    Ok(meta)
+}
+
+fn is_safe_single_filename(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains("..")
+        && !name.chars().any(char::is_control)
+}
+
+/// Computes the lowercase hex SHA-256 digest of a regular non-symlink file using streaming 64 KiB reads.
 pub fn compute_file_sha256_hex(path: &Path) -> Result<String, CoreError> {
+    ensure_regular_non_symlink(path, "file for SHA-256 verification")?;
     let mut file = File::open(path).map_err(|err| {
         CoreError::io(format!(
             "failed to open file for SHA-256 verification ({}): {err}",
@@ -214,11 +247,58 @@ pub fn compute_file_sha256_hex(path: &Path) -> Result<String, CoreError> {
     Ok(encode_hex_lower(&digest))
 }
 
-/// Verifies `path` against `expected_sha256_hex` (case-insensitive 64-character hex digest).
+fn constant_time_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let mut diff = 0u8;
+    for i in 0..32 {
+        diff |= a[i] ^ b[i];
+    }
+    diff == 0
+}
+
+fn decode_hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn decode_sha256_bytes(raw: &str) -> Result<[u8; 32], CoreError> {
+    let trimmed = raw.trim();
+    if trimmed.len() != 64 {
+        return Err(CoreError::invalid_response(
+            "automix-models",
+            "invalid SHA-256 hex digest in automix manifest",
+        ));
+    }
+    let bytes = trimmed.as_bytes();
+    let mut out = [0u8; 32];
+    for i in 0..32 {
+        let hi = decode_hex_nibble(bytes[i * 2]).ok_or_else(|| {
+            CoreError::invalid_response(
+                "automix-models",
+                "invalid SHA-256 hex digest in automix manifest",
+            )
+        })?;
+        let lo = decode_hex_nibble(bytes[i * 2 + 1]).ok_or_else(|| {
+            CoreError::invalid_response(
+                "automix-models",
+                "invalid SHA-256 hex digest in automix manifest",
+            )
+        })?;
+        out[i] = (hi << 4) | lo;
+    }
+    Ok(out)
+}
+
+/// Verifies `path` against `expected_sha256_hex` using constant-time digest comparison.
 pub fn verify_file_sha256(path: &Path, expected_sha256_hex: &str) -> Result<String, CoreError> {
-    let expected = normalize_sha256_hex(expected_sha256_hex)?;
+    let expected_bytes = decode_sha256_bytes(expected_sha256_hex)?;
+    let expected = encode_hex_lower(&expected_bytes);
     let actual = compute_file_sha256_hex(path)?;
-    if actual != expected {
+    let actual_bytes = decode_sha256_bytes(&actual)?;
+    if !constant_time_eq_32(&actual_bytes, &expected_bytes) {
         return Err(CoreError::invalid_response(
             "automix-models",
             format!(
@@ -231,14 +311,82 @@ pub fn verify_file_sha256(path: &Path, expected_sha256_hex: &str) -> Result<Stri
 }
 
 fn normalize_sha256_hex(raw: &str) -> Result<String, CoreError> {
-    let trimmed = raw.trim().to_ascii_lowercase();
-    if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+    let bytes = decode_sha256_bytes(raw)?;
+    Ok(encode_hex_lower(&bytes))
+}
+
+/// Parses a standard `SHA256SUMS.txt` file (`<64-hex>  <filename>`) with strict validation.
+pub fn parse_sha256sums(text: &str) -> Result<Vec<(String, String)>, CoreError> {
+    let mut entries = Vec::new();
+    let mut seen = HashSet::new();
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((digest_raw, rest)) = line.split_once(char::is_whitespace) else {
+            return Err(CoreError::invalid_response(
+                "automix-models",
+                "malformed line in SHA256SUMS.txt",
+            ));
+        };
+        let digest = normalize_sha256_hex(digest_raw)?;
+        let filename = rest.trim();
+        if !is_safe_single_filename(filename) {
+            return Err(CoreError::invalid_response(
+                "automix-models",
+                format!("unsafe filename in SHA256SUMS.txt: '{filename}'"),
+            ));
+        }
+        if !seen.insert(filename.to_string()) {
+            return Err(CoreError::invalid_response(
+                "automix-models",
+                format!("duplicate filename in SHA256SUMS.txt: '{filename}'"),
+            ));
+        }
+        entries.push((filename.to_string(), digest));
+    }
+    Ok(entries)
+}
+
+/// Verifies the installed manifest and all required Automix ONNX models on disk.
+pub fn verify_installed_models(models_dir: &Path) -> Result<AutomixModelsManifest, CoreError> {
+    let manifest_path = models_dir.join(AUTOMIX_MODELS_MANIFEST_FILENAME);
+    let meta = ensure_regular_non_symlink(&manifest_path, "automix manifest")?;
+    if meta.len() == 0 || meta.len() > MAX_MANIFEST_BYTES as u64 {
         return Err(CoreError::invalid_response(
             "automix-models",
-            "invalid SHA-256 hex digest in automix manifest",
+            "installed automix manifest size is out of bounds",
         ));
     }
-    Ok(trimmed)
+    let manifest_bytes = fs::read(&manifest_path).map_err(|err| {
+        CoreError::io(format!(
+            "failed to read automix manifest {}: {err}",
+            manifest_path.display()
+        ))
+    })?;
+    let manifest: AutomixModelsManifest =
+        serde_json::from_slice(&manifest_bytes).map_err(|err| {
+            CoreError::invalid_response("automix-models", format!("invalid manifest JSON: {err}"))
+        })?;
+    validate_manifest(&manifest)?;
+    for entry in &manifest.models {
+        let model_path = models_dir.join(&entry.filename);
+        let model_meta = ensure_regular_non_symlink(&model_path, "installed model")?;
+        if model_meta.len() != entry.size_bytes {
+            return Err(CoreError::invalid_response(
+                "automix-models",
+                format!(
+                    "size mismatch for {}: expected {} bytes, got {}",
+                    entry.filename,
+                    entry.size_bytes,
+                    model_meta.len()
+                ),
+            ));
+        }
+        verify_file_sha256(&model_path, &entry.sha256)?;
+    }
+    Ok(manifest)
 }
 
 fn encode_hex_lower(bytes: &[u8]) -> String {
@@ -325,10 +473,9 @@ pub fn verify_and_commit_staged_model(
     expected_size_bytes: Option<u64>,
 ) -> Result<(), CoreError> {
     let result = (|| -> Result<(), CoreError> {
+        let meta = ensure_regular_non_symlink(staged_path, "staged model")?;
         if let Some(expected_size) = expected_size_bytes.filter(|&s| s > 0) {
-            let actual_size = fs::metadata(staged_path)
-                .map_err(|err| CoreError::io(format!("failed to stat staged model: {err}")))?
-                .len();
+            let actual_size = meta.len();
             if actual_size != expected_size {
                 return Err(CoreError::invalid_response(
                     "automix-models",
@@ -358,7 +505,7 @@ pub fn verify_and_commit_staged_model(
     result
 }
 
-fn is_allowed_automix_url(parsed: &reqwest::Url) -> bool {
+fn is_allowed_initial_automix_url(parsed: &reqwest::Url) -> bool {
     if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
         return false;
     }
@@ -368,29 +515,49 @@ fn is_allowed_automix_url(parsed: &reqwest::Url) -> bool {
     else {
         return false;
     };
-    if host == "github.com" {
-        return parsed
-            .path()
-            .to_ascii_lowercase()
-            .starts_with("/mehmetcanwt/sonata/");
+    let path_lower = parsed.path().to_ascii_lowercase();
+    match host.as_str() {
+        "github.com" => path_lower.starts_with("/mehmetcanwt/sonata/"),
+        "huggingface.co" => path_lower.starts_with("/mehmetcanwt/"),
+        _ => false,
     }
+}
+
+fn is_allowed_redirect_automix_url(parsed: &reqwest::Url) -> bool {
+    if is_allowed_initial_automix_url(parsed) {
+        return true;
+    }
+    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    let Some(host) = parsed
+        .host_str()
+        .map(|h| h.trim_end_matches('.').to_ascii_lowercase())
+    else {
+        return false;
+    };
     matches!(
         host.as_str(),
         "objects.githubusercontent.com"
             | "release-assets.githubusercontent.com"
             | "github-releases.githubusercontent.com"
             | "raw.githubusercontent.com"
-    )
+            | "cdn-lfs.hf.co"
+            | "cdn-lfs-us-1.hf.co"
+            | "cdn-lfs-eu-1.hf.co"
+            | "cas-bridge.xethub.hf.co"
+            | "xethub.hf.co"
+    ) || host.ends_with(".hf.co")
 }
 
 fn validate_https_url(raw: &str) -> Result<reqwest::Url, CoreError> {
     let parsed = reqwest::Url::parse(raw.trim()).map_err(|err| {
         CoreError::invalid_response("automix-models", format!("invalid download URL: {err}"))
     })?;
-    if !is_allowed_automix_url(&parsed) {
+    if !is_allowed_initial_automix_url(&parsed) {
         return Err(CoreError::invalid_response(
             "automix-models",
-            "automix model and manifest URLs must use official Sonata HTTPS release hosts without embedded credentials",
+            "automix model and manifest URLs must use official Sonata GitHub or Hugging Face HTTPS hosts without embedded credentials",
         ));
     }
     Ok(parsed)
@@ -401,7 +568,8 @@ fn automix_download_client() -> &'static reqwest::Client {
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::custom(|attempt| {
-                if attempt.previous().len() >= 5 || !is_allowed_automix_url(attempt.url()) {
+                if attempt.previous().len() >= 5 || !is_allowed_redirect_automix_url(attempt.url())
+                {
                     attempt.stop()
                 } else {
                     attempt.follow()
@@ -452,6 +620,15 @@ fn is_valid_automix_release_tag(tag: &str) -> bool {
 }
 
 fn validate_manifest(manifest: &AutomixModelsManifest) -> Result<(), CoreError> {
+    if manifest.version != 1 {
+        return Err(CoreError::invalid_response(
+            "automix-models",
+            format!(
+                "unsupported automix manifest version {}, expected 1",
+                manifest.version
+            ),
+        ));
+    }
     if !is_valid_automix_release_tag(&manifest.tag) {
         return Err(CoreError::invalid_response(
             "automix-models",
@@ -461,29 +638,59 @@ fn validate_manifest(manifest: &AutomixModelsManifest) -> Result<(), CoreError> 
             ),
         ));
     }
-    for kind in AutomixModelKind::all() {
-        let entry = manifest
-            .models
-            .iter()
-            .find(|m| m.kind == kind)
-            .ok_or_else(|| {
-                CoreError::invalid_response(
-                    "automix-models",
-                    format!("manifest missing required model {}", kind.filename()),
-                )
-            })?;
-        if entry.filename != kind.filename() {
+    let expected_count = AutomixModelKind::all().len();
+    if manifest.models.len() != expected_count {
+        return Err(CoreError::invalid_response(
+            "automix-models",
+            format!(
+                "manifest must contain exactly {expected_count} models, got {}",
+                manifest.models.len()
+            ),
+        ));
+    }
+    let mut seen_kinds = HashSet::with_capacity(expected_count);
+    for entry in &manifest.models {
+        if !seen_kinds.insert(entry.kind) {
+            return Err(CoreError::invalid_response(
+                "automix-models",
+                format!(
+                    "manifest contains duplicate model entry for {}",
+                    entry.kind.filename()
+                ),
+            ));
+        }
+        if !is_safe_single_filename(&entry.filename) || entry.filename != entry.kind.filename() {
             return Err(CoreError::invalid_response(
                 "automix-models",
                 format!(
                     "manifest filename '{}' does not match canonical '{}'",
                     entry.filename,
-                    kind.filename()
+                    entry.kind.filename()
+                ),
+            ));
+        }
+        if entry.size_bytes == 0 || entry.size_bytes > MAX_MODEL_DOWNLOAD_BYTES {
+            return Err(CoreError::invalid_response(
+                "automix-models",
+                format!(
+                    "manifest size_bytes ({}) for {} is out of bounds",
+                    entry.size_bytes, entry.filename
                 ),
             ));
         }
         validate_https_url(&entry.url)?;
+        for mirror in &entry.mirrors {
+            validate_https_url(mirror)?;
+        }
         normalize_sha256_hex(&entry.sha256)?;
+    }
+    for kind in AutomixModelKind::all() {
+        if !seen_kinds.contains(&kind) {
+            return Err(CoreError::invalid_response(
+                "automix-models",
+                format!("manifest missing required model {}", kind.filename()),
+            ));
+        }
     }
     Ok(())
 }
@@ -567,105 +774,162 @@ pub async fn download_automix_models(
             .find(|m| m.kind == kind)
             .expect("validated manifest contains all models");
         let final_path = models_dir.join(kind.filename());
-        let staged_path = staged_path(models_dir, kind.filename());
-        let mut staged_guard = StagedPathGuard::new(staged_path.clone());
 
-        // Skip re-downloading if the exact verified model is already installed.
+        // Skip re-downloading if the exact verified regular file (size + SHA-256) is already installed.
         let verify_path = final_path.clone();
         let expected_sha = entry.sha256.clone();
+        let expected_size = entry.size_bytes;
         let existing_verified = tokio::task::spawn_blocking(move || {
-            verify_path.is_file() && verify_file_sha256(&verify_path, &expected_sha).is_ok()
+            ensure_regular_non_symlink(&verify_path, "installed model")
+                .is_ok_and(|meta| meta.len() == expected_size)
+                && verify_file_sha256(&verify_path, &expected_sha).is_ok()
         })
         .await
         .map_err(|err| CoreError::internal(format!("model verification task failed: {err}")))?;
         if existing_verified {
-            staged_guard.disarm();
             continue;
         }
 
-        let download_url = validate_https_url(&entry.url)?;
-        let max_allowed_bytes = if entry.size_bytes > 0 {
-            entry.size_bytes.min(MAX_MODEL_DOWNLOAD_BYTES)
-        } else {
-            MAX_MODEL_DOWNLOAD_BYTES
-        };
-        let mut response = client
-            .get(download_url)
-            .header("User-Agent", user_agent)
-            .timeout(Duration::from_secs(MODEL_DOWNLOAD_TIMEOUT_SECS))
-            .send()
-            .await
-            .map_err(|err| {
-                CoreError::io(format!(
-                    "failed downloading {}: {}",
-                    kind.filename(),
-                    err.without_url()
-                ))
-            })?;
-        let download_status = response.status();
-        if download_status == reqwest::StatusCode::NOT_FOUND {
-            return Err(CoreError::not_found(AUTOMIX_MODELS_RELEASE_MISSING_CODE));
-        }
-        if !download_status.is_success() {
-            return Err(CoreError::invalid_response(
-                "automix-models",
-                format!(
-                    "{} HTTP {} ({})",
-                    kind.filename(),
-                    download_status.as_u16(),
-                    download_status.canonical_reason().unwrap_or("error")
-                ),
-            ));
-        }
-        if response
-            .content_length()
-            .is_some_and(|len| len > max_allowed_bytes)
-        {
-            return Err(CoreError::invalid_response(
-                "automix-models",
-                format!("{} exceeds maximum allowed size", kind.filename()),
-            ));
+        let expected_digest = decode_sha256_bytes(&entry.sha256)?;
+        let expected_hex = encode_hex_lower(&expected_digest);
+        let mut download_urls = Vec::with_capacity(1 + entry.mirrors.len());
+        download_urls.push(validate_https_url(&entry.url)?);
+        for mirror in &entry.mirrors {
+            download_urls.push(validate_https_url(mirror)?);
         }
 
-        let mut file = create_private_async(&staged_path).await?;
-        let mut written_bytes: u64 = 0;
+        let mut last_err: Option<CoreError> = None;
+        let mut installed = false;
+        let mut saw_not_found = false;
 
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|err| CoreError::io(format!("stream read error: {err}")))?
-        {
-            written_bytes = written_bytes.saturating_add(chunk.len() as u64);
-            if written_bytes > max_allowed_bytes {
+        for download_url in download_urls {
+            let staged_path = staged_path(models_dir, kind.filename());
+            let mut staged_guard = StagedPathGuard::new(staged_path.clone());
+
+            let mut response = match client
+                .get(download_url)
+                .header("User-Agent", user_agent)
+                .timeout(Duration::from_secs(MODEL_DOWNLOAD_TIMEOUT_SECS))
+                .send()
+                .await
+            {
+                Ok(resp) => resp,
+                Err(err) => {
+                    last_err = Some(CoreError::io(format!(
+                        "failed downloading {}: {}",
+                        kind.filename(),
+                        err.without_url()
+                    )));
+                    continue;
+                }
+            };
+            let download_status = response.status();
+            if download_status == reqwest::StatusCode::NOT_FOUND {
+                saw_not_found = true;
+                last_err = Some(CoreError::not_found(AUTOMIX_MODELS_RELEASE_MISSING_CODE));
+                continue;
+            }
+            if !download_status.is_success() {
+                last_err = Some(CoreError::invalid_response(
+                    "automix-models",
+                    format!(
+                        "{} HTTP {} ({})",
+                        kind.filename(),
+                        download_status.as_u16(),
+                        download_status.canonical_reason().unwrap_or("error")
+                    ),
+                ));
+                continue;
+            }
+            if response
+                .content_length()
+                .is_some_and(|len| len > expected_size)
+            {
                 return Err(CoreError::invalid_response(
                     "automix-models",
-                    format!("{} download exceeded byte limit", kind.filename()),
+                    format!("{} exceeds maximum allowed size", kind.filename()),
                 ));
             }
-            file.write_all(&chunk)
-                .await
-                .map_err(|err| CoreError::io(format!("staged write error: {err}")))?;
-        }
-        file.sync_all()
-            .await
-            .map_err(|err| CoreError::io(format!("staged sync error: {err}")))?;
-        drop(file);
 
-        let verify_staged = staged_path.clone();
-        let verify_final = final_path.clone();
-        let expected_sha = entry.sha256.clone();
-        let expected_size = entry.size_bytes;
-        tokio::task::spawn_blocking(move || {
-            verify_and_commit_staged_model(
-                &verify_staged,
-                &verify_final,
-                &expected_sha,
-                Some(expected_size),
-            )
-        })
-        .await
-        .map_err(|err| CoreError::internal(format!("model commit task failed: {err}")))??;
-        staged_guard.disarm();
+            let mut file = create_private_async(&staged_path).await?;
+            let mut hasher = Sha256::new();
+            let mut written_bytes: u64 = 0;
+            let chunk_loop_err = loop {
+                let chunk = match response.chunk().await {
+                    Ok(Some(chunk)) => chunk,
+                    Ok(None) => break None,
+                    Err(err) => {
+                        break Some(CoreError::io(format!("stream read error: {err}")));
+                    }
+                };
+                written_bytes = written_bytes.saturating_add(chunk.len() as u64);
+                if written_bytes > expected_size {
+                    return Err(CoreError::invalid_response(
+                        "automix-models",
+                        format!("{} download exceeded byte limit", kind.filename()),
+                    ));
+                }
+                hasher.update(&chunk);
+                file.write_all(&chunk)
+                    .await
+                    .map_err(|err| CoreError::io(format!("staged write error: {err}")))?;
+            };
+            if let Some(err) = chunk_loop_err {
+                last_err = Some(err);
+                continue;
+            }
+            if written_bytes != expected_size {
+                return Err(CoreError::invalid_response(
+                    "automix-models",
+                    format!(
+                        "size mismatch for {}: expected {expected_size} bytes, got {written_bytes}",
+                        kind.filename()
+                    ),
+                ));
+            }
+            let stream_digest: [u8; 32] = hasher.finalize().into();
+            if !constant_time_eq_32(&stream_digest, &expected_digest) {
+                let actual_hex = encode_hex_lower(&stream_digest);
+                return Err(CoreError::invalid_response(
+                    "automix-models",
+                    format!(
+                        "SHA-256 mismatch for {}: expected {expected_hex}, got {actual_hex}",
+                        kind.filename()
+                    ),
+                ));
+            }
+            file.sync_all()
+                .await
+                .map_err(|err| CoreError::io(format!("staged sync error: {err}")))?;
+            drop(file);
+
+            let verify_staged = staged_path.clone();
+            let verify_final = final_path.clone();
+            let expected_sha = entry.sha256.clone();
+            tokio::task::spawn_blocking(move || {
+                verify_and_commit_staged_model(
+                    &verify_staged,
+                    &verify_final,
+                    &expected_sha,
+                    Some(expected_size),
+                )
+            })
+            .await
+            .map_err(|err| CoreError::internal(format!("model commit task failed: {err}")))??;
+            staged_guard.disarm();
+            installed = true;
+            break;
+        }
+
+        if !installed {
+            return Err(last_err.unwrap_or_else(|| {
+                if saw_not_found {
+                    CoreError::not_found(AUTOMIX_MODELS_RELEASE_MISSING_CODE)
+                } else {
+                    CoreError::io(format!("failed downloading {}", kind.filename()))
+                }
+            }));
+        }
     }
 
     // Persist manifest JSON alongside models with 0o600 permissions.
@@ -945,5 +1209,152 @@ mod tests {
             AUTOMIX_MODELS_RELEASE_MISSING_CODE,
             "automix_models_release_missing"
         );
+    }
+
+    #[test]
+    fn verify_installed_models_checks_manifest_sizes_hashes_and_rejects_symlinks() {
+        let dir = temp_models_dir("verify_installed");
+        let b_bytes = b"beat-this-bytes";
+        let u_bytes = b"umxhq-vocals-bytes";
+        let b_sha = sha256_hex_bytes(b_bytes);
+        let u_sha = sha256_hex_bytes(u_bytes);
+
+        let manifest = AutomixModelsManifest {
+            version: 1,
+            tag: AUTOMIX_MODELS_RELEASE_TAG.to_string(),
+            models: vec![
+                AutomixModelManifestEntry {
+                    kind: AutomixModelKind::BeatThis,
+                    filename: BEAT_THIS_MODEL_FILENAME.to_string(),
+                    url: automix_model_download_url(BEAT_THIS_MODEL_FILENAME),
+                    sha256: b_sha,
+                    size_bytes: b_bytes.len() as u64,
+                    mirrors: vec![format!(
+                        "https://huggingface.co/mehmetcanwt/sonata-mix-models/resolve/main/{BEAT_THIS_MODEL_FILENAME}"
+                    )],
+                },
+                AutomixModelManifestEntry {
+                    kind: AutomixModelKind::UmxhqVocals,
+                    filename: UMXHQ_VOCALS_MODEL_FILENAME.to_string(),
+                    url: automix_model_download_url(UMXHQ_VOCALS_MODEL_FILENAME),
+                    sha256: u_sha,
+                    size_bytes: u_bytes.len() as u64,
+                    mirrors: Vec::new(),
+                },
+            ],
+        };
+
+        // Missing manifest must fail.
+        assert!(verify_installed_models(&dir).is_err());
+
+        fs::write(
+            dir.join(AUTOMIX_MODELS_MANIFEST_FILENAME),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        fs::write(dir.join(BEAT_THIS_MODEL_FILENAME), b_bytes).unwrap();
+        fs::write(dir.join(UMXHQ_VOCALS_MODEL_FILENAME), u_bytes).unwrap();
+        verify_installed_models(&dir).expect("valid installed models should pass");
+
+        // Tampered bytes (same size) must fail.
+        fs::write(dir.join(BEAT_THIS_MODEL_FILENAME), b"beat-this-byteX").unwrap();
+        assert!(verify_installed_models(&dir).is_err());
+
+        // Wrong size must fail.
+        fs::write(dir.join(BEAT_THIS_MODEL_FILENAME), b"short").unwrap();
+        assert!(verify_installed_models(&dir).is_err());
+
+        // Symlink must be rejected on Unix.
+        #[cfg(unix)]
+        {
+            let target = dir.join("real_beat.bin");
+            fs::write(&target, b_bytes).unwrap();
+            let beat_path = dir.join(BEAT_THIS_MODEL_FILENAME);
+            fs::remove_file(&beat_path).unwrap();
+            std::os::unix::fs::symlink(&target, &beat_path).unwrap();
+            assert!(verify_installed_models(&dir).is_err());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validate_manifest_enforces_version_size_uniqueness_and_mirror_hosts() {
+        let base_models = || {
+            vec![
+                AutomixModelManifestEntry {
+                    kind: AutomixModelKind::BeatThis,
+                    filename: BEAT_THIS_MODEL_FILENAME.to_string(),
+                    url: automix_model_download_url(BEAT_THIS_MODEL_FILENAME),
+                    sha256: "a".repeat(64),
+                    size_bytes: 100,
+                    mirrors: vec![format!(
+                        "https://huggingface.co/mehmetcanwt/sonata-mix-models/resolve/main/{BEAT_THIS_MODEL_FILENAME}"
+                    )],
+                },
+                AutomixModelManifestEntry {
+                    kind: AutomixModelKind::UmxhqVocals,
+                    filename: UMXHQ_VOCALS_MODEL_FILENAME.to_string(),
+                    url: automix_model_download_url(UMXHQ_VOCALS_MODEL_FILENAME),
+                    sha256: "b".repeat(64),
+                    size_bytes: 200,
+                    mirrors: Vec::new(),
+                },
+            ]
+        };
+
+        let ok = AutomixModelsManifest {
+            version: 1,
+            tag: AUTOMIX_MODELS_RELEASE_TAG.to_string(),
+            models: base_models(),
+        };
+        validate_manifest(&ok).expect("valid HF mirror manifest should pass");
+
+        let mut bad_ver = ok.clone();
+        bad_ver.version = 2;
+        assert!(validate_manifest(&bad_ver).is_err());
+
+        let mut zero_size = ok.clone();
+        zero_size.models[0].size_bytes = 0;
+        assert!(validate_manifest(&zero_size).is_err());
+
+        let mut dup = ok.clone();
+        dup.models[1] = dup.models[0].clone();
+        assert!(validate_manifest(&dup).is_err());
+
+        let mut bad_mirror = ok.clone();
+        bad_mirror.models[0].mirrors = vec![
+            "https://huggingface.co/otheruser/evil-repo/resolve/main/beat_this_final0_q8.onnx"
+                .to_string(),
+        ];
+        assert!(validate_manifest(&bad_mirror).is_err());
+
+        let mut raw_cdn = ok.clone();
+        raw_cdn.models[0].url =
+            "https://objects.githubusercontent.com/some/path/model.onnx".to_string();
+        assert!(validate_manifest(&raw_cdn).is_err());
+
+        assert!(is_allowed_redirect_automix_url(
+            &reqwest::Url::parse("https://us.aws.cdn.hf.co/xet-bridge-us/abc/file").unwrap()
+        ));
+    }
+
+    #[test]
+    fn parse_sha256sums_validates_format_paths_and_duplicates() {
+        let ha = "a".repeat(64);
+        let hb = "B".repeat(64);
+        let text = format!("{ha}  sonata_mix_v1_fp16.onnx\n\n{hb}  sonata_mix_v1_q8.onnx\n");
+        let parsed = parse_sha256sums(&text).expect("valid SHA256SUMS");
+        assert_eq!(
+            parsed,
+            vec![
+                ("sonata_mix_v1_fp16.onnx".to_string(), ha.clone()),
+                ("sonata_mix_v1_q8.onnx".to_string(), "b".repeat(64)),
+            ]
+        );
+        assert!(parse_sha256sums("short  file.onnx\n").is_err());
+        assert!(parse_sha256sums(&format!("{ha}  ../evil.onnx\n")).is_err());
+        assert!(parse_sha256sums(&format!("{ha}  dir/file.onnx\n")).is_err());
+        assert!(parse_sha256sums(&format!("{ha}  dup.onnx\n{ha}  dup.onnx\n")).is_err());
     }
 }

@@ -98,6 +98,19 @@ class JioSaavnAndMediaTest {
     }
 
     @Test
+    fun canvasResolverRetriesAfterTransientFailureWithSameAlbum() = runTest {
+        val gateway = FakeMediaStreamGateway()
+        var attempts = 0
+        gateway.resolveMotionMediaHandler = { _, _, _ ->
+            if (++attempts == 1) throw java.io.IOException("offline")
+            AndroidMotionMedia("https://mvod.itunes.apple.com/cover.m3u8", null, null, true, "Apple Music")
+        }
+        assertNull(CanvasResolver.resolve("track", "Song", "Artist", "Album", gateway))
+        assertTrue(CanvasResolver.resolve("track", "Song", "Artist", "Album", gateway)?.isHls == true)
+        assertEquals(2, attempts)
+    }
+
+    @Test
     fun canvasResolverPropagatesCancellationAndGatewayExposesJioSaavnOperations() = runTest {
         val gateway = FakeMediaStreamGateway()
         val gate = CompletableDeferred<AndroidMotionMedia?>()

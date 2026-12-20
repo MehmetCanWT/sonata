@@ -97,6 +97,7 @@ import dev.sonata.android.NowPlayingBottomScrim
 import dev.sonata.android.PlaybackClockState
 import dev.sonata.android.Shape8
 import dev.sonata.android.SonataViewModel
+import dev.sonata.android.SonataSessionOwner
 import dev.sonata.android.backdrop.backdrops.layerBackdrop
 import dev.sonata.android.backdrop.backdrops.rememberLayerBackdrop
 import dev.sonata.android.data.ActiveDownload
@@ -244,7 +245,7 @@ internal fun SharedThemedNowPlayingScreen(
     val extras = LocalNowPlayingExtras.current
     val context = LocalContext.current
     val viewModelStoreOwner = LocalViewModelStoreOwner.current
-    val sharedVm: SonataViewModel? = viewModelStoreOwner?.let { viewModel(viewModelStoreOwner = it) }
+    val sharedVm: SonataViewModel? = viewModelStoreOwner?.let { viewModel<SonataSessionOwner>(viewModelStoreOwner = it).model }
     val resolvedOnSelectLyricFont: (String) -> Unit = onSelectLyricFont ?: { fontId ->
         sharedVm?.updateSettings { it.copy(lyricFontId = fontId) }
     }

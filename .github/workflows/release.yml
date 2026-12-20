@@ -22,7 +22,7 @@ on:
           - major
           - rebuild
       target:
-        description: "Clients to build & release (all = unified Android+Wear OS APKs + Desktop + ONNX)"
+        description: "Clients to build & release (all = unified Android+Wear OS APKs + Desktop)"
         required: true
         default: "all"
         type: choice
@@ -35,8 +35,8 @@ on:
         required: false
         default: ""
         type: string
-      rebuild_onnx:
-        description: "Re-export and verify Automix ONNX models from PyTorch instead of reusing latest"
+      dry_run:
+        description: "Build and verify all artifacts without bumping versions or publishing a GitHub Release"
         required: false
         default: false
         type: boolean
@@ -56,6 +56,13 @@ env:
   NDK_VERSION: "27.2.12479018"
   APPIMAGETOOL_VERSION: "1.9.1"
   APPIMAGETOOL_SHA256: "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+  SCCACHE_VERSION: "v0.22.0"
+  SCCACHE_GHA_ENABLED: "true"
+  SCCACHE_GHA_VERSION: "v1"
+  SCCACHE_IDLE_TIMEOUT: "0"
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "5"
+  CARGO_HTTP_TIMEOUT: "60"
 
 jobs:
   check:
@@ -70,14 +77,13 @@ jobs:
       av_code: ${{ steps.ver.outputs.av_code }}
       build_desktop: ${{ steps.ver.outputs.build_desktop }}
       build_android: ${{ steps.ver.outputs.build_android }}
-      build_automix: ${{ steps.ver.outputs.build_automix }}
       any_build: ${{ steps.ver.outputs.any_build }}
       release_sha: ${{ steps.ver.outputs.release_sha }}
       release_type: ${{ steps.ver.outputs.release_type }}
       target: ${{ steps.ver.outputs.target }}
       tag_mode: ${{ steps.ver.outputs.tag_mode }}
       force_rebuild: ${{ steps.ver.outputs.force_rebuild }}
-      rebuild_onnx: ${{ steps.ver.outputs.rebuild_onnx }}
+      dry_run: ${{ steps.ver.outputs.dry_run }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -88,6 +94,7 @@ jobs:
         id: bump
         if: >-
           github.event_name == 'workflow_dispatch' &&
+          inputs.dry_run != true &&
           (inputs.release_type == 'hotfix' || inputs.release_type == 'minor' || inputs.release_type == 'major')
         env:
           INPUT_RELEASE_TYPE: ${{ inputs.release_type }}
@@ -282,7 +289,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_RELEASE_TYPE: ${{ inputs.release_type }}
           INPUT_TARGET: ${{ inputs.target }}
-          INPUT_REBUILD_ONNX: ${{ inputs.rebuild_onnx }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
           BUMP_RELEASE_SHA: ${{ steps.bump.outputs.release_sha }}
         run: |
           set -euo pipefail
@@ -304,11 +311,11 @@ jobs:
           if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
             RELEASE_TYPE="${INPUT_RELEASE_TYPE:-hotfix}"
             TARGET_MODE="${INPUT_TARGET:-all}"
-            REBUILD_ONNX="${INPUT_REBUILD_ONNX:-false}"
+            DRY_RUN="${INPUT_DRY_RUN:-false}"
           else
             RELEASE_TYPE="auto"
             TARGET_MODE="all"
-            REBUILD_ONNX="false"
+            DRY_RUN="false"
           fi
 
           if [[ "${TARGET_MODE}" == "android" ]]; then
@@ -320,7 +327,7 @@ jobs:
           fi
 
           FORCE_REBUILD="false"
-          if [[ "${RELEASE_TYPE}" == "hotfix" || "${RELEASE_TYPE}" == "minor" || "${RELEASE_TYPE}" == "major" || "${RELEASE_TYPE}" == "rebuild" ]]; then
+          if [[ "${DRY_RUN}" == "true" || "${RELEASE_TYPE}" == "hotfix" || "${RELEASE_TYPE}" == "minor" || "${RELEASE_TYPE}" == "major" || "${RELEASE_TYPE}" == "rebuild" ]]; then
             FORCE_REBUILD="true"
           fi
 
@@ -355,22 +362,8 @@ jobs:
             fi
           }
 
-          check_automix_missing() {
-            local tag="$1"
-            local assets
-            assets="$(gh release view "${tag}" --json assets --jq '.assets[].name' 2>/dev/null || true)"
-            if printf '%s\n' "${assets}" | grep -Fxq "beat_this_final0_q8.onnx" \
-               && printf '%s\n' "${assets}" | grep -Fxq "vocals_umxhq_int8.onnx" \
-               && printf '%s\n' "${assets}" | grep -Fxq "automix-models-manifest.json"; then
-              echo "false"
-            else
-              echo "true"
-            fi
-          }
-
           BUILD_DESKTOP="false"
           BUILD_ANDROID="false"
-          BUILD_AUTOMIX="false"
 
           if [[ "${TARGET_MODE}" == "all" || "${TARGET_MODE}" == "desktop" ]]; then
             if [[ "${FORCE_REBUILD}" == "true" ]]; then
@@ -392,18 +385,8 @@ jobs:
             fi
           fi
 
-          if [[ "${REBUILD_ONNX}" == "true" ]]; then
-            BUILD_AUTOMIX="true"
-          elif [[ "${TAG_MODE}" == "unified" ]]; then
-            if [[ "${BUILD_DESKTOP}" == "true" || "${BUILD_ANDROID}" == "true" ]]; then
-              BUILD_AUTOMIX="true"
-            else
-              BUILD_AUTOMIX="$(check_automix_missing "v${DV}")"
-            fi
-          fi
-
           ANY_BUILD="false"
-          if [[ "${BUILD_DESKTOP}" == "true" || "${BUILD_ANDROID}" == "true" || "${BUILD_AUTOMIX}" == "true" ]]; then
+          if [[ "${BUILD_DESKTOP}" == "true" || "${BUILD_ANDROID}" == "true" ]]; then
             ANY_BUILD="true"
           fi
 
@@ -413,20 +396,18 @@ jobs:
             echo "av_code=${AV_CODE}"
             echo "build_desktop=${BUILD_DESKTOP}"
             echo "build_android=${BUILD_ANDROID}"
-            echo "build_automix=${BUILD_AUTOMIX}"
             echo "any_build=${ANY_BUILD}"
             echo "release_sha=${RELEASE_SHA}"
             echo "release_type=${RELEASE_TYPE}"
             echo "target=${TARGET_MODE}"
             echo "tag_mode=${TAG_MODE}"
             echo "force_rebuild=${FORCE_REBUILD}"
-            echo "rebuild_onnx=${REBUILD_ONNX}"
+            echo "dry_run=${DRY_RUN}"
           } >> "${GITHUB_OUTPUT}"
 
-          echo "Mode: event=${EVENT_NAME} type=${RELEASE_TYPE} target=${TARGET_MODE} tag_mode=${TAG_MODE} sha=${RELEASE_SHA}"
+          echo "Mode: event=${EVENT_NAME} type=${RELEASE_TYPE} target=${TARGET_MODE} tag_mode=${TAG_MODE} dry_run=${DRY_RUN} sha=${RELEASE_SHA}"
           echo "Desktop v${DV} -> build_desktop=${BUILD_DESKTOP}"
           echo "Android v${AV} (code=${AV_CODE}) -> build_android=${BUILD_ANDROID}"
-          echo "Automix ONNX (rebuild_onnx=${REBUILD_ONNX}) -> build_automix=${BUILD_AUTOMIX}"
 
   desktop:
     name: Build Desktop AppImage (v${{ needs.check.outputs.dv }})
@@ -434,6 +415,8 @@ jobs:
     if: needs.check.outputs.build_desktop == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      RUSTC_WRAPPER: sccache
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -472,10 +455,17 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: ${{ env.SCCACHE_VERSION }}
+
       - name: Rust cache (desktop)
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: "desktop-linux-x86_64"
+          cache-targets: false
+          cache-on-failure: true
 
       - name: Cache appimagetool
         id: cache-appimagetool
@@ -498,6 +488,10 @@ jobs:
 
       - name: Build release binaries
         run: cargo build --release --locked -p sonata-desktop -p sonata-tui
+
+      - name: Show sccache stats
+        if: always()
+        run: sccache --show-stats || true
 
       - name: Package AppImage & zsync into dist/
         env:
@@ -549,7 +543,7 @@ jobs:
             <name>Sonata</name>
             <summary>High-fidelity native music player for YouTube Music and Spotify</summary>
             <metadata_license>CC0-1.0</metadata_license>
-            <project_license>MIT</project_license>
+            <project_license>GPL-3.0-only</project_license>
             <developer id="dev.sonata">
               <name>MehmetCanWT</name>
             </developer>
@@ -614,7 +608,7 @@ jobs:
           Version:        ${DV}
           Release:        1
           Summary:        Cross-platform Tauri desktop & terminal music player for YouTube Music and Spotify
-          License:        MIT
+          License:        GPL-3.0-only
           URL:            https://github.com/MehmetCanWT/sonata
           Requires:       mpv, webkit2gtk4.1, gtk3, alsa-lib, dbus-libs
           Recommends:     ffmpeg-free, yt-dlp, nodejs, xdg-utils
@@ -642,6 +636,11 @@ jobs:
           mkdir -p "${TAR_ROOT}"
           cp target/release/sonata target/release/sonata-desktop assets/sonata-desktop.desktop assets/sonata-desktop.svg PKGBUILD PKGBUILD.desktop LICENSE README.md "${TAR_ROOT}/"
           tar -czf "dist/${TAR_ROOT}.tar.gz" "${TAR_ROOT}"
+          file target/release/sonata-desktop | grep -qi "ELF 64-bit"
+          file target/release/sonata | grep -qi "ELF 64-bit"
+          dpkg-deb --info "dist/sonata-v${DV}-amd64.deb" >/dev/null
+          rpm -qp "dist/sonata-v${DV}-1.x86_64.rpm" >/dev/null
+          tar -tzf "dist/sonata-v${DV}-linux-x86_64.tar.gz" >/dev/null
           ls -lh dist/
 
       - name: Upload desktop artifacts
@@ -667,14 +666,22 @@ jobs:
             target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    env:
+      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.check.outputs.release_sha }}
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: ${{ env.SCCACHE_VERSION }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: "desktop-${{ matrix.target }}"
+          cache-targets: false
+          cache-on-failure: true
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
@@ -730,6 +737,10 @@ jobs:
             test -s "dist/sonata-v${DV}-macos-arm64.tar.gz"
           fi
           ls -lh dist/
+      - name: Show sccache stats
+        if: always()
+        shell: bash
+        run: sccache --show-stats || true
       - name: Upload cross-platform desktop artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -743,6 +754,8 @@ jobs:
     if: needs.check.outputs.build_android == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      RUSTC_WRAPPER: sccache
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -757,12 +770,15 @@ jobs:
 
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+        with:
+          cache-read-only: false
+          gradle-home-cache-cleanup: true
 
-      - name: Ensure Android NDK & SDK 35
+      - name: Ensure Android NDK & SDK 37
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          if [[ ! -d "${SDK_ROOT}/ndk/${NDK_VERSION}" || ! -d "${SDK_ROOT}/platforms/android-35" || ! -d "${SDK_ROOT}/build-tools/35.0.0" ]]; then
+          if [[ ! -d "${SDK_ROOT}/ndk/${NDK_VERSION}" || ( ! -d "${SDK_ROOT}/platforms/android-37" && ! -d "${SDK_ROOT}/platforms/android-37.0" ) || ! -d "${SDK_ROOT}/build-tools/37.0.0" ]]; then
             SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
             if [[ ! -x "${SDKMANAGER}" ]]; then
               SDKMANAGER="$(find "${SDK_ROOT}/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)"
@@ -770,10 +786,20 @@ jobs:
             set +o pipefail
             yes | "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --licenses >/dev/null || true
             set -o pipefail
-            "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" \
-              "ndk;${NDK_VERSION}" \
-              "platforms;android-35" \
-              "build-tools;35.0.0"
+            for attempt in 1 2 3; do
+              if "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" \
+                "ndk;${NDK_VERSION}" \
+                "platforms;android-37.0" \
+                "build-tools;37.0.0"; then
+                break
+              fi
+              if [[ "${attempt}" -eq 3 ]]; then
+                echo "sdkmanager failed after 3 attempts" >&2
+                exit 1
+              fi
+              echo "sdkmanager attempt ${attempt} failed; retrying in 10s..." >&2
+              sleep 10
+            done
           fi
           {
             echo "ANDROID_HOME=${SDK_ROOT}"
@@ -787,10 +813,17 @@ jobs:
         with:
           targets: aarch64-linux-android
 
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: ${{ env.SCCACHE_VERSION }}
+
       - name: Rust cache (android)
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: "android-aarch64"
+          cache-targets: false
+          cache-on-failure: true
 
       - name: Install cargo-ndk
         uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2
@@ -806,10 +839,14 @@ jobs:
       - name: Build Rust UniFFI shared library
         run: |
           set -euo pipefail
-          cargo ndk -t arm64-v8a -P 31 -o android/app/src/main/jniLibs build -p sonata-android --release --locked
+          cargo ndk -t arm64-v8a -P 33 -o android/app/src/main/jniLibs build -p sonata-android --release --locked
           LIBCPP="$(find "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt" -path '*/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so' -print -quit)"
           test -s "${LIBCPP}"
           cp "${LIBCPP}" android/app/src/main/jniLibs/arm64-v8a/libc++_shared.so
+
+      - name: Show sccache stats
+        if: always()
+        run: sccache --show-stats || true
 
       - name: Build signed Android + Wear OS APKs into dist/
         env:
@@ -834,14 +871,31 @@ jobs:
             ./gradlew :app:assembleGmsRelease :app:assembleFossRelease \
               -PsonataVersion="${AV}" \
               -PsonataVersionCode="${AV_CODE}" \
+              --build-cache \
+              --parallel \
+              --max-workers=4 \
+              -Dorg.gradle.jvmargs="-Xmx6144m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8 -XX:+UseG1GC" \
               --no-daemon \
               --console=plain
             cp app/build/outputs/apk/gms/release/app-gms-release.apk "../dist/${APP_NAME}-v${AV}-GMS-arm64.apk"
             cp app/build/outputs/apk/foss/release/app-foss-release.apk "../dist/${APP_NAME}-v${AV}-FOSS-arm64.apk"
           )
+          APKSIGNER="${ANDROID_HOME}/build-tools/37.0.0/apksigner"
+          AAPT2="${ANDROID_HOME}/build-tools/37.0.0/aapt2"
           for apk in "dist/${APP_NAME}-v${AV}-GMS-arm64.apk" "dist/${APP_NAME}-v${AV}-FOSS-arm64.apk"; do
             unzip -l "${apk}" | grep -q "lib/arm64-v8a/libsonata_android.so"
             unzip -l "${apk}" | grep -q "lib/arm64-v8a/libc++_shared.so"
+            "${APKSIGNER}" verify --verbose --print-certs "${apk}"
+            MANIFEST_DUMP="$("${AAPT2}" dump xmltree "${apk}" --file AndroidManifest.xml)"
+            for required_entry in \
+              "com.google.android.gms.car.application" \
+              "androidx.media3.session.MediaLibraryService" \
+              "androidx.media3.session.MediaButtonReceiver"; do
+              printf '%s\n' "${MANIFEST_DUMP}" | grep -q "${required_entry}" || {
+                echo "Missing required manifest entry '${required_entry}' in ${apk}" >&2
+                exit 1
+              }
+            done
             ls -lh "${apk}"
           done
 
@@ -856,160 +910,6 @@ jobs:
           path: dist/
           if-no-files-found: error
 
-  automix:
-    name: Prepare Automix ONNX Models
-    needs: check
-    if: needs.check.outputs.build_automix == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ needs.check.outputs.release_sha }}
-
-      - name: Resolve target tag for Automix manifest
-        id: tag
-        env:
-          DV: ${{ needs.check.outputs.dv }}
-          AV: ${{ needs.check.outputs.av }}
-          TAG_MODE: ${{ needs.check.outputs.tag_mode }}
-          BUILD_DESKTOP: ${{ needs.check.outputs.build_desktop }}
-        run: |
-          set -euo pipefail
-          if [[ "${TAG_MODE}" == "android" ]]; then
-            AUTOMIX_TAG="android-v${AV}"
-          elif [[ "${TAG_MODE}" == "desktop" ]]; then
-            AUTOMIX_TAG="desktop-v${DV}"
-          elif [[ "${BUILD_DESKTOP}" == "true" || "${DV}" == "${AV}" ]]; then
-            AUTOMIX_TAG="v${DV}"
-          else
-            AUTOMIX_TAG="v${AV}"
-          fi
-          echo "automix_tag=${AUTOMIX_TAG}" >> "${GITHUB_OUTPUT}"
-          echo "Automix target release tag: ${AUTOMIX_TAG}"
-
-      - name: Try reusing published Automix ONNX models
-        id: reuse
-        if: needs.check.outputs.rebuild_onnx != 'true'
-        env:
-          AUTOMIX_TAG: ${{ steps.tag.outputs.automix_tag }}
-        run: |
-          set -euo pipefail
-          mkdir -p dist/automix
-
-          download_from_tag() {
-            local src_tag="$1"
-            rm -f dist/automix/beat_this_final0_q8.onnx dist/automix/vocals_umxhq_int8.onnx
-            if [[ -n "${src_tag}" ]]; then
-              gh release download "${src_tag}" \
-                --pattern "beat_this_final0_q8.onnx" \
-                --pattern "vocals_umxhq_int8.onnx" \
-                --dir dist/automix >/dev/null 2>&1 || return 1
-            else
-              gh release download \
-                --pattern "beat_this_final0_q8.onnx" \
-                --pattern "vocals_umxhq_int8.onnx" \
-                --dir dist/automix >/dev/null 2>&1 || return 1
-            fi
-            test -s dist/automix/beat_this_final0_q8.onnx && test -s dist/automix/vocals_umxhq_int8.onnx
-          }
-
-          REUSED="false"
-          if download_from_tag "" || download_from_tag "automix-models-v1"; then
-            BEAT_FILE="dist/automix/beat_this_final0_q8.onnx"
-            UMX_FILE="dist/automix/vocals_umxhq_int8.onnx"
-            BEAT_SHA="$(sha256sum "${BEAT_FILE}" | awk '{print $1}')"
-            BEAT_SIZE="$(stat -c%s "${BEAT_FILE}")"
-            UMX_SHA="$(sha256sum "${UMX_FILE}" | awk '{print $1}')"
-            UMX_SIZE="$(stat -c%s "${UMX_FILE}")"
-            jq -n \
-              --arg tag "${AUTOMIX_TAG}" \
-              --arg beat_url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${AUTOMIX_TAG}/beat_this_final0_q8.onnx" \
-              --arg beat_sha "${BEAT_SHA}" \
-              --argjson beat_size "${BEAT_SIZE}" \
-              --arg umx_url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${AUTOMIX_TAG}/vocals_umxhq_int8.onnx" \
-              --arg umx_sha "${UMX_SHA}" \
-              --argjson umx_size "${UMX_SIZE}" \
-              '{
-                version: 1,
-                tag: $tag,
-                models: [
-                  {kind: "beat_this", filename: "beat_this_final0_q8.onnx", url: $beat_url, sha256: $beat_sha, size_bytes: $beat_size},
-                  {kind: "umxhq_vocals", filename: "vocals_umxhq_int8.onnx", url: $umx_url, sha256: $umx_sha, size_bytes: $umx_size}
-                ]
-              }' > dist/automix/automix-models-manifest.json
-            REUSED="true"
-            echo "Reused existing ONNX models and generated manifest for ${AUTOMIX_TAG}."
-          else
-            echo "No reusable ONNX models found on latest or automix-models-v1; falling back to export."
-          fi
-          echo "reused=${REUSED}" >> "${GITHUB_OUTPUT}"
-
-      - name: Set up Python (for ONNX export)
-        if: needs.check.outputs.rebuild_onnx == 'true' || steps.reuse.outputs.reused != 'true'
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: "3.11"
-
-      - name: Install ONNX export dependencies
-        if: needs.check.outputs.rebuild_onnx == 'true' || steps.reuse.outputs.reused != 'true'
-        run: |
-          set -euo pipefail
-          python3 -m pip install --upgrade pip
-          python3 -m pip install --index-url https://download.pytorch.org/whl/cpu torch torchaudio
-          python3 -m pip install beat-this onnx onnxruntime einops rotary-embedding-torch soundfile scipy numpy
-
-      - name: Export and quantize Automix ONNX models
-        if: needs.check.outputs.rebuild_onnx == 'true' || steps.reuse.outputs.reused != 'true'
-        env:
-          AUTOMIX_TAG: ${{ steps.tag.outputs.automix_tag }}
-        run: |
-          set -euo pipefail
-          python3 scripts/export_automix_models.py \
-            --output-dir dist/automix \
-            --release-tag "${AUTOMIX_TAG}"
-
-      - name: Verify Automix ONNX models and manifest
-        env:
-          AUTOMIX_TAG: ${{ steps.tag.outputs.automix_tag }}
-          WAS_REUSED: ${{ steps.reuse.outputs.reused }}
-        run: |
-          set -euo pipefail
-          MANIFEST="dist/automix/automix-models-manifest.json"
-          jq -e --arg tag "${AUTOMIX_TAG}" '
-            .version == 1 and
-            .tag == $tag and
-            (.models | map(.kind) | sort) == ["beat_this", "umxhq_vocals"]
-          ' "${MANIFEST}" >/dev/null
-
-          for kind in beat_this umxhq_vocals; do
-            FILENAME="$(jq -r --arg k "${kind}" '.models[] | select(.kind == $k) | .filename' "${MANIFEST}")"
-            EXP_SIZE="$(jq -r --arg k "${kind}" '.models[] | select(.kind == $k) | .size_bytes' "${MANIFEST}")"
-            EXP_SHA="$(jq -r --arg k "${kind}" '.models[] | select(.kind == $k) | .sha256' "${MANIFEST}")"
-            MODEL_PATH="dist/automix/${FILENAME}"
-            test -s "${MODEL_PATH}"
-            ACT_SIZE="$(stat -c%s "${MODEL_PATH}")"
-            ACT_SHA="$(sha256sum "${MODEL_PATH}" | awk '{print $1}')"
-            if [[ "${ACT_SIZE}" != "${EXP_SIZE}" || "${ACT_SHA}" != "${EXP_SHA}" ]]; then
-              echo "Verification failed for ${kind}: size=${ACT_SIZE}/${EXP_SIZE} sha=${ACT_SHA}/${EXP_SHA}" >&2
-              exit 1
-            fi
-          done
-
-          if [[ "${WAS_REUSED}" != "true" ]]; then
-            python3 -c 'import numpy as np, onnxruntime as ort; b = ort.InferenceSession("dist/automix/beat_this_final0_q8.onnx", providers=["CPUExecutionProvider"]).run(["beat", "downbeat"], {"mel": np.zeros((1, 16, 128), dtype=np.float32)}); assert len(b) == 2 and b[0].shape == (1, 16) and b[1].shape == (1, 16); u = ort.InferenceSession("dist/automix/vocals_umxhq_int8.onnx", providers=["CPUExecutionProvider"]).run(["vocals_mag"], {"mag": np.zeros((1, 8, 2, 2049), dtype=np.float32)}); assert len(u) == 1 and u[0].shape == (1, 8, 2, 2049)'
-          fi
-          echo "Verified Automix ONNX models and manifest successfully."
-          ls -lh dist/automix/
-
-      - name: Upload Automix artifacts
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: dist-automix
-          path: dist/automix/
-          if-no-files-found: error
-
   publish:
     name: Publish GitHub Release
     permissions:
@@ -1019,7 +919,6 @@ jobs:
       - desktop
       - desktop-cross
       - android
-      - automix
     if: always() && !failure() && !cancelled() && needs.check.outputs.any_build == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -1043,16 +942,50 @@ jobs:
           AV: ${{ needs.check.outputs.av }}
           BUILD_DESKTOP: ${{ needs.check.outputs.build_desktop }}
           BUILD_ANDROID: ${{ needs.check.outputs.build_android }}
-          BUILD_AUTOMIX: ${{ needs.check.outputs.build_automix }}
           RELEASE_SHA: ${{ needs.check.outputs.release_sha }}
           RELEASE_TYPE: ${{ needs.check.outputs.release_type }}
           TARGET_MODE: ${{ needs.check.outputs.target }}
           TAG_MODE: ${{ needs.check.outputs.tag_mode }}
-          REBUILD_ONNX: ${{ needs.check.outputs.rebuild_onnx }}
+          DRY_RUN: ${{ needs.check.outputs.dry_run }}
           INPUT_SUMMARY: ${{ inputs.summary }}
         run: |
           set -euo pipefail
           shopt -s nullglob
+
+          retry() {
+            local attempt=1
+            local max_attempts=3
+            local delay=5
+            until "$@"; do
+              if (( attempt >= max_attempts )); then
+                echo "Command failed after ${max_attempts} attempts: $*" >&2
+                return 1
+              fi
+              echo "Attempt ${attempt} failed; retrying in ${delay}s: $*" >&2
+              sleep "${delay}"
+              attempt=$(( attempt + 1 ))
+              delay=$(( delay * 2 ))
+            done
+          }
+
+          write_summary_table() {
+            local mode="$1"
+            local tag="$2"
+            shift 2
+            {
+              printf '### Release Summary (%s — `%s`)\n\n' "${mode}" "${tag}"
+              printf '| Mode | Tag | Artifact | Size | SHA-256 |\n'
+              printf '| :--- | :--- | :--- | ---: | :--- |\n'
+              local f fname fsize fsha
+              for f in "$@"; do
+                fname="$(basename "${f}")"
+                fsize="$(stat -c%s "${f}")"
+                fsha="$(sha256sum "${f}" | awk '{print substr($1, 1, 12)}')"
+                printf '| %s | `%s` | `%s` | %s bytes | `%s` |\n' "${mode}" "${tag}" "${fname}" "${fsize}" "${fsha}"
+              done
+              printf '\n'
+            } >> "${GITHUB_STEP_SUMMARY}"
+          }
 
           git fetch --tags --force >/dev/null 2>&1 || true
 
@@ -1069,21 +1002,14 @@ jobs:
               VERSIONS+=("${AV}")
             elif [[ "${BUILD_ANDROID}" == "true" && "${#VERSIONS[@]}" -eq 0 ]]; then
               VERSIONS+=("${AV}")
-            elif [[ "${BUILD_AUTOMIX}" == "true" && "${#VERSIONS[@]}" -eq 0 ]]; then
-              VERSIONS+=("${DV}")
             fi
           fi
 
-          if [[ "${BUILD_DESKTOP}" == "true" || "${BUILD_ANDROID}" == "true" ]]; then
-            NOTES_TARGET="${TARGET_MODE}"
-          else
-            NOTES_TARGET="all"
-          fi
+          NOTES_TARGET="${TARGET_MODE}"
           NOTES_TYPE="release"
           [[ "${RELEASE_TYPE}" == "hotfix" ]] && NOTES_TYPE="hotfix"
 
           CLEAN_SUMMARY="$(printf '%s' "${INPUT_SUMMARY}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-          AUTOMIX_PRIMARY_VER="${VERSIONS[0]}"
 
           generate_concise_notes() {
             local ver="$1"
@@ -1212,7 +1138,7 @@ jobs:
               elif [[ "${NOTES_TARGET}" == "desktop" ]]; then
                 printf '> **Desktop & TUI Release**: Linux AppImage / `.deb` / `.rpm` / `.tar.gz`, Windows `.exe` / `.msi`, macOS `.dmg` / `.tar.gz`, and `SHA256SUMS.txt`.\n\n'
               else
-                printf '> **Unified Release Assets**: Signed Android + Wear OS `arm64-v8a` APKs (`Sonata-v%s-GMS-arm64.apk` with Google Cast & Wear OS Data Layer, `Sonata-v%s-FOSS-arm64.apk` 100%% FOSS), Desktop & TUI installers (Linux AppImage / `.deb` / `.rpm` / `.tar.gz`, Windows `.exe` / `.msi`, macOS `.dmg`), Automix ONNX models (`beat_this_final0_q8.onnx`, `vocals_umxhq_int8.onnx`), and `SHA256SUMS.txt`.\n\n' "${ver}" "${ver}"
+                printf '> **Unified Release Assets**: Signed Android + Wear OS `arm64-v8a` APKs (`Sonata-v%s-GMS-arm64.apk` with Google Cast & Wear OS Data Layer, `Sonata-v%s-FOSS-arm64.apk` 100%% FOSS), Desktop & TUI installers (Linux AppImage / `.deb` / `.rpm` / `.tar.gz`, Windows `.exe` / `.msi`, macOS `.dmg`), and `SHA256SUMS.txt`.\n\n' "${ver}" "${ver}"
               fi
 
               if [[ -s "${raw_file}" && "${trimmed}" == "1" ]]; then
@@ -1280,19 +1206,6 @@ jobs:
               done
             fi
 
-            if [[ "${BUILD_AUTOMIX}" == "true" && "${VER}" == "${AUTOMIX_PRIMARY_VER}" ]]; then
-              for onnx_asset in \
-                "dist/beat_this_final0_q8.onnx" \
-                "dist/vocals_umxhq_int8.onnx" \
-                "dist/automix-models-manifest.json"; do
-                if [[ ! -s "${onnx_asset}" ]]; then
-                  echo "Expected Automix release artifact missing or empty: ${onnx_asset}" >&2
-                  exit 1
-                fi
-                FILES+=("${onnx_asset}")
-              done
-            fi
-
             if [[ "${#FILES[@]}" -eq 0 ]]; then
               echo "No built files found for ${TAG}" >&2
               exit 1
@@ -1301,13 +1214,21 @@ jobs:
             PREV_TAG="$(git tag --sort=-v:refname | grep -E "${TAG_PATTERN}" | grep -Fxv "${TAG}" | head -n 1 || true)"
             generate_concise_notes "${VER}" "${TAG}" "${PREV_TAG}" "notes-${VER}.md"
 
+            if [[ "${DRY_RUN}" == "true" ]]; then
+              echo "DRY RUN: skipping GitHub Release publish for ${TAG}; computing checksums only."
+              sha256sum "${FILES[@]}" > "dry-run-SHA256SUMS-${VER}.txt"
+              cat "dry-run-SHA256SUMS-${VER}.txt"
+              write_summary_table "DRY RUN" "${TAG}" "${FILES[@]}"
+              continue
+            fi
+
             if gh release view "${TAG}" >/dev/null 2>&1; then
               echo "Release ${TAG} exists; uploading new assets with --clobber and updating notes..."
-              gh release upload "${TAG}" "${FILES[@]}" --clobber
-              gh release edit "${TAG}" --title "${TITLE}" --notes-file "notes-${VER}.md"
+              retry gh release upload "${TAG}" "${FILES[@]}" --clobber
+              retry gh release edit "${TAG}" --title "${TITLE}" --notes-file "notes-${VER}.md"
             else
               echo "Creating release ${TAG} (${TITLE})..."
-              gh release create "${TAG}" "${FILES[@]}" \
+              retry gh release create "${TAG}" "${FILES[@]}" \
                 --target "${RELEASE_SHA}" \
                 --title "${TITLE}" \
                 --notes-file "notes-${VER}.md"
@@ -1319,14 +1240,7 @@ jobs:
               --pattern "${APP_NAME}-v*-*"
               --pattern "sonata-v*-*"
             )
-            if [[ "${BUILD_AUTOMIX}" == "true" && "${VER}" == "${AUTOMIX_PRIMARY_VER}" ]]; then
-              DL_ARGS+=(
-                --pattern "beat_this_final0_q8.onnx"
-                --pattern "vocals_umxhq_int8.onnx"
-                --pattern "automix-models-manifest.json"
-              )
-            fi
-            gh release download "${TAG}" "${DL_ARGS[@]}" --dir "verify-${VER}"
+            retry gh release download "${TAG}" "${DL_ARGS[@]}" --dir "verify-${VER}"
             (
               cd "verify-${VER}"
               shopt -s nullglob
@@ -1337,53 +1251,7 @@ jobs:
               fi
               sha256sum "${VERIFY_FILES[@]}" > SHA256SUMS.txt
               cat SHA256SUMS.txt
-              gh release upload "${TAG}" SHA256SUMS.txt --clobber
+              retry gh release upload "${TAG}" SHA256SUMS.txt --clobber
+              write_summary_table "PUBLISHED" "${TAG}" "${VERIFY_FILES[@]}"
             )
           done
-
-          # Keep legacy automix-models-v1 release updated whenever ONNX models are explicitly rebuilt.
-          if [[ "${REBUILD_ONNX}" == "true" && "${BUILD_AUTOMIX}" == "true" ]]; then
-            mkdir -p legacy-automix
-            cp dist/beat_this_final0_q8.onnx dist/vocals_umxhq_int8.onnx legacy-automix/
-            BEAT_FILE="legacy-automix/beat_this_final0_q8.onnx"
-            UMX_FILE="legacy-automix/vocals_umxhq_int8.onnx"
-            BEAT_SHA="$(sha256sum "${BEAT_FILE}" | awk '{print $1}')"
-            BEAT_SIZE="$(stat -c%s "${BEAT_FILE}")"
-            UMX_SHA="$(sha256sum "${UMX_FILE}" | awk '{print $1}')"
-            UMX_SIZE="$(stat -c%s "${UMX_FILE}")"
-            jq -n \
-              --arg tag "automix-models-v1" \
-              --arg beat_url "https://github.com/${GITHUB_REPOSITORY}/releases/download/automix-models-v1/beat_this_final0_q8.onnx" \
-              --arg beat_sha "${BEAT_SHA}" \
-              --argjson beat_size "${BEAT_SIZE}" \
-              --arg umx_url "https://github.com/${GITHUB_REPOSITORY}/releases/download/automix-models-v1/vocals_umxhq_int8.onnx" \
-              --arg umx_sha "${UMX_SHA}" \
-              --argjson umx_size "${UMX_SIZE}" \
-              '{
-                version: 1,
-                tag: $tag,
-                models: [
-                  {kind: "beat_this", filename: "beat_this_final0_q8.onnx", url: $beat_url, sha256: $beat_sha, size_bytes: $beat_size},
-                  {kind: "umxhq_vocals", filename: "vocals_umxhq_int8.onnx", url: $umx_url, sha256: $umx_sha, size_bytes: $umx_size}
-                ]
-              }' > legacy-automix/automix-models-manifest.json
-            (
-              cd legacy-automix
-              sha256sum beat_this_final0_q8.onnx vocals_umxhq_int8.onnx automix-models-manifest.json > SHA256SUMS.txt
-            )
-            LEGACY_FILES=(
-              legacy-automix/beat_this_final0_q8.onnx
-              legacy-automix/vocals_umxhq_int8.onnx
-              legacy-automix/automix-models-manifest.json
-              legacy-automix/SHA256SUMS.txt
-            )
-            if gh release view "automix-models-v1" >/dev/null 2>&1; then
-              gh release upload "automix-models-v1" "${LEGACY_FILES[@]}" --clobber
-            else
-              gh release create "automix-models-v1" "${LEGACY_FILES[@]}" \
-                --target "${RELEASE_SHA}" \
-                --title "Sonata Automix ONNX Models (v1)" \
-                --notes "Pre-quantized ONNX models for Sonata Automix (CPJKU/beat_this final0 INT8 & sigsep/open-unmix-pytorch umxhq vocals INT8). Licensed under MIT; see docs/THIRD_PARTY_NOTICES.md." \
-                --latest=false
-            fi
-          fi

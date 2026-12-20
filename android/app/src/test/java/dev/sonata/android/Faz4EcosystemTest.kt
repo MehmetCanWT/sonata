@@ -291,6 +291,7 @@ class Faz4EcosystemTest {
                     if (query.contains("Highway", ignoreCase = true)) playlistTracks["PL_ytm_2"].orEmpty() else emptyList()
             },
             stringsProvider = { EnglishEcosystemStrings },
+            artworkUriProvider = { _, _ -> null },
         )
 
         val root = browser.getRootItem()
@@ -299,24 +300,38 @@ class Faz4EcosystemTest {
         val rootChildren = browser.getChildren(SonataAutoBrowser.ROOT_ID).orEmpty()
         assertEquals(
             listOf(
-                SonataAutoBrowser.LIKED_ID,
-                SonataAutoBrowser.PLAYLISTS_ID,
-                SonataAutoBrowser.DOWNLOADS_ID,
-                SonataAutoBrowser.LOCAL_ID,
+                SonataAutoBrowser.HOME_ID,
+                SonataAutoBrowser.MADE_FOR_YOU_ID,
                 SonataAutoBrowser.RECENT_ID,
+                SonataAutoBrowser.LIBRARY_ID,
             ),
             rootChildren.map { it.mediaId },
         )
 
-        assertEquals(listOf("liked_1"), browser.getChildren(SonataAutoBrowser.LIKED_ID)?.map { it.mediaId })
+        browser.rootFoldersCsvProvider = { "liked,playlists,downloads,local,recent" }
+        assertEquals(
+            listOf(
+                SonataAutoBrowser.LIKED_ID,
+                SonataAutoBrowser.PLAYLISTS_ID,
+                SonataAutoBrowser.DOWNLOADS_ID,
+                SonataAutoBrowser.LOCAL_ID,
+            ),
+            browser.getChildren(SonataAutoBrowser.ROOT_ID).orEmpty().map { it.mediaId },
+        )
+
+        fun selectedId(item: androidx.media3.common.MediaItem): String {
+            val selection = requireNotNull(browser.resolveSelection(item.mediaId))
+            return selection.tracks[selection.index].id
+        }
+        assertEquals(listOf("liked_1"), browser.getChildren(SonataAutoBrowser.LIKED_ID)?.map(::selectedId))
         assertEquals(
             listOf("sonata:playlist:personal:p1", "sonata:playlist:PL_ytm_2"),
             browser.getChildren(SonataAutoBrowser.PLAYLISTS_ID)?.map { it.mediaId },
         )
-        assertEquals(listOf("local:7"), browser.getChildren("sonata:playlist:personal:p1")?.map { it.mediaId })
-        assertEquals(listOf("dl_1"), browser.getChildren(SonataAutoBrowser.DOWNLOADS_ID)?.map { it.mediaId })
-        assertEquals(listOf("local:7"), browser.getChildren(SonataAutoBrowser.LOCAL_ID)?.map { it.mediaId })
-        assertEquals(listOf("rec_1"), browser.getChildren(SonataAutoBrowser.RECENT_ID)?.map { it.mediaId })
+        assertEquals(listOf("local:7"), browser.getChildren("sonata:playlist:personal:p1")?.map(::selectedId))
+        assertEquals(listOf("dl_1"), browser.getChildren(SonataAutoBrowser.DOWNLOADS_ID)?.map(::selectedId))
+        assertEquals(listOf("local:7"), browser.getChildren(SonataAutoBrowser.LOCAL_ID)?.map(::selectedId))
+        assertEquals(listOf("rec_1"), browser.getChildren(SonataAutoBrowser.RECENT_ID)?.map(::selectedId))
         assertNull(browser.getChildren("sonata:unknown"))
 
         // getItem resolves nodes, playlists, and tracks
@@ -326,8 +341,8 @@ class Faz4EcosystemTest {
         assertNull(browser.getItem("missing_id"))
 
         // Search combines provider search and local pools without duplicates
-        assertEquals(listOf("local:7"), browser.search("Flac").map { it.mediaId })
-        assertEquals(listOf("yt_99"), browser.search("Highway").map { it.mediaId })
+        assertEquals(listOf("local:7"), browser.search("Flac").map(::selectedId))
+        assertEquals(listOf("yt_99"), browser.search("Highway").map(::selectedId))
         assertTrue(browser.search("   ").isEmpty())
 
         // QueueCallbacks onPlayMediaId resets cleanly

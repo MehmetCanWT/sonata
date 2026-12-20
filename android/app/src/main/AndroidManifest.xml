@@ -12,15 +12,20 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
-    <uses-permission
-        android:name="android.permission.READ_EXTERNAL_STORAGE"
-        android:maxSdkVersion="32" />
 
     <!-- Unified phone + Wear OS single APK; watch UI routes via isWatchDevice() in MainActivity. -->
     <uses-feature
         android:name="android.hardware.type.watch"
         android:required="false"
         tools:ignore="InvalidWearFeatureAttribute" />
+
+    <queries>
+        <!-- Android Auto's active projection state provider. -->
+        <provider android:authorities="androidx.car.app.connection" />
+        <package android:name="com.google.android.projection.gearhead" />
+        <package android:name="com.google.android.apps.wear.companion" />
+        <package android:name="com.google.android.wearable.app" />
+    </queries>
 
     <application
         android:allowBackup="false"
@@ -44,6 +49,17 @@
                 <data android:scheme="sonata" android:host="session-grant" />
                 <data android:scheme="mornye" android:host="session-grant" />
             </intent-filter>
+        </activity>
+
+        <!-- Translucent lock-screen-safe handler for "Hey Google, play ... on Sonata" (Assistant & Android Auto). -->
+        <activity
+            android:name=".playback.VoicePlayActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:showWhenLocked="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
             <intent-filter>
                 <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -92,9 +108,11 @@
             </intent-filter>
         </activity-alias>
 
+        <!-- One playback service per launcher icon so Android Auto shows the chosen app icon. -->
         <service
             android:name=".PlaybackService"
             android:exported="true"
+            android:icon="@mipmap/ic_launcher_basic"
             android:foregroundServiceType="mediaPlayback">
             <intent-filter>
                 <action android:name="androidx.media3.session.MediaLibraryService" />
@@ -103,6 +121,42 @@
                 <action android:name="android.intent.action.MEDIA_BUTTON" />
             </intent-filter>
         </service>
+
+        <service
+            android:name=".playback.PlaybackServiceCrimson"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_crimson"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaLibraryService" />
+                <action android:name="androidx.media3.session.MediaSessionService" />
+                <action android:name="android.media.browse.MediaBrowserService" />
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".playback.PlaybackServiceMaterial3"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_material3"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaLibraryService" />
+                <action android:name="androidx.media3.session.MediaSessionService" />
+                <action android:name="android.media.browse.MediaBrowserService" />
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </service>
+
+        <receiver
+            android:name="androidx.media3.session.MediaButtonReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
 
         <service
             android:name=".data.DownloadForegroundService"
@@ -146,6 +200,10 @@
             android:resource="@xml/automotive_app_desc" />
 
         <meta-data
+            android:name="com.google.android.gms.car.notification.SmallIcon"
+            android:resource="@drawable/ic_sonata_moon" />
+
+        <meta-data
             android:name="com.google.android.wearable.standalone"
             android:value="true" />
 
@@ -158,6 +216,12 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/sonata_file_paths" />
         </provider>
+
+        <provider
+            android:name=".playback.SonataAutoArtworkProvider"
+            android:authorities="${applicationId}.autoartwork"
+            android:exported="true"
+            android:grantUriPermissions="true" />
     </application>
 
 </manifest>

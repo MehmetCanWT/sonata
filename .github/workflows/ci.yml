@@ -14,6 +14,15 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  SCCACHE_VERSION: "v0.22.0"
+  SCCACHE_GHA_ENABLED: "true"
+  SCCACHE_GHA_VERSION: "v1"
+  SCCACHE_IDLE_TIMEOUT: "0"
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "5"
+  CARGO_HTTP_TIMEOUT: "60"
+
 jobs:
   changes:
     runs-on: ubuntu-latest
@@ -110,12 +119,22 @@ jobs:
     if: needs.changes.outputs.rust_desktop_tui == 'true' || needs.changes.outputs.android_native == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    env:
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_RW_MODE: ${{ github.event_name == 'pull_request' && 'READ_ONLY' || 'READ_WRITE' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: rustfmt, clippy
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: ${{ env.SCCACHE_VERSION }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          cache-targets: false
+          cache-on-failure: true
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
@@ -182,6 +201,38 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+        with:
+          gradle-home-cache-cleanup: true
+      - name: Ensure Android SDK 37
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [[ ( ! -d "${SDK_ROOT}/platforms/android-37" && ! -d "${SDK_ROOT}/platforms/android-37.0" ) || ! -d "${SDK_ROOT}/build-tools/37.0.0" ]]; then
+            SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+            if [[ ! -x "${SDKMANAGER}" ]]; then
+              SDKMANAGER="$(find "${SDK_ROOT}/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)"
+            fi
+            set +o pipefail
+            yes | "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --licenses >/dev/null || true
+            set -o pipefail
+            for attempt in 1 2 3; do
+              if "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" \
+                "platforms;android-37.0" \
+                "build-tools;37.0.0"; then
+                break
+              fi
+              if [[ "${attempt}" -eq 3 ]]; then
+                echo "sdkmanager failed after 3 attempts" >&2
+                exit 1
+              fi
+              echo "sdkmanager attempt ${attempt} failed; retrying in 10s..." >&2
+              sleep 10
+            done
+          fi
+          {
+            echo "ANDROID_HOME=${SDK_ROOT}"
+            echo "ANDROID_SDK_ROOT=${SDK_ROOT}"
+          } >> "${GITHUB_ENV}"
       - name: Run Android JVM unit tests (FOSS & GMS) and FOSS Lint
         working-directory: android
         run: ./gradlew testFossDebugUnitTest testGmsDebugUnitTest :app:lintFossDebug --console=plain
@@ -194,14 +245,23 @@ jobs:
     if: needs.changes.outputs.android_native == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_RW_MODE: ${{ github.event_name == 'pull_request' && 'READ_ONLY' || 'READ_WRITE' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: aarch64-linux-android
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: ${{ env.SCCACHE_VERSION }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: android-arm64
+          cache-targets: false
+          cache-on-failure: true
       - name: Install cargo-ndk
         uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2
         with:
@@ -220,7 +280,7 @@ jobs:
           } >> "$GITHUB_ENV"
       - name: Build arm64-v8a libsonata_android.so
         run: |
-          cargo ndk -t arm64-v8a -P 31 -o android/app/src/main/jniLibs build -p sonata-android --release --locked
+          cargo ndk -t arm64-v8a -P 33 -o android/app/src/main/jniLibs build -p sonata-android --release --locked
           ls -lh android/app/src/main/jniLibs/arm64-v8a/libsonata_android.so
           stat -c 'arm64 libsonata_android.so bytes=%s (ADR-0001 baseline=7923992)' android/app/src/main/jniLibs/arm64-v8a/libsonata_android.so
 
@@ -228,19 +288,30 @@ jobs:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     timeout-minutes: 45
+    env:
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_RW_MODE: ${{ github.event_name == 'pull_request' && 'READ_ONLY' || 'READ_WRITE' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: aarch64-linux-android
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: ${{ env.SCCACHE_VERSION }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: android-arm64-inst
+          cache-targets: false
+          cache-on-failure: true
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+        with:
+          gradle-home-cache-cleanup: true
       - name: Install cargo-ndk
         uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2
         with:
@@ -253,7 +324,7 @@ jobs:
           yes | "${SDKMANAGER}" --licenses >/dev/null || true
           set -o pipefail
           "${SDKMANAGER}" "ndk;27.2.12479018" >/dev/null
-          ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/27.2.12479018" ANDROID_NDK_ROOT="${ANDROID_HOME}/ndk/27.2.12479018" cargo ndk -t arm64-v8a -P 31 -o android/app/src/main/jniLibs build -p sonata-android --release --locked
+          ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/27.2.12479018" ANDROID_NDK_ROOT="${ANDROID_HOME}/ndk/27.2.12479018" cargo ndk -t arm64-v8a -P 33 -o android/app/src/main/jniLibs build -p sonata-android --release --locked
           LIBCPP=""
           for candidate in "${ANDROID_HOME}/ndk/27.2.12479018/toolchains/llvm/prebuilt"/*/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so; do
             if [ -s "${candidate}" ]; then
@@ -284,14 +355,23 @@ jobs:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
+    env:
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_RW_MODE: ${{ github.event_name == 'pull_request' && 'READ_ONLY' || 'READ_WRITE' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: clippy
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: ${{ env.SCCACHE_VERSION }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: cross-${{ matrix.os }}
+          cache-targets: false
+          cache-on-failure: true
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"

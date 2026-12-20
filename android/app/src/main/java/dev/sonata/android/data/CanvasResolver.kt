@@ -7,6 +7,7 @@ import kotlinx.coroutines.sync.withLock
 import uniffi.sonata_android.AndroidMotionMedia
 import uniffi.sonata_android.AndroidTrack
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 /**
  * Resolved animated album artwork (looping video clip) for a track.
@@ -36,11 +37,17 @@ internal fun AndroidMotionMedia.toCanvasMedia(): CanvasMedia = CanvasMedia(
  */
 object CanvasResolver {
     private const val MAX_CACHE_ENTRIES = 64
+    // Offline lookups can return null and CDN playlists can expire during long car sessions.
+    private val missLifetime = TimeUnit.MINUTES.toNanos(1)
+    private val clipLifetime = TimeUnit.MINUTES.toNanos(30)
 
     private data class CacheEntry(
         val media: CanvasMedia?,
         val resolvedWithAlbum: Boolean,
-    )
+        val createdAt: Long = System.nanoTime(),
+    ) {
+        fun fresh(): Boolean = System.nanoTime() - createdAt < if (media == null) missLifetime else clipLifetime
+    }
 
     private data class KeyLock(
         val mutex: Mutex = Mutex(),
@@ -105,7 +112,7 @@ object CanvasResolver {
      */
     fun cached(videoId: String): CanvasMedia? {
         if (videoId.isBlank()) return null
-        return synchronized(cache) { cache[videoId]?.media }
+        return synchronized(cache) { cache[videoId]?.takeIf { it.fresh() }?.media }
     }
 
     /**
@@ -133,7 +140,7 @@ object CanvasResolver {
         return withKeyLock(cacheKey) {
             synchronized(cache) {
                 val existing = cache[cacheKey]
-                if (existing != null && (existing.media != null || existing.resolvedWithAlbum || !hasAlbum)) {
+                if (existing != null && existing.fresh() && (existing.media != null || existing.resolvedWithAlbum || !hasAlbum)) {
                     return@withKeyLock existing.media
                 }
             }
@@ -160,11 +167,11 @@ object CanvasResolver {
                     ?.toCanvasMedia()
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (err: Throwable) {
+            } catch (err: Exception) {
                 runCatching {
-                    Log.w("SonataCanvas", "Rust motion discovery error: ${err.message}")
+                    Log.w("SonataCanvas", "Motion discovery failed: ${err.javaClass.simpleName}")
                 }
-                null
+                return@withKeyLock null
             }
 
             synchronized(cache) {

@@ -3,6 +3,8 @@ package dev.sonata.android
 import dev.sonata.android.data.AnimatedArtworkReaction
 import dev.sonata.android.data.AppLanguage
 import dev.sonata.android.data.AudioQualityTier
+import dev.sonata.android.data.CarLyricsLines
+import dev.sonata.android.data.CarLyricsStyle
 import dev.sonata.android.data.AutoDownloadLikedReaction
 import dev.sonata.android.data.CustomEqPreset
 import dev.sonata.android.data.DesignTheme
@@ -133,6 +135,20 @@ class SettingsSchemaAndReactionTest {
         connectDeviceName = "Pixel Studio",
         lastFmEnabled = true,
         listenBrainzEnabled = true,
+        carLyricsEnabled = true,
+        carLyricsOnPhoneEnabled = true,
+        carLyricsStyle = CarLyricsStyle.LINES,
+        carLyricsKeepTitle = true,
+        carLyricsLines = CarLyricsLines.ONE_LINE,
+        carLyricsTranslationEnabled = true,
+        carGridEnabled = false,
+        carFoldersCsv = "library,recent",
+        carSessionButtonsCsv = "LIKE,BACK_10,AHEAD_30",
+        carHoldSeekEnabled = true,
+        carHoldSeekSeconds = 15,
+        carScreenOnEnabled = true,
+        carDeviceKey = "bt:car-stereo",
+        carDeviceName = "My Car Audio",
     )
 
     @Test

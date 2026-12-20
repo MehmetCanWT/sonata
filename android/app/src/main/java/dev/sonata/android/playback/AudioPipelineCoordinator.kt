@@ -78,6 +78,7 @@ data class AudioEngineConfig(
  * Atomic immutable bundle of queue/session callbacks shared between the ViewModel queue controller,
  * MediaSession/Auto controllers, widgets, and [PlaybackService].
  */
+@OptIn(UnstableApi::class)
 internal data class QueueCallbacks(
     val canSkipNext: () -> Boolean = DEFAULT_FALSE,
     val canSkipPrevious: () -> Boolean = DEFAULT_FALSE,
@@ -94,8 +95,20 @@ internal data class QueueCallbacks(
     val onCrossfadeCommitted: (String) -> Unit = DEFAULT_STRING_UNIT,
     val onExternalSeek: (Long) -> Unit = DEFAULT_LONG_UNIT,
     val onSetCurrentTrackLiked: (Boolean) -> Unit = DEFAULT_BOOLEAN_UNIT,
+    val onToggleShuffle: () -> Unit = DEFAULT_UNIT,
+    val onCycleRepeat: () -> Unit = DEFAULT_UNIT,
+    val onStartRadio: () -> Unit = DEFAULT_UNIT,
+    val onDislikeCurrentTrack: () -> Unit = DEFAULT_UNIT,
+    val onPlayAutoAction: ((mediaId: String, asDjSet: Boolean) -> Unit)? = null,
+    val onVoiceSearch: (suspend (VoiceRequest, String?) -> VoiceSearchOutcome)? = null,
+    val onToggleCarLyrics: ((carEnabled: Boolean, phoneEnabled: Boolean) -> Unit)? = null,
+    val carPreferences: dev.sonata.android.data.SonataPreferences? = null,
+    val activeTrack: () -> uniffi.sonata_android.AndroidTrack? = { null },
+    val currentLyrics: (String) -> List<uniffi.sonata_android.AndroidLyricLine> = { emptyList() },
+    val lyricOffsetMs: (String) -> Long = { 0L },
     val onWidgetTrackAction: ((WidgetControl, String) -> Unit)? = null,
     val onFlushPlaybackSession: ((String, Long) -> Unit)? = null,
+    val onPlaybackResumption: (suspend (isForPlayback: Boolean) -> androidx.media3.session.MediaSession.MediaItemsWithStartPosition?)? = null,
 ) {
     val isActive: Boolean
         get() = this != EMPTY
@@ -119,6 +132,7 @@ internal data class QueueCallbacks(
  */
 @OptIn(UnstableApi::class)
 interface AudioServicePort {
+    fun carPlaybackPositionMs(trackId: String): Long? = null
     fun attachVideoTextureViewInternal(textureView: TextureView)
     fun clearVideoTextureViewInternal(textureView: TextureView)
     fun playVideoStreamInternal(
@@ -570,6 +584,35 @@ class AudioPipelineCoordinator(
 
     val autoBrowser: SonataAutoBrowser = SonataAutoBrowser()
 
+    @Volatile
+    var onNotifyAutoChildrenChanged: ((parentId: String, itemCount: Int) -> Unit)? = null
+
+    fun notifyAutoChildrenChanged(parentId: String) {
+        val count = autoBrowser.countOfFolder(parentId)
+        onNotifyAutoChildrenChanged?.invoke(parentId, count)
+    }
+
+    @Volatile
+    var onRefreshCarSessionButtons: (() -> Unit)? = null
+
+    fun refreshCarSessionButtons() {
+        onRefreshCarSessionButtons?.invoke()
+    }
+
+    @Volatile
+    var onRefreshCarSessionExtras: (() -> Unit)? = null
+
+    fun refreshCarSessionExtras() {
+        onRefreshCarSessionExtras?.invoke()
+    }
+
+    @Volatile
+    var onRefreshCarLyrics: (() -> Unit)? = null
+
+    fun refreshCarLyrics() {
+        onRefreshCarLyrics?.invoke()
+    }
+
     private val streamHeadersLock = Any()
     private val streamHeadersByUrl = object : LinkedHashMap<String, Map<String, String>>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Map<String, String>>?): Boolean =
@@ -824,6 +867,9 @@ class AudioPipelineCoordinator(
             attachedService?.applyNormalizationInternal(updatedConfig.normalizationMode, 1.0f)
         }
     }
+
+    fun carPlaybackPositionMs(trackId: String): Long? =
+        attachedService?.carPlaybackPositionMs(trackId)
 
     fun refreshDynamicNormalizationGainDb() {
         if (_engineConfig.value.normalizationMode != NormalizationMode.DYNAMIC) return

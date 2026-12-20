@@ -12,6 +12,20 @@ import uniffi.sonata_android.AndroidHomeCardKind
 import uniffi.sonata_android.AndroidTrack
 
 class ThumbnailFallbackTest {
+    @Test
+    fun appleArtRejectsOtherRecordingsAndUntrustedHosts() {
+        val resolver = SonataThumbnailInterceptor
+        assertTrue(resolver.isAppleArtwork("https://is1-ssl.mzstatic.com/image/cover.jpg"))
+        assertTrue(!resolver.isAppleArtwork("https://mzstatic.com.other.test/cover.jpg"))
+        assertTrue(!resolver.isAppleArtwork("http://is1.mzstatic.com/cover.jpg"))
+        fun matches(artist: String, title: String, millis: Long) =
+            resolver.matchesAppleCandidate("artist", "artist", "track", artist, title, 180, millis)
+        assertTrue(matches("artist", "track", 182_000))
+        assertTrue(!matches("another artist", "track", 180_000))
+        assertTrue(!matches("artist", "track two", 180_000))
+        assertTrue(!matches("artist", "track", 218_000))
+    }
+
 
     private fun sampleTrack(
         id: String = "local:1",

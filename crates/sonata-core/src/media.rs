@@ -2,8 +2,8 @@
 //!
 //! 1. **Now Playing Payload**: Serializes playback metadata, active lyric line, and artwork links
 //!    via [`build_now_playing_json`].
-//! 2. **Cover Resolution**: [`resolve_track_cover`] queries Deezer, iTunes, and upscaled provider
-//!    thumbnails ([`upscale_artwork_url`]) for YouTube Music and Spotify tracks.
+//! 2. **Cover Resolution**: [`resolve_track_cover`] prefers matched Apple catalog artwork over upscaled provider
+//!    thumbnails ([`upscale_artwork_url`]) across music services, including YouTube Music and Spotify.
 //! 3. **Cache Keys & Motion Discovery Helpers**: Computes deterministic artwork/motion cache keys
 //!    and extracts Apple Music animated artwork URLs from HTML and HLS playlists.
 
@@ -697,53 +697,39 @@ pub async fn resolve_track_cover(
     } else {
         None
     };
-    if let Some(metadata) = cached_meta {
-        if matches!(
-            metadata.cover_source.as_str(),
-            "deezer" | "apple" | "ytm" | "spotify" | "jiosaavn" | "tidal" | "qobuz"
-        ) {
-            if let Some(url) = metadata
-                .cover_url
-                .filter(|url| is_jio || !is_legacy_cover(url))
-            {
-                return Some((upscale_artwork_url(&url), metadata.cover_source));
+    let cached = cached_meta.and_then(|metadata| {
+        let url = metadata.cover_url?;
+        if !is_jio && is_legacy_cover(&url) {
+            return None;
+        }
+        Some((upscale_artwork_url(&url), metadata.cover_source))
+    });
+    if let Some((url, source)) = &cached {
+        if source == "apple" && is_apple_artwork(url) {
+            return cached;
+        }
+    }
+
+    if !track.artist.trim().is_empty() && !track.title.trim().is_empty() {
+        if let Some(url) = fetch_itunes_cover(http, track).await {
+            if let Some(cache_db) = cache_db {
+                let db = cache_db.clone();
+                let track_id = track.id.clone();
+                let cover_url = url.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    db.set_track_cover(&track_id, &cover_url, "apple");
+                })
+                .await;
             }
+            return Some((url, "apple".to_owned()));
         }
     }
-
-    let has_meta = !track.artist.trim().is_empty() && !track.title.trim().is_empty();
-    let (url, source) = if has_meta {
-        if let Some(url) = fetch_deezer_cover(http, track).await {
-            (url, "deezer")
-        } else if let Some(url) = fetch_itunes_cover(http, track).await {
-            (url, "apple")
-        } else {
-            let url = track
-                .thumbnail_url
-                .as_deref()
-                .filter(|url| is_jio || !is_legacy_cover(url))
-                .map(upscale_artwork_url)?;
-            (url, fallback_source)
-        }
-    } else {
-        let url = track
-            .thumbnail_url
-            .as_deref()
-            .filter(|url| is_jio || !is_legacy_cover(url))
-            .map(upscale_artwork_url)?;
-        (url, fallback_source)
-    };
-
-    if let Some(cache_db) = cache_db {
-        let db = cache_db.clone();
-        let track_id = track.id.clone();
-        let cover_url = url.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            db.set_track_cover(&track_id, &cover_url, source);
-        })
-        .await;
-    }
-    Some((url, source.to_string()))
+    track
+        .thumbnail_url
+        .as_deref()
+        .filter(|url| !url.trim().is_empty() && (is_jio || !is_legacy_cover(url)))
+        .map(|url| (upscale_artwork_url(url), fallback_source.to_owned()))
+        .or(cached)
 }
 
 pub fn motion_cache_key_hex(track: &Track) -> String {
@@ -924,70 +910,15 @@ pub(crate) async fn fetch_apple_album_urls(http: &Client, track: &Track) -> Vec<
     urls
 }
 
-async fn fetch_deezer_cover(http: &Client, track: &Track) -> Option<String> {
-    let clean_title = clean_cover_title(&track.title);
-    let query = format!("{} {clean_title}", track.artist.trim());
-    let response = http
-        .get("https://api.deezer.com/search/track")
-        .query(&[("q", query.as_str()), ("limit", "5")])
-        .timeout(std::time::Duration::from_secs(3))
-        .send()
-        .await
-        .ok()?;
-    if !response.status().is_success() {
-        return None;
-    }
-    let payload: serde_json::Value =
-        crate::providers::read_response_json_limited(response, MAX_MEDIA_JSON_BYTES, "deezer")
-            .await
-            .ok()?;
-    let results = payload.get("data")?.as_array()?;
-    results
-        .iter()
-        .filter(|candidate| deezer_candidate_matches(candidate, track))
-        .find_map(|candidate| {
-            let album = candidate.get("album")?;
-            album
-                .get("cover_xl")
-                .or_else(|| album.get("cover_big"))
-                .and_then(serde_json::Value::as_str)
-                .filter(|url| !url.trim().is_empty())
-                .map(str::to_string)
-        })
-}
-
-fn deezer_candidate_matches(candidate: &serde_json::Value, track: &Track) -> bool {
-    if let (Some(req_dur), Some(cand_dur)) = (
-        track.duration_secs,
-        candidate
-            .get("duration")
-            .and_then(serde_json::Value::as_u64),
-    ) {
-        if cand_dur > 0 && req_dur.abs_diff(cand_dur) > 6 {
-            return false;
-        }
-    }
-    let artist = candidate
-        .pointer("/artist/name")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("");
-    let title = candidate
-        .get("title")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("");
-    if [artist, title].iter().any(|text| {
-        let lower = text.to_ascii_lowercase();
-        ["karaoke", "tribute", "ringtone", "made famous"]
-            .iter()
-            .any(|blocked| lower.contains(blocked))
-    }) {
-        return false;
-    }
-    if !modifier_versions_match(&track.title, title) {
-        return false;
-    }
-    similarity(&track.artist, artist) >= 0.75
-        && similarity(&clean_cover_title(&track.title), &clean_cover_title(title)) >= 0.80
+fn is_apple_artwork(raw: &str) -> bool {
+    reqwest::Url::parse(raw).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url
+                .host_str()
+                .is_some_and(|host| host.ends_with(".mzstatic.com"))
+    })
 }
 
 async fn fetch_itunes_cover(http: &Client, track: &Track) -> Option<String> {
@@ -1016,6 +947,7 @@ async fn fetch_itunes_cover(http: &Client, track: &Track) -> Option<String> {
             candidate
                 .get("artworkUrl100")
                 .and_then(serde_json::Value::as_str)
+                .filter(|url| is_apple_artwork(url))
                 .map(upscale_artwork_url)
         })
 }
@@ -1168,6 +1100,18 @@ fn is_legacy_cover(url: &str) -> bool {
 mod tests {
     use super::*;
     use crate::providers::ProviderSource;
+
+    #[test]
+    fn apple_artwork_requires_a_secure_apple_cdn_url() {
+        assert!(is_apple_artwork(
+            "https://is1-ssl.mzstatic.com/image/cover.jpg"
+        ));
+        assert!(!is_apple_artwork(
+            "https://mzstatic.com.example.org/cover.jpg"
+        ));
+        assert!(!is_apple_artwork("https://user@is1.mzstatic.com/cover.jpg"));
+        assert!(!is_apple_artwork("http://is1.mzstatic.com/cover.jpg"));
+    }
 
     #[test]
     fn builds_external_now_playing_json() {

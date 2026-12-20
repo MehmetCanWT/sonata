@@ -4,7 +4,9 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Handler
+import android.os.SystemClock
 import android.util.Log
+import android.view.KeyEvent
 import android.view.TextureView
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
@@ -31,16 +33,25 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
+import dev.sonata.android.data.CarSessionButton
 import dev.sonata.android.data.NormalizationMode
 import dev.sonata.android.data.SmbAwareDataSourceFactory
 import dev.sonata.android.data.SmbDataSourceFactory
+import dev.sonata.android.data.SonataPreferences
 import dev.sonata.android.playback.AudioOutputDeviceRouter
 import dev.sonata.android.playback.AudioPipelineCoordinator
 import dev.sonata.android.playback.AudioPipelineEvent
 import dev.sonata.android.playback.AudioServicePort
+import dev.sonata.android.playback.CarHoldSeek
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelProvider
+import dev.sonata.android.playback.VoiceSearchOutcome
+import dev.sonata.android.playback.CarLyricsConfig
+import dev.sonata.android.playback.CarLyricsDriver
 import dev.sonata.android.playback.ChunkedDataSource
 import dev.sonata.android.playback.ClientAwareHttpDataSourceFactory
 import dev.sonata.android.playback.DeckHandle
@@ -51,8 +62,10 @@ import dev.sonata.android.playback.EqualizerState
 import dev.sonata.android.playback.MediaPipelineStore
 import dev.sonata.android.playback.MediaPipelineTelemetry
 import dev.sonata.android.playback.ParsedReplayGainTags
+import dev.sonata.android.playback.PlaybackServices
 import dev.sonata.android.playback.PlaybackSessionStore
 import dev.sonata.android.playback.QueueAwarePlayer
+import dev.sonata.android.playback.SonataCoilBitmapLoader
 import dev.sonata.android.playback.SonataDspAudioProcessor
 import dev.sonata.android.playback.SonataMediaSessionController
 import dev.sonata.android.playback.UsbBitPerfectController
@@ -60,6 +73,7 @@ import dev.sonata.android.playback.UsbBitPerfectTelemetry
 import dev.sonata.android.playback.extractReplayGainFromMedia3Metadata
 import dev.sonata.android.ui.i18n.SonataStrings
 import dev.sonata.android.ui.i18n.SonataStringsResolver
+import dev.sonata.android.ui.i18n.ecosystemStrings
 import dev.sonata.android.ui.i18n.resolveAppSonataStrings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -128,7 +142,7 @@ internal fun isTrustedMediaController(
 )
 
 @OptIn(UnstableApi::class)
-class PlaybackService : MediaLibraryService(), AudioServicePort {
+open class PlaybackService : MediaLibraryService(), AudioServicePort {
     private val coordinator: AudioPipelineCoordinator = AudioPipelineCoordinator.shared
     private var mediaSession: MediaLibrarySession? = null
     private var activeSessionPlayer: QueueAwarePlayer? = null
@@ -146,6 +160,17 @@ class PlaybackService : MediaLibraryService(), AudioServicePort {
     private var pipelineTelemetry: MediaPipelineTelemetry? = null
     @OptIn(UnstableApi::class)
     private var crossfadeController: DualDeckCrossfadeController? = null
+    private var servicePrefs: SonataPreferences? = null
+    private val carPrefs get() = coordinator.queueCallbacks.carPreferences ?: servicePrefs
+    private val carSessionStore = ViewModelStore()
+    private var carLyricsDriver: CarLyricsDriver? = null
+    private val carHoldSeek = CarHoldSeek()
+    @Volatile
+    private var heldTracks: Boolean = false
+    @Volatile
+    private var carQuietPrepare: Boolean = false
+    @Volatile
+    private var carSeedJob: kotlinx.coroutines.Job? = null
 
     private val musicAudioAttributes: AudioAttributes = AudioAttributes.Builder()
         .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -162,6 +187,8 @@ class PlaybackService : MediaLibraryService(), AudioServicePort {
     override fun onCreate() {
         super.onCreate()
         isServiceDestroyed = false
+        PlaybackServices.running = javaClass
+        val prefs = SonataPreferences(applicationContext).also { servicePrefs = it }
         SonataStringsResolver.registerProvider { resolveAppSonataStrings(applicationContext) }
         pipelineTelemetry = MediaPipelineTelemetry(applicationContext, serviceScope, coordinator)
 
@@ -224,11 +251,88 @@ class PlaybackService : MediaLibraryService(), AudioServicePort {
                 .apply { setSmallIcon(NOTIFICATION_SMALL_ICON_RES) },
         )
 
+        val carLyrics = CarLyricsDriver(
+            context = applicationContext,
+            scope = CoroutineScope(serviceScope.coroutineContext + Dispatchers.Main.immediate),
+            configProvider = {
+                val s = carPrefs?.state?.value ?: prefs.state.value
+                CarLyricsConfig(
+                    inCarEnabled = s.carLyricsEnabled,
+                    onPhoneEnabled = s.carLyricsOnPhoneEnabled,
+                    style = s.carLyricsStyle,
+                    keepTitle = s.carLyricsKeepTitle,
+                    linesMode = s.carLyricsLines,
+                    translationEnabled = s.lyricsTranslationEnabled && s.carLyricsTranslationEnabled,
+                    translationLang = s.effectiveLyricsTranslationLang(),
+                    offsetMs = coordinator.queueCallbacks.activeTrack()?.let { coordinator.queueCallbacks.lyricOffsetMs(it.id) } ?: s.lyricsOffsetMs,
+                )
+            },
+            activeTrackProvider = {
+                val activeId = exoPlayerInstance?.currentMediaItem?.mediaId ?: return@CarLyricsDriver null
+                coordinator.queueCallbacks.activeTrack()?.takeIf { it.id == activeId }
+            },
+            lyricsProvider = { track -> coordinator.queueCallbacks.currentLyrics(track.id) },
+            positionMsProvider = { exoPlayerInstance?.currentPosition?.coerceAtLeast(0L) ?: 0L },
+            isPlayingProvider = { exoPlayerInstance?.isPlaying == true },
+            onOverlayChanged = { overlay ->
+                postOnPlayer { activeSessionPlayer?.setCarLyricOverlay(overlay) }
+            },
+            onPlaceChanged = {
+                postOnPlayer { updateCarSessionButtons() }
+            },
+            onToggleSettings = { carEnabled, phoneEnabled ->
+                coordinator.queueCallbacks.onToggleCarLyrics?.invoke(carEnabled, phoneEnabled)
+                    ?: prefs.update {
+                        it.copy(
+                            carLyricsEnabled = carEnabled,
+                            carLyricsOnPhoneEnabled = phoneEnabled,
+                        )
+                    }
+            },
+        ).also {
+            carLyricsDriver = it
+            it.start()
+        }
+
         val sessionController = SonataMediaSessionController(
             ownPackage = packageName,
             autoBrowser = coordinator.autoBrowser,
+            scope = serviceScope,
             onPlayMediaId = { mediaId -> coordinator.queueCallbacks.onPlayMediaId(mediaId) },
             onSetCurrentTrackLiked = { liked -> coordinator.queueCallbacks.onSetCurrentTrackLiked(liked) },
+            onPlayActionItem = { mediaId, asDj ->
+                coordinator.queueCallbacks.onPlayAutoAction?.invoke(mediaId, asDj)
+                    ?: coordinator.queueCallbacks.onPlayMediaId(mediaId)
+            },
+            onVoiceSearch = { request, query ->
+                coordinator.queueCallbacks.onVoiceSearch?.invoke(request, query) ?: VoiceSearchOutcome.Offline
+            },
+            onCarConnectionChanged = { connected ->
+                carLyrics.carConnected = connected
+                if (connected) {
+                    ensureCarSessionOwner()
+                    postOnPlayer {
+                        prepareForCar()
+                        carLyrics.refresh()
+                        updateCarSessionButtons()
+                        updateCarSessionExtras()
+                    }
+                } else {
+                    postOnPlayer {
+                        if (exoPlayerInstance?.isPlaying != true) {
+                            clearCarSessionStoreOnMain()
+                        }
+                    }
+                }
+            },
+            onEnsureCarOwner = ::ensureCarSessionOwner,
+            onPlaybackResumption = { isForPlayback ->
+                resolveResumptionForCar(isForPlayback)
+            },
+            onCarCustomCommand = { action -> handleCarCustomCommand(action) },
+            onCarHoldSeekCommand = { forward, key -> handleCarHoldCommand(forward, key) },
+            onCarHoldSeekKey = { keyEvent, key -> handleCarHoldKey(keyEvent, key) },
+            stringsProvider = { coordinator.autoBrowser.stringsProvider() },
         )
         val sessionPlayer = createSessionPlayer(exoPlayer)
         activeSessionPlayer = sessionPlayer
@@ -240,8 +344,297 @@ class PlaybackService : MediaLibraryService(), AudioServicePort {
             SESSION_ACTIVITY_PENDING_INTENT_FLAGS,
         )
         mediaSession = MediaLibrarySession.Builder(this, sessionPlayer, sessionController.createCallback())
+            .setId(PlaybackServices.sessionIdFor(javaClass))
+            .setBitmapLoader(SonataCoilBitmapLoader.forSession(SonataCoilBitmapLoader(this, serviceScope)))
             .setSessionActivity(sessionActivityIntent)
             .build()
+        setShowNotificationForIdlePlayer(SHOW_NOTIFICATION_FOR_IDLE_PLAYER_ALWAYS)
+        coordinator.onNotifyAutoChildrenChanged = { parentId, count ->
+            postOnPlayer { mediaSession?.notifyChildrenChanged(parentId, count, null) }
+        }
+        coordinator.onRefreshCarSessionButtons = {
+            postOnPlayer { updateCarSessionButtons() }
+        }
+        coordinator.onRefreshCarSessionExtras = {
+            postOnPlayer { updateCarSessionExtras() }
+        }
+        coordinator.onRefreshCarLyrics = {
+            postOnPlayer { carLyrics.refresh() }
+        }
+        updateCarSessionButtons()
+        updateCarSessionExtras()
+    }
+
+    private fun ensureCarSessionOwner() {
+        val mainLooper = android.os.Looper.getMainLooper()
+        if (android.os.Looper.myLooper() == mainLooper) {
+            if (!isServiceDestroyed) {
+                ViewModelProvider(carSessionStore, ViewModelProvider.AndroidViewModelFactory(application))
+                    .get(SonataSessionOwner::class.java)
+            }
+        } else {
+            Handler(mainLooper).post {
+                if (!isServiceDestroyed) {
+                    ViewModelProvider(carSessionStore, ViewModelProvider.AndroidViewModelFactory(application))
+                        .get(SonataSessionOwner::class.java)
+                }
+            }
+        }
+    }
+
+    private suspend fun ensureCarSessionOwnerAwait() {
+        val mainLooper = android.os.Looper.getMainLooper()
+        if (android.os.Looper.myLooper() == mainLooper) {
+            if (!isServiceDestroyed) {
+                ViewModelProvider(carSessionStore, ViewModelProvider.AndroidViewModelFactory(application))
+                    .get(SonataSessionOwner::class.java)
+            }
+            return
+        }
+        val done = kotlinx.coroutines.CompletableDeferred<Unit>()
+        Handler(mainLooper).post {
+            try {
+                if (!isServiceDestroyed) {
+                    ViewModelProvider(carSessionStore, ViewModelProvider.AndroidViewModelFactory(application))
+                        .get(SonataSessionOwner::class.java)
+                }
+                done.complete(Unit)
+            } catch (t: Throwable) {
+                done.completeExceptionally(t)
+            }
+        }
+        done.await()
+    }
+
+    private fun clearCarSessionStoreOnMain() {
+        val mainLooper = android.os.Looper.getMainLooper()
+        if (android.os.Looper.myLooper() == mainLooper) {
+            runCatching { carSessionStore.clear() }
+        } else {
+            Handler(mainLooper).post { runCatching { carSessionStore.clear() } }
+        }
+    }
+
+    private fun updateCarSessionExtras() {
+        val session = mediaSession ?: return
+        val grid = carPrefs?.state?.value?.carGridEnabled ?: true
+        val extras = android.os.Bundle().apply {
+            putBoolean(androidx.media3.session.MediaConstants.EXTRAS_KEY_SLOT_RESERVATION_SEEK_TO_PREV, true)
+            putBoolean(androidx.media3.session.MediaConstants.EXTRAS_KEY_SLOT_RESERVATION_SEEK_TO_NEXT, true)
+            putBoolean("android.support.wearable.media.extra.RESERVE_SLOT_SKIP_TO_PREVIOUS", true)
+            putBoolean("android.support.wearable.media.extra.RESERVE_SLOT_SKIP_TO_NEXT", true)
+            putBoolean(SonataMediaSessionController.EXTRA_CONTENT_STYLE_SUPPORTED, true)
+            putInt(
+                androidx.media3.session.MediaConstants.EXTRAS_KEY_CONTENT_STYLE_BROWSABLE,
+                if (grid) androidx.media3.session.MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_GRID_ITEM
+                else androidx.media3.session.MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM,
+            )
+            putInt(
+                androidx.media3.session.MediaConstants.EXTRAS_KEY_CONTENT_STYLE_PLAYABLE,
+                androidx.media3.session.MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM,
+            )
+        }
+        runCatching { session.setSessionExtras(extras) }
+    }
+
+    private suspend fun resolveResumptionForCar(
+        isForPlayback: Boolean,
+    ): MediaSession.MediaItemsWithStartPosition? {
+        ensureCarSessionOwnerAwait()
+        var cb = coordinator.queueCallbacks.onPlaybackResumption
+        var attempts = 0
+        while (cb == null && attempts < 10) {
+            kotlinx.coroutines.delay(100L)
+            cb = coordinator.queueCallbacks.onPlaybackResumption
+            attempts++
+        }
+        if (cb != null) {
+            return cb.invoke(isForPlayback)
+        }
+        val session = PlaybackSessionStore.load(
+            PlaybackSessionStore.sessionFile(applicationContext.filesDir),
+            personalOnly = false,
+        )
+        val track = session?.let { s -> s.queue.getOrNull(s.queueIndex) ?: s.queue.firstOrNull() }
+        if (!isForPlayback && session != null && track != null) {
+            val durMs = (track.durationSecs?.toLong() ?: 0L) * 1_000L
+            val posMs = PlaybackSessionStore.sanitizeResumePositionMs(session.positionMs, durMs)
+            val meta = androidx.media3.common.MediaMetadata.Builder()
+                .setTitle(track.title)
+                .setArtist(track.artist)
+                .setSubtitle(track.artist)
+                .setAlbumTitle(track.album)
+                .setIsPlayable(true)
+                .setMediaType(androidx.media3.common.MediaMetadata.MEDIA_TYPE_MUSIC)
+                .apply {
+                    if (durMs > 0L) setDurationMs(durMs)
+                    dev.sonata.android.playback.SonataAutoBrowser.defaultArtworkUri(
+                        dev.sonata.android.data.SonataThumbnailInterceptor.effectiveCoverUrl(track),
+                        dev.sonata.android.playback.SonataAutoBrowser.ICON_PLAYLIST,
+                    )?.let { setArtworkUri(it) }
+                }
+                .build()
+            val item = MediaItem.Builder()
+                .setMediaId(track.id)
+                .setMediaMetadata(meta)
+                .build()
+            return MediaSession.MediaItemsWithStartPosition(listOf(item), 0, posMs)
+        }
+        return null
+    }
+
+    private fun prepareForCar() {
+        val player = exoPlayerInstance ?: return
+        if (player.mediaItemCount > 0) {
+            if (player.playbackState != Player.STATE_IDLE || player.playerError != null) return
+            if (player.playWhenReady) return
+            carQuietPrepare = true
+            runCatching { player.prepare() }
+            return
+        }
+        if (carSeedJob?.isActive == true) return
+        carSeedJob = serviceScope.launch {
+            val resumed = kotlinx.coroutines.withTimeoutOrNull(10_000L) {
+                resolveResumptionForCar(isForPlayback = true)
+            } ?: return@launch
+            val item = resumed.mediaItems.getOrNull(resumed.startIndex.coerceAtLeast(0))
+                ?: resumed.mediaItems.firstOrNull()
+                ?: return@launch
+            if (item.localConfiguration != null) {
+                postOnPlayer {
+                    val activePlayer = exoPlayerInstance ?: return@postOnPlayer
+                    if (isServiceDestroyed || activePlayer.mediaItemCount > 0) return@postOnPlayer
+                    carQuietPrepare = true
+                    activePlayer.playWhenReady = false
+                    activePlayer.setMediaItem(item, resumed.startPositionMs.coerceAtLeast(0L))
+                    activePlayer.prepare()
+                    carLyricsDriver?.refresh()
+                    updateCarSessionButtons()
+                }
+            }
+        }
+    }
+
+    private fun handleCarHoldCommand(forward: Boolean, controllerKey: String): Boolean {
+        val settings = carPrefs?.state?.value ?: return false
+        val press = carHoldSeek.command(
+            from = controllerKey,
+            forward = forward,
+            nowMs = SystemClock.uptimeMillis(),
+            on = settings.carHoldSeekEnabled,
+            stepSeconds = settings.carHoldSeekSeconds,
+        )
+        val delta = press.seekMs ?: return false
+        val player = exoPlayerInstance ?: return false
+        val fallbackMs = (player.currentMediaItem?.mediaMetadata?.durationMs ?: 0L).coerceAtLeast(0L)
+        val target = CarHoldSeek.target(
+            positionMs = player.currentPosition.coerceAtLeast(0L),
+            deltaMs = delta,
+            durationMs = CarHoldSeek.lengthMs(player.duration, fallbackMs),
+        )
+        player.seekTo(target)
+        return true
+    }
+
+    private fun handleCarHoldKey(key: KeyEvent, controllerKey: String): Boolean {
+        val down = key.action == KeyEvent.ACTION_DOWN
+        if (!down && key.action != KeyEvent.ACTION_UP) return false
+        val settings = carPrefs?.state?.value ?: return false
+        val press = carHoldSeek.key(
+            from = controllerKey,
+            keyCode = key.keyCode,
+            down = down,
+            repeatCount = key.repeatCount,
+            nowMs = SystemClock.uptimeMillis(),
+            on = settings.carHoldSeekEnabled,
+            stepSeconds = settings.carHoldSeekSeconds,
+        ) ?: return false
+        val delta = press.seekMs ?: return false
+        val player = exoPlayerInstance ?: return false
+        val fallbackMs = (player.currentMediaItem?.mediaMetadata?.durationMs ?: 0L).coerceAtLeast(0L)
+        val target = CarHoldSeek.target(
+            positionMs = player.currentPosition.coerceAtLeast(0L),
+            deltaMs = delta,
+            durationMs = CarHoldSeek.lengthMs(player.duration, fallbackMs),
+        )
+        player.seekTo(target)
+        return true
+    }
+
+    private fun handleCarCustomCommand(action: String) {
+        val cb = coordinator.queueCallbacks
+        when (action) {
+            SonataMediaSessionController.ACTION_LIKE -> {
+                val activeId = exoPlayerInstance?.currentMediaItem?.mediaId ?: return
+                val liked = coordinator.autoBrowser.dataProvider.getLikedTracks().any { it.id == activeId }
+                cb.onSetCurrentTrackLiked(!liked)
+            }
+            SonataMediaSessionController.ACTION_SHUFFLE -> cb.onToggleShuffle()
+            SonataMediaSessionController.ACTION_REPEAT -> cb.onCycleRepeat()
+            SonataMediaSessionController.ACTION_CAR_LYRICS -> carLyricsDriver?.toggle()
+            SonataMediaSessionController.ACTION_RADIO -> cb.onStartRadio()
+            SonataMediaSessionController.ACTION_DISLIKE -> cb.onDislikeCurrentTrack()
+            SonataMediaSessionController.ACTION_BACK_10 -> postOnPlayer {
+                exoPlayerInstance?.let { p -> p.seekTo((p.currentPosition - 10_000L).coerceAtLeast(0L)) }
+            }
+            SonataMediaSessionController.ACTION_AHEAD_30 -> postOnPlayer {
+                exoPlayerInstance?.let { p ->
+                    val dur = p.duration
+                    val next = if (dur > 0L) (p.currentPosition + 30_000L).coerceAtMost((dur - 1_000L).coerceAtLeast(0L))
+                    else p.currentPosition + 30_000L
+                    p.seekTo(next.coerceAtLeast(0L))
+                }
+            }
+        }
+        postOnPlayer { updateCarSessionButtons() }
+    }
+
+    private fun updateCarSessionButtons() {
+        val session = mediaSession ?: return
+        val prefs = carPrefs?.state?.value ?: return
+        val strings = ecosystemStrings(prefs.appLanguage)
+        val activeId = exoPlayerInstance?.currentMediaItem?.mediaId
+        val liked = activeId != null && coordinator.autoBrowser.dataProvider.getLikedTracks().any { it.id == activeId }
+        val repeatMode = coordinator.queueCallbacks.currentRepeatMode()
+        val shuffleOn = prefs.shuffleEnabled
+        val lyricsShowing = carLyricsDriver?.buttonState?.showing == true
+
+        fun btn(icon: Int, label: String, cmd: androidx.media3.session.SessionCommand): CommandButton =
+            CommandButton.Builder(icon)
+                .setDisplayName(label)
+                .setSessionCommand(cmd)
+                .setSlots(CommandButton.SLOT_OVERFLOW)
+                .build()
+
+        val configured = CarSessionButton.parseCsv(prefs.carSessionButtonsCsv).take(CarSessionButton.MAX_VISIBLE).map { button ->
+            when (button) {
+                CarSessionButton.LIKE -> btn(
+                    if (liked) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED,
+                    if (liked) strings.autoUnlikeAction else strings.autoLikeAction,
+                    SonataMediaSessionController.CMD_LIKE,
+                )
+                CarSessionButton.SHUFFLE -> btn(
+                    if (shuffleOn) CommandButton.ICON_SHUFFLE_ON else CommandButton.ICON_SHUFFLE_OFF,
+                    if (shuffleOn) strings.autoShuffleOffAction else strings.autoShuffleAction,
+                    SonataMediaSessionController.CMD_SHUFFLE,
+                )
+                CarSessionButton.REPEAT -> when (repeatMode) {
+                    Player.REPEAT_MODE_ALL -> btn(CommandButton.ICON_REPEAT_ALL, strings.autoRepeatOneAction, SonataMediaSessionController.CMD_REPEAT)
+                    Player.REPEAT_MODE_ONE -> btn(CommandButton.ICON_REPEAT_ONE, strings.autoRepeatAllAction, SonataMediaSessionController.CMD_REPEAT)
+                    else -> btn(CommandButton.ICON_REPEAT_OFF, strings.autoRepeatAction, SonataMediaSessionController.CMD_REPEAT)
+                }
+                CarSessionButton.CAR_LYRICS -> btn(
+                    if (lyricsShowing) CommandButton.ICON_SUBTITLES else CommandButton.ICON_SUBTITLES_OFF,
+                    if (lyricsShowing) strings.autoHideLyricsAction else strings.autoShowLyricsAction,
+                    SonataMediaSessionController.CMD_CAR_LYRICS,
+                )
+                CarSessionButton.RADIO -> btn(CommandButton.ICON_RADIO, strings.autoStartRadioAction, SonataMediaSessionController.CMD_RADIO)
+                CarSessionButton.DISLIKE -> btn(CommandButton.ICON_THUMB_DOWN_UNFILLED, strings.autoDislikeAction, SonataMediaSessionController.CMD_DISLIKE)
+                CarSessionButton.BACK_10 -> btn(CommandButton.ICON_SKIP_BACK_10, strings.autoBack10Action, SonataMediaSessionController.CMD_BACK_10)
+                CarSessionButton.AHEAD_30 -> btn(CommandButton.ICON_SKIP_FORWARD_30, strings.autoAhead30Action, SonataMediaSessionController.CMD_AHEAD_30)
+            }
+        }
+        runCatching { session.setMediaButtonPreferences(configured) }
     }
 
     @OptIn(UnstableApi::class)
@@ -542,9 +935,12 @@ class PlaybackService : MediaLibraryService(), AudioServicePort {
     ): Player.Listener = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             if (exoPlayer !== exoPlayerInstance) return
+            if (mediaItem != null) heldTracks = true
             crossfadeController?.onActiveMediaItemTransition(mediaItem)
             coordinator.onMediaItemTransition(mediaItem)
             crossfadeController?.onAfterPipelineTransition()
+            carLyricsDriver?.refresh()
+            updateCarSessionButtons()
         }
 
         override fun onMetadata(metadata: Metadata) {
@@ -680,6 +1076,7 @@ class PlaybackService : MediaLibraryService(), AudioServicePort {
                 return
             }
             if (exoPlayer !== exoPlayerInstance) return
+            carQuietPrepare = false
             endedTransitionGuard.clear()
             xf?.resetCrossfadeState()
         }
@@ -835,6 +1232,13 @@ class PlaybackService : MediaLibraryService(), AudioServicePort {
         coordinator.dispatch(AudioPipelineEvent.UsbBitPerfectTelemetryChanged(telemetry))
     }
 
+    override fun carPlaybackPositionMs(trackId: String): Long? {
+        if (carLyricsDriver?.carConnected != true) return null
+        val player = exoPlayerInstance ?: return null
+        if (!player.applicationLooper.isCurrentThread || player.currentMediaItem?.mediaId != trackId) return null
+        return player.currentPosition.coerceAtLeast(0L)
+    }
+
     override fun currentNormalizationGainDb(): Float? = dspProcessor?.currentNormalizationGainDb()
 
     @OptIn(UnstableApi::class)
@@ -979,7 +1383,8 @@ class PlaybackService : MediaLibraryService(), AudioServicePort {
         val player = mediaSession?.player
         val activeMediaId = player?.currentMediaItem?.mediaId.orEmpty()
         val positionMs = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
-        if (activeMediaId.isNotBlank()) {
+        // Guard against an idle car-launched session overwriting the saved queue with empty state.
+        if (activeMediaId.isNotBlank() && heldTracks) {
             val flush = coordinator.queueCallbacks.onFlushPlaybackSession
             if (flush != null) {
                 flush(activeMediaId, positionMs)
@@ -1009,7 +1414,19 @@ class PlaybackService : MediaLibraryService(), AudioServicePort {
 
     @OptIn(UnstableApi::class)
     override fun onDestroy() {
+        clearCarSessionStoreOnMain()
         isServiceDestroyed = true
+        carSeedJob?.cancel()
+        carSeedJob = null
+        if (PlaybackServices.running == javaClass) {
+            PlaybackServices.running = null
+        }
+        carLyricsDriver?.stop()
+        carLyricsDriver = null
+        coordinator.onNotifyAutoChildrenChanged = null
+        coordinator.onRefreshCarSessionButtons = null
+        coordinator.onRefreshCarSessionExtras = null
+        coordinator.onRefreshCarLyrics = null
         endedTransitionGuard.clear()
         crossfadeController?.releaseOnDestroy()
         crossfadeController = null

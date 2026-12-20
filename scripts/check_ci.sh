@@ -152,7 +152,7 @@ if [[ "${RUN_ANDROID_NATIVE}" == "true" ]]; then
   if command -v cargo-ndk >/dev/null 2>&1 && [[ -d "${NDK_DIR}" ]]; then
     echo "[check_ci] 7. Android NDK arm64-v8a check"
     ANDROID_NDK_HOME="${NDK_DIR}" ANDROID_NDK_ROOT="${NDK_DIR}" \
-      cargo ndk -t arm64-v8a -P 31 check -p sonata-android --locked ${OFFLINE_FLAG}
+      cargo ndk -t arm64-v8a -P 33 check -p sonata-android --locked ${OFFLINE_FLAG}
   else
     echo "  (skipping cargo-ndk arm64-v8a check: cargo-ndk or NDK 27.2.12479018 not found)"
   fi

@@ -309,7 +309,7 @@ private fun <S, T> StateFlow<S>.collectSliceAsStateWithLifecycle(
 
 @Composable
 fun SonataApp(
-    vm: SonataViewModel = viewModel(),
+    vm: SonataViewModel = viewModel<SonataSessionOwner>().model,
     widgetLaunchFlow: StateFlow<WidgetLaunchEvent?> = MutableStateFlow(null),
     onConsumeWidgetLaunch: () -> Unit = {},
 ) {
@@ -319,6 +319,12 @@ fun SonataApp(
         return
     }
     val settings by vm.settings.collectAsStateWithLifecycle()
+    val isPlayingForCar by vm.playbackState.collectSliceAsStateWithLifecycle { it.isPlaying }
+    dev.sonata.android.ui.CarScreenOnEffect(
+        switchOn = settings.carScreenOnEnabled,
+        markedKey = settings.carDeviceKey,
+        isPlaying = isPlayingForCar,
+    )
     val supports120Hz by vm.ecosystemState.collectSliceAsStateWithLifecycle { it.supports120Hz }
 
     LaunchedEffect(settings.fpsLimit, supports120Hz) {
@@ -3002,6 +3008,8 @@ private fun SettingsSheetHost(
     val serversState by vm.serversState.collectAsStateWithLifecycle()
     val statusMessage by vm.statusMessage.collectAsStateWithLifecycle()
     val connectState by vm.connectState.collectAsStateWithLifecycle()
+    val playbackState by vm.playbackState.collectAsStateWithLifecycle()
+    val lyricsState by vm.lyricsState.collectAsStateWithLifecycle()
     val settingsDownloads by vm.downloads.collectAsStateWithLifecycle()
     val settingsDownloadBytes by vm.downloadsTotalBytes.collectAsStateWithLifecycle()
     val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
@@ -3139,6 +3147,14 @@ private fun SettingsSheetHost(
             statsSummary = ecosystemState.statsSummary,
             onOpenStats = vm::openStatsScreen,
             onOpenWatchSync = onOpenWatchSync,
+            previewTrack = playbackState.activeTrack,
+            previewLyrics = if (lyricsState.trackId == playbackState.activeTrack?.id) {
+                lyricsState.lyrics
+            } else {
+                emptyList()
+            },
+            previewIsPlaying = playbackState.isPlaying,
+            previewPositionMsProvider = { vm.playbackClock.positionMs },
         ),
     )
 }

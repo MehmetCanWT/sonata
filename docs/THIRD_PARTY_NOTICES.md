@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-Sonata incorporates and downloads optional third-party open-source models and runtime libraries for Automix analysis and playback transitions. All listed components are licensed under the MIT License.
+Sonata incorporates and downloads optional third-party open-source models and runtime libraries for Automix analysis and playback transitions. The Automix components listed below retain their MIT licenses.
 
 ---
 
@@ -131,3 +131,35 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Earlier Sonata code
+
+The current project is distributed under [GPL-3.0-only](../LICENSE). Earlier Sonata code remains available on the terms under which it was originally released. The original notice is preserved here.
+
+```text
+MIT License
+
+Copyright (c) 2026 MehmetCanWT
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## Android Auto reference
+
+Sonata's Android Auto integration follows the behavior of [Prism by Yigder and contributors](https://github.com/Yigder/Prism/tree/2655ff345019637bfa7fe2db40e57c0e39bb0e01) (GNU GPL v3). The integration uses Sonata's playback queue, catalog, settings and localization.

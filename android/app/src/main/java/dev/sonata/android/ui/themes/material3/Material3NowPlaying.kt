@@ -124,6 +124,7 @@ import dev.sonata.android.MixingVisualState
 import dev.sonata.android.PlaybackClockState
 import dev.sonata.android.Shape8
 import dev.sonata.android.SonataViewModel
+import dev.sonata.android.SonataSessionOwner
 import dev.sonata.android.backdrop.backdrops.layerBackdrop
 import dev.sonata.android.backdrop.backdrops.rememberLayerBackdrop
 import dev.sonata.android.data.ActiveDownload
@@ -517,7 +518,7 @@ internal fun Material3ExpressiveNowPlayingScreen(
     val strings = LocalSonataStrings.current
     val context = LocalContext.current
     val viewModelStoreOwner = LocalViewModelStoreOwner.current
-    val sharedVm: SonataViewModel? = viewModelStoreOwner?.let { viewModel(viewModelStoreOwner = it) }
+    val sharedVm: SonataViewModel? = viewModelStoreOwner?.let { viewModel<SonataSessionOwner>(viewModelStoreOwner = it).model }
     val detailState = sharedVm?.collectionDetailState?.collectAsStateWithLifecycle()?.value
 
     val resolvedOnSelectLyricFont: (String) -> Unit = onSelectLyricFont ?: { fontId ->
@@ -1199,7 +1200,7 @@ private fun M3ExpressiveTopBar(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(
-                text = if (videoModeEnabled) strings.videoMode.uppercase(Locale.getDefault()) else eyebrow,
+                text = if (videoModeEnabled) strings.videoMode.uppercase(LocalConfiguration.current.locales.get(0) ?: Locale.ROOT) else eyebrow,
                 style = MaterialTheme.typography.labelMedium.copy(
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Normal,

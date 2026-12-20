@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Android
+- Added Android Auto tabs, grouped home shelves, configurable playback controls, car lyrics and playlist actions. The car and phone share a playback queue, including when the car connects first.
+- Bound each car selection to its original list and position. Fixed empty uncached playlists, missing release icons and a player-thread crash during lyric updates.
+- Android Auto keeps the active lyric visible through backing vocals and blank cues. Short lyrics no longer repeat the song name. Longer lyrics use timed pages.
+- Animated cover lookups on Android can recover from temporary failures and refresh expired links. Album cards retry when track details arrive.
+
+### Artwork and licensing
+- Prefer matching Apple catalog covers across providers. Preserve source artwork when no suitable match is available. See the [privacy policy](PRIVACY.md) for lookup details.
+- Changed the project license to [GNU GPL version 3 only](../LICENSE). Prior releases retain their original terms.
+
 ## [1.2.2] - 2026-12-16
 
 ### Android

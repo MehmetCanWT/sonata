@@ -1,7 +1,11 @@
 package dev.sonata.android.playback
 
+import android.content.Intent
+import android.os.Bundle
 import android.os.Process
+import android.os.SystemClock
 import android.util.Log
+import android.view.KeyEvent
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -15,23 +19,31 @@ import androidx.media3.common.Metadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.Rating
 import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueGroup
-import androidx.media3.common.Rating
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaConstants
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
+import dev.sonata.android.ui.i18n.EcosystemStrings
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -83,7 +95,48 @@ internal class QueueAwarePlayer(
     @Volatile
     private var logicalRepeatMode: Int = sanitizeRepeatMode(initialRepeatMode)
 
+    @Volatile
+    private var carLyricOverlay: CarLyricOverlay? = null
+
     private val listenerMap = ConcurrentHashMap<Player.Listener, Player.Listener>()
+
+    fun setCarLyricOverlay(overlay: CarLyricOverlay?) {
+        if (overlay == null && carLyricOverlay == null) return
+        carLyricOverlay = overlay
+        val meta = mediaMetadata
+        val events = Player.Events(
+            FlagSet.Builder().add(Player.EVENT_MEDIA_METADATA_CHANGED).build(),
+        )
+        for (listener in listenerMap.keys) {
+            listener.onMediaMetadataChanged(meta)
+            listener.onEvents(this, events)
+        }
+    }
+
+    override fun getMediaMetadata(): MediaMetadata {
+        val base = super.getMediaMetadata()
+        val overlay = carLyricOverlay ?: return base
+        val currentId = super.getCurrentMediaItem()?.mediaId ?: return base
+        if (currentId != overlay.mediaId) return base
+        return base.buildUpon()
+            .setTitle(overlay.title)
+            .setDisplayTitle(overlay.title)
+            .setArtist(overlay.artist)
+            .apply {
+                if (overlay.subtitle != null) setSubtitle(overlay.subtitle)
+                if (overlay.artworkJpeg != null) {
+                    setArtworkData(overlay.artworkJpeg, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                    setArtworkUri(null)
+                }
+            }
+            .build()
+    }
+
+    override fun getCurrentTimeline(): Timeline {
+        val base = super.getCurrentTimeline()
+        if (!shuffleModeEnabled || base.windowCount <= 1) return base
+        return PlayOrderTimeline.of(base) ?: base
+    }
 
     // Explicit forwarding avoids Kotlin `by` delegation skipping Java 8 default methods on Player.Listener.
     @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
@@ -200,9 +253,15 @@ internal class QueueAwarePlayer(
     }
 
     override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
+        val baseTimeline = super.getCurrentTimeline()
+        val resolvedIndex = if (shuffleModeEnabled && baseTimeline.windowCount > 1) {
+            PlayOrderTimeline.of(baseTimeline)?.realIndexOf(mediaItemIndex) ?: mediaItemIndex
+        } else {
+            mediaItemIndex
+        }
         val clamped = positionMs.coerceAtLeast(0L)
         endedTransitionGuard.clear()
-        super.seekTo(mediaItemIndex, clamped)
+        super.seekTo(resolvedIndex, clamped)
         onSeekOverride?.invoke(clamped)
     }
 
@@ -360,9 +419,30 @@ internal class QueueAwarePlayer(
 internal class SonataMediaSessionController(
     private val ownPackage: String,
     private val autoBrowser: SonataAutoBrowser,
+    private val scope: CoroutineScope,
     private val onPlayMediaId: (String) -> Unit,
     private val onSetCurrentTrackLiked: (Boolean) -> Unit = {},
+    private val onPlayActionItem: (mediaId: String, asDjSet: Boolean) -> Unit = { _, _ -> },
+    private val onVoiceSearch: (suspend (VoiceRequest, String?) -> VoiceSearchOutcome)? = null,
+    private val onCarConnectionChanged: (Boolean) -> Unit = {},
+    private val onEnsureCarOwner: () -> Unit = {},
+    private val onPlaybackResumption: (suspend (isForPlayback: Boolean) -> MediaSession.MediaItemsWithStartPosition?)? = null,
+    private val onCarCustomCommand: (String) -> Unit = {},
+    private val onCarHoldSeekCommand: (forward: Boolean, controllerKey: String) -> Boolean = { _, _ -> false },
+    private val onCarHoldSeekKey: (key: KeyEvent, controllerKey: String) -> Boolean = { _, _ -> false },
+    private val stringsProvider: () -> EcosystemStrings = { autoBrowser.stringsProvider() },
 ) {
+    private val carControllers = ConcurrentHashMap.newKeySet<MediaSession.ControllerInfo>()
+
+    private fun isCarController(session: MediaSession, controller: MediaSession.ControllerInfo): Boolean =
+        controller.packageName == GEARHEAD_PACKAGE ||
+            runCatching {
+                session.isAutoCompanionController(controller) || session.isAutomotiveController(controller)
+            }.getOrDefault(false)
+
+    private fun controllerKey(controller: MediaSession.ControllerInfo): String =
+        "${controller.packageName}/${controller.uid}"
+
     fun createCallback(): MediaLibraryService.MediaLibrarySession.Callback =
         object : MediaLibraryService.MediaLibrarySession.Callback {
             override fun onConnect(
@@ -386,11 +466,19 @@ internal class SonataMediaSessionController(
                     )
                     return MediaSession.ConnectionResult.reject()
                 }
-                val sessionCommands = if (session is MediaLibraryService.MediaLibrarySession) {
+                if (isCarController(session, controller)) {
+                    carControllers += controller
+                    onEnsureCarOwner()
+                    onCarConnectionChanged(true)
+                }
+                val baseSessionCommands = if (session is MediaLibraryService.MediaLibrarySession) {
                     MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
                 } else {
                     MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
                 }
+                val sessionCommands = baseSessionCommands.buildUpon().apply {
+                    ALL_CUSTOM_COMMANDS.forEach { add(it) }
+                }.build()
                 val playerCommands = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
                     .remove(Player.COMMAND_SEEK_BACK)
                     .remove(Player.COMMAND_SEEK_FORWARD)
@@ -400,6 +488,63 @@ internal class SonataMediaSessionController(
                     .setAvailableSessionCommands(sessionCommands)
                     .setAvailablePlayerCommands(playerCommands)
                     .build()
+            }
+
+            override fun onDisconnected(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo,
+            ) {
+                if (carControllers.remove(controller)) {
+                    onCarConnectionChanged(carControllers.isNotEmpty())
+                }
+            }
+
+            override fun onPlayerCommandRequest(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo,
+                playerCommand: Int,
+            ): Int {
+                if (controller.packageName != ownPackage && isCarController(session, controller)) {
+                    val forward = when (playerCommand) {
+                        Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> true
+                        Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> false
+                        else -> null
+                    }
+                    if (forward != null && onCarHoldSeekCommand(forward, controllerKey(controller))) {
+                        return SessionError.INFO_CANCELLED
+                    }
+                }
+                return super.onPlayerCommandRequest(session, controller, playerCommand)
+            }
+
+            override fun onMediaButtonEvent(
+                session: MediaSession,
+                controllerInfo: MediaSession.ControllerInfo,
+                intent: Intent,
+            ): Boolean {
+                val isNotification = runCatching {
+                    session.isMediaNotificationController(controllerInfo)
+                }.getOrDefault(false)
+                val key = runCatching {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT)
+                }.getOrNull()
+                if (key != null && !isNotification && controllerInfo.packageName != ownPackage) {
+                    if (onCarHoldSeekKey(key, controllerKey(controllerInfo))) {
+                        return true
+                    }
+                }
+                return super.onMediaButtonEvent(session, controllerInfo, intent)
+            }
+
+            override fun onCustomCommand(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo,
+                customCommand: SessionCommand,
+                args: Bundle,
+            ): ListenableFuture<SessionResult> {
+                onCarCustomCommand(customCommand.customAction)
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
             }
 
             override fun onSetRating(
@@ -419,9 +564,76 @@ internal class SonataMediaSessionController(
                 browser: MediaSession.ControllerInfo,
                 params: MediaLibraryService.LibraryParams?,
             ): ListenableFuture<LibraryResult<MediaItem>> {
-                return Futures.immediateFuture(
-                    LibraryResult.ofItem(autoBrowser.getRootItem(), params),
+                val baseExtras = Bundle(params?.extras ?: Bundle.EMPTY).apply {
+                    putBoolean(EXTRA_CONTENT_STYLE_SUPPORTED, true)
+                    putBoolean(MediaConstants.EXTRAS_KEY_SLOT_RESERVATION_SEEK_TO_PREV, true)
+                    putBoolean(MediaConstants.EXTRAS_KEY_SLOT_RESERVATION_SEEK_TO_NEXT, true)
+                }
+                if (params?.isRecent == true) {
+                    val recentParams = MediaLibraryService.LibraryParams.Builder()
+                        .setExtras(baseExtras)
+                        .setRecent(true)
+                        .setOffline(params.isOffline)
+                        .setSuggested(params.isSuggested)
+                        .build()
+                    return Futures.immediateFuture(LibraryResult.ofItem(autoBrowser.getRecentRootItem(), recentParams))
+                }
+                val rootExtras = autoBrowser.getRootExtras()
+                if (rootExtras != null) {
+                    baseExtras.putAll(rootExtras)
+                }
+                val mergedParams = MediaLibraryService.LibraryParams.Builder()
+                    .setExtras(baseExtras)
+                    .setOffline(params?.isOffline == true)
+                    .setSuggested(params?.isSuggested == true)
+                    .build()
+                return Futures.immediateFuture(LibraryResult.ofItem(autoBrowser.getRootItem(), mergedParams))
+            }
+
+            override fun onPlaybackResumption(
+                mediaSession: MediaSession,
+                controller: MediaSession.ControllerInfo,
+                isForPlayback: Boolean,
+            ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+                val trusted = isTrustedMediaController(
+                    controllerPackage = controller.packageName,
+                    controllerUid = controller.uid,
+                    ownPackage = ownPackage,
+                    ownUid = Process.myUid(),
+                    isNotificationController = mediaSession.isMediaNotificationController(controller),
+                    isAutomotiveController = mediaSession.isAutomotiveController(controller),
+                    isAutoCompanionController = mediaSession.isAutoCompanionController(controller),
+                    isSystemTrustedForMediaControl = controller.isTrusted,
                 )
+                if (!trusted) {
+                    Log.w(
+                        TAG,
+                        "Rejected untrusted playback resumption controller: ${controller.packageName} (uid=${controller.uid})",
+                    )
+                    return Futures.immediateFuture(
+                        MediaSession.MediaItemsWithStartPosition(emptyList(), 0, C.TIME_UNSET),
+                    )
+                }
+                onEnsureCarOwner()
+                val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+                scope.launch(Dispatchers.IO) {
+                    try {
+                        val result = kotlinx.coroutines.withTimeoutOrNull(15_000L) {
+                            onPlaybackResumption?.invoke(isForPlayback)
+                        }
+                        if (result != null && result.mediaItems.isNotEmpty()) {
+                            future.set(result)
+                        } else {
+                            future.set(MediaSession.MediaItemsWithStartPosition(emptyList(), 0, C.TIME_UNSET))
+                        }
+                    } catch (e: CancellationException) {
+                        future.cancel(false)
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "onPlaybackResumption failed", t)
+                        future.set(MediaSession.MediaItemsWithStartPosition(emptyList(), 0, C.TIME_UNSET))
+                    }
+                }
+                return future
             }
 
             override fun onGetChildren(
@@ -432,13 +644,23 @@ internal class SonataMediaSessionController(
                 pageSize: Int,
                 params: MediaLibraryService.LibraryParams?,
             ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
-                val children = autoBrowser.getChildren(parentId, page, pageSize)
-                    ?: return Futures.immediateFuture(
-                        LibraryResult.ofError(SessionError.ERROR_BAD_VALUE),
-                    )
-                return Futures.immediateFuture(
-                    LibraryResult.ofItemList(children, params),
-                )
+                val future = SettableFuture.create<LibraryResult<ImmutableList<MediaItem>>>()
+                scope.launch(Dispatchers.IO) {
+                    try {
+                        val children = autoBrowser.loadChildren(parentId, page, pageSize)
+                        if (children == null) {
+                            future.set(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
+                        } else {
+                            future.set(LibraryResult.ofItemList(children, params))
+                        }
+                    } catch (e: CancellationException) {
+                        future.cancel(false)
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "onGetChildren failed for $parentId", t)
+                        future.set(LibraryResult.ofError(SessionError.ERROR_IO))
+                    }
+                }
+                return future
             }
 
             override fun onGetItem(
@@ -459,9 +681,20 @@ internal class SonataMediaSessionController(
                 query: String,
                 params: MediaLibraryService.LibraryParams?,
             ): ListenableFuture<LibraryResult<Void>> {
-                val results = autoBrowser.search(query)
-                session.notifySearchResultChanged(browser, query, results.size, params)
-                return Futures.immediateFuture(LibraryResult.ofVoid())
+                val future = SettableFuture.create<LibraryResult<Void>>()
+                scope.launch(Dispatchers.IO) {
+                    try {
+                        val results = autoBrowser.search(query, page = 0, pageSize = Int.MAX_VALUE)
+                        session.notifySearchResultChanged(browser, query, results.size, params)
+                        future.set(LibraryResult.ofVoid())
+                    } catch (e: CancellationException) {
+                        future.cancel(false)
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "onSearch failed for '$query'", t)
+                        future.set(LibraryResult.ofError(SessionError.ERROR_IO))
+                    }
+                }
+                return future
             }
 
             override fun onGetSearchResult(
@@ -472,8 +705,19 @@ internal class SonataMediaSessionController(
                 pageSize: Int,
                 params: MediaLibraryService.LibraryParams?,
             ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
-                val results = autoBrowser.search(query, page, pageSize)
-                return Futures.immediateFuture(LibraryResult.ofItemList(results, params))
+                val future = SettableFuture.create<LibraryResult<ImmutableList<MediaItem>>>()
+                scope.launch(Dispatchers.IO) {
+                    try {
+                        val results = autoBrowser.search(query, page, pageSize)
+                        future.set(LibraryResult.ofItemList(results, params))
+                    } catch (e: CancellationException) {
+                        future.cancel(false)
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "onGetSearchResult failed for '$query'", t)
+                        future.set(LibraryResult.ofError(SessionError.ERROR_IO))
+                    }
+                }
+                return future
             }
 
             override fun onAddMediaItems(
@@ -487,7 +731,7 @@ internal class SonataMediaSessionController(
                         item.mediaId.trim().takeIf { it.isNotEmpty() }
                     }
                     if (firstMediaId != null) {
-                        onPlayMediaId(firstMediaId)
+                        dispatchPlayMediaId(firstMediaId)
                     } else if (mediaItems.any { it.localConfiguration != null }) {
                         Log.w(TAG, "Rejected untrusted external URI addMediaItems from ${controller.packageName}")
                     }
@@ -504,7 +748,7 @@ internal class SonataMediaSessionController(
                     it.localConfiguration == null && it.mediaId.isNotBlank()
                 } == true
                 if (firstNeedsResolution) {
-                    onPlayMediaId(resolved.first().mediaId)
+                    dispatchPlayMediaId(resolved.first().mediaId)
                 }
                 return Futures.immediateFuture(resolved)
             }
@@ -516,42 +760,109 @@ internal class SonataMediaSessionController(
                 startIndex: Int,
                 startPositionMs: Long,
             ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+                val single = mediaItems.singleOrNull()
+                val voiceQuery = single?.requestMetadata?.searchQuery
+                if (single != null && single.mediaId.isBlank() && voiceQuery != null && onVoiceSearch != null) {
+                    val voiceExtras = single.requestMetadata.extras
+                    val request = VoiceSearch.parse(voiceQuery, voiceExtras)
+                    val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+                    scope.launch(Dispatchers.IO) {
+                        val strings = stringsProvider()
+                        try {
+                            when (val outcome = onVoiceSearch.invoke(request, voiceQuery)) {
+                                is VoiceSearchOutcome.Found, is VoiceSearchOutcome.Resumed -> {
+                                    // PlaybackController already updated the active player; return empty to avoid clobbering.
+                                    // A successful empty list clears ExoPlayer in Media3's legacy adapter.
+                                    future.cancel(false)
+                                }
+                                is VoiceSearchOutcome.Offline -> {
+                                    mediaSession.sendError(controller, SessionError(SessionError.ERROR_IO, strings.autoVoiceOffline))
+                                    future.setException(VoiceNotFound(request))
+                                }
+                                is VoiceSearchOutcome.NotFound -> {
+                                    mediaSession.sendError(
+                                        controller,
+                                        SessionError(SessionError.ERROR_BAD_VALUE, strings.autoVoiceNothingFound(outcome.queryLabel)),
+                                    )
+                                    future.setException(VoiceNotFound(request))
+                                }
+                            }
+                        } catch (e: CancellationException) {
+                            future.cancel(false)
+                        } catch (t: Throwable) {
+                            Log.w(TAG, "Voice search failed for '$voiceQuery'", t)
+                            mediaSession.sendError(controller, SessionError(SessionError.ERROR_IO, strings.autoVoiceOffline))
+                            future.setException(t)
+                        }
+                    }
+                    return future
+                }
+
+                // The queue controller resolves the stream asynchronously. Cancel Media3's
+                // automatic set/prepare/play sequence so it cannot replay the previous item.
                 val isInternalController = controller.packageName == ownPackage
                 if (!isInternalController) {
                     val target = mediaItems.getOrNull(startIndex.coerceAtLeast(0)) ?: mediaItems.firstOrNull()
                     val mediaId = target?.mediaId?.trim().orEmpty()
                     if (mediaId.isNotBlank()) {
-                        onPlayMediaId(mediaId)
+                        dispatchPlayMediaId(mediaId)
                     } else if (mediaItems.any { it.localConfiguration != null }) {
                         Log.w(TAG, "Rejected untrusted external URI setMediaItems from ${controller.packageName}")
                     }
-                    return Futures.immediateFuture(
-                        MediaSession.MediaItemsWithStartPosition(
-                            emptyList(),
-                            C.INDEX_UNSET,
-                            C.TIME_UNSET,
-                        ),
-                    )
+                    return Futures.immediateCancelledFuture()
                 }
                 val hasExternalUri = mediaItems.any { it.localConfiguration != null }
                 if (!hasExternalUri && mediaItems.isNotEmpty()) {
                     val target = mediaItems.getOrNull(startIndex.coerceAtLeast(0)) ?: mediaItems.first()
                     if (target.mediaId.isNotBlank()) {
-                        onPlayMediaId(target.mediaId)
-                        return Futures.immediateFuture(
-                            MediaSession.MediaItemsWithStartPosition(
-                                emptyList(),
-                                C.INDEX_UNSET,
-                                C.TIME_UNSET,
-                            ),
-                        )
+                        dispatchPlayMediaId(target.mediaId)
+                        return Futures.immediateCancelledFuture()
                     }
                 }
                 return super.onSetMediaItems(mediaSession, controller, mediaItems, startIndex, startPositionMs)
             }
         }
 
-    private companion object {
-        const val TAG = "SonataPlayback"
+    private fun dispatchPlayMediaId(mediaId: String) {
+        when {
+            mediaId.startsWith(SonataAutoBrowser.SHUFFLE_PREFIX) -> onPlayActionItem(mediaId, false)
+            mediaId.startsWith(SonataAutoBrowser.DJ_PREFIX) -> onPlayActionItem(mediaId, true)
+            else -> onPlayMediaId(mediaId)
+        }
+    }
+
+    companion object {
+        private const val TAG = "SonataPlayback"
+        const val GEARHEAD_PACKAGE = "com.google.android.projection.gearhead"
+        const val EXTRA_CONTENT_STYLE_SUPPORTED = "android.media.browse.CONTENT_STYLE_SUPPORTED"
+
+        const val ACTION_LIKE = "dev.sonata.android.action.LIKE"
+        const val ACTION_SHUFFLE = "dev.sonata.android.action.SHUFFLE"
+        const val ACTION_REPEAT = "dev.sonata.android.action.REPEAT"
+        const val ACTION_CAR_LYRICS = "dev.sonata.android.action.CAR_LYRICS"
+        const val ACTION_RADIO = "dev.sonata.android.action.RADIO"
+        const val ACTION_DISLIKE = "dev.sonata.android.action.DISLIKE"
+        const val ACTION_BACK_10 = "dev.sonata.android.action.BACK_10"
+        const val ACTION_AHEAD_30 = "dev.sonata.android.action.AHEAD_30"
+
+        val CMD_LIKE = SessionCommand(ACTION_LIKE, Bundle.EMPTY)
+        val CMD_SHUFFLE = SessionCommand(ACTION_SHUFFLE, Bundle.EMPTY)
+        val CMD_REPEAT = SessionCommand(ACTION_REPEAT, Bundle.EMPTY)
+        val CMD_CAR_LYRICS = SessionCommand(ACTION_CAR_LYRICS, Bundle.EMPTY)
+        val CMD_RADIO = SessionCommand(ACTION_RADIO, Bundle.EMPTY)
+        val CMD_DISLIKE = SessionCommand(ACTION_DISLIKE, Bundle.EMPTY)
+        val CMD_BACK_10 = SessionCommand(ACTION_BACK_10, Bundle.EMPTY)
+        val CMD_AHEAD_30 = SessionCommand(ACTION_AHEAD_30, Bundle.EMPTY)
+
+        val ALL_CUSTOM_COMMANDS: List<SessionCommand> = listOf(
+            CMD_LIKE,
+            CMD_SHUFFLE,
+            CMD_REPEAT,
+            CMD_CAR_LYRICS,
+            CMD_RADIO,
+            CMD_DISLIKE,
+            CMD_BACK_10,
+            CMD_AHEAD_30,
+        )
     }
 }

@@ -124,6 +124,20 @@ data class SettingsEcosystemSlice(
     val connectDeviceName: String,
     val lastFmEnabled: Boolean,
     val listenBrainzEnabled: Boolean,
+    val carLyricsEnabled: Boolean = true,
+    val carLyricsOnPhoneEnabled: Boolean = false,
+    val carLyricsStyle: CarLyricsStyle = CarLyricsStyle.TEXT,
+    val carLyricsKeepTitle: Boolean = true,
+    val carLyricsLines: CarLyricsLines = CarLyricsLines.WRAP_TWO,
+    val carLyricsTranslationEnabled: Boolean = false,
+    val carGridEnabled: Boolean = true,
+    val carFoldersCsv: String = "",
+    val carSessionButtonsCsv: String = "",
+    val carHoldSeekEnabled: Boolean = false,
+    val carHoldSeekSeconds: Int = 10,
+    val carScreenOnEnabled: Boolean = false,
+    val carDeviceKey: String = "",
+    val carDeviceName: String = "",
 )
 
 enum class AnimatedArtworkReaction {

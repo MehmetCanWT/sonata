@@ -106,7 +106,7 @@ export const en: SiteStrings = {
       {
         title: "Zero Trackers & Reproducible Builds",
         detail: "GMS and pure FOSS Android flavors, AndroidKeyStore AES-256-GCM credentials, local 0o600/0o700 storage, and opt-out SHA-256 active device count.",
-        tag: "MIT License",
+        tag: "GNU GPLv3",
       },
     ],
   },
@@ -192,18 +192,18 @@ export const en: SiteStrings = {
       { title: "Zero Ad / Analytics SDKs", detail: "No Firebase, no Crashlytics, no tracking libraries." },
       { title: "Local Credentials", detail: "Stored on-device with 0o600/0o700 and AndroidKeyStore AES-256-GCM." },
       { title: "Opt-Out Active Counter", detail: "SHA-256 deduplicated device count, toggleable in Settings." },
-      { title: "MIT Open Source", detail: "Auditable Rust, Kotlin, and TypeScript workspace." },
+      { title: "GPLv3 Open Source", detail: "Auditable Rust, Kotlin, and TypeScript workspace." },
     ],
     liveCounterLabel: "Active devices",
     disclaimer:
       "Sonata is an independent open-source audio player and is not affiliated with, endorsed by, or connected to Google LLC, YouTube Music, Tidal, Qobuz, Deezer, Spotify AB, or JioSaavn.",
     extensionsNotice:
       "Sonata hosts no media. Third-party .sflx extensions are installed solely at the user's discretion. Use only content and services you have permission to access.",
-    licenseLine: "Released under the MIT License.",
+    licenseLine: "Released under the GNU GPLv3.",
     links: {
       privacy: "Privacy Policy",
       terms: "Terms of Service",
-      license: "MIT License",
+      license: "GNU GPLv3",
       localGuide: "Local & Cloud Sources",
       integrations: "Integrations",
       architecture: "Architecture",

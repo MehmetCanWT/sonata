@@ -698,15 +698,14 @@ fun rememberCardCanvas(
     animatedArtwork: Boolean,
     reduceAnimation: Boolean,
 ): CanvasMedia? {
-    var cardCanvas by remember(card.id, animatedArtwork) {
-        mutableStateOf(
-            card.track?.id?.let { CanvasResolver.cached(it) }
-                ?: CanvasResolver.cached(card.id),
-        )
-    }
-    LaunchedEffect(card.id, animatedArtwork, reduceAnimation) {
-        if (animatedArtwork && !reduceAnimation && cardCanvas == null) {
-            val targetTrack = card.track ?: shelfTracks.firstOrNull()
+    if (!animatedArtwork || reduceAnimation) return null
+    val targetTrack = card.track ?: shelfTracks.firstOrNull()
+    val key = targetTrack?.id ?: card.id
+    val album = targetTrack?.album?.takeIf { it.isNotBlank() }
+        ?: card.title.takeIf { card.kind == AndroidHomeCardKind.ALBUM }
+    var cardCanvas by remember(key, album) { mutableStateOf(CanvasResolver.cached(key)) }
+    LaunchedEffect(key, album, card.title, card.subtitle, targetTrack?.title, targetTrack?.artist) {
+        if (cardCanvas == null) {
             val fallbackArtist = card.subtitle
                 .split("•", "·", "—", " - ")
                 .firstOrNull()
@@ -714,10 +713,10 @@ fun rememberCardCanvas(
                 ?.takeIf { it.isNotEmpty() }
                 ?: card.subtitle
             val resolved = CanvasResolver.resolve(
-                videoId = targetTrack?.id ?: card.id,
+                videoId = key,
                 title = targetTrack?.title ?: card.title,
                 artist = targetTrack?.artist ?: fallbackArtist,
-                album = targetTrack?.album ?: card.title.takeIf { card.kind == AndroidHomeCardKind.ALBUM },
+                album = album,
             )
             if (resolved != null) cardCanvas = resolved
         }

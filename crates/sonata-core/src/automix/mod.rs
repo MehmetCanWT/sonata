@@ -26,11 +26,12 @@ use thiserror::Error;
 pub use loopmix::{plan_instrumental_loopmix, LoopMixBarCount, LoopMixPlan};
 pub use models::{
     automix_model_download_url, delete_automix_models, download_automix_models,
-    inspect_models_status, verify_file_sha256, AutomixModelKind, AutomixModelManifestEntry,
-    AutomixModelSpec, AutomixModelsManifest, AutomixModelsStatus, AUTOMIX_MODELS_MANIFEST_FILENAME,
-    AUTOMIX_MODELS_MANIFEST_URL, AUTOMIX_MODELS_RELEASE_BASE_URL,
-    AUTOMIX_MODELS_RELEASE_MISSING_CODE, AUTOMIX_MODELS_RELEASE_TAG, AUTOMIX_MODEL_SPECS,
-    BEAT_THIS_MODEL_FILENAME, UMXHQ_VOCALS_MODEL_FILENAME,
+    inspect_models_status, parse_sha256sums, verify_file_sha256, verify_installed_models,
+    AutomixModelKind, AutomixModelManifestEntry, AutomixModelSpec, AutomixModelsManifest,
+    AutomixModelsStatus, AUTOMIX_MODELS_MANIFEST_FILENAME, AUTOMIX_MODELS_MANIFEST_URL,
+    AUTOMIX_MODELS_RELEASE_BASE_URL, AUTOMIX_MODELS_RELEASE_MISSING_CODE,
+    AUTOMIX_MODELS_RELEASE_TAG, AUTOMIX_MODEL_SPECS, BEAT_THIS_MODEL_FILENAME,
+    UMXHQ_VOCALS_MODEL_FILENAME,
 };
 pub use planner::{
     compute_octave_folded_tempo_ratio, TransitionKind, TransitionPlan, TransitionPlanner,

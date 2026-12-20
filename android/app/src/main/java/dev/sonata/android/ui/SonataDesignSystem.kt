@@ -425,7 +425,7 @@ fun SonataTheme(
         DesignTheme.MATERIAL_3 -> Material3ExpressiveTypography
     }
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
-    val systemLocale = configuration.locales.get(0) ?: java.util.Locale.getDefault()
+    val systemLocale = configuration.locales.get(0) ?: Locale.ROOT
     val strings = resolveSonataStrings(appLanguage = appLanguage, systemLocale = systemLocale)
     CompositionLocalProvider(
         LocalLunariaColors provides tokens,
@@ -1085,7 +1085,7 @@ fun ReplayCreditCard(
             Row(verticalAlignment = Alignment.Bottom) {
                 Column(Modifier.weight(1f)) {
                     EmbossedCardLine(
-                        text = holder.ifBlank { strings.sonataListenerPlaceholder }.uppercase(Locale.getDefault()),
+                        text = holder.ifBlank { strings.sonataListenerPlaceholder }.uppercase(androidx.compose.ui.platform.LocalConfiguration.current.locales.get(0) ?: Locale.ROOT),
                         size = 13.sp,
                     )
                     if (!detail.isNullOrBlank()) {
@@ -1866,6 +1866,8 @@ internal class SteeredLyricClock(startMs: Long) {
     var displayedMs: Double = startMs.coerceAtLeast(0L).toDouble()
         private set
 
+    // A delayed controller poll must not let interpolation run past a stalled player.
+    private val maxSampleAgeMs = 500.0
     private var lastNowMs = Double.NaN
     private var anchorAtMs = Double.NaN
     private var anchorMs = startMs.coerceAtLeast(0L).toDouble()
@@ -1909,7 +1911,7 @@ internal class SteeredLyricClock(startMs: Long) {
             lastNowMs = nowMs
             val takenAt = when {
                 sampledAtMs.isNaN() || sampledAtMs <= heldAtMs -> nowMs
-                else -> minOf(sampledAtMs, nowMs).coerceAtLeast(nowMs - 500.0)
+                else -> minOf(sampledAtMs, nowMs).coerceAtLeast(nowMs - maxSampleAgeMs)
             }
             anchorAtMs = takenAt
             anchorMs = safeReported.toDouble()
@@ -1924,7 +1926,7 @@ internal class SteeredLyricClock(startMs: Long) {
             val takenAt = if (sampledAtMs.isNaN()) {
                 nowMs
             } else {
-                minOf(sampledAtMs, nowMs).coerceAtLeast(nowMs - 500.0)
+                minOf(sampledAtMs, nowMs).coerceAtLeast(nowMs - maxSampleAgeMs)
             }
             if (takenAt >= anchorAtMs) {
                 anchorAtMs = takenAt
@@ -1932,10 +1934,10 @@ internal class SteeredLyricClock(startMs: Long) {
             }
         }
 
-        val target = anchorMs + (nowMs - anchorAtMs).coerceIn(0.0, 500.0) * safeSpeed
+        val target = anchorMs + (nowMs - anchorAtMs).coerceIn(0.0, maxSampleAgeMs) * safeSpeed
         val error = target - (displayedMs + dt)
         displayedMs = when {
-            abs(error) > 400.0 -> target
+            nowMs - anchorAtMs >= maxSampleAgeMs || abs(error) > 400.0 -> target
             else -> {
                 val closing = error * (dt / (dt + 300.0))
                 val correction = closing.coerceIn(-0.45 * dt, 0.30 * dt)

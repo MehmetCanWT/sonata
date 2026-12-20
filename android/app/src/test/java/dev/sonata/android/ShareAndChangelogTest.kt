@@ -150,6 +150,17 @@ class ShareAndChangelogTest {
     }
 
     @Test
+    fun lyricClockStopsExtrapolatingWhenCarPositionSamplesStall() {
+        val clock = SteeredLyricClock(startMs = 10_000L)
+        val frames = (0..180).map { frame ->
+            clock.frame(1_000.0 + frame * 16.0, 10_000L, 1_000.0, 0L)
+        }
+        assertTrue(frames.zipWithNext().all { (a, b) -> b in a..10_500L })
+        assertEquals(10_500L, frames.last())
+        assertEquals(20_000L, clock.frame(4_000.0, 20_000L, 4_000.0, 1L))
+    }
+
+    @Test
     fun steeredLyricClockAdvancesSmoothlyHoldsAndJumpsOnSeekDiscontinuity() {
         val clock = SteeredLyricClock(startMs = 0L)
 

@@ -96,6 +96,59 @@ enum class PlayerBackdropMode {
 }
 
 /**
+ * How Android Auto and media session lyrics are presented.
+ */
+enum class CarLyricsStyle {
+    TEXT,
+    LINES,
+    KARAOKE,
+}
+
+/**
+ * How long lyric lines are displayed in the Android Auto media title.
+ */
+enum class CarLyricsLines {
+    ONE_LINE,
+    WRAP_TWO,
+}
+
+/**
+ * Configurable custom buttons exposed on Android Auto and media session controls.
+ */
+enum class CarSessionButton {
+    LIKE,
+    SHUFFLE,
+    REPEAT,
+    CAR_LYRICS,
+    RADIO,
+    DISLIKE,
+    BACK_10,
+    AHEAD_30,
+    ;
+
+    companion object {
+        const val MAX_VISIBLE = 6
+        val DEFAULT_ORDER: List<CarSessionButton> = listOf(LIKE, SHUFFLE, REPEAT, CAR_LYRICS, RADIO, DISLIKE)
+
+        fun parseCsv(raw: String): List<CarSessionButton> {
+            if (raw.isBlank()) return DEFAULT_ORDER
+            val parsed = raw.split(',')
+                .mapNotNull { token ->
+                    val clean = token.trim().uppercase(Locale.ROOT)
+                    entries.firstOrNull { it.name == clean }
+                }
+                .distinct()
+            return parsed.ifEmpty { DEFAULT_ORDER }
+        }
+
+        fun toCsv(buttons: List<CarSessionButton>): String {
+            val clean = buttons.distinct()
+            return if (clean.isEmpty() || clean == DEFAULT_ORDER) "" else clean.joinToString(",") { it.name }
+        }
+    }
+}
+
+/**
  * Preferred maximum video resolution when switching Now Playing into Video mode.
  */
 enum class VideoQualityPreference(
@@ -564,6 +617,22 @@ data class SonataSettingsState(
     val connectDeviceName: String = SonataPreferences.DEFAULT_CONNECT_DEVICE_NAME,
     val lastFmEnabled: Boolean = false,
     val listenBrainzEnabled: Boolean = false,
+
+    // Android Auto & Car Experience
+    val carLyricsEnabled: Boolean = true,
+    val carLyricsOnPhoneEnabled: Boolean = false,
+    val carLyricsStyle: CarLyricsStyle = CarLyricsStyle.TEXT,
+    val carLyricsKeepTitle: Boolean = true,
+    val carLyricsLines: CarLyricsLines = CarLyricsLines.WRAP_TWO,
+    val carLyricsTranslationEnabled: Boolean = false,
+    val carGridEnabled: Boolean = true,
+    val carFoldersCsv: String = "",
+    val carSessionButtonsCsv: String = "",
+    val carHoldSeekEnabled: Boolean = false,
+    val carHoldSeekSeconds: Int = 10,
+    val carScreenOnEnabled: Boolean = false,
+    val carDeviceKey: String = "",
+    val carDeviceName: String = "",
 ) {
     /** Computed compatibility flag indicating whether any loudness normalization mode is active. */
     val loudnessNormEnabled: Boolean
@@ -709,6 +778,20 @@ data class SonataSettingsState(
         connectDeviceName = connectDeviceName,
         lastFmEnabled = lastFmEnabled,
         listenBrainzEnabled = listenBrainzEnabled,
+        carLyricsEnabled = carLyricsEnabled,
+        carLyricsOnPhoneEnabled = carLyricsOnPhoneEnabled,
+        carLyricsStyle = carLyricsStyle,
+        carLyricsKeepTitle = carLyricsKeepTitle,
+        carLyricsLines = carLyricsLines,
+        carLyricsTranslationEnabled = carLyricsTranslationEnabled,
+        carGridEnabled = carGridEnabled,
+        carFoldersCsv = carFoldersCsv,
+        carSessionButtonsCsv = carSessionButtonsCsv,
+        carHoldSeekEnabled = carHoldSeekEnabled,
+        carHoldSeekSeconds = carHoldSeekSeconds,
+        carScreenOnEnabled = carScreenOnEnabled,
+        carDeviceKey = carDeviceKey,
+        carDeviceName = carDeviceName,
     )
 }
 
@@ -1653,6 +1736,22 @@ class SonataPreferences internal constructor(
             stringField("connect_device_name", { it.connectDeviceName }, { s, v -> s.copy(connectDeviceName = v) }),
             boolField("lastfm_enabled", { it.lastFmEnabled }, { s, v -> s.copy(lastFmEnabled = v) }),
             boolField("listenbrainz_enabled", { it.listenBrainzEnabled }, { s, v -> s.copy(listenBrainzEnabled = v) }),
+
+            // Android Auto & Car Experience
+            boolField("car_lyrics_enabled", { it.carLyricsEnabled }, { s, v -> s.copy(carLyricsEnabled = v) }),
+            boolField("car_lyrics_on_phone_enabled", { it.carLyricsOnPhoneEnabled }, { s, v -> s.copy(carLyricsOnPhoneEnabled = v) }),
+            enumField("car_lyrics_style", { it.carLyricsStyle }, { s, v -> s.copy(carLyricsStyle = v) }),
+            boolField("car_lyrics_keep_title", { it.carLyricsKeepTitle }, { s, v -> s.copy(carLyricsKeepTitle = v) }),
+            enumField("car_lyrics_lines", { it.carLyricsLines }, { s, v -> s.copy(carLyricsLines = v) }),
+            boolField("car_lyrics_translation_enabled", { it.carLyricsTranslationEnabled }, { s, v -> s.copy(carLyricsTranslationEnabled = v) }),
+            boolField("car_grid_enabled", { it.carGridEnabled }, { s, v -> s.copy(carGridEnabled = v) }),
+            stringField("car_folders_csv", { it.carFoldersCsv }, { s, v -> s.copy(carFoldersCsv = v) }),
+            stringField("car_session_buttons_csv", { it.carSessionButtonsCsv }, { s, v -> s.copy(carSessionButtonsCsv = v) }),
+            boolField("car_hold_seek_enabled", { it.carHoldSeekEnabled }, { s, v -> s.copy(carHoldSeekEnabled = v) }),
+            intField("car_hold_seek_seconds", { it.carHoldSeekSeconds }, { s, v -> s.copy(carHoldSeekSeconds = v) }),
+            boolField("car_screen_on_enabled", { it.carScreenOnEnabled }, { s, v -> s.copy(carScreenOnEnabled = v) }),
+            stringField("car_device_key", { it.carDeviceKey }, { s, v -> s.copy(carDeviceKey = v) }),
+            stringField("car_device_name", { it.carDeviceName }, { s, v -> s.copy(carDeviceName = v) }),
         )
 
         @Suppress("UNCHECKED_CAST")
@@ -1815,6 +1914,11 @@ class SonataPreferences internal constructor(
                 smartSyncIntervalHours = sanitizeSmartSyncIntervalHours(state.smartSyncIntervalHours),
                 discordAppId = DiscordApplication.DEFAULT_APP_ID,
                 connectDeviceName = normalizeConnectDeviceName(state.connectDeviceName),
+                carFoldersCsv = state.carFoldersCsv.trim(),
+                carSessionButtonsCsv = CarSessionButton.toCsv(CarSessionButton.parseCsv(state.carSessionButtonsCsv)),
+                carHoldSeekSeconds = state.carHoldSeekSeconds.coerceIn(5, 60),
+                carDeviceKey = state.carDeviceKey.trim(),
+                carDeviceName = state.carDeviceName.trim(),
             )
         }
 

@@ -10,7 +10,10 @@ import coil3.request.CachePolicy
 import coil3.request.ErrorResult
 import coil3.request.ImageResult
 import coil3.request.SuccessResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -48,6 +51,11 @@ object SonataThumbnailInterceptor : Interceptor {
     private val failedFallbacks = ConcurrentHashMap<String, String>()
     private val normalizedUrlCache = ConcurrentHashMap<String, String>()
     private val trackHints = ConcurrentHashMap<String, TrackArtHint>()
+    @Volatile
+    var catalogArtworkEnabled = false
+
+    private val appleCovers = ConcurrentHashMap<String, String>()
+    private val appleRequests = Semaphore(3)
     private val negativeItunesLookups = ConcurrentHashMap<String, Boolean>()
     private val verifiedHealthyDzcdn = ConcurrentHashMap<String, Boolean>()
     private val inFlightItunes = ConcurrentHashMap<String, CompletableDeferred<String?>>()
@@ -160,8 +168,7 @@ object SonataThumbnailInterceptor : Interceptor {
         if (title.isEmpty()) return null
         if (card.kind != AndroidHomeCardKind.ALBUM &&
             card.kind != AndroidHomeCardKind.SONG &&
-            card.kind != AndroidHomeCardKind.VIDEO &&
-            card.kind != AndroidHomeCardKind.PLAYLIST
+            card.kind != AndroidHomeCardKind.VIDEO
         ) {
             return null
         }
@@ -264,6 +271,11 @@ object SonataThumbnailInterceptor : Interceptor {
         val originalData = chain.request.data as? String ?: return chain.proceed()
         val normalized = normalizeCoverUrl(originalData) ?: return chain.proceed()
 
+        val preferred = preferredArtwork(originalData)
+        if (preferred != null && preferred != originalData) {
+            val apple = chain.withRequest(chain.request.newBuilder().data(preferred).build()).proceed()
+            if (apple is SuccessResult) return apple
+        }
         val memoized = failedFallbacks[normalized]
         val initialUrl = memoized ?: normalized
         val isSyntheticItunes = initialUrl.startsWith(ITUNES_SYNTHETIC_SCHEME, ignoreCase = true)
@@ -327,20 +339,6 @@ object SonataThumbnailInterceptor : Interceptor {
             }
         }
 
-        // 2. iTunes / Apple Music cover fallback for dead/missing Deezer or catalog covers
-        val hint = trackHints[normalized] ?: trackHints[originalData]
-        if (hint != null) {
-            val itunesUrl = resolveItunesCoverCached(hint)
-            if (itunesUrl != null) {
-                val fallbackReq = chain.request.newBuilder().data(itunesUrl).build()
-                val nextResult = chain.withRequest(fallbackReq).proceed()
-                if (nextResult is SuccessResult) {
-                    putBounded(failedFallbacks, normalized, itunesUrl)
-                    return nextResult
-                }
-            }
-        }
-
         return initialResult ?: if (isKnownPlaceholderUrl) {
             ErrorResult(
                 image = null,
@@ -392,17 +390,27 @@ object SonataThumbnailInterceptor : Interceptor {
         }
     }.getOrDefault(false)
 
+        // 2. iTunes / Apple Music cover fallback for dead/missing Deezer or catalog covers
+    internal suspend fun preferredArtwork(url: String): String? {
+        if (!catalogArtworkEnabled) return null
+        val hint = trackHints[url] ?: normalizeCoverUrl(url)?.let { trackHints[it] } ?: return null
+        return resolveItunesCoverCached(hint)
+    }
+
     private suspend fun resolveItunesCoverCached(hint: TrackArtHint): String? {
         val cacheKey = buildString {
             append(if (hint.isAlbumCard) "a|" else "s|")
             append(hint.artist.lowercase(Locale.ROOT))
             append('|')
-            append(stripModifiers(hint.title).lowercase(Locale.ROOT))
+            append(hint.title.lowercase(Locale.ROOT))
+            append('|')
+            append(hint.durationSecs ?: 0L)
             if (!hint.isAlbumCard && hint.album.isNotBlank()) {
                 append('|')
                 append(stripModifiers(hint.album).lowercase(Locale.ROOT))
             }
         }
+        appleCovers[cacheKey]?.let { return it }
         if (negativeItunesLookups.containsKey(cacheKey)) return null
 
         val existing = inFlightItunes[cacheKey]
@@ -413,13 +421,19 @@ object SonataThumbnailInterceptor : Interceptor {
         if (prev != null) return prev.await()
 
         return try {
-            val resolved = withContext(Dispatchers.IO) { queryItunesCover(hint) }
+            val resolved = appleRequests.withPermit {
+                if (!catalogArtworkEnabled) null else withContext(Dispatchers.IO) { queryItunesCover(hint) }
+            }
+            if (resolved != null) putBounded(appleCovers, cacheKey, resolved)
             if (resolved == null) {
                 putBounded(negativeItunesLookups, cacheKey, true)
             }
             created.complete(resolved)
             resolved
-        } catch (t: Throwable) {
+        } catch (cancelled: CancellationException) {
+            created.complete(null)
+            throw cancelled
+        } catch (t: Exception) {
             created.complete(null)
             null
         } finally {
@@ -496,7 +510,7 @@ object SonataThumbnailInterceptor : Interceptor {
             val candBaseTitle = normWords(stripModifiers(item.optString("trackName")))
             val candAlbum = normWords(stripModifiers(item.optString("collectionName")))
             val rawArt = item.optString("artworkUrl100").trim()
-            if (rawArt.isEmpty()) continue
+            if (!isAppleArtwork(rawArt) || candArtist.isBlank()) continue
 
             val loweredCombined = "$candArtist $candTrack $candAlbum"
             if (listOf("karaoke", "tribute", "ringtone", "made famous", "lullaby")
@@ -505,24 +519,9 @@ object SonataThumbnailInterceptor : Interceptor {
                 continue
             }
 
-            val artistMatches = candArtist == srcArtist ||
-                candArtist == srcPrimaryArtist ||
-                candArtist.contains(srcPrimaryArtist) ||
-                srcArtist.contains(candArtist)
-            if (!artistMatches) continue
-
-            val titleMatches = if (isAlbumLookup) {
-                candAlbum == srcTitle ||
-                    candAlbum.contains(srcTitle) ||
-                    srcTitle.contains(candAlbum)
-            } else {
-                candBaseTitle == srcTitle ||
-                    candAlbum == srcTitle ||
-                    candTrack == srcRawTitle ||
-                    candBaseTitle.contains(srcTitle) ||
-                    srcTitle.contains(candBaseTitle)
-            }
-            if (!titleMatches) continue
+            if (!matchesAppleCandidate(srcArtist, srcPrimaryArtist, srcTitle, candArtist,
+                    if (isAlbumLookup) candAlbum else candBaseTitle,
+                    durationSecs, item.optLong("trackTimeMillis", 0L))) continue
 
             var score = 0
             if (candArtist == srcArtist || candArtist == srcPrimaryArtist) score += 20
@@ -548,6 +547,27 @@ object SonataThumbnailInterceptor : Interceptor {
             }
         }
         return bestUrl
+    }
+
+    internal fun isAppleArtwork(url: String): Boolean {
+        val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return false
+        return uri.scheme == "https" && uri.userInfo == null &&
+            uri.host?.endsWith(".mzstatic.com", ignoreCase = true) == true
+    }
+
+    internal fun matchesAppleCandidate(
+        artist: String,
+        primaryArtist: String,
+        title: String,
+        candidateArtist: String,
+        candidateTitle: String,
+        durationSecs: Long?,
+        candidateMs: Long,
+    ): Boolean {
+        if (title.isBlank() || title != candidateTitle || candidateArtist.isBlank()) return false
+        if (candidateArtist != artist && candidateArtist != primaryArtist) return false
+        return durationSecs == null || durationSecs <= 0L || candidateMs <= 0L ||
+            abs(durationSecs * 1000L - candidateMs) <= 5_000L
     }
 
     private fun upscaleItunesArtwork(url: String): String {

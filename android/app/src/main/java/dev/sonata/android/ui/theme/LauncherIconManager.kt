@@ -42,6 +42,7 @@ object LauncherIconManager {
                     )
                 }
             }
+            dev.sonata.android.playback.PlaybackServices.target(context, theme)
         }
     }
 

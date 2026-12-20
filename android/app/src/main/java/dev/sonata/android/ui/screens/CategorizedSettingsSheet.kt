@@ -70,7 +70,9 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.sonata.android.AudioOutputDeviceInfo
 import dev.sonata.android.connect.ConnectUiState
+import dev.sonata.android.data.CarLyricsStyle
 import dev.sonata.android.data.LocalAudioTrack
+import dev.sonata.android.playback.SonataAutoBrowser
 import dev.sonata.android.viewmodel.ExtensionSessionCoordinator
 import dev.sonata.android.data.LosslessUpgradeStatus
 import dev.sonata.android.data.SmartSyncStatus
@@ -92,6 +94,7 @@ import dev.sonata.android.ui.i18n.resolveWearStrings
 import dev.sonata.android.ui.i18n.sourcesStrings
 import dev.sonata.android.ui.rememberSafeTopInset
 import dev.sonata.android.ui.screens.settings.AccountCategoryContent
+import dev.sonata.android.ui.screens.settings.AndroidAutoCategoryContent
 import dev.sonata.android.ui.screens.settings.AppearanceCategoryContent
 import dev.sonata.android.ui.screens.settings.ConnectCategoryContent
 import dev.sonata.android.ui.screens.settings.ContentPreferencesCategoryContent
@@ -160,6 +163,43 @@ private val WatchIcon: ImageVector = ImageVector.Builder(
     }
 }.build()
 
+private val CarIcon: ImageVector = ImageVector.Builder(
+    name = "Car",
+    defaultWidth = 24.dp,
+    defaultHeight = 24.dp,
+    viewportWidth = 24f,
+    viewportHeight = 24f,
+).apply {
+    path(
+        stroke = SolidColor(Color.Black),
+        strokeLineWidth = 2.0f,
+        strokeLineCap = StrokeCap.Round,
+        strokeLineJoin = StrokeJoin.Round,
+    ) {
+        // Roof and windshield
+        moveTo(5f, 11f)
+        lineTo(6.9f, 6.2f)
+        quadTo(7.4f, 5f, 8.7f, 5f)
+        lineTo(15.3f, 5f)
+        quadTo(16.6f, 5f, 17.1f, 6.2f)
+        lineTo(19f, 11f)
+        // Body
+        moveTo(3f, 13f)
+        quadTo(3f, 11f, 5f, 11f)
+        lineTo(19f, 11f)
+        quadTo(21f, 11f, 21f, 13f)
+        lineTo(21f, 17f)
+        lineTo(3f, 17f)
+        close()
+        // Wheels
+        moveTo(5f, 17f); lineTo(5f, 19.2f); lineTo(8f, 19.2f); lineTo(8f, 17f)
+        moveTo(16f, 17f); lineTo(16f, 19.2f); lineTo(19f, 19.2f); lineTo(19f, 17f)
+        // Headlights
+        moveTo(6.5f, 14f); lineTo(8f, 14f)
+        moveTo(16f, 14f); lineTo(17.5f, 14f)
+    }
+}.build()
+
 enum class SettingsCategory(
     val icon: ImageVector,
 ) {
@@ -170,6 +210,7 @@ enum class SettingsCategory(
     DOWNLOADS(SonataIcons.Download),
     INTEGRATIONS(SonataIcons.Wifi),
     DATA_UPDATES(SonataIcons.Settings),
+    ANDROID_AUTO(CarIcon),
     WEAR_OS(WatchIcon),
 }
 
@@ -265,6 +306,10 @@ data class SettingsEcosystemBundle(
     val statsSummary: AndroidStatsSummary? = null,
     val onOpenStats: () -> Unit = {},
     val onOpenWatchSync: (() -> Unit)? = null,
+    val previewTrack: AndroidTrack? = null,
+    val previewLyrics: List<uniffi.sonata_android.AndroidLyricLine> = emptyList(),
+    val previewIsPlaying: Boolean = false,
+    val previewPositionMsProvider: () -> Long = { 0L },
 )
 
 internal enum class SettingsSectionId {
@@ -284,6 +329,7 @@ internal enum class SettingsSectionId {
     YOUR_DATA,
     MISCELLANEOUS,
     DISCORD,
+    ANDROID_AUTO,
     ACCOUNT,
     WEAR_OS,
 }
@@ -314,6 +360,7 @@ internal object SettingsCategoryRegistry {
             SettingsSectionId.YOUR_DATA,
             SettingsSectionId.MISCELLANEOUS,
         ),
+        SettingsCategory.ANDROID_AUTO to listOf(SettingsSectionId.ANDROID_AUTO),
         SettingsCategory.WEAR_OS to listOf(SettingsSectionId.WEAR_OS),
     )
 
@@ -367,6 +414,14 @@ internal object SettingsCategoryRegistry {
                 "Fade Out", "Speed", "Equalizer", "EQ", "Preset", "Device",
                 "Auto EQ", "Bluetooth", "USB", "Cihaz", "Ön Ayar",
                 "Устройство", "Пресет",
+            ),
+        ),
+        SearchEntry(
+            SettingsSectionId.ANDROID_AUTO,
+            arrayOf(
+                "Android Auto", "Car", "Automotive", "Araç", "Araba", "Авто",
+                "Lyrics", "Karaoke", "Shuffle", "DJ", "Bluetooth", "Steering", "Direksiyon",
+                "DHU", "Head unit", "Screen on", "Grid", "Izgara",
             ),
         ),
         SearchEntry(
@@ -849,6 +904,31 @@ private fun SettingsRootCategoryList(
             strings.connectedStatus
         else -> null
     }
+    val carStatusValue = when {
+        settings.carLyricsEnabled -> {
+            val styleLabel = when (settings.carLyricsStyle) {
+                CarLyricsStyle.TEXT -> ecoStrings.carLyricsStyleText
+                CarLyricsStyle.LINES -> ecoStrings.carLyricsStyleLines
+                CarLyricsStyle.KARAOKE -> ecoStrings.carLyricsStyleKaraoke
+            }
+            "${ecoStrings.carLyricsTitle} · $styleLabel"
+        }
+        settings.carFoldersCsv.isNotBlank() -> {
+            SonataAutoBrowser.rootFolderIds(settings.carFoldersCsv).joinToString(" · ") { folderId ->
+                when (folderId) {
+                    SonataAutoBrowser.HOME_ID -> ecoStrings.autoHome
+                    SonataAutoBrowser.MADE_FOR_YOU_ID -> ecoStrings.autoMadeForYou
+                    SonataAutoBrowser.RECENT_ID -> ecoStrings.autoRecents
+                    SonataAutoBrowser.LIKED_ID -> ecoStrings.autoLikedMusic
+                    SonataAutoBrowser.PLAYLISTS_ID -> ecoStrings.autoPlaylists
+                    SonataAutoBrowser.DOWNLOADS_ID -> ecoStrings.autoDownloads
+                    SonataAutoBrowser.LOCAL_ID -> ecoStrings.autoLocalMusic
+                    else -> ecoStrings.autoLibrary
+                }
+            }
+        }
+        else -> "Android Auto"
+    }
     val wearStatusValue = when {
         connectedWearNodeNames.isNotEmpty() -> connectedWearNodeNames.first()
         ecosystem.connectState.pairedDeviceIds.isNotEmpty() ->
@@ -883,6 +963,7 @@ private fun SettingsRootCategoryList(
                     } else {
                         "v${ecosystem.installedVersionName}"
                     }
+                SettingsCategory.ANDROID_AUTO -> null
                 SettingsCategory.WEAR_OS -> null
             }
             SettingsRow(
@@ -905,6 +986,14 @@ private fun SettingsRootCategoryList(
         dividerColor = dividerColor,
         secondaryText = secondaryText,
     ) {
+        SettingsRow(
+            icon = SettingsCategory.ANDROID_AUTO.icon,
+            title = SettingsCategory.ANDROID_AUTO.localizedTitle(strings, srcStrings, ecoStrings),
+            value = carStatusValue,
+            primaryText = primaryText,
+            secondaryText = secondaryText,
+            onClick = { onSelectCategory(SettingsCategory.ANDROID_AUTO) },
+        )
         SettingsRow(
             icon = SettingsCategory.WEAR_OS.icon,
             title = SettingsCategory.WEAR_OS.localizedTitle(strings, srcStrings, ecoStrings),
@@ -1187,6 +1276,21 @@ private fun RenderSettingsSection(
             secondaryText = secondaryText,
             onUpdateSettings = onUpdateSettings,
             onOpenConnect = ecosystem.onOpenConnect,
+        )
+
+        SettingsSectionId.ANDROID_AUTO -> AndroidAutoCategoryContent(
+            settings = settings,
+            eco = ecoStrings,
+            cardBg = cardBg,
+            dividerColor = dividerColor,
+            primaryText = primaryText,
+            secondaryText = secondaryText,
+            accentTint = accentTint,
+            onUpdateSettings = onUpdateSettings,
+            previewTrack = ecosystem.previewTrack,
+            previewLyrics = ecosystem.previewLyrics,
+            previewIsPlaying = ecosystem.previewIsPlaying,
+            previewPositionMsProvider = ecosystem.previewPositionMsProvider,
         )
 
         SettingsSectionId.SCROBBLING -> ScrobblingCategoryContent(

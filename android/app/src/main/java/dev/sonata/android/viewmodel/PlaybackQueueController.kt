@@ -29,6 +29,7 @@ import dev.sonata.android.PlaybackClockState
 import dev.sonata.android.PlaybackService
 import dev.sonata.android.SonataViewModel
 import dev.sonata.android.clampCrossfadeSeconds
+import dev.sonata.android.data.SonataThumbnailInterceptor
 import dev.sonata.android.data.AnimatedArtworkReaction
 import dev.sonata.android.data.AudioQualityTier
 import dev.sonata.android.data.CanvasMedia
@@ -58,6 +59,7 @@ import dev.sonata.android.playback.AndroidAutomixEngine
 import dev.sonata.android.playback.AudioPipelineCoordinator
 import dev.sonata.android.playback.CrossfadePolicy
 import dev.sonata.android.playback.LiveAutoDataProvider
+import dev.sonata.android.playback.SonataAutoBrowser
 import dev.sonata.android.playback.PlaybackEligibility
 import dev.sonata.android.playback.PlaybackGenerationCounter
 import dev.sonata.android.playback.PlaybackOrchestrationController
@@ -152,7 +154,22 @@ internal class PlaybackQueueController(
     private fun onRecordLastPlayed(track: AndroidTrack) = libraryActionsPort.recordLastPlayed(track)
     private fun onMergeYtmHistory(history: List<AndroidTrack>) = libraryActionsPort.mergeYtmListeningHistory(history)
     private fun onRateLimitError(err: Throwable) = searchExplorePort.handleRateLimitIfNeeded(err)
-    private fun onPlayAutoMediaId(mediaId: String) = connectTelemetryPort.playAutoMediaId(mediaId)
+    private fun onPlayAutoMediaId(mediaId: String) {
+        if (!mediaId.startsWith(SonataAutoBrowser.ROW_PREFIX)) {
+            connectTelemetryPort.playAutoMediaId(mediaId)
+            return
+        }
+        val selection = audioCoordinator.autoBrowser.resolveSelection(mediaId) ?: return
+        scope.launch {
+            playTrack(
+                selection.tracks[selection.index],
+                selection.tracks,
+                preserveOrder = true,
+                explicitQueueIndex = selection.index,
+                originalQueueOverride = selection.tracks,
+            )
+        }
+    }
     private fun isRemoteConnectActive(): Boolean = connectTelemetryPort.isRemoteConnectActive()
     private fun isRemotePlaying(): Boolean = connectTelemetryPort.isRemotePlaying()
     private fun remotePeerNameProvider(): String = connectTelemetryPort.remotePeerName()
@@ -1600,9 +1617,166 @@ internal class PlaybackQueueController(
         }
     }
 
+    @OptIn(UnstableApi::class)
+    suspend fun resolvePlaybackResumption(
+        isForPlayback: Boolean,
+    ): androidx.media3.session.MediaSession.MediaItemsWithStartPosition? {
+        val loadedSettings = withContext(ioDispatcher) { preferences.ensureLoadedState() }
+        val personalOnly = loadedSettings.personalOnlyMode
+        val session = withContext(ioDispatcher) {
+            PlaybackSessionStore.load(PlaybackSessionStore.sessionFile(application.filesDir), personalOnly)
+        }
+        if (session == null && _playbackState.value.activeTrack == null) return null
+        if (session != null && _playbackState.value.queue.isEmpty() && _playbackState.value.activeTrack == null) {
+            withContext(mainDispatcher) {
+                restoreSavedSessionIfQueueEmpty(
+                    session = session,
+                    fallbackTrack = null,
+                    savedBadge = session.streamBadge,
+                    personalOnly = personalOnly,
+                )
+            }
+        }
+        val stateNow = _playbackState.value
+        val targetTrack = stateNow.activeTrack
+            ?: session?.let { s -> s.queue.getOrNull(s.queueIndex) ?: s.queue.firstOrNull() }
+            ?: return null
+        val durationMs = (targetTrack.durationSecs?.toLong() ?: 0L) * 1_000L
+        val resumePosMs = when {
+            pendingRestoredResumePosition?.first == targetTrack.id ->
+                PlaybackSessionStore.sanitizeResumePositionMs(pendingRestoredResumePosition!!.second, durationMs)
+            session != null && targetTrack.id == session.queue.getOrNull(session.queueIndex)?.id ->
+                PlaybackSessionStore.sanitizeResumePositionMs(session.positionMs, durationMs)
+            else ->
+                PlaybackSessionStore.sanitizeResumePositionMs(playbackClock.positionMs, durationMs)
+        }
+
+        fun buildMetadata(track: AndroidTrack, durMs: Long): MediaMetadata =
+            MediaMetadata.Builder()
+                .setTitle(track.title)
+                .setArtist(track.artist)
+                .setSubtitle(track.artist)
+                .setAlbumTitle(track.album)
+                .setIsPlayable(true)
+                .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+                .setUserRating(HeartRating(track.liked || track.id in likedTrackIdsProvider()))
+                .apply {
+                    if (durMs > 0L) setDurationMs(durMs)
+                    SonataAutoBrowser.defaultArtworkUri(
+                        SonataThumbnailInterceptor.effectiveCoverUrl(track),
+                        SonataAutoBrowser.ICON_PLAYLIST,
+                    )?.let { setArtworkUri(it) }
+                }
+                .build()
+
+        fun toPlayableUri(raw: String): Uri =
+            if (raw.startsWith("content://") || raw.startsWith("file://")) Uri.parse(raw)
+            else Uri.fromFile(File(raw))
+
+        val offlineUri = downloadManager.localUriFor(targetTrack.id) ?: resolveLocalContentUri(targetTrack.id)
+        if (!isForPlayback) {
+            val item = MediaItem.Builder()
+                .setMediaId(targetTrack.id)
+                .setMediaMetadata(buildMetadata(targetTrack, durationMs))
+                .apply {
+                    if (offlineUri != null) setUri(toPlayableUri(offlineUri))
+                }
+                .build()
+            return androidx.media3.session.MediaSession.MediaItemsWithStartPosition(listOf(item), 0, resumePosMs)
+        }
+
+        if (offlineUri != null) {
+            val item = MediaItem.Builder()
+                .setMediaId(targetTrack.id)
+                .setUri(toPlayableUri(offlineUri))
+                .setMediaMetadata(buildMetadata(targetTrack, durationMs))
+                .build()
+            withContext(mainDispatcher) {
+                playbackClock.sync(positionMs = resumePosMs, durationMs = durationMs)
+            }
+            fetchLyricsIfRestored(targetTrack)
+            return androidx.media3.session.MediaSession.MediaItemsWithStartPosition(listOf(item), 0, resumePosMs)
+        }
+
+        val resolved = if (targetTrack.id.startsWith("smb:")) {
+            SmbClient.parseTrackId(targetTrack.id)?.let { (srvId, relPath) ->
+                serversProvider().firstOrNull { it.id == srvId }?.let { SmbProfileRegistry.put(it) }
+                AndroidResolvedStream(
+                    url = SmbClient.buildStreamUri(srvId, relPath),
+                    badge = SmbClient.initialBadgeForTrack(srvId, relPath),
+                    headers = emptyList(),
+                )
+            }
+        } else {
+            val media = withTimeoutOrNull(6_000L) { mediaProvider() }
+            if (media != null) {
+                resolveOrAwaitTrackStream(media, targetTrack)
+            } else {
+                null
+            }
+        }
+
+        if (resolved != null) {
+            if (resolved.headers.isNotEmpty()) {
+                audioCoordinator.registerStreamHeaders(
+                    url = resolved.url,
+                    headers = resolved.headers.associate { it.name to it.value },
+                )
+            }
+            val isSmbStream = resolved.url.startsWith("${SmbClient.STREAM_SCHEME}://", ignoreCase = true)
+            val streamUri = if (resolved.url.contains("://")) Uri.parse(resolved.url) else Uri.fromFile(File(resolved.url))
+            val cacheKey = "${targetTrack.id}:${resolved.badge}"
+            if (!isSmbStream) {
+                putBounded(activeCacheKeysByTrackId, targetTrack.id, cacheKey, MAX_ACTIVE_CACHE_KEY_ENTRIES)
+            }
+            setBaseStreamBadge(targetTrack.id, resolved.badge)
+            currentOutgoingResolvedStream = targetTrack.id to resolved
+            val item = MediaItem.Builder()
+                .setMediaId(targetTrack.id)
+                .apply { if (!isSmbStream) setCustomCacheKey(cacheKey) }
+                .setUri(streamUri)
+                .setMediaMetadata(buildMetadata(targetTrack, durationMs))
+                .build()
+            withContext(mainDispatcher) {
+                playbackClock.sync(positionMs = resumePosMs, durationMs = durationMs)
+            }
+            fetchLyricsIfRestored(targetTrack)
+            return androidx.media3.session.MediaSession.MediaItemsWithStartPosition(listOf(item), 0, resumePosMs)
+        }
+
+        val queueNow = _playbackState.value.queue.ifEmpty { session?.queue.orEmpty() }
+        for ((idx, candidate) in queueNow.withIndex()) {
+            val fallbackUri = downloadManager.localUriFor(candidate.id) ?: resolveLocalContentUri(candidate.id)
+                ?: continue
+            val fallbackDurationMs = (candidate.durationSecs?.toLong() ?: 0L) * 1_000L
+            val fallbackItem = MediaItem.Builder()
+                .setMediaId(candidate.id)
+                .setUri(toPlayableUri(fallbackUri))
+                .setMediaMetadata(buildMetadata(candidate, fallbackDurationMs))
+                .build()
+            _playbackState.update { ui ->
+                ui.copy(
+                    queue = if (ui.queue.isEmpty()) queueNow else ui.queue,
+                    queueIndex = idx,
+                    activeTrack = candidate,
+                )
+            }
+            withContext(mainDispatcher) {
+                playbackClock.sync(positionMs = 0L, durationMs = fallbackDurationMs)
+            }
+            fetchLyricsIfRestored(candidate)
+            return androidx.media3.session.MediaSession.MediaItemsWithStartPosition(listOf(fallbackItem), 0, 0L)
+        }
+        return null
+    }
+
     fun connectMediaController() {
         if (isCleared) return
-        val token = SessionToken(application, ComponentName(application, PlaybackService::class.java))
+        val targetService = dev.sonata.android.playback.PlaybackServices.target(
+            application,
+            preferences.state.value.designTheme,
+        )
+        val token = SessionToken(application, ComponentName(application, targetService))
         controllerFuture?.let { prev -> runCatching { MediaController.releaseFuture(prev) } }
         val future = MediaController.Builder(application, token).buildAsync()
         controllerFuture = future
@@ -1843,8 +2017,11 @@ internal class PlaybackQueueController(
                             ctrl.playbackState == Player.STATE_READY &&
                             ctrl.isPlaying
                         ) {
+                            // During projection the phone and car must sample the same player clock.
+                            val positionMs = audioCoordinator.carPlaybackPositionMs(activeId)
+                                ?: ctrl.currentPosition.coerceAtLeast(0L)
                             playbackClock.sync(
-                                positionMs = ctrl.currentPosition.coerceAtLeast(0L),
+                                positionMs = positionMs,
                                 durationMs = ctrl.duration.coerceAtLeast(0L),
                             )
                             audioCoordinator.refreshDynamicNormalizationGainDb()
@@ -1863,7 +2040,7 @@ internal class PlaybackQueueController(
                             val durSecs = triggeredTrack?.durationSecs?.toLong()?.takeIf { it > 0L }
                             val activeTrackRef = _playbackState.value.activeTrack
                             if (activeTrackRef != null && durSecs != null) {
-                                val posSecs = (ctrl.currentPosition.coerceAtLeast(0L)) / 1_000L
+                                val posSecs = (positionMs) / 1_000L
                                 if (posSecs * 100L >= durSecs * 80L) {
                                     scrobbleAndStatsTracker.finalizeActiveOutcome()?.let { fin ->
                                         onDispatchRecordListeningStat(
@@ -1875,7 +2052,7 @@ internal class PlaybackQueueController(
                                     }
                                 }
                             }
-                            maybePersistPositionTick(activeId, ctrl.currentPosition.coerceAtLeast(0L), nowMs)
+                            maybePersistPositionTick(activeId, positionMs, nowMs)
                         }
                         delay(200L)
                     }
@@ -2692,7 +2869,9 @@ internal class PlaybackQueueController(
                     .setUserRating(HeartRating(track.liked || track.id in likedTrackIdsProvider()))
                     .apply {
                         track.durationSecs?.takeIf { it > 0uL }?.let { setDurationMs(it.toLong() * 1000L) }
-                        track.thumbnailUrl?.let { setArtworkUri(Uri.parse(it)) }
+                        SonataThumbnailInterceptor.effectiveCoverUrl(track)?.let { url ->
+                            setArtworkUri(Uri.parse(url))
+                        }
                     }
                     .build(),
             )
@@ -2729,7 +2908,9 @@ internal class PlaybackQueueController(
                     .setUserRating(HeartRating(track.liked || track.id in likedTrackIdsProvider()))
                     .apply {
                         track.durationSecs?.takeIf { it > 0uL }?.let { setDurationMs(it.toLong() * 1000L) }
-                        track.thumbnailUrl?.let { setArtworkUri(Uri.parse(it)) }
+                        SonataThumbnailInterceptor.effectiveCoverUrl(track)?.let { url ->
+                            setArtworkUri(Uri.parse(url))
+                        }
                     }
                     .build(),
             )

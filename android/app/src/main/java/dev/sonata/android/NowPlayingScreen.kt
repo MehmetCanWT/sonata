@@ -240,7 +240,7 @@ internal fun NowPlayingScreen(
     onDismiss: () -> Unit,
 ) {
     val viewModelStoreOwner = LocalViewModelStoreOwner.current
-    val sharedVm: SonataViewModel? = viewModelStoreOwner?.let { viewModel(viewModelStoreOwner = it) }
+    val sharedVm: SonataViewModel? = viewModelStoreOwner?.let { viewModel<SonataSessionOwner>(viewModelStoreOwner = it).model }
     val resolvedOnSelectLyricsProvider: (String) -> Unit = onSelectLyricsProvider ?: { providerId ->
         sharedVm?.selectLyricsProvider(providerId)
     }
