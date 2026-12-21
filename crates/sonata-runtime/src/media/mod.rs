@@ -543,7 +543,7 @@ pub fn extract_ambient_rgb(img: &DynamicImage) -> (u8, u8, u8) {
             continue;
         }
 
-        // Strongly favor vibrant saturated midtones for pleasing Apple Music-style ambient glow
+        // Strongly favor vibrant saturated midtones for pleasing ambient glow
         let mid_bias = 1.0 - (luma - 0.48).abs();
         let weight = sat * sat * mid_bias.max(0.2);
         weighted_r += r as f64 * weight;

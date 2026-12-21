@@ -129,9 +129,6 @@ pub(super) fn handle_settings_key(app: &mut App, key: KeyEvent) {
                 step_settings_row_left(app, row);
             }
         }
-        KeyCode::Char('d') | KeyCode::Delete if cur_row == Some(SettingsRow::AutomixModels) => {
-            app.delete_automix_models();
-        }
         _ => {}
     }
     if let ActiveModal::Settings(sel) = app.modal {
@@ -157,7 +154,9 @@ pub(super) fn activate_settings_row(app: &mut App, row: SettingsRow) {
         SettingsRow::GaplessPlayback => app.toggle_gapless(),
         SettingsRow::Crossfade => app.step_crossfade(true),
         SettingsRow::Automix => app.toggle_automix(),
-        SettingsRow::AutomixModels => app.trigger_automix_models_action(),
+        SettingsRow::MotifModel => app.toggle_motif(),
+        SettingsRow::VerseModel => app.toggle_verse(),
+        SettingsRow::ModelsStatus => {}
         SettingsRow::SleepTimer => app.cycle_sleep_timer(true),
         SettingsRow::Normalization => app.step_normalization_mode(true),
         SettingsRow::Equalizer => app.toggle_equalizer(),
@@ -171,7 +170,6 @@ pub(super) fn activate_settings_row(app: &mut App, row: SettingsRow) {
         SettingsRow::LyricsRomanize => app.toggle_lyrics_romanize(),
         SettingsRow::Language => app.cycle_language(true),
         SettingsRow::ColorTheme => app.cycle_theme(true),
-        SettingsRow::MotionCovers => app.toggle_motion_covers(),
         SettingsRow::TransparentBg => app.toggle_transparent_bg(),
         SettingsRow::HyprOpacity => app.cycle_hyprland_opacity(true),
         SettingsRow::CacheLimit => app.step_cache_limit(true),
@@ -249,6 +247,9 @@ pub(super) fn step_settings_row_left(app: &mut App, row: SettingsRow) {
         SettingsRow::GaplessPlayback => app.toggle_gapless(),
         SettingsRow::Crossfade => app.step_crossfade(false),
         SettingsRow::Automix => app.toggle_automix(),
+        SettingsRow::MotifModel => app.toggle_motif(),
+        SettingsRow::VerseModel => app.toggle_verse(),
+        SettingsRow::ModelsStatus => {}
         SettingsRow::SleepTimer => app.cycle_sleep_timer(false),
         SettingsRow::Normalization => app.step_normalization_mode(false),
         SettingsRow::Equalizer => app.toggle_equalizer(),
@@ -258,7 +259,6 @@ pub(super) fn step_settings_row_left(app: &mut App, row: SettingsRow) {
         SettingsRow::LyricsRomanize => app.toggle_lyrics_romanize(),
         SettingsRow::Language => app.cycle_language(false),
         SettingsRow::ColorTheme => app.cycle_theme(false),
-        SettingsRow::MotionCovers => app.toggle_motion_covers(),
         SettingsRow::TransparentBg => app.toggle_transparent_bg(),
         SettingsRow::HyprOpacity => app.cycle_hyprland_opacity(false),
         SettingsRow::CacheLimit => app.step_cache_limit(false),

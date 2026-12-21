@@ -1450,6 +1450,7 @@ private fun M3StageContent(
                     onLongPressLine = { idx -> onEnterLyricShareSelection(idx) },
                     controlsVisible = lyricsControlsVisible,
                     onControlsVisibilityChange = onLyricsControlsVisibilityChange,
+                    lyricsAlignedByVerse = lyricsState.lyricsAlignedByVerse,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
@@ -1986,18 +1987,21 @@ private fun M3ExpressiveControlStack(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val repeatIsAutoplay = playbackState.repeatMode == Player.REPEAT_MODE_OFF &&
+                LocalNowPlayingExtras.current.settings.autoplayEnabled
             M3ToggleTransportIcon(
-                icon = if (playbackState.repeatMode == Player.REPEAT_MODE_ONE) {
-                    SonataIcons.RepeatOne
-                } else {
-                    SonataIcons.Repeat
+                icon = when {
+                    playbackState.repeatMode == Player.REPEAT_MODE_ONE -> SonataIcons.RepeatOne
+                    repeatIsAutoplay -> SonataIcons.RepeatAutoplay
+                    else -> SonataIcons.Repeat
                 },
-                contentDescription = when (playbackState.repeatMode) {
-                    Player.REPEAT_MODE_ALL -> strings.repeatAll
-                    Player.REPEAT_MODE_ONE -> strings.repeatOne
+                contentDescription = when {
+                    playbackState.repeatMode == Player.REPEAT_MODE_ALL -> strings.repeatAll
+                    playbackState.repeatMode == Player.REPEAT_MODE_ONE -> strings.repeatOne
+                    repeatIsAutoplay -> strings.autoplay
                     else -> strings.repeatOff
                 },
-                active = playbackState.repeatMode != Player.REPEAT_MODE_OFF,
+                active = playbackState.repeatMode != Player.REPEAT_MODE_OFF || repeatIsAutoplay,
                 tint = colors.onBackground,
                 onClick = onToggleRepeat,
             )

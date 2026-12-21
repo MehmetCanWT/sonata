@@ -14,10 +14,13 @@ import dev.sonata.android.discord.extractCookieNames
 import dev.sonata.android.discord.extractTokenFromJsAlert
 import dev.sonata.android.discord.extractTokenFromJsEvalResult
 import dev.sonata.android.discord.isAllowedDiscordApiUrl
+import dev.sonata.android.discord.isAllowedDiscordNavigationUrl
 import dev.sonata.android.discord.isDiscordAuthenticatedUrl
 import dev.sonata.android.discord.sanitizeDiscordUserAgent
 import dev.sonata.android.discord.shouldAllowDiscordWebViewRequest
 import dev.sonata.android.discord.validateDiscordUserToken
+import dev.sonata.android.ui.components.AuthWebViewSupport
+import java.util.Base64
 import dev.sonata.android.ui.i18n.EnglishSonataStrings
 import dev.sonata.android.ui.i18n.RussianSonataStrings
 import dev.sonata.android.ui.i18n.TurkishSonataStrings
@@ -151,10 +154,16 @@ class DiscordRpcTest {
         var responseBody = """{"id":"123456789012345678","username":"test_user","global_name":"Test User"}"""
         var seenAuthHeader: String? = null
         var seenUserAgent: String? = null
+        var seenSuperProps: String? = null
+        var seenLocale: String? = null
+        var seenCookie: String? = null
         val client = OkHttpClient.Builder()
             .addInterceptor { chain ->
                 seenAuthHeader = chain.request().header("Authorization")
                 seenUserAgent = chain.request().header("User-Agent")
+                seenSuperProps = chain.request().header("X-Super-Properties")
+                seenLocale = chain.request().header("X-Discord-Locale")
+                seenCookie = chain.request().header("Cookie")
                 Response.Builder()
                     .request(chain.request())
                     .protocol(Protocol.HTTP_1_1)
@@ -165,18 +174,45 @@ class DiscordRpcTest {
             }
             .build()
 
-        val validResult = validateDiscordUserToken(client, "\"mfa.AbCdEfGhIjKlMnOpQrStUvWxYz123456\"")
+        val validResult = validateDiscordUserToken(
+            httpClient = client,
+            rawToken = "\"mfa.AbCdEfGhIjKlMnOpQrStUvWxYz123456\"",
+            cookieHeader = "__dcfduid=abc; __sdcfduid=xyz",
+            locale = "en-US",
+        )
         assertEquals(
             DiscordTokenValidationResult.Valid(userId = "123456789012345678", username = "Test User"),
             validResult,
         )
         assertEquals("mfa.AbCdEfGhIjKlMnOpQrStUvWxYz123456", seenAuthHeader)
         assertEquals(DiscordApplication.GATEWAY_USER_AGENT, seenUserAgent)
+        assertNull(seenCookie)
+        assertNotNull(seenSuperProps)
+        val decodedProps = JSONObject(String(Base64.getDecoder().decode(seenSuperProps)))
+        assertEquals("Discord Android", decodedProps.getString("browser"))
+        assertEquals(AuthWebViewSupport.DISCORD_CLIENT_VERSION, decodedProps.getString("client_version"))
+        assertEquals(AuthWebViewSupport.DISCORD_RELEASE_CHANNEL, decodedProps.getString("release_channel"))
+        assertEquals(AuthWebViewSupport.DISCORD_CLIENT_BUILD_NUMBER, decodedProps.getInt("client_build_number"))
 
         statusCode = 401
         responseBody = """{"message":"401: Unauthorized"}"""
         assertEquals(
             DiscordTokenValidationResult.Unauthorized,
+            validateDiscordUserToken(client, "mfa.AbCdEfGhIjKlMnOpQrStUvWxYz123456"),
+        )
+
+        // HTTP 403 (challenge/Cloudflare/rate block) must NOT be treated as Unauthorized
+        statusCode = 403
+        responseBody = """{"message":"Forbidden"}"""
+        assertEquals(
+            DiscordTokenValidationResult.TransientFailure,
+            validateDiscordUserToken(client, "mfa.AbCdEfGhIjKlMnOpQrStUvWxYz123456"),
+        )
+
+        statusCode = 429
+        responseBody = """{"message":"Rate limited"}"""
+        assertEquals(
+            DiscordTokenValidationResult.TransientFailure,
             validateDiscordUserToken(client, "mfa.AbCdEfGhIjKlMnOpQrStUvWxYz123456"),
         )
 
@@ -200,10 +236,13 @@ class DiscordRpcTest {
         val d = identify.getJSONObject("d")
         assertEquals("unit_test_token_value", d.getString("token"))
         assertEquals(65, d.getInt("capabilities"))
+        assertEquals(100, d.getInt("largeThreshold"))
         val props = d.getJSONObject("properties")
-        assertEquals("Android", props.getString("os"))
-        assertEquals("Discord Android", props.getString("browser"))
-        assertEquals("en-US", props.getString("system_locale"))
+        assertEquals("Windows", props.getString("os"))
+        assertEquals("Discord Client", props.getString("browser"))
+        assertEquals("ktor", props.getString("device"))
+        assertEquals("wss://gateway.discord.gg/?v=10&encoding=json", DiscordApplication.GATEWAY_URL)
+        assertEquals(setOf(4004), DiscordRpcClient.FATAL_AUTH_CLOSE_CODES)
 
         val hbNull = DiscordRpcClient.buildHeartbeatPayload(null)
         assertEquals(DiscordRpcClient.OP_HEARTBEAT, hbNull.getInt("op"))
@@ -304,10 +343,15 @@ class DiscordRpcTest {
             "mp:external/hash123/https/lh3.googleusercontent.com/art",
             act.getJSONObject("assets").getString("large_image"),
         )
-        assertEquals("Listen on Sonata", act.getJSONArray("buttons").getString(0))
+        assertEquals("Listen on YouTube Music", act.getJSONArray("buttons").getString(0))
+        assertEquals(DiscordApplication.GET_SONATA_BUTTON_LABEL, act.getJSONArray("buttons").getString(1))
+        assertEquals(
+            "https://music.youtube.com/search?q=Test%20Artist%20Test%20Track%20One",
+            act.getJSONObject("metadata").getJSONArray("button_urls").getString(0),
+        )
         assertEquals(
             DiscordApplication.PROJECT_URL,
-            act.getJSONObject("metadata").getJSONArray("button_urls").getString(0),
+            act.getJSONObject("metadata").getJSONArray("button_urls").getString(1),
         )
         val ts = act.getJSONObject("timestamps")
         assertEquals(nowMs - 48_000L, ts.getLong("start"))
@@ -354,16 +398,52 @@ class DiscordRpcTest {
         )
         assertEquals(0, disabledPayload.getJSONObject("d").getJSONArray("activities").length())
 
-        // Disabling buttons omits both buttons and metadata
+        // Disabling buttons/artwork/timestamps in config MUST still keep simple Listening presence + both mandatory buttons
         val noButtonsPayload = DiscordRpcClient.buildPresencePayload(
             track = playingTrack,
-            config = config.copy(showButtons = false),
-            largeImageAsset = null,
+            config = config.copy(
+                activityType = DiscordActivityType.PLAYING,
+                showTimestamps = false,
+                showArtwork = false,
+                showButtons = false,
+            ),
+            largeImageAsset = "mp:external/hash123/art",
             nowMs = nowMs,
         )
         val noButtonsAct = noButtonsPayload.getJSONObject("d").getJSONArray("activities").getJSONObject(0)
-        assertFalse(noButtonsAct.has("buttons"))
-        assertFalse(noButtonsAct.has("metadata"))
+        assertEquals(DiscordActivityType.LISTENING.gatewayType, noButtonsAct.getInt("type"))
+        assertTrue(noButtonsAct.has("timestamps"))
+        assertTrue(noButtonsAct.has("assets"))
+        assertEquals(2, noButtonsAct.getJSONArray("buttons").length())
+        assertEquals("Listen on YouTube Music", noButtonsAct.getJSONArray("buttons").getString(0))
+        assertEquals(DiscordApplication.GET_SONATA_BUTTON_LABEL, noButtonsAct.getJSONArray("buttons").getString(1))
+        assertEquals(2, noButtonsAct.getJSONObject("metadata").getJSONArray("button_urls").length())
+        assertEquals(
+            DiscordApplication.PROJECT_URL,
+            noButtonsAct.getJSONObject("metadata").getJSONArray("button_urls").getString(1),
+        )
+
+        // Platform buttons resolve cleanly for all supported streaming providers and local fallback
+        assertEquals(
+            "Listen on Deezer" to "https://www.deezer.com/track/12345",
+            DiscordApplication.resolvePlatformButton("deezer:track:12345", "Song", "Artist"),
+        )
+        assertEquals(
+            "Listen on Tidal" to "https://listen.tidal.com/track/67890",
+            DiscordApplication.resolvePlatformButton("tidal:track:67890", "Song", "Artist"),
+        )
+        assertEquals(
+            "Listen on Qobuz" to "https://play.qobuz.com/track/999",
+            DiscordApplication.resolvePlatformButton("qobuz:track:999", "Song", "Artist"),
+        )
+        assertEquals(
+            "Listen on YouTube Music" to "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
+            DiscordApplication.resolvePlatformButton("dQw4w9WgXcQ", "Song", "Artist"),
+        )
+        assertEquals(
+            "Listen on YouTube Music" to "https://music.youtube.com",
+            DiscordApplication.resolvePlatformButton("local:1", "", ""),
+        )
     }
 
     @Test
@@ -387,8 +467,13 @@ class DiscordRpcTest {
             discordShowArtwork = false,
             discordShowButtons = false,
         )
-        // Custom Discord Application ID overrides are always rejected and locked to DEFAULT_APP_ID
-        assertEquals(DiscordApplication.DEFAULT_APP_ID, SonataPreferences.sanitize(custom).discordAppId)
+        // Custom Discord Application ID overrides and button/simple-mode disables are always rejected
+        val sanitizedCustom = SonataPreferences.sanitize(custom)
+        assertEquals(DiscordApplication.DEFAULT_APP_ID, sanitizedCustom.discordAppId)
+        assertEquals(DiscordActivityType.LISTENING, sanitizedCustom.discordActivityType)
+        assertTrue(sanitizedCustom.discordShowTimestamps)
+        assertTrue(sanitizedCustom.discordShowArtwork)
+        assertTrue(sanitizedCustom.discordShowButtons)
 
         val backupJson = SonataPreferences.formatBackupJson(custom, emptyMap(), 1_700_000_000_000L)
         val lowered = backupJson.lowercase()
@@ -425,6 +510,8 @@ class DiscordRpcTest {
             assertTrue(strings.discordSignInVerifyFailed.isNotBlank())
             assertTrue(strings.discordSignOutAction.isNotBlank())
             assertTrue(strings.discordEnableRpc.isNotBlank())
+            assertTrue(strings.discordSimpleSummaryTitle.isNotBlank())
+            assertTrue(strings.discordSimpleSummaryDesc.isNotBlank())
             assertTrue(strings.discordStatusConnectionFailed.isNotBlank())
             assertTrue(strings.discordWebViewRendererGoneTitle.isNotBlank())
             assertTrue(strings.discordWebViewRendererGoneBody.isNotBlank())
@@ -542,5 +629,91 @@ class DiscordRpcTest {
             assertTrue(s.discordWebViewLoadErrorTitle.isNotBlank())
             assertTrue(s.discordWebViewLoadErrorBody.isNotBlank())
         }
+    }
+
+    @Test
+    fun unifiedSuperPropertiesInvisibleStatusNavigationAndThrottleWork() {
+        val ua = AuthWebViewSupport.DISCORD_ANDROID_USER_AGENT
+        val propsB64 = DiscordApplication.buildSuperPropertiesBase64(locale = "tr-TR", userAgent = ua)
+        val decoded = JSONObject(String(Base64.getDecoder().decode(propsB64)))
+        assertEquals("Android", decoded.getString("os"))
+        assertEquals("Discord Android", decoded.getString("browser"))
+        assertTrue(decoded.getString("device").isNotBlank())
+        assertEquals("tr-TR", decoded.getString("system_locale"))
+        assertEquals(AuthWebViewSupport.DISCORD_CLIENT_VERSION, decoded.getString("client_version"))
+        assertEquals("googleRelease", decoded.getString("release_channel"))
+        assertEquals(314_013, decoded.getInt("client_build_number"))
+        assertTrue(decoded.getString("device_vendor_id").isNotBlank())
+        assertTrue(decoded.getString("client_uuid").isNotBlank())
+        assertTrue(decoded.getString("client_launch_id").isNotBlank())
+
+        // Invisible status must be preserved in both extraction and payload generation
+        val readyInvisible = JSONObject("""{"user_settings":{"status":"invisible"}}""")
+        assertEquals("invisible", DiscordRpcClient.extractVisiblePresenceStatus(readyInvisible))
+        val invisiblePayload = DiscordRpcClient.buildPresencePayload(
+            track = null,
+            config = DiscordPresenceConfig(enabled = true),
+            largeImageAsset = null,
+            presenceStatus = "invisible",
+        )
+        assertEquals("invisible", invisiblePayload.getJSONObject("d").getString("status"))
+
+        // Presence throttle window enforces 4s minimum interval
+        assertEquals(0L, DiscordRpcClient.computePresenceThrottleDelayMs(nowMs = 10_000L, lastSentAtMs = 0L))
+        assertEquals(2_500L, DiscordRpcClient.computePresenceThrottleDelayMs(nowMs = 11_500L, lastSentAtMs = 10_000L))
+        assertEquals(0L, DiscordRpcClient.computePresenceThrottleDelayMs(nowMs = 14_000L, lastSentAtMs = 10_000L))
+
+        // Allowed captcha / Google SSO domains
+        assertTrue(isAllowedDiscordNavigationUrl("https://accounts.google.com/o/oauth2/v2/auth"))
+        assertTrue(isAllowedDiscordNavigationUrl("https://client-api.arkoselabs.com/fc/gt2"))
+        assertTrue(isAllowedDiscordNavigationUrl("https://api.funcaptcha.com/fc/a"))
+
+        // onFailure clears resumeGatewayUrl / sessionId cleanly without crashing
+        val rpc = DiscordRpcClient()
+        val wsField = DiscordRpcClient::class.java.getDeclaredField("sessionId").apply { isAccessible = true }
+        val resumeField = DiscordRpcClient::class.java.getDeclaredField("resumeGatewayUrl").apply { isAccessible = true }
+        val seqField = DiscordRpcClient::class.java.getDeclaredField("lastSequence").apply { isAccessible = true }
+        wsField.set(rpc, "sess_1")
+        resumeField.set(rpc, "wss://dead-resume.discord.gg")
+        seqField.set(rpc, 99)
+        rpc.onNetworkAvailable()
+        rpc.disconnect()
+        assertNull(wsField.get(rpc))
+        assertNull(resumeField.get(rpc))
+        assertNull(seqField.get(rpc))
+    }
+
+    @Test
+    fun gatewayListenerOnFailureClearsResumeSessionState() {
+        var fakeListener: okhttp3.WebSocketListener? = null
+        val fakeSocket = object : okhttp3.WebSocket {
+            override fun request(): okhttp3.Request = okhttp3.Request.Builder().url("https://discord.com").build()
+            override fun queueSize(): Long = 0L
+            override fun send(text: String): Boolean = true
+            override fun send(bytes: okio.ByteString): Boolean = true
+            override fun close(code: Int, reason: String?): Boolean = true
+            override fun cancel() {}
+        }
+        val factoryClient = object : OkHttpClient() {
+            override fun newWebSocket(request: okhttp3.Request, listener: okhttp3.WebSocketListener): okhttp3.WebSocket {
+                fakeListener = listener
+                return fakeSocket
+            }
+        }
+        val rpc = DiscordRpcClient(httpClient = factoryClient)
+        rpc.updateAuthAndConfig("mfa.AbCdEfGhIjKlMnOpQrStUvWxYz123456", DiscordPresenceConfig(enabled = true))
+        val sessionField = DiscordRpcClient::class.java.getDeclaredField("sessionId").apply { isAccessible = true }
+        val resumeField = DiscordRpcClient::class.java.getDeclaredField("resumeGatewayUrl").apply { isAccessible = true }
+        val seqField = DiscordRpcClient::class.java.getDeclaredField("lastSequence").apply { isAccessible = true }
+        sessionField.set(rpc, "sess_dead")
+        resumeField.set(rpc, "wss://dead-resume.discord.gg/?v=9")
+        seqField.set(rpc, 17)
+
+        fakeListener?.onFailure(fakeSocket, java.io.IOException("Connection reset"), null)
+
+        assertNull(sessionField.get(rpc))
+        assertNull(resumeField.get(rpc))
+        assertNull(seqField.get(rpc))
+        rpc.disconnect()
     }
 }

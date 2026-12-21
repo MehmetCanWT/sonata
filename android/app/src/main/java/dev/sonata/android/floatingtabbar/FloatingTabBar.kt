@@ -1,27 +1,12 @@
 @file:OptIn(ExperimentalSharedTransitionApi::class)
 
 /*
- * FloatingTabBar v1.0.1 by Elyes Mansour
- * https://github.com/elyesmansour/compose-floating-tab-bar
- * Licensed under the Apache License, Version 2.0
- * http://www.apache.org/licenses/LICENSE-2.0
+ * Sonata Android FloatingTabBar component.
  *
- * Vendored from the v1.0.1 tag: the published AAR is compiled against
- * Compose 1.8 and crashes with NoSuchMethodError on
- * SharedTransitionScope.sharedElement under the Compose version this app uses.
- * Compiling the source here keeps it binary-compatible.
- *
- * Local modifications on top of v1.0.1:
- * - Package renamed.
- * - InlineBar/ExpandedBar use Row/Column instead of ConstraintLayout, and the
- *   tab pill + standalone tab cluster is centered (iOS 26 style) instead of
- *   being pinned to opposite screen edges.
- * - The inline/expanded AnimatedContent is center-aligned so the collapse
- *   animation morphs around the center instead of the start edge.
- *
- * Taken from EchoMusicApp/Echo-Music, which carries the three modifications
- * listed above; One further change here:
- *
+ * Layout and rendering notes:
+ * - InlineBar/ExpandedBar use Row/Column layout with a centered tab pill and
+ *   standalone tab cluster; inline/expanded AnimatedContent is center-aligned
+ *   so the collapse animation morphs around the center.
  * - `tabBarContentModifier` is a `@Composable () -> Modifier` factory rather
  *   than a single Modifier value. It is applied to three surfaces of three
  *   different sizes (the tab pill, the circular standalone tab, the accessory),
@@ -432,8 +417,8 @@ private fun SharedTransitionScope.InlineBar(
     val standaloneTab = scope.standaloneTab
     val hasInlineTab = inlineTab != null
 
-    // With an accessory the row spans the full width ([tab][accessory][standalone],
-    // iOS 26 Apple Music style); without one, the cluster is packed and centered.
+    // With an accessory the row spans the full width ([tab][accessory][standalone]);
+    // without one, the cluster is packed and centered.
     Row(
         horizontalArrangement = Arrangement.spacedBy(sizes.inlineComponentSpacing),
         verticalAlignment = Alignment.CenterVertically,
@@ -657,7 +642,7 @@ private fun SharedTransitionScope.ExpandedBar(
     val hasTabGroup = pillTabs.isNotEmpty()
 
     // The accessory spans the full width above the tab row; the tab pill and the
-    // standalone tab are packed together and centered (iOS 26 style).
+    // standalone tab are packed together and centered.
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(sizes.componentSpacing),

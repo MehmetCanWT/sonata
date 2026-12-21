@@ -12,7 +12,7 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
-import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -44,7 +44,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -64,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.sonata.android.ui.SonataIcons
+import dev.sonata.android.ui.components.AuthWebViewSupport
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import kotlinx.coroutines.delay
@@ -73,10 +73,11 @@ import uniffi.sonata_android.AndroidTidalDeviceAuthSession
 import uniffi.sonata_android.AndroidTidalPkceAuthStart
 import java.net.URI
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal fun clearTidalWebViewSession() {
     clearWebViewOriginCookies(
-        listOf(
+        originsAndDomains = listOf(
             "https://login.tidal.com" to ".tidal.com",
             "https://auth.tidal.com" to ".tidal.com",
             "https://tidal.com" to ".tidal.com",
@@ -84,6 +85,7 @@ internal fun clearTidalWebViewSession() {
             "https://account.tidal.com" to ".tidal.com",
             "https://my.tidal.com" to ".tidal.com",
         ),
+        providerId = "tidal",
     )
 }
 
@@ -132,6 +134,7 @@ fun TidalLoginScreen(
     var autoRetriedAuthorize by remember { mutableStateOf(false) }
     var webViewAttempt by remember { mutableIntStateOf(0) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    val webViewDestroyed = remember(webViewAttempt, pkceStart?.authorizeUrl) { AtomicBoolean(false) }
 
     LaunchedEffect(mode) {
         localError = null
@@ -164,16 +167,6 @@ fun TidalLoginScreen(
                 }
                 AndroidTidalDeviceAuthPollOutcome.Pending, null -> Unit
             }
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            webViewRef?.apply {
-                stopLoading()
-                destroy()
-            }
-            webViewRef = null
         }
     }
 
@@ -317,11 +310,13 @@ fun TidalLoginScreen(
                             .weight(1f),
                         factory = { ctx ->
                             WebView(ctx).apply {
-                                configureAuthWebView(this)
+                                val cm = configureAuthWebView(this, providerId = "tidal")
                                 fun inspectTidalUrl(view: WebView?, url: String?): Boolean {
+                                    if (webViewDestroyed.get()) return false
                                     if (isTidalPkceCallbackUrl(url, start.redirectUri)) {
                                         if (!pkceDispatched) {
                                             pkceDispatched = true
+                                            AuthWebViewSupport.persistCookiesAsync(cm)
                                             onCompletePkce(url.orEmpty(), start.codeVerifier, start.clientUniqueKey)
                                         }
                                         return true
@@ -356,8 +351,21 @@ fun TidalLoginScreen(
                                     }
 
                                     override fun onPageFinished(view: WebView?, url: String?) {
+                                        if (webViewDestroyed.get()) return
+                                        AuthWebViewSupport.persistCookiesAsync(cm)
                                         injectConsentViewportFix(view)
                                         inspectTidalUrl(view, url)
+                                    }
+
+                                    override fun onRenderProcessGone(
+                                        view: WebView?,
+                                        detail: RenderProcessGoneDetail?,
+                                    ): Boolean {
+                                        if (webViewRef === view) {
+                                            webViewRef = null
+                                        }
+                                        AuthWebViewSupport.destroyWebViewSafely(view, webViewDestroyed)
+                                        return true
                                     }
                                 }
                                 loadUrl(start.authorizeUrl)
@@ -365,9 +373,10 @@ fun TidalLoginScreen(
                             }
                         },
                         onRelease = { view ->
-                            view.stopLoading()
-                            view.destroy()
-                            if (webViewRef === view) webViewRef = null
+                            if (webViewRef === view) {
+                                webViewRef = null
+                            }
+                            AuthWebViewSupport.destroyWebViewSafely(view, webViewDestroyed)
                         },
                     )
                 }

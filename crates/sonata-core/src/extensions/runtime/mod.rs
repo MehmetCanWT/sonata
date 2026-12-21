@@ -891,7 +891,7 @@ fn build_utils_object(ctx: &mut Context, env: RuntimeEnv) -> JsObject {
 
     let random_ua = NativeFunction::from_copy_closure(|_this, _args, _ctx| {
         Ok(JsValue::from(js_string!(
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+            crate::http::SONATA_BROWSER_USER_AGENT
         )))
     });
     // SAFETY: Captures only Arc<AtomicBool> (no GC handles).
@@ -999,10 +999,10 @@ fn build_utils_object(ctx: &mut Context, env: RuntimeEnv) -> JsObject {
         Ok(JsValue::from(js_string!(hex.as_str())))
     });
     let app_version_fn = NativeFunction::from_copy_closure(|_this, _args, _ctx| {
-        Ok(JsValue::from(js_string!("5.3.0")))
+        Ok(JsValue::from(js_string!(env!("CARGO_PKG_VERSION"))))
     });
     let app_ua_fn = NativeFunction::from_copy_closure(|_this, _args, _ctx| {
-        Ok(JsValue::from(js_string!("Sonata/5.3.0")))
+        Ok(JsValue::from(js_string!(crate::SONATA_USER_AGENT)))
     });
     // SAFETY: Captures only Arc<AtomicBool> (no GC handles).
     let is_req_cancelled = unsafe {

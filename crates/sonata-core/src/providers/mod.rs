@@ -461,30 +461,36 @@ pub struct Playlist {
     pub is_owned: bool,
 }
 
+pub use crate::http::http_client_builder;
+
 pub fn build_http_client() -> reqwest::Client {
-    reqwest::Client::builder()
+    http_client_builder()
         .timeout(Duration::from_secs(12))
         .connect_timeout(Duration::from_secs(6))
         .pool_max_idle_per_host(12)
         .pool_idle_timeout(Duration::from_secs(90))
         .tcp_keepalive(Duration::from_secs(30))
-        .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36")
+        .user_agent(crate::http::SONATA_BROWSER_USER_AGENT)
         .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
+        .unwrap_or_else(|_| http_client_builder().build().expect("http client"))
 }
 
 /// Long-lived HTTP client for media streaming proxies: enforces connect and per-chunk read
 /// timeouts without a total-request deadline that would kill paused or buffered audio streams.
 pub fn build_streaming_http_client() -> reqwest::Client {
-    reqwest::Client::builder()
+    http_client_builder()
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(Duration::from_secs(25))
         .pool_max_idle_per_host(8)
         .pool_idle_timeout(Duration::from_secs(90))
         .tcp_keepalive(Duration::from_secs(30))
-        .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36")
+        .user_agent(crate::http::SONATA_BROWSER_USER_AGENT)
         .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
+        .unwrap_or_else(|_| {
+            http_client_builder()
+                .build()
+                .expect("streaming http client")
+        })
 }
 
 /// Streams a `reqwest::Response` body up to `max_bytes`, failing if the server declares or sends more.

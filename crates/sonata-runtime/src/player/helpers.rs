@@ -72,31 +72,33 @@ pub fn track_source_tag(track: &Track) -> &'static str {
     }
 }
 
-/// Orders parallel multi-provider lyrics candidates by user-configured provider priority
-/// (default NetEase `#1`), keeping self-hosted `"server"` synced results highest and breaking
-/// ties by sync granularity (`WordSynced` > `LineSynced` > `Plain`) and quality score.
+/// Orders parallel multi-provider lyrics candidates by sync granularity (`WordSynced` >
+/// `LineSynced` > `Plain`) first, keeping self-hosted `"server"` synced results highest, then
+/// applies the user-configured provider priority and quality score as tie-breakers.
 pub fn order_lyrics_provider_results(
     mut results: Vec<LyricsProviderResult>,
     provider_order: &[String],
 ) -> Vec<LyricsProviderResult> {
     results.sort_by(|a, b| {
+        let server_synced = |res: &LyricsProviderResult| -> u8 {
+            u8::from(
+                !(res.provider_id.eq_ignore_ascii_case("server")
+                    && res.sync_kind != LyricsSyncKind::Plain),
+            )
+        };
         let rank_of = |res: &LyricsProviderResult| -> (u8, usize) {
-            if res.provider_id.eq_ignore_ascii_case("server")
-                && res.sync_kind != LyricsSyncKind::Plain
-            {
-                return (0, 0);
-            }
             if let Some(pos) = provider_order
                 .iter()
                 .position(|p| p.eq_ignore_ascii_case(&res.provider_id))
             {
-                return (1, pos);
+                return (0, pos);
             }
-            (2, usize::MAX)
+            (1, usize::MAX)
         };
-        rank_of(a)
-            .cmp(&rank_of(b))
+        server_synced(a)
+            .cmp(&server_synced(b))
             .then_with(|| b.sync_kind.cmp(&a.sync_kind))
+            .then_with(|| rank_of(a).cmp(&rank_of(b)))
             .then_with(|| b.score.cmp(&a.score))
     });
     results

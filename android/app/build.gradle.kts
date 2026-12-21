@@ -105,9 +105,10 @@ android {
     val hasReleaseSigning = signingConfigs.findByName("release") != null
     val allowUnsignedRelease = (project.findProperty("allowUnsignedRelease") as String?)
         ?.equals("true", ignoreCase = true) == true
+    val projectPrefix = "$path:"
     gradle.taskGraph.whenReady {
         val requiresReleaseSigning = allTasks.any { task ->
-            task.project == project && (
+            task.path.startsWith(projectPrefix) && (
                 (task.name.startsWith("assemble", ignoreCase = true) && task.name.endsWith("Release", ignoreCase = true)) ||
                     (task.name.startsWith("bundle", ignoreCase = true) && task.name.endsWith("Release", ignoreCase = true))
                 )
@@ -128,6 +129,10 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    androidResources {
+        noCompress += "onnx"
     }
 
     packaging {

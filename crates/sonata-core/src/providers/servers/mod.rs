@@ -634,7 +634,7 @@ impl reqwest::dns::Resolve for LanValidatedResolver {
 pub(crate) fn no_redirect_http_client() -> &'static Client {
     static CLIENT: OnceLock<Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
+        crate::providers::http_client_builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(DEFAULT_HTTP_TIMEOUT)
             .connect_timeout(Duration::from_secs(6))
@@ -651,7 +651,7 @@ pub(crate) fn no_redirect_http_client() -> &'static Client {
 pub(crate) fn lan_only_no_redirect_http_client() -> &'static Client {
     static CLIENT: OnceLock<Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
+        crate::providers::http_client_builder()
             .redirect(reqwest::redirect::Policy::none())
             .dns_resolver(Arc::new(LanValidatedResolver))
             .timeout(DEFAULT_HTTP_TIMEOUT)

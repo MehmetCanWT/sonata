@@ -87,8 +87,8 @@ export function DownloadSection({ t, release }: DownloadSectionProps) {
   const obtainiumFilter = "Sonata-.*-(GMS|FOSS)-arm64\\.apk$";
 
   const rustBuildCmd = [
-    "npm --prefix desktop-ui ci && npm --prefix desktop-ui run build",
-    "cargo build --release --locked -p sonata-tui -p sonata-desktop",
+    "cargo build --release --locked -p sonata-tui",
+    "cargo build --manifest-path crates/sonata-gpui/Cargo.toml --release -p sonata --bin sonata",
   ].join("\n");
   const androidBuildCmd = [
     "rustup target add aarch64-linux-android",
@@ -99,7 +99,7 @@ export function DownloadSection({ t, release }: DownloadSectionProps) {
     "./scripts/check_boundaries.sh",
     "cargo fmt --all -- --check",
     "cargo clippy --workspace --all-targets --all-features --locked -- -D warnings",
-    "cargo test --offline -p sonata-core -p sonata-runtime -p sonata-desktop -p sonata-tui -p sonata-android",
+    "cargo test --workspace",
   ].join("\n");
 
   const tabs: Array<{ id: PlatformId; label: string; icon: ReactNode }> = [

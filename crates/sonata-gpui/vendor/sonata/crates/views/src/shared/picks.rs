@@ -1,0 +1,382 @@
+use std::rc::Rc;
+
+use gpui::prelude::*;
+use gpui::{App, ClickEvent, Entity, MouseDownEvent, Pixels, SharedString, Window, div};
+use music::{GenreItem, Track};
+use state::Playback;
+use ui::{ActiveTheme as _, Button, Card, Label, snapped};
+
+use crate::shared::cards;
+use crate::shared::shelves::{PagedHead, PagingClick};
+use crate::shared::track_card::{ContextHandler, StartHandler, TrackCard};
+
+/// How many rows a column of the deck holds unless the screen asks for another depth.
+const ROWS: usize = 5;
+const MAX_COLUMNS: usize = 3;
+const MIN_COLUMN_WIDTH: Pixels = gpui::px(280.);
+
+pub(crate) fn column_count(width: Pixels) -> usize {
+    ((width / MIN_COLUMN_WIDTH).floor().max(1.) as usize).min(MAX_COLUMNS)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Shape {
+    pub(crate) columns: usize,
+    pub(crate) pages: usize,
+    /// How many rows each column holds.
+    rows: usize,
+}
+
+impl Shape {
+    pub(crate) fn new(width: Pixels, count: usize) -> Self {
+        Self::deep(width, count, ROWS)
+    }
+
+    /// The shape of a deck whose columns hold `rows` rows each, as [`Picks::rows`] sets it.
+    pub(crate) fn deep(width: Pixels, count: usize, rows: usize) -> Self {
+        let columns = column_count(width);
+        let rows = rows.max(1);
+
+        Self {
+            columns,
+            pages: count.div_ceil(columns * rows).max(1),
+            rows,
+        }
+    }
+
+    fn slots(self) -> usize {
+        self.columns * self.rows
+    }
+}
+
+/// What the deck lists: a run of tracks that queue together, or shelf items of any kind that
+/// each stand alone.
+enum Rows {
+    Tracks(Rc<Vec<Track>>),
+    Mixed(Rc<Vec<GenreItem>>),
+}
+
+impl Rows {
+    fn len(&self) -> usize {
+        match self {
+            Self::Tracks(tracks) => tracks.len(),
+            Self::Mixed(items) => items.len(),
+        }
+    }
+}
+
+/// A deck of list rows in up to three columns, framed together under a title and paged with the
+/// arrows beside it.
+#[derive(IntoElement)]
+pub(crate) struct Picks {
+    id: &'static str,
+    title: &'static str,
+    action: Option<Button>,
+    vacancy: &'static str,
+    rows: Rows,
+    playback: Entity<Playback>,
+    width: Pixels,
+    page: usize,
+    depth: usize,
+    detailed: bool,
+    credited: bool,
+    loading: bool,
+    on_previous: Option<PagingClick>,
+    on_next: Option<PagingClick>,
+    on_context_menu: Option<ContextHandler>,
+    on_start: Option<StartHandler>,
+}
+
+impl Picks {
+    pub(crate) fn new(
+        id: &'static str,
+        tracks: Rc<Vec<Track>>,
+        playback: Entity<Playback>,
+        width: Pixels,
+        page: usize,
+    ) -> Self {
+        Self {
+            id,
+            title: "",
+            action: None,
+            vacancy: "",
+            rows: Rows::Tracks(tracks),
+            playback,
+            width,
+            page,
+            depth: ROWS,
+            detailed: false,
+            credited: false,
+            loading: false,
+            on_previous: None,
+            on_next: None,
+            on_context_menu: None,
+            on_start: None,
+        }
+    }
+
+    /// A deck of shelf items rather than tracks: each row plays or opens on its own, so
+    /// `on_start` goes unused, and `on_context_menu` still names the row by its place.
+    pub(crate) fn mixed(
+        id: &'static str,
+        items: Rc<Vec<GenreItem>>,
+        playback: Entity<Playback>,
+        width: Pixels,
+        page: usize,
+    ) -> Self {
+        Self {
+            id,
+            title: "",
+            action: None,
+            vacancy: "",
+            rows: Rows::Mixed(items),
+            playback,
+            width,
+            page,
+            depth: ROWS,
+            detailed: false,
+            credited: false,
+            loading: false,
+            on_previous: None,
+            on_next: None,
+            on_context_menu: None,
+            on_start: None,
+        }
+    }
+
+    pub(crate) fn action(mut self, action: Option<Button>) -> Self {
+        self.action = action;
+        self
+    }
+
+    pub(crate) fn title(mut self, key: &'static str) -> Self {
+        self.title = key;
+        self
+    }
+
+    pub(crate) fn vacancy(mut self, key: &'static str) -> Self {
+        self.vacancy = key;
+        self
+    }
+
+    /// Holds `rows` rows in each column rather than five, for a deck that should stand lower.
+    /// Whoever pages it counts the pages with [`Shape::deep`].
+    pub(crate) fn rows(mut self, rows: usize) -> Self {
+        self.depth = rows.max(1);
+        self
+    }
+
+    pub(crate) fn detailed(mut self) -> Self {
+        self.detailed = true;
+        self
+    }
+
+    /// Names the artists on every detailed row, for a deck of songs by different artists.
+    pub(crate) fn credited(mut self) -> Self {
+        self.credited = true;
+        self
+    }
+
+    pub(crate) fn loading(mut self, loading: bool) -> Self {
+        self.loading = loading;
+        self
+    }
+
+    pub(crate) fn on_previous(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_previous = Some(Box::new(handler));
+        self
+    }
+
+    pub(crate) fn on_next(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_next = Some(Box::new(handler));
+        self
+    }
+
+    pub(crate) fn on_context_menu(
+        mut self,
+        handler: impl Fn(usize, &MouseDownEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_context_menu = Some(Rc::new(handler));
+        self
+    }
+
+    pub(crate) fn on_start(mut self, handler: impl Fn(usize, &mut App) + 'static) -> Self {
+        self.on_start = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for Picks {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = *cx.theme();
+        let shape = Shape::deep(self.width, self.rows.len(), self.depth);
+        let depth = shape.rows;
+        let page = self.page.min(shape.pages.saturating_sub(1));
+        let start = page * shape.slots();
+        let row = snapped(theme.metrics.list_row, window);
+        let rows = self.rows;
+        let empty = rows.len() == 0;
+        let barren = empty && !self.loading;
+        let id = self.id;
+        let on_previous = self.on_previous;
+        let on_next = self.on_next;
+        let on_context_menu = self.on_context_menu;
+        let on_start = self.on_start;
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(
+                PagedHead::new(id, i18n::lookup(self.title, None))
+                    .action(self.action)
+                    .pb_3()
+                    .arrows(
+                        (empty || page == 0, on_previous),
+                        (empty || page + 1 >= shape.pages, on_next),
+                    ),
+            )
+            .when(barren, |this| {
+                let vacancy = i18n::lookup(self.vacancy, None);
+                this.child(
+                    Label::new(vacancy)
+                        .vacant()
+                        .spoken(SharedString::from(format!("{id}-vacancy"))),
+                )
+            })
+            .when(!barren, |this| {
+                this.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .p_2()
+                        .rounded(theme.radius)
+                        .border_1()
+                        .border_color(theme.border)
+                        .when_else(
+                            empty,
+                            |this| {
+                                this.children((0..shape.columns).map(|column| {
+                                    column_shell(column, theme.border).children(
+                                        (0..depth).map(|slot| skeleton(id, column * depth + slot)),
+                                    )
+                                }))
+                            },
+                            |this| {
+                                this.children((0..shape.columns).map(|column| {
+                                    column_shell(column, theme.border).children((0..depth).map(
+                                        |slot| {
+                                            let place = start + column * depth + slot;
+
+                                            match &rows {
+                                                Rows::Tracks(tracks) if place < tracks.len() => {
+                                                    TrackCard::new(
+                                                        id,
+                                                        place,
+                                                        tracks.clone(),
+                                                        self.playback.clone(),
+                                                    )
+                                                    .detailed(self.detailed)
+                                                    .credited(self.credited)
+                                                    .context(on_context_menu.clone())
+                                                    .start(on_start.clone())
+                                                    .render(cx)
+                                                    .into_any_element()
+                                                }
+
+                                                Rows::Mixed(items) if place < items.len() => {
+                                                    let context = on_context_menu.clone();
+
+                                                    cards::listed(
+                                                        (id, place),
+                                                        &items[place],
+                                                        &self.playback,
+                                                        cx,
+                                                    )
+                                                    .aria_position_in_set(place + 1)
+                                                    .aria_size_of_set(items.len())
+                                                    .when_some(context, |card, handler| {
+                                                        card.menu(move |event, window, cx| {
+                                                            handler(place, event, window, cx)
+                                                        })
+                                                    })
+                                                    .into_any_element()
+                                                }
+
+                                                _ => div().flex_none().h(row).into_any_element(),
+                                            }
+                                        },
+                                    ))
+                                }))
+                            },
+                        ),
+                )
+            })
+    }
+}
+
+/// One column of rows, parted from the column before it by a rule.
+fn column_shell(column: usize, border: gpui::Hsla) -> gpui::Div {
+    div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .flex_col()
+        .gap_1()
+        .when(column > 0, |this| {
+            this.border_l_1().border_color(border).pl_2()
+        })
+}
+
+fn skeleton(id: &'static str, place: usize) -> Card {
+    Card::skeleton((id, place))
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::px;
+
+    use super::{ROWS, Shape, column_count};
+
+    #[test]
+    fn columns_follow_width_and_stop_at_three() {
+        assert_eq!(column_count(px(279.)), 1);
+        assert_eq!(column_count(px(560.)), 2);
+        assert_eq!(column_count(px(840.)), 3);
+        assert_eq!(column_count(px(2_000.)), 3);
+    }
+
+    #[test]
+    fn pages_include_every_track() {
+        assert_eq!(Shape::new(px(279.), 30).pages, 6);
+        assert_eq!(Shape::new(px(560.), 30).pages, 3);
+        assert_eq!(Shape::new(px(840.), 30).pages, 2);
+        assert_eq!(Shape::new(px(840.), 0).pages, 1);
+    }
+
+    #[test]
+    fn the_deck_keeps_its_shape_whatever_it_holds() {
+        for count in 0..80 {
+            for width in [px(279.), px(560.), px(840.)] {
+                let shape = Shape::new(width, count);
+
+                assert_eq!(shape.slots(), shape.columns * ROWS);
+                assert!(shape.pages * shape.slots() >= count);
+                assert!((shape.pages - 1) * shape.slots() < count.max(1));
+            }
+        }
+    }
+
+    #[test]
+    fn a_lower_deck_pages_more_often() {
+        assert_eq!(Shape::deep(px(560.), 30, 3).pages, 5);
+        assert_eq!(Shape::deep(px(840.), 30, 3).slots(), 9);
+        assert_eq!(Shape::deep(px(840.), 0, 3).pages, 1);
+    }
+}

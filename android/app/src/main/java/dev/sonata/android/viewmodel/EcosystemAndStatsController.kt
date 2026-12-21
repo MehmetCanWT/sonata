@@ -26,7 +26,10 @@ import dev.sonata.android.ui.wear.isWatchDevice
 import dev.sonata.android.data.AutomixGateway
 import dev.sonata.android.data.PersonalStatsGateway
 import dev.sonata.android.data.SonataPreferences
+import dev.sonata.android.data.SonataThumbnailInterceptor
 import dev.sonata.android.data.runSuspendCatching
+import dev.sonata.android.discord.DiscordActivityType
+import dev.sonata.android.discord.DiscordApplication
 import dev.sonata.android.discord.DiscordPresenceConfig
 import dev.sonata.android.discord.DiscordPresenceTrack
 import dev.sonata.android.discord.DiscordRpcClient
@@ -44,14 +47,16 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import uniffi.sonata_android.AndroidAutomixModelsStatus
+import uniffi.sonata_android.AndroidModelAnalysisCounts
 import uniffi.sonata_android.AndroidScrobbleConfig
+import uniffi.sonata_android.AndroidSonataModelsStatus
 import uniffi.sonata_android.AndroidStatsSummary
 import uniffi.sonata_android.AndroidStatsWindow
 import uniffi.sonata_android.AndroidTrack
@@ -185,7 +190,28 @@ internal class EcosystemAndStatsController(
 
     val connectState: StateFlow<ConnectUiState> get() = connectController.state
 
-    internal val discordRpcClient = DiscordRpcClient()
+    internal val discordRpcClient = DiscordRpcClient(
+        tokenRefresher = { refreshDiscordOAuthToken() },
+        fallbackArtworkResolver = { track ->
+            val raw = track.artworkUrl?.trim().orEmpty()
+            val syntheticOrRaw = if (raw.isNotEmpty()) {
+                raw
+            } else {
+                SonataThumbnailInterceptor.effectiveCoverUrl(
+                    AndroidTrack(
+                        id = track.id,
+                        title = track.title,
+                        artist = track.artist,
+                        album = track.album,
+                        durationSecs = (track.durationMs / 1000L).takeIf { it > 0L }?.toULong(),
+                        thumbnailUrl = null,
+                        liked = false,
+                    ),
+                ).orEmpty()
+            }
+            if (syntheticOrRaw.isEmpty()) null else SonataThumbnailInterceptor.preferredArtwork(syntheticOrRaw)
+        },
+    )
     internal val discordSeekSignal = MutableStateFlow(0L)
     val discordStatus: StateFlow<DiscordRpcStatus> = discordRpcClient.status
     val discordConnected: StateFlow<Boolean> = preferences.discordToken
@@ -210,6 +236,13 @@ internal class EcosystemAndStatsController(
 
     internal var statsLoadJob: Job? = null
     private var automixModelsJob: Job? = null
+    private var isStatsScreenOpen: Boolean = false
+    private var networkCallbackRegistered: Boolean = false
+    private val networkCallback = object : android.net.ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: android.net.Network) {
+            discordRpcClient.onNetworkAvailable()
+        }
+    }
     internal var updateDownloadJob: Job? = null
     internal var dismissedUpdateVersion: String? = null
 
@@ -349,59 +382,195 @@ internal class EcosystemAndStatsController(
     }
 
     fun startObservers() {
+        registerDiscordNetworkCallback()
         observeDiscordPresence()
         observeConnectRemoteState()
     }
 
+    private fun registerDiscordNetworkCallback() {
+        if (networkCallbackRegistered) return
+        val cm = application.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            ?: return
+        runCatching {
+            cm.registerDefaultNetworkCallback(networkCallback)
+            networkCallbackRegistered = true
+        }
+    }
+
+    private fun unregisterDiscordNetworkCallback() {
+        if (!networkCallbackRegistered) return
+        networkCallbackRegistered = false
+        val cm = application.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            ?: return
+        runCatching { cm.unregisterNetworkCallback(networkCallback) }
+    }
+
+    @OptIn(kotlinx.coroutines.FlowPreview::class)
     private fun observeDiscordPresence() {
         scope.launch {
             val playbackFlow = playbackStateFlow
                 .map { Triple(it.activeTrack, it.isPlaying, it.isBuffering) }
                 .distinctUntilChanged()
+            val discordPrefsFlow = preferences.state
+                .map { s ->
+                    DiscordPrefsSlice(
+                        enabled = s.discordRpcEnabled,
+                        appId = s.discordAppId,
+                        activityType = s.discordActivityType,
+                        showTimestamps = s.discordShowTimestamps,
+                        showArtwork = s.discordShowArtwork,
+                        showButtons = s.discordShowButtons,
+                        playbackSpeed = s.playbackSpeed,
+                    )
+                }
+                .distinctUntilChanged()
             combine(
                 preferences.discordToken,
-                preferences.state,
+                preferences.discordIsOAuth,
+                discordPrefsFlow,
                 playbackFlow,
                 discordSeekSignal,
-            ) { token, prefsState, (track, isPlaying, isBuffering), _ ->
+            ) { token, isOAuth, dp, (track, isPlaying, isBuffering), _ ->
                 val config = DiscordPresenceConfig(
-                    enabled = prefsState.discordRpcEnabled,
-                    appId = prefsState.discordAppId,
-                    activityType = prefsState.discordActivityType,
-                    showTimestamps = prefsState.discordShowTimestamps,
-                    showArtwork = prefsState.discordShowArtwork,
-                    showButtons = prefsState.discordShowButtons,
+                    enabled = dp.enabled,
+                    appId = dp.appId.ifBlank { DiscordApplication.DEFAULT_APP_ID },
+                    activityType = dp.activityType,
+                    showTimestamps = dp.showTimestamps,
+                    showArtwork = dp.showArtwork,
+                    showButtons = dp.showButtons,
                 )
                 val presenceTrack = track?.let { active ->
                     val durationMs = playbackClock.durationMs.takeIf { it > 0L }
                         ?: ((active.durationSecs?.toLong() ?: 0L) * 1000L)
+                    val (platformLabel, platformUrl) = DiscordApplication.resolvePlatformButton(
+                        trackId = active.id,
+                        title = active.title,
+                        artist = active.artist,
+                    )
                     DiscordPresenceTrack(
                         id = active.id,
                         title = active.title,
                         artist = active.artist,
                         album = active.album,
                         durationMs = durationMs,
-                        artworkUrl = active.thumbnailUrl,
+                        artworkUrl = active.thumbnailUrl?.takeIf { it.isNotBlank() }
+                            ?: SonataThumbnailInterceptor.effectiveCoverUrl(active),
                         isPlaying = isPlaying && !isBuffering,
                         positionMs = playbackClock.positionMs,
-                        playbackSpeed = prefsState.playbackSpeed,
+                        playbackSpeed = dp.playbackSpeed,
+                        platformName = platformLabel,
+                        platformUrl = platformUrl,
                     )
                 }
-                Triple(token, config, presenceTrack)
-            }.collect { (token, config, presenceTrack) ->
-                discordRpcClient.updateAuthAndConfig(token, config)
-                discordRpcClient.updatePresence(presenceTrack)
+                Triple(token to isOAuth, config, presenceTrack)
             }
+                .debounce(800L)
+                .collect { (authPair, config, presenceTrack) ->
+                    discordRpcClient.updateAuthAndConfig(authPair.first, config, isOAuth = authPair.second)
+                    discordRpcClient.updatePresence(presenceTrack)
+                }
         }
     }
+
+    private data class DiscordPrefsSlice(
+        val enabled: Boolean,
+        val appId: String,
+        val activityType: DiscordActivityType,
+        val showTimestamps: Boolean,
+        val showArtwork: Boolean,
+        val showButtons: Boolean,
+        val playbackSpeed: Float,
+    )
 
     override fun notifyDiscordSeek() {
         discordSeekSignal.value += 1L
     }
 
+    fun startDiscordOAuth(context: android.content.Context) {
+        val launched = dev.sonata.android.discord.DiscordOAuth.launchAuthorization(context)
+        if (!launched) {
+            statusEmitter(stringsProvider().discordStatusAuthFailed)
+        }
+    }
+
+    fun handleDiscordOAuthCallback(uri: android.net.Uri?) {
+        if (!dev.sonata.android.discord.DiscordOAuth.isCallbackUri(uri)) return
+        val callbackUri = uri ?: return
+        val session = dev.sonata.android.discord.DiscordOAuth.consumePendingSession(application) ?: run {
+            android.util.Log.w("SonataDiscordRpc", "Discord OAuth2 callback ignored: no pending session")
+            return
+        }
+        val state = callbackUri.getQueryParameter("state")
+        if (state != session.state) {
+            android.util.Log.w("SonataDiscordRpc", "Discord OAuth2 callback rejected: state mismatch")
+            return
+        }
+        val error = callbackUri.getQueryParameter("error")
+        if (!error.isNullOrBlank()) {
+            android.util.Log.w("SonataDiscordRpc", "Discord OAuth2 denied: error=$error")
+            statusEmitter(stringsProvider().discordStatusAuthFailed)
+            return
+        }
+        val code = callbackUri.getQueryParameter("code")
+        if (code.isNullOrBlank()) {
+            android.util.Log.w("SonataDiscordRpc", "Discord OAuth2 callback missing code")
+            statusEmitter(stringsProvider().discordStatusAuthFailed)
+            return
+        }
+        scope.launch(ioDispatcher) {
+            val result = dev.sonata.android.discord.DiscordOAuth.exchangeCode(
+                httpClient = discordOAuthHttpClient,
+                code = code,
+                codeVerifier = session.pkceVerifier,
+                redirectUri = session.redirectUri,
+            )
+            result.onSuccess { tokenSet ->
+                preferences.saveDiscordOAuthSession(
+                    accessToken = tokenSet.accessToken,
+                    refreshToken = tokenSet.refreshToken,
+                    expiresInSec = tokenSet.expiresInSec,
+                )
+                if (!preferences.state.value.discordRpcEnabled) {
+                    preferences.update { it.copy(discordRpcEnabled = true) }
+                }
+            }.onFailure { err ->
+                android.util.Log.w("SonataDiscordRpc", "Discord OAuth2 exchange error: ${err.message}")
+                statusEmitter(stringsProvider().discordStatusAuthFailed)
+            }
+        }
+    }
+
+    private suspend fun refreshDiscordOAuthToken(): String? = withContext(ioDispatcher) {
+        val refresh = preferences.getDiscordRefreshToken() ?: return@withContext null
+        val res = dev.sonata.android.discord.DiscordOAuth.refreshAccessToken(
+            httpClient = discordOAuthHttpClient,
+            refreshToken = refresh,
+        )
+        res.getOrNull()?.let { tokenSet ->
+            preferences.saveDiscordOAuthSession(
+                accessToken = tokenSet.accessToken,
+                refreshToken = tokenSet.refreshToken.ifBlank { refresh },
+                expiresInSec = tokenSet.expiresInSec,
+            )
+            tokenSet.accessToken
+        }
+    }
+
+    private val discordOAuthHttpClient: okhttp3.OkHttpClient by lazy {
+        okhttp3.OkHttpClient.Builder()
+            .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .writeTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+    }
+
     fun saveDiscordToken(token: String) {
         val cleaned = token.trim()
         if (cleaned.isEmpty()) return
+        android.util.Log.i(
+            "SonataDiscordRpc",
+            "saveDiscordToken fp=${DiscordApplication.tokenFingerprint(cleaned)} len=${cleaned.length}",
+        )
         preferences.setDiscordToken(cleaned)
         if (!preferences.state.value.discordRpcEnabled) {
             preferences.update { it.copy(discordRpcEnabled = true) }
@@ -410,9 +579,12 @@ internal class EcosystemAndStatsController(
 
     fun signOutDiscord() {
         preferences.clearDiscordToken()
+        runCatching { dev.sonata.android.discord.DiscordOAuth.clearPending(application) }
+        runCatching { dev.sonata.android.discord.clearDiscordWebViewSession() }
         discordRpcClient.updateAuthAndConfig(
             newToken = null,
             newConfig = DiscordPresenceConfig(enabled = false, appId = preferences.state.value.discordAppId),
+            isOAuth = false,
         )
     }
 
@@ -606,11 +778,13 @@ internal class EcosystemAndStatsController(
     }
 
     fun openStatsScreen() {
+        isStatsScreenOpen = true
         onShowStatsScreen(true)
         refreshListeningStats()
     }
 
     fun dismissStatsScreen() {
+        isStatsScreenOpen = false
         onShowStatsScreen(false)
     }
 
@@ -685,6 +859,22 @@ internal class EcosystemAndStatsController(
         playedSecs: ULong,
         playedAtUnix: ULong?,
     ) {
+        dispatchRecordPlayOutcome(
+            track = track,
+            sourceTag = sourceTag,
+            playedSecs = playedSecs,
+            playedAtUnix = playedAtUnix,
+            manualSelect = false,
+        )
+    }
+
+    fun dispatchRecordPlayOutcome(
+        track: AndroidTrack,
+        sourceTag: String,
+        playedSecs: ULong,
+        playedAtUnix: ULong?,
+        manualSelect: Boolean,
+    ) {
         scope.launch(ioDispatcher) {
             val engine = personalStatsProvider() ?: return@launch
             val localHour = java.util.Calendar.getInstance()
@@ -697,80 +887,40 @@ internal class EcosystemAndStatsController(
                     sourceTag = sourceTag,
                     playedSecs = playedSecs,
                     localHour = localHour,
-                    manualSelect = false,
+                    manualSelect = manualSelect,
                     playedAtUnix = playedAtUnix,
                 )
             }.onSuccess {
-                runSuspendCatching { engine.queryListeningStats(_ecosystemState.value.statsWindow) }
-                    .onSuccess { summary -> _ecosystemState.update { it.copy(statsSummary = summary) } }
+                if (isStatsScreenOpen) {
+                    runSuspendCatching { engine.queryListeningStats(_ecosystemState.value.statsWindow) }
+                        .onSuccess { summary -> _ecosystemState.update { it.copy(statsSummary = summary) } }
+                }
             }.onFailure { err ->
                 Log.w("SonataStats", "Recording listening stat failed: ${err.message}")
             }
         }
     }
 
-    fun refreshAutomixModelsStatus() {
+    fun checkpointStatsDb() {
         scope.launch(ioDispatcher) {
-            val engine = automixProvider() ?: return@launch
-            val status = runSuspendCatching { engine.automixModelsStatus() }.getOrNull()
-            if (status != null) {
-                _ecosystemState.update { it.copy(automixModelsStatus = status) }
-            }
+            val engine = personalStatsProvider() ?: return@launch
+            runSuspendCatching { engine.checkpointStatsDb() }
         }
     }
 
-    fun downloadAutomixModels() {
-        if (automixModelsJob?.isActive == true) return
-        _ecosystemState.update { ui ->
-            val current = ui.automixModelsStatus ?: AndroidAutomixModelsStatus(
-                ready = false,
-                downloading = true,
-                modelsDir = "",
-                totalBytes = 0uL,
-                presentFiles = emptyList(),
-                lastError = null,
-            )
-            ui.copy(automixModelsStatus = current.copy(downloading = true, lastError = null))
-        }
-        automixModelsJob = scope.launch(ioDispatcher) {
-            val engine = automixProvider() ?: run {
-                val msg = engineUnavailableMessage()
-                _ecosystemState.update { ui ->
-                    ui.copy(automixModelsStatus = ui.automixModelsStatus?.copy(downloading = false, lastError = msg))
-                }
-                statusEmitter(msg)
-                return@launch
-            }
-            val result = runSuspendCatching { engine.downloadAutomixModels() }
-            result.onSuccess { status ->
-                _ecosystemState.update { it.copy(automixModelsStatus = status) }
-                onStageCrossfadeNextIfEligible()
-            }.onFailure { err ->
-                val refreshed = runSuspendCatching { engine.automixModelsStatus() }.getOrNull()
-                val nextStatus = refreshed?.copy(
-                    downloading = false,
-                    lastError = refreshed.lastError ?: err.message,
-                ) ?: AndroidAutomixModelsStatus(
-                    ready = false,
-                    downloading = false,
-                    modelsDir = "",
-                    totalBytes = 0uL,
-                    presentFiles = emptyList(),
-                    lastError = err.message,
-                )
-                _ecosystemState.update { it.copy(automixModelsStatus = nextStatus) }
-            }
-        }
-    }
-
-    fun deleteAutomixModels() {
+    fun refreshSonataModelsStatus() {
         automixModelsJob?.cancel()
         automixModelsJob = scope.launch(ioDispatcher) {
             val engine = automixProvider() ?: return@launch
-            val result = runSuspendCatching { engine.deleteAutomixModels() }
-            result.onSuccess { status ->
-                _ecosystemState.update { it.copy(automixModelsStatus = status) }
-                onStageCrossfadeNextIfEligible()
+            val status = runSuspendCatching { engine.sonataModelsStatus(verifyHashes = false) }.getOrNull()
+            val counts = runSuspendCatching { engine.getModelAnalysisCounts() }.getOrNull()
+            if (status != null || counts != null) {
+                _ecosystemState.update { cur ->
+                    cur.copy(
+                        sonataModelsStatus = status ?: cur.sonataModelsStatus,
+                        modelAnalysisCounts = counts ?: cur.modelAnalysisCounts,
+                    )
+                }
             }
         }
     }
@@ -1044,6 +1194,7 @@ internal class EcosystemAndStatsController(
     }
 
     fun onCleared() {
+        unregisterDiscordNetworkCallback()
         statsLoadJob?.cancel()
         statsLoadJob = null
         automixModelsJob?.cancel()

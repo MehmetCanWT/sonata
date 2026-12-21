@@ -501,12 +501,6 @@ async fn settings_automix_rows_toggle_config_and_enqueue_session_command() {
         Some(SessionCommand::SetAutomix(true))
     ));
 
-    // AutomixModels row appears once Automix is enabled.
-    app.modal = ActiveModal::Settings(settings_row_index(&app, SettingsRow::AutomixModels));
-    handle_key(&mut app, key(KeyCode::Delete));
-    let s = sonata_runtime::i18n::strings(app.config.language);
-    assert_eq!(app.status_line, s.automix_models_deleted_notice);
-
     app.modal = ActiveModal::Settings(settings_row_index(&app, SettingsRow::Automix));
     handle_key(&mut app, key(KeyCode::Left));
     assert!(!app.config.automix_enabled);

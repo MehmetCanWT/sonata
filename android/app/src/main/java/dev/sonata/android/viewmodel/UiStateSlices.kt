@@ -14,8 +14,9 @@ import dev.sonata.android.data.LocalMusicLibrary
 import dev.sonata.android.ui.screens.ServerDiagnosticState
 import uniffi.sonata_android.AndroidAccountProfile
 import uniffi.sonata_android.AndroidArtistPage
-import uniffi.sonata_android.AndroidAutomixModelsStatus
 import uniffi.sonata_android.AndroidCatalogProvider
+import uniffi.sonata_android.AndroidModelAnalysisCounts
+import uniffi.sonata_android.AndroidSonataModelsStatus
 import uniffi.sonata_android.AndroidHomeCard
 import uniffi.sonata_android.AndroidHomeShelf
 import uniffi.sonata_android.AndroidLastFmConfig
@@ -107,6 +108,7 @@ data class LyricsUiState(
     val lyricsProviders: List<LyricsProviderResult> = emptyList(),
     val activeLyricsProviderId: String? = null,
     val isLoadingLyricsProviders: Boolean = false,
+    val lyricsAlignedByVerse: Boolean = false,
 ) {
     val activeProvider: LyricsProviderResult?
         get() = lyricsProviders.firstOrNull { it.providerId == activeLyricsProviderId }
@@ -196,17 +198,20 @@ internal fun selectLyricsProviderByOrder(
     providerOrder: List<String>,
 ): LyricsProviderResult? {
     if (providers.isEmpty()) return null
+    val usable = providers.filter { it.lines.isNotEmpty() }
+    if (usable.isEmpty()) return null
+    val bestTier = usable.filter { it.isWordSynced }
+        .ifEmpty { usable.filter { it.isSynced } }
+        .ifEmpty { usable }
     for (orderedId in providerOrder) {
         val clean = orderedId.trim()
         if (clean.isEmpty()) continue
-        val match = providers.firstOrNull {
-            it.lines.isNotEmpty() && it.providerId.equals(clean, ignoreCase = true)
+        val match = bestTier.firstOrNull {
+            it.providerId.equals(clean, ignoreCase = true)
         }
         if (match != null) return match
     }
-    return providers.firstOrNull { it.isWordSynced }
-        ?: providers.firstOrNull { it.isSynced }
-        ?: providers.firstOrNull()
+    return bestTier.first()
 }
 
 /**
@@ -374,7 +379,8 @@ data class AuthUiState(
 
 @Immutable
 data class EcosystemStatsUiState(
-    val automixModelsStatus: AndroidAutomixModelsStatus? = null,
+    val sonataModelsStatus: AndroidSonataModelsStatus? = null,
+    val modelAnalysisCounts: AndroidModelAnalysisCounts? = null,
     val statsWindow: AndroidStatsWindow = AndroidStatsWindow.WEEK,
     val statsSummary: AndroidStatsSummary? = null,
     val statsLoading: Boolean = false,

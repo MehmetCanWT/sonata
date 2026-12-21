@@ -2,11 +2,13 @@ package dev.sonata.android
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.net.http.SslError
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
-import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -44,11 +47,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import dev.sonata.android.ui.components.AuthWebViewSupport
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.i18n.SonataStrings
 import kotlinx.coroutines.delay
 import java.net.URI
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 private const val YTM_ORIGIN = "https://music.youtube.com"
 private const val YTM_LOGIN_URL =
@@ -72,25 +77,13 @@ private val YTM_CLEAR_COOKIE_ORIGINS = listOf(
 )
 
 internal fun clearYtMusicWebViewCookies() {
-    val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return
-    YTM_CLEAR_COOKIE_ORIGINS.forEach { (origin, domainAttr) ->
-        val raw = cm.getCookie(origin).orEmpty()
-        raw.split(';')
-            .mapNotNull { part -> part.substringBefore('=', "").trim().takeIf { it.isNotEmpty() } }
-            .distinct()
-            .forEach { name ->
-                cm.setCookie(origin, "$name=; Max-Age=0; Path=/")
-                cm.setCookie(origin, "$name=; Max-Age=0; Path=/; Domain=$domainAttr")
-            }
-        runCatching { WebStorage.getInstance().deleteOrigin(origin) }
-    }
-    runCatching { cm.flush() }
+    AuthWebViewSupport.clearProviderCookies("ytm", YTM_CLEAR_COOKIE_ORIGINS)
 }
 
-private fun readYtMusicAuthCookies(): String? {
-    val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return null
+private fun readYtMusicAuthCookies(cookieManager: CookieManager? = null): String? {
+    val cm = cookieManager ?: runCatching { CookieManager.getInstance() }.getOrNull() ?: return null
     for (origin in YTM_COOKIE_ORIGINS) {
-        val raw = cm.getCookie(origin).orEmpty()
+        val raw = runCatching { cm.getCookie(origin) }.getOrNull().orEmpty()
         if (hasYtMusicAuthCookie(raw)) return raw
     }
     return null
@@ -165,27 +158,32 @@ fun YtMusicLoginScreen(
     var webViewAttempt by remember { mutableIntStateOf(0) }
     var forceFreshSignIn by remember { mutableStateOf(freshSignIn) }
     var autoDetected by remember { mutableStateOf(false) }
+    var activeCookieManager by remember { mutableStateOf<CookieManager?>(null) }
+    var webViewDestroyed by remember(webViewAttempt) { mutableStateOf(AtomicBoolean(false)) }
     val attemptedCookieHashes = remember { mutableSetOf<Int>() }
     val strings = LocalSonataStrings.current
 
-    fun tryAutoCaptureCookies(): Boolean {
+    fun tryAutoCaptureCookies(currentUrl: String? = null): Boolean {
         if (submitting || forceFreshSignIn) return false
-        val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return false
-        runCatching { cm.flush() }
-        val cookies = readYtMusicAuthCookies() ?: return false
+        // Never capture stale cookies while the user is still authenticating on accounts.google.com.
+        if (currentUrl != null && !isYtMusicOrigin(currentUrl)) return false
+        if (currentUrl == null && !onMusicOrigin) return false
+        val cm = activeCookieManager ?: runCatching { CookieManager.getInstance() }.getOrNull() ?: return false
+        val cookies = readYtMusicAuthCookies(cm) ?: return false
         val hash = cookies.hashCode()
         if (!attemptedCookieHashes.add(hash)) return false
+        AuthWebViewSupport.persistCookiesAsync(cm)
         autoDetected = true
         missingCookies = false
         onCaptured(cookies)
         return true
     }
 
-    // Auto-detect an already-signed-in YouTube Music WebView session immediately and on poll ticks.
-    LaunchedEffect(webViewAttempt, forceFreshSignIn, submitting) {
-        if (forceFreshSignIn || submitting) return@LaunchedEffect
+    // Auto-detect an already-signed-in YouTube Music WebView session once on music.youtube.com.
+    LaunchedEffect(webViewAttempt, forceFreshSignIn, submitting, onMusicOrigin) {
+        if (forceFreshSignIn || submitting || !onMusicOrigin) return@LaunchedEffect
         if (tryAutoCaptureCookies()) return@LaunchedEffect
-        while (!submitting && !forceFreshSignIn) {
+        while (!submitting && !forceFreshSignIn && onMusicOrigin) {
             delay(900L)
             if (tryAutoCaptureCookies()) break
         }
@@ -197,6 +195,7 @@ fun YtMusicLoginScreen(
             .background(Color(0xFF0A0B10))
             .statusBarsPadding()
             .navigationBarsPadding()
+            .imePadding()
     ) {
         Row(
             modifier = Modifier
@@ -248,11 +247,13 @@ fun YtMusicLoginScreen(
             Button(
                 enabled = onMusicOrigin && !submitting,
                 onClick = {
-                    val cm = CookieManager.getInstance()
-                    runCatching { cm.flush() }
-                    val cookies = readYtMusicAuthCookies().orEmpty()
+                    val cm = activeCookieManager ?: runCatching { CookieManager.getInstance() }.getOrNull()
+                    val cookies = readYtMusicAuthCookies(cm).orEmpty()
                     missingCookies = !hasYtMusicAuthCookie(cookies)
-                    if (!missingCookies) onCaptured(cookies)
+                    if (!missingCookies) {
+                        if (cm != null) AuthWebViewSupport.persistCookiesAsync(cm)
+                        onCaptured(cookies)
+                    }
                 },
                 shape = SquirclePillShape(),
                 colors = ButtonDefaults.buttonColors(
@@ -288,21 +289,13 @@ fun YtMusicLoginScreen(
                         }
 
                         runCatching {
-                            val cm = CookieManager.getInstance()
-                            cm.setAcceptCookie(true)
+                            val cm = AuthWebViewSupport.attachProviderSession(webView, "ytm")
+                            activeCookieManager = cm
                             val targetUrl = if (forceFreshSignIn) YTM_LOGIN_URL else "$YTM_ORIGIN/"
 
                             webView.apply {
-                                settings.javaScriptEnabled = true
-                                settings.domStorageEnabled = true
-                                settings.allowFileAccess = false
-                                settings.allowContentAccess = false
                                 settings.javaScriptCanOpenWindowsAutomatically = false
-                                settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                                settings.userAgentString = settings.userAgentString
-                                    .replace("; wv)", ")")
-                                    .replace(" wv)", ")")
-                                cm.setAcceptThirdPartyCookies(this, true)
+                                webChromeClient = AuthWebViewSupport.createQuietWebChromeClient()
 
                                 webViewClient = object : WebViewClient() {
                                     override fun shouldOverrideUrlLoading(
@@ -314,15 +307,17 @@ fun YtMusicLoginScreen(
                                     )
 
                                     private fun updateMusicOrigin(url: String?) {
-                                        onMusicOrigin = isYtMusicOrigin(url)
-                                        if (!onMusicOrigin) {
+                                        if (webViewDestroyed.get()) return
+                                        val isMusic = isYtMusicOrigin(url)
+                                        onMusicOrigin = isMusic
+                                        if (!isMusic) {
                                             missingCookies = false
                                         } else {
                                             if (forceFreshSignIn) {
                                                 // User completed fresh sign-in and landed on music.youtube.com
                                                 forceFreshSignIn = false
                                             }
-                                            tryAutoCaptureCookies()
+                                            tryAutoCaptureCookies(url)
                                         }
                                     }
 
@@ -331,6 +326,7 @@ fun YtMusicLoginScreen(
                                     }
 
                                     override fun onPageFinished(view: WebView?, url: String?) {
+                                        AuthWebViewSupport.persistCookiesAsync(cm)
                                         updateMusicOrigin(view?.url)
                                     }
 
@@ -342,10 +338,28 @@ fun YtMusicLoginScreen(
                                         updateMusicOrigin(url)
                                     }
 
+                                    override fun onReceivedError(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                        error: WebResourceError?,
+                                    ) {
+                                        // Ignore benign aborted/subframe errors during Google OAuth redirects.
+                                        super.onReceivedError(view, request, error)
+                                    }
+
+                                    override fun onReceivedSslError(
+                                        view: WebView?,
+                                        handler: SslErrorHandler?,
+                                        error: SslError?,
+                                    ) {
+                                        handler?.cancel()
+                                    }
+
                                     override fun onRenderProcessGone(
                                         view: WebView?,
                                         detail: RenderProcessGoneDetail?,
                                     ): Boolean {
+                                        AuthWebViewSupport.destroyWebViewSafely(view, webViewDestroyed)
                                         rendererGone = true
                                         return true
                                     }
@@ -354,16 +368,14 @@ fun YtMusicLoginScreen(
                                 loadUrl(targetUrl)
                             }
                         }.getOrElse {
-                            runCatching { webView.destroy() }
+                            AuthWebViewSupport.destroyWebViewSafely(webView, webViewDestroyed)
                             webViewUnavailable = true
                             View(context)
                         }
                     },
                     onRelease = { view ->
-                        (view as? WebView)?.run {
-                            stopLoading()
-                            destroy()
-                        }
+                        activeCookieManager = null
+                        AuthWebViewSupport.destroyWebViewSafely(view as? WebView, webViewDestroyed)
                     }
                 )
             }

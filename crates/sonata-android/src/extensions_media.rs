@@ -350,4 +350,13 @@ impl SonataAndroidEngine {
         .await;
         Ok(found.map(AndroidMotionMedia::from))
     }
+
+    /// Resolves a missing or broken static track cover across Deezer, iTunes, and MusicBrainz/CAA.
+    pub async fn resolve_fallback_artwork_url(&self, track: AndroidTrack) -> Option<String> {
+        let http = self.http.clone();
+        let core_track = Track::from(track);
+        sonata_core::media::resolve_fallback_artwork_url(&http, self.cache_db.as_ref(), &core_track)
+            .await
+            .map(|(url, _source)| url)
+    }
 }

@@ -1,43 +1,52 @@
 # Maintainer: MehmetCanWT
 pkgname=sonata-desktop
-pkgver=1.2.1
+pkgver=1.2.3
 pkgrel=1
-pkgdesc="Cross-platform Tauri v2 desktop music player for YouTube Music, Spotify, JioSaavn, and self-hosted servers"
+pkgdesc="Cross-platform GPUI desktop music player for YouTube Music, Deezer, Tidal, Qobuz, and self-hosted servers"
 arch=('x86_64' 'aarch64')
 url="https://github.com/MehmetCanWT/sonata"
 license=('GPL-3.0-only')
-depends=('mpv' 'yt-dlp' 'ffmpeg' 'nodejs' 'webkit2gtk-4.1' 'gtk3' 'librsvg' 'dbus')
-makedepends=('cargo' 'pkgconf' 'npm')
+depends=('mpv' 'yt-dlp' 'ffmpeg' 'wayland' 'libxkbcommon' 'libxcb' 'libx11' 'vulkan-icd-loader' 'alsa-lib' 'libpulse' 'fontconfig' 'freetype2' 'dbus' 'openssl' 'sqlite')
+makedepends=('cargo' 'pkgconf')
 optdepends=(
     'hyprland: dynamic window opacity and compositor blur'
+    'nodejs: optional JS extractor fallback'
     'xdg-utils: open GitHub releases and external links'
 )
 source=("sonata-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
 sha256sums=('SKIP')
 
 prepare() {
-    cd "sonata-$pkgver"
-    cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
-    npm --prefix desktop-ui ci
+    cd "sonata-$pkgver/crates/sonata-gpui"
+    cargo fetch --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 
 build() {
-    cd "sonata-$pkgver"
+    cd "sonata-$pkgver/crates/sonata-gpui"
     export CARGO_TARGET_DIR=target
-    npm --prefix desktop-ui run build
-    cargo build --frozen --release -p sonata-desktop
+    cargo build --release -p sonata --bin sonata
 }
 
 check() {
-    cd "sonata-$pkgver"
-    cargo test --frozen -p sonata-core -p sonata-runtime -p sonata-desktop
+    cd "sonata-$pkgver/crates/sonata-gpui"
+    cargo test --workspace --no-fail-fast
 }
 
 package() {
     cd "sonata-$pkgver"
-    install -Dm0755 "target/release/sonata-desktop" "$pkgdir/usr/bin/sonata-desktop"
+    install -Dm0755 "crates/sonata-gpui/target/release/sonata" "$pkgdir/usr/bin/sonata-desktop"
+    if [ -d "crates/sonata-gpui/assets/models" ]; then
+        install -d "$pkgdir/usr/bin/models"
+        install -m0644 crates/sonata-gpui/assets/models/*.onnx "$pkgdir/usr/bin/models/"
+    fi
     install -Dm0644 "assets/sonata-desktop.desktop" "$pkgdir/usr/share/applications/sonata-desktop.desktop"
     install -Dm0644 "assets/sonata-desktop.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/sonata-desktop.svg"
+    for size in 16 22 24 32 48 64 128 256 512; do
+        icon_src="crates/sonata-gpui/vendor/sonata/assets/linux/icons/hicolor/${size}x${size}/apps/sonata.png"
+        if [ -f "$icon_src" ]; then
+            install -Dm0644 "$icon_src" "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/sonata-desktop.png"
+        fi
+    done
     install -Dm0644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
     install -Dm0644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
 }

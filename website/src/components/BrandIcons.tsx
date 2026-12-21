@@ -16,7 +16,6 @@ import {
   siLastdotfm,
   siNixos,
   siRust,
-  siTauri,
   siTidal,
   siWearos,
   siYoutubemusic,
@@ -94,13 +93,12 @@ export const FlatpakIcon = renderSimpleIcon(siFlatpak, "#4A90D9");
 export const AppleIcon = renderSimpleIcon(siApple);
 export const HomebrewIcon = renderSimpleIcon(siHomebrew, "#FBB040");
 export const RustIcon = renderSimpleIcon(siRust, "#F74C00");
-export const TauriIcon = renderSimpleIcon(siTauri, "#24C8D8");
 export const KotlinIcon = renderSimpleIcon(siKotlin, "#7F52FF");
 export const GitHubIcon = renderSimpleIcon(siGithub);
 export const DiscordIcon = renderSimpleIcon(siDiscord, "#5865F2");
 export const LastFmIcon = renderSimpleIcon(siLastdotfm, "#D51007");
 
-/** Apple-style lossless double-wave glyph matching Android ic_lossless.xml */
+/** Sonata lossless double-wave glyph matching Android ic_lossless.xml */
 export function LosslessWaveIcon({ size = 22, className, ...props }: IconProps) {
   const height = Math.round(size * 0.54);
   return (

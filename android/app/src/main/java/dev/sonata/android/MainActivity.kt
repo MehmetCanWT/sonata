@@ -197,12 +197,14 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         dispatchWidgetLaunchIntent(intent)
         if (dev.sonata.android.ui.components.ExtensionVerificationBrowser.receive(intent.data)) intent.data = null
+        if (dev.sonata.android.discord.DiscordOAuth.receiveCallback(intent.data)) intent.data = null
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         dispatchWidgetLaunchIntent(intent)
         if (dev.sonata.android.ui.components.ExtensionVerificationBrowser.receive(intent.data)) intent.data = null
+        if (dev.sonata.android.discord.DiscordOAuth.receiveCallback(intent.data)) intent.data = null
         if ((applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             StrictMode.setThreadPolicy(
                 StrictMode.ThreadPolicy.Builder()
@@ -319,6 +321,12 @@ fun SonataApp(
         return
     }
     val settings by vm.settings.collectAsStateWithLifecycle()
+    val pendingDiscordOAuth by dev.sonata.android.discord.DiscordOAuth.pendingCallbackUri.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingDiscordOAuth) {
+        val cb = pendingDiscordOAuth ?: return@LaunchedEffect
+        dev.sonata.android.discord.DiscordOAuth.pendingCallbackUri.value = null
+        vm.handleDiscordOAuthCallback(cb)
+    }
     val isPlayingForCar by vm.playbackState.collectSliceAsStateWithLifecycle { it.isPlaying }
     dev.sonata.android.ui.CarScreenOnEffect(
         switchOn = settings.carScreenOnEnabled,
@@ -370,7 +378,8 @@ fun SonataApp(
     DisposableEffect(lifecycleOwner, settings.designTheme) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
-                LauncherIconManager.syncLauncherIcon(context, settings.resolvedDesignTheme())
+                LauncherIconManager.syncLauncherIconAsync(context, settings.resolvedDesignTheme())
+                vm.checkpointStatsDb()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -1322,7 +1331,7 @@ private fun SonataAppContent(
             )
         }
 
-        // iOS-style Held Long-Press Context Menu (sibling OUTSIDE appBackdrop & ArtistScreen — zero RenderNode cycles)
+        // Held Long-Press Context Menu (sibling OUTSIDE appBackdrop & ArtistScreen — zero RenderNode cycles)
         CompositionLocalProvider(LocalAppBackdrop provides activeOverlayBackdrop) {
             HeldContextMenuHost(
                 vm = vm,
@@ -2674,7 +2683,7 @@ private fun TrackOptionsHost(
         backdrop = backdrop,
         anchorBounds = target?.anchorBounds,
         onDismiss = onDismiss,
-        onToggleLike = { t -> vm.toggleStarTrack(t.id) },
+        onToggleLike = { t -> vm.toggleStarTrack(t.id, t) },
         onToggleDislike = { t -> vm.toggleDislikeTrack(t) },
         onShareInApp = { t -> onShare(SonataShareTarget.Track(t)) },
         onAddToPlaylist = { t -> vm.openAddToPlaylist(listOf(t)) },
@@ -2782,7 +2791,7 @@ private fun HeldContextMenuHost(
         onDeleteCollection = if (targetCanDelete) { { col -> onDeletePlaylist(col) } } else null,
         backdrop = backdrop,
         onDismiss = onDismiss,
-        onToggleLike = { t -> vm.toggleStarTrack(t.id) },
+        onToggleLike = { t -> vm.toggleStarTrack(t.id, t) },
         onToggleDislike = { t -> vm.toggleDislikeTrack(t) },
         onShareTrack = { t -> onShare(SonataShareTarget.Track(t)) },
         onAddTrackToPlaylist = { t -> vm.openAddToPlaylist(listOf(t)) },
@@ -3067,22 +3076,38 @@ private fun SettingsSheetHost(
             }
         }
     }
-    SonataSettingsScreen(
-        settings = settings,
-        onUpdateSettings = vm::updateSettings,
-        onBack = vm::dismissSettingsSheet,
-        appearance = SettingsAppearanceBundle(
-            supports120Hz = ecosystemState.supports120Hz,
-        ),
-        playback = SettingsPlaybackBundle(
+    val appearanceBundle = remember(ecosystemState.supports120Hz) {
+        SettingsAppearanceBundle(supports120Hz = ecosystemState.supports120Hz)
+    }
+    val playbackBundle = remember(
+        activeOutputDevice,
+        onOpenEqualizerStudio,
+        onOpenAudioPipeline,
+        ecosystemState.sonataModelsStatus,
+        ecosystemState.modelAnalysisCounts,
+    ) {
+        SettingsPlaybackBundle(
             activeOutputDevice = activeOutputDevice,
-            automixModelsStatus = ecosystemState.automixModelsStatus,
-            onDownloadAutomixModels = vm::downloadAutomixModels,
-            onDeleteAutomixModels = vm::deleteAutomixModels,
             onOpenEqualizerStudio = onOpenEqualizerStudio,
             onOpenAudioPipeline = onOpenAudioPipeline,
-        ),
-        sources = SettingsSourcesBundle(
+            sonataModelsStatus = ecosystemState.sonataModelsStatus,
+            modelAnalysisCounts = ecosystemState.modelAnalysisCounts,
+        )
+    }
+    val sourcesBundle = remember(
+        authState.signedIn,
+        authState.accountProfile,
+        authState.activeProvider,
+        authState.providerAccounts,
+        serversState.servers,
+        serversState.serverDiagnostics,
+        serversState.localMusicLibrary,
+        onRequestLocalPermission,
+        onAddLocalMusicFolder,
+        toggleLocalMusicFolder,
+        vm,
+    ) {
+        SettingsSourcesBundle(
             signedIn = authState.signedIn,
             accountProfile = authState.accountProfile,
             activeProvider = authState.activeProvider,
@@ -3116,8 +3141,15 @@ private fun SettingsSheetHost(
             },
             extensionSessionCoordinator = vm.extensionSessionCoordinator,
             onExtensionVerificationRequested = vm::requestExtensionVerification,
-        ),
-        downloads = SettingsDownloadsBundle(
+        )
+    }
+    val downloadsBundle = remember(
+        downloadStorageStats,
+        smartSyncStatus,
+        losslessUpgradeStatus,
+        vm,
+    ) {
+        SettingsDownloadsBundle(
             downloadStorageStats = downloadStorageStats,
             smartSyncStatus = smartSyncStatus,
             losslessUpgradeStatus = losslessUpgradeStatus,
@@ -3127,8 +3159,28 @@ private fun SettingsSheetHost(
             onClearMediaCache = vm::clearMediaCache,
             onClearImageCache = vm::clearImageCache,
             onClearAllDownloads = vm::clearAllDownloads,
-        ),
-        ecosystem = SettingsEcosystemBundle(
+        )
+    }
+    val previewLyrics = remember(lyricsState.trackId, lyricsState.lyrics, playbackState.activeTrack?.id) {
+        if (lyricsState.trackId == playbackState.activeTrack?.id) lyricsState.lyrics else emptyList()
+    }
+    val ecosystemBundle = remember(
+        statusMessage,
+        updateState.installedVersionName,
+        updateState.updateInfo,
+        updateState.checkingUpdates,
+        discordConnected,
+        discordStatus,
+        ecosystemState.scrobbleConfig,
+        connectState,
+        ecosystemState.statsSummary,
+        onOpenWatchSync,
+        playbackState.activeTrack,
+        previewLyrics,
+        playbackState.isPlaying,
+        vm,
+    ) {
+        SettingsEcosystemBundle(
             statusMessage = statusMessage,
             installedVersionName = updateState.installedVersionName,
             updateInfo = updateState.updateInfo,
@@ -3148,14 +3200,23 @@ private fun SettingsSheetHost(
             onOpenStats = vm::openStatsScreen,
             onOpenWatchSync = onOpenWatchSync,
             previewTrack = playbackState.activeTrack,
-            previewLyrics = if (lyricsState.trackId == playbackState.activeTrack?.id) {
-                lyricsState.lyrics
-            } else {
-                emptyList()
-            },
+            previewLyrics = previewLyrics,
             previewIsPlaying = playbackState.isPlaying,
             previewPositionMsProvider = { vm.playbackClock.positionMs },
-        ),
+        )
+    }
+    LaunchedEffect(vm) {
+        vm.refreshSonataModelsStatus()
+    }
+    SonataSettingsScreen(
+        settings = settings,
+        onUpdateSettings = vm::updateSettings,
+        onBack = vm::dismissSettingsSheet,
+        appearance = appearanceBundle,
+        playback = playbackBundle,
+        sources = sourcesBundle,
+        downloads = downloadsBundle,
+        ecosystem = ecosystemBundle,
     )
 }
 
@@ -3300,7 +3361,7 @@ private fun NowPlayingHost(
         onOpenConnectDevices = onOpenAudioOutput,
         onSetConnectVolume = vm::setConnectRemoteVolume,
         onToggleLyrics = vm::toggleLyrics,
-        onToggleStar = { vm.toggleStarTrack(track.id) },
+        onToggleStar = { vm.toggleStarTrack(track.id, track) },
         onTogglePlayPause = vm::togglePlayPause,
         onNext = vm::nextTrack,
         onPrevious = vm::prevTrack,

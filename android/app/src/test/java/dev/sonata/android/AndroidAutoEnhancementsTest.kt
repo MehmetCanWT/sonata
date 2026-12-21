@@ -395,7 +395,7 @@ class AndroidAutoEnhancementsTest {
     }
 
     @Test
-    fun `artwork provider assigns distinct opaque prism colors for all 13 auto icons and uses icon-v4 path`() {
+    fun `artwork provider assigns distinct opaque tile colors for all 13 auto icons and uses icon-v4 path`() {
         val allIcons = listOf(
             SonataAutoBrowser.ICON_HOME,
             SonataAutoBrowser.ICON_FORYOU,
@@ -444,6 +444,8 @@ class AndroidAutoEnhancementsTest {
             generatedAtUnix = 100uL,
             isPersonalized = true,
             skippedMissingCount = 0u,
+            usedMotifCount = 0u,
+            usedListeningEvents = 0u,
             tracks = listOf(AndroidMixTrack(sampleTrack, 1.0f, AndroidMixReason.LikedFavorite, null)),
         )
         val samplePlaylist = AndroidPlaylist("pl-1", "Road Trip", null, isOwned = true)

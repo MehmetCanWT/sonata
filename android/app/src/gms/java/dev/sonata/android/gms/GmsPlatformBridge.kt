@@ -484,8 +484,8 @@ internal class GmsPlatformBridge(context: Context) : SonataPlatformBridge {
                 val normalizedVol = (route.volume.toFloat() / maxVol.toFloat()).coerceIn(0f, 1f)
                 CastDeviceRoute(
                     id = route.id,
-                    name = route.name.toString(),
-                    description = route.description?.toString().orEmpty(),
+                    name = route.name,
+                    description = route.description.orEmpty(),
                     isSelected = route.id == selectedId,
                     isConnecting = route.connectionState == MediaRouter.RouteInfo.CONNECTION_STATE_CONNECTING,
                     volume = normalizedVol,
@@ -504,7 +504,7 @@ internal class GmsPlatformBridge(context: Context) : SonataPlatformBridge {
         val selectedRoute = mediaRouter?.selectedRoute
         val routeId = selectedRoute?.takeIf { !it.isDefault }?.id ?: session.sessionId.orEmpty()
         val deviceName = session.castDevice?.friendlyName
-            ?: selectedRoute?.takeIf { !it.isDefault }?.name?.toString()
+            ?: selectedRoute?.takeIf { !it.isDefault }?.name
             ?: ""
         val remote = session.remoteMediaClient
         val playerState = remote?.playerState ?: MediaStatus.PLAYER_STATE_UNKNOWN

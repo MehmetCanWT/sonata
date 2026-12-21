@@ -25,15 +25,16 @@ mod servers;
 mod tests;
 
 pub use domain_types::{
-    AndroidAlbumStat, AndroidArtistStat, AndroidAutomixModelsStatus, AndroidBeatThisMel,
-    AndroidDecodedBeats, AndroidDeduplicateResult, AndroidIntroOutroAndRms, AndroidLastFmConfig,
-    AndroidListenBrainzConfig, AndroidMixExclusion, AndroidMixKind, AndroidMixReason,
-    AndroidMixTrack, AndroidPersonalMix, AndroidPersonalPlaylist, AndroidScrobbleConfig,
+    AndroidAlbumStat, AndroidArtistStat, AndroidCadenceDecoded, AndroidDeduplicateResult,
+    AndroidIntroOutroAndRms, AndroidLastFmConfig, AndroidListenBrainzConfig, AndroidMixExclusion,
+    AndroidMixKind, AndroidMixReason, AndroidMixTrack, AndroidModelAnalysisCounts,
+    AndroidMotifAnalysis, AndroidPersonalMix, AndroidPersonalPlaylist, AndroidScrobbleConfig,
     AndroidServerAlbum, AndroidServerHealthReport, AndroidServerKind, AndroidServerLibrary,
     AndroidServerProfile, AndroidServerSearchResult, AndroidServerSpeedTestReport,
-    AndroidSolvedCipher, AndroidSourceStat, AndroidStatsSummary, AndroidStatsWindow,
+    AndroidSolvedCipher, AndroidSonataMel, AndroidSonataModelEntryStatus, AndroidSonataModelKind,
+    AndroidSonataModelsStatus, AndroidSourceStat, AndroidStatsSummary, AndroidStatsWindow,
     AndroidTimeBucket, AndroidTrackAnalysis, AndroidTrackStat, AndroidTransitionPlan,
-    AndroidUmxhqStft, AndroidWebDavListing,
+    AndroidVerseMel, AndroidWebDavListing,
 };
 pub use error::SonataAndroidError;
 pub use extensions_types::{
@@ -222,8 +223,11 @@ pub struct SonataAndroidEngine {
     scrobble_lock: Arc<tokio::sync::Mutex<()>>,
     scrobble_client: ScrobbleClient,
     stats_db: Arc<std::sync::Mutex<Option<StatsDb>>>,
+    #[allow(dead_code)]
     automix_download_lock: Arc<tokio::sync::Mutex<()>>,
+    #[allow(dead_code)]
     automix_downloading: Arc<AtomicBool>,
+    #[allow(dead_code)]
     automix_last_error: Arc<RwLock<Option<String>>>,
     extensions: Arc<ExtensionManager>,
 }

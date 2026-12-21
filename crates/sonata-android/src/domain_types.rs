@@ -8,7 +8,10 @@
 
 use crate::media_types::{AndroidHomeCard, AndroidTrack};
 use serde::{Deserialize, Serialize};
-use sonata_core::automix::{AutomixModelsStatus, TrackAnalysis, TransitionKind, TransitionPlan};
+use sonata_core::automix::{
+    MotifAnalysis, SonataModelEntryStatus, SonataModelKind, SonataModelsStatus, TrackAnalysis,
+    TransitionKind, TransitionPlan,
+};
 use sonata_core::mixes::{MixKind, MixReason, MixSnapshot, MixTrack, TimeBucket};
 use sonata_core::playlists::PersonalPlaylist;
 use sonata_core::providers::servers::{
@@ -558,26 +561,10 @@ pub struct AndroidSolvedCipher {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct AndroidAutomixModelsStatus {
-    pub ready: bool,
-    pub downloading: bool,
-    pub models_dir: String,
-    pub total_bytes: u64,
-    pub present_files: Vec<String>,
-    pub last_error: Option<String>,
-}
-
-impl From<AutomixModelsStatus> for AndroidAutomixModelsStatus {
-    fn from(s: AutomixModelsStatus) -> Self {
-        Self {
-            ready: s.ready,
-            downloading: s.downloading,
-            models_dir: s.models_dir.to_string_lossy().into_owned(),
-            total_bytes: s.total_bytes,
-            present_files: s.present_files,
-            last_error: s.last_error,
-        }
-    }
+pub struct AndroidModelAnalysisCounts {
+    pub motif_count: u64,
+    pub cadence_count: u64,
+    pub verse_count: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
@@ -592,6 +579,8 @@ pub struct AndroidTrackAnalysis {
     pub intro_end_secs: Option<f64>,
     pub outro_start_secs: Option<f64>,
     pub loudness_rms_db: f64,
+    pub camelot_key: Option<String>,
+    pub model_version: Option<u32>,
     pub analyzed_at: i64,
 }
 
@@ -608,6 +597,8 @@ impl From<TrackAnalysis> for AndroidTrackAnalysis {
             intro_end_secs: a.intro_end_secs,
             outro_start_secs: a.outro_start_secs,
             loudness_rms_db: a.loudness_rms_db,
+            camelot_key: a.camelot_key,
+            model_version: a.model_version,
             analyzed_at: a.analyzed_at,
         }
     }
@@ -626,9 +617,146 @@ impl From<AndroidTrackAnalysis> for TrackAnalysis {
             intro_end_secs: a.intro_end_secs,
             outro_start_secs: a.outro_start_secs,
             loudness_rms_db: a.loudness_rms_db,
+            camelot_key: a.camelot_key,
+            model_version: a.model_version,
             analyzed_at: a.analyzed_at,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
+pub enum AndroidSonataModelKind {
+    Motif,
+    Cadence,
+    Verse,
+}
+
+impl From<SonataModelKind> for AndroidSonataModelKind {
+    fn from(k: SonataModelKind) -> Self {
+        match k {
+            SonataModelKind::Motif => Self::Motif,
+            SonataModelKind::Cadence => Self::Cadence,
+            SonataModelKind::Verse => Self::Verse,
+        }
+    }
+}
+
+impl From<AndroidSonataModelKind> for SonataModelKind {
+    fn from(k: AndroidSonataModelKind) -> Self {
+        match k {
+            AndroidSonataModelKind::Motif => Self::Motif,
+            AndroidSonataModelKind::Cadence => Self::Cadence,
+            AndroidSonataModelKind::Verse => Self::Verse,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidSonataModelEntryStatus {
+    pub kind: AndroidSonataModelKind,
+    pub filename: String,
+    pub path: String,
+    pub verified: bool,
+    pub size_bytes: u64,
+    pub error: Option<String>,
+}
+
+impl From<SonataModelEntryStatus> for AndroidSonataModelEntryStatus {
+    fn from(e: SonataModelEntryStatus) -> Self {
+        Self {
+            kind: e.kind.into(),
+            filename: e.filename,
+            path: e.path.to_string_lossy().into_owned(),
+            verified: e.verified,
+            size_bytes: e.size_bytes,
+            error: e.error,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidSonataModelsStatus {
+    pub models_dir: String,
+    pub all_verified: bool,
+    pub total_bytes: u64,
+    pub models: Vec<AndroidSonataModelEntryStatus>,
+}
+
+impl From<SonataModelsStatus> for AndroidSonataModelsStatus {
+    fn from(s: SonataModelsStatus) -> Self {
+        Self {
+            models_dir: s.models_dir.to_string_lossy().into_owned(),
+            all_verified: s.all_verified,
+            total_bytes: s.total_bytes,
+            models: s
+                .models
+                .into_iter()
+                .map(AndroidSonataModelEntryStatus::from)
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidMotifAnalysis {
+    pub model_version: u32,
+    pub embedding: Vec<f32>,
+    pub mood_scores: Vec<f32>,
+    pub genre_scores: Vec<f32>,
+}
+
+impl From<MotifAnalysis> for AndroidMotifAnalysis {
+    fn from(m: MotifAnalysis) -> Self {
+        Self {
+            model_version: m.model_version,
+            embedding: m.embedding,
+            mood_scores: m.mood_scores.to_vec(),
+            genre_scores: m.genre_scores,
+        }
+    }
+}
+
+impl TryFrom<AndroidMotifAnalysis> for MotifAnalysis {
+    type Error = crate::error::SonataAndroidError;
+
+    fn try_from(m: AndroidMotifAnalysis) -> Result<Self, Self::Error> {
+        if m.mood_scores.len() != 4 {
+            return Err(crate::error::SonataAndroidError::InvalidResponse {
+                provider: "sonata-motif".to_string(),
+                reason: format!(
+                    "mood_scores must have 4 elements, got {}",
+                    m.mood_scores.len()
+                ),
+            });
+        }
+        let mut mood_scores = [0.0f32; 4];
+        mood_scores.copy_from_slice(&m.mood_scores);
+        Ok(Self {
+            model_version: m.model_version,
+            embedding: m.embedding,
+            mood_scores,
+            genre_scores: m.genre_scores,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidVerseMel {
+    pub frames: u32,
+    pub n_mels: u32,
+    pub data: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidCadenceDecoded {
+    pub bpm: Option<f64>,
+    pub beats_secs: Vec<f64>,
+    pub downbeats_secs: Vec<f64>,
+    pub vocal_activity: Vec<f32>,
+    pub intro_end_secs: Option<f64>,
+    pub outro_start_secs: Option<f64>,
+    pub loudness_rms_db: f64,
+    pub camelot_key: String,
 }
 
 pub(crate) fn f32_slice_to_le_bytes(samples: &[f32]) -> Vec<u8> {
@@ -649,25 +777,10 @@ pub(crate) fn le_bytes_to_f32_vec(bytes: &[u8]) -> Vec<f32> {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct AndroidBeatThisMel {
+pub struct AndroidSonataMel {
     pub frames: u32,
     pub n_mels: u32,
     pub data: Vec<u8>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct AndroidUmxhqStft {
-    pub frames: u32,
-    pub channels: u32,
-    pub freq_bins: u32,
-    pub data: Vec<u8>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct AndroidDecodedBeats {
-    pub bpm: Option<f64>,
-    pub beats_secs: Vec<f64>,
-    pub downbeats_secs: Vec<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
@@ -691,6 +804,9 @@ pub struct AndroidTransitionPlan {
     pub loop_mix_bars: Option<u8>,
     pub loop_start_secs: Option<f64>,
     pub loop_end_secs: Option<f64>,
+    pub out_camelot_key: Option<String>,
+    pub in_camelot_key: Option<String>,
+    pub harmonic_compatible: Option<bool>,
     pub reason: String,
 }
 
@@ -723,6 +839,9 @@ impl From<TransitionPlan> for AndroidTransitionPlan {
             loop_mix_bars,
             loop_start_secs,
             loop_end_secs,
+            out_camelot_key: plan.out_camelot_key,
+            in_camelot_key: plan.in_camelot_key,
+            harmonic_compatible: plan.harmonic_compatible,
             reason: plan.reason,
         }
     }
@@ -852,6 +971,8 @@ pub struct AndroidPersonalMix {
     pub generated_at_unix: u64,
     pub is_personalized: bool,
     pub skipped_missing_count: u32,
+    pub used_motif_count: u32,
+    pub used_listening_events: u32,
     pub tracks: Vec<AndroidMixTrack>,
 }
 
@@ -866,9 +987,28 @@ impl From<MixSnapshot> for AndroidPersonalMix {
             generated_at_unix: s.generated_at_unix,
             is_personalized: s.is_personalized,
             skipped_missing_count: s.skipped_missing_count,
+            used_motif_count: s.used_motif_count,
+            used_listening_events: s.used_listening_events,
             tracks: s.tracks.into_iter().map(AndroidMixTrack::from).collect(),
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidLabeledScore {
+    pub label: String,
+    pub score: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidUserTasteProfile {
+    pub scope: String,
+    pub model_version: u32,
+    pub mood_scores: Vec<f32>,
+    pub top_moods: Vec<AndroidLabeledScore>,
+    pub top_genres: Vec<AndroidLabeledScore>,
+    pub sample_count: u32,
+    pub updated_at_unix: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]

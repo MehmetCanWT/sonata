@@ -1,13 +1,10 @@
 /*
- * The selection pill's motion — the travel spring, the held lift, the
- * acceleration squash and the glass-to-flat hand-off, with their constants —
- * is ported from liquid_glass_easy's LiquidGlassAnimatedNavBar and
- * LiquidGlassLensMotion (pub.dev/packages/liquid_glass_easy, 4.3.4).
- * Copyright (c) 2025 Ahmed Gamil, MIT License.
+ * Sonata Android FloatingTabBar selection pill.
  *
- * The rendering runs on Sonata's vendored backdrop library: the lens
- * refracts the tab bar's exported glass and its recorded tab row rather than a
- * screen capture.
+ * Drives the pill's travel spring, held lift, acceleration squash, and
+ * glass-to-flat hand-off motion. Rendering runs on Sonata's backdrop library:
+ * the lens refracts the tab bar's exported glass and its recorded tab row
+ * rather than a screen capture.
  */
 package dev.sonata.android.floatingtabbar
 

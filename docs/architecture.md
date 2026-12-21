@@ -1,6 +1,6 @@
 # Sonata Architecture
 
-Sonata is a 5-crate Cargo workspace paired with a native Android Jetpack Compose application: a portable Rust engine (`sonata-core`), a shared desktop/TUI runtime adapter crate (`sonata-runtime`), two desktop/terminal clients (`sonata-tui` and cross-platform Tauri v2 `sonata-desktop`), and a cancellable async UniFFI Android bridge (`sonata-android`) backing `android/`.
+Sonata is a 4-crate root Cargo workspace paired with a standalone GPUI desktop workspace (`crates/sonata-gpui`) and a native Android Jetpack Compose application: a portable Rust engine (`sonata-core`), a shared runtime adapter crate (`sonata-runtime`), a terminal client (`sonata-tui`), a GPU-accelerated GPUI desktop client (`crates/sonata-gpui`), and a cancellable async UniFFI Android bridge (`sonata-android`) backing `android/`.
 
 ## 1. Workspace & Client Map
 
@@ -9,12 +9,12 @@ Sonata is a 5-crate Cargo workspace paired with a native Android Jetpack Compose
 | [`sonata-core`](../crates/sonata-core) | Rust library | Portable auth/cookies, YouTube Music / Deezer / Tidal / Qobuz / Spotify / JioSaavn providers, `ResolverProfile`, Hi-Fi `StreamResolver` & cipher hook, SQLite WAL cache, lyrics, `MotionMedia` discovery, `PlaybackCoordinator`, `CorePaths`, `CoreError`, `redaction`, `updater` | stable |
 | [`sonata-runtime`](../crates/sonata-runtime) | Rust library | Shared desktop/TUI runtime adapters (Linux, macOS, Windows): XDG TOML `AppConfig`, Hyprland IPC, tracing/log rotation, `i18n` (`en`/`tr`/`ru`), browser cookie extraction, `MpvController`, shared `PlaybackSession`, `CliJsCipherBridge`, `LinuxStreamResolver` (`yt-dlp`), image/`ffmpeg` decoding, `now_playing.json` | stable |
 | [`sonata-tui`](../crates/sonata-tui) | Binary `sonata` | Ratatui/crossterm terminal client (`src/app/{mod,state,playback,library}.rs`, `src/ui/fx.rs` `tachyonfx` transitions, `src/theme/`) with Kitty/Sixel/Halfblock artwork | stable |
-| [`sonata-desktop`](../crates/sonata-desktop) + [`desktop-ui/`](../desktop-ui) | Binary `sonata-desktop` | Cross-platform Tauri v2 desktop client (`src/backend/`, `src/ipc.rs`, `src/integrations/{mpris,tray}.rs`, `desktop-ui/` React 19 + Tailwind CSS v4 + shadcn/ui matte obsidian UI) with system tray, `sonata:motionArtUrl` MPRIS2, and `souvlaki` media controls | stable |
+| [`crates/sonata-gpui`](../crates/sonata-gpui) | Binary `sonata` (installed as `sonata-desktop`) | Standalone cross-platform GPU-accelerated GPUI desktop workspace with native themes, system tray, MPRIS2, embedded ONNX models, and `en`/`tr`/`ru` Fluent i18n | stable |
 | [`sonata-android`](../crates/sonata-android) | UniFFI library | Cancellable async Rust-to-Kotlin FFI bridge (`#[uniffi::export(async_runtime = "tokio")]`, zero `Runtime::block_on`) | stable |
 | [`android/`](../android) | Android app | Jetpack Compose + Media3 ExoPlayer client (`SonataEngineGateway`, `PlaybackOrchestrator`, `Basic` / `Crimson Reliquary` / `Material 3 Expressive` themes [System/Light/true-black Dark], `GMS`/`FOSS` flavors, `en`/`tr`/`ru` `SonataStrings`, multi-provider playlist/cover/delete editor, Smart Offline Sync, `ActiveUserCounter`, `ApkUpdater`, Share Sheet, 3 Widgets) | stable |
 | [`website/`](../website) + [`website/worker/`](../website/worker) | Website + Edge API | Vite + React landing site (`en`/`tr`/`ru`) and Cloudflare Worker + D1 deduplicated active user counter (`PRIMARY KEY (device_hash)`) | stable |
 
-All five Rust crates are workspace members in [Cargo.toml](../Cargo.toml). `sonata-tui` and `sonata-desktop` are `default-members`.
+The four root Rust crates are workspace members in [Cargo.toml](../Cargo.toml), with `sonata-tui` as `default-members`; `crates/sonata-gpui` is excluded and built as its own standalone Cargo workspace.
 
 ### Dependency Boundaries
 
@@ -22,8 +22,7 @@ All five Rust crates are workspace members in [Cargo.toml](../Cargo.toml). `sona
 flowchart TD
     TUI[sonata-tui] --> RT[sonata-runtime]
     TUI --> CORE[sonata-core]
-    DESK[sonata-desktop] --> RT
-    DESK --> CORE
+    DESK[sonata-gpui] --> CORE
     RT --> CORE
     ANDAPP[Android Kotlin UI + ExoPlayer] -->|Async UniFFI| ANDFFI[sonata-android]
     ANDFFI --> CORE
@@ -70,10 +69,11 @@ flowchart LR
     AND_UI[Android Compose + ViewModel + PlaybackOrchestrator] <-->|Cancellable Async UniFFI| AND_FFI[sonata-android -> sonata-core]
     AND_UI <--> EXO[Media3 ExoPlayer + PlaybackService]
     AND_WV[Offscreen WebView JS Cipher Solver] <--> AND_FFI
-    MPRISTH[MPRIS2 / souvlaki + Tauri tray] <--> OS[(OS Media & Tray)]
+    MPRISTH[MPRIS2 / native tray] <--> OS[(OS Media & Tray)]
 ```
 
-- **TUI** (`sonata-tui`) and **Desktop** (`sonata-desktop`): Delegate all playback orchestration (queue transitions, generation isolation, `mpv` IPC, Hi-Fi upgrades, recovery, and next-track precaching) to `sonata_runtime::player::PlaybackSession`, retaining client-local UI, graphics/effects, MPRIS2/tray, and per-generation cover/lyrics tasks (`media_tasks`).
+- **TUI** (`sonata-tui`): Delegates all playback orchestration (queue transitions, generation isolation, `mpv` IPC, Hi-Fi upgrades, recovery, and next-track precaching) to `sonata_runtime::player::PlaybackSession`, retaining client-local UI, graphics/effects, MPRIS2, and per-generation cover/lyrics tasks (`media_tasks`).
+- **Desktop** (`crates/sonata-gpui`): Standalone GPUI workspace reusing `sonata-core` directly alongside native desktop windowing, tray, MPRIS2, embedded ONNX models, and Fluent localization.
 - **Android** (`android/` + `sonata-android`): `SonataViewModel` delegates all native operations through `SonataEngineGateway` (backed by cancellable `suspend` UniFFI Tokio futures with zero `Runtime::block_on`), enforces single-generation playback orchestration via `PlaybackOrchestrator`, and retains Media3 ExoPlayer, `PlaybackService`, `DownloadManager`, and platform-local `CanvasResolver` caching in Kotlin.
 
 ## 3. Shared Filesystem Layout

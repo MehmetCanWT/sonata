@@ -230,7 +230,7 @@ pub async fn fetch_lyrics_with_options(
             && track.duration_secs.is_some()
             && metadata.updated_at >= 0
             && now >= metadata.updated_at as u64
-            && now - (metadata.updated_at as u64) < 7 * 24 * 60 * 60
+            && now - (metadata.updated_at as u64) < 600
         {
             return LyricsState::NotFound;
         }
@@ -463,7 +463,7 @@ pub async fn fetch_lyrics_with_options(
     LyricsState::NotFound
 }
 
-const MULTI_PROVIDER_TIMEOUT: Duration = Duration::from_secs(6);
+const MULTI_PROVIDER_TIMEOUT: Duration = Duration::from_secs(4);
 
 /// Queries ALL lyrics providers in parallel and returns every usable result sorted best-first
 /// (`WordSynced` -> `LineSynced` -> `Plain`).
@@ -1029,7 +1029,7 @@ async fn query_lrclib(
                             .map(|d| d.round() as u64)
                             .filter(|&d| d > 0),
                     ) {
-                        (Some(target), Some(cand)) => target.abs_diff(cand) <= 5,
+                        (Some(target), Some(cand)) => target.abs_diff(cand) <= 7,
                         _ => true,
                     };
                     if dur_ok {

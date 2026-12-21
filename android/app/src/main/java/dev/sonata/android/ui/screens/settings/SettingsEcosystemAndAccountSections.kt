@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -415,7 +416,7 @@ internal fun DiscordCategoryContent(
                 }
             }
         }
-        if (discordConnected) {
+        if (discordConnected && discordStatus != DiscordRpcStatus.AuthFailed) {
             if (settings.discordRpcEnabled) {
                 SettingsActionRow(
                     title = strings.discordReconnect,
@@ -439,6 +440,15 @@ internal fun DiscordCategoryContent(
                 secondaryText = secondaryText,
                 onClick = onRequestSignIn,
             )
+            if (discordConnected) {
+                SettingsActionRow(
+                    title = strings.discordSignOutAction,
+                    subtitle = strings.discordSignOutDesc,
+                    titleColor = destructiveColor,
+                    secondaryText = secondaryText,
+                    onClick = onSignOut,
+                )
+            }
         }
     }
 
@@ -462,58 +472,34 @@ internal fun DiscordCategoryContent(
                 },
             )
         }
-        if (search.matches(
-                strings.catDiscord,
-                strings.discordActivityType,
-                strings.discordActivityListening,
-                strings.discordActivityPlaying,
-                strings.discordActivityWatching,
-            )
-        ) {
-            SettingsRow(
-                icon = SonataIcons.MusicNote,
-                title = strings.discordActivityType,
-                value = discordActivityTypeLabel(settings.discordActivityType, strings),
-                primaryText = primaryText,
-                secondaryText = secondaryText,
-                onClick = { onOpenChoice(SettingsChoiceKind.DISCORD_ACTIVITY_TYPE) },
-            )
-        }
-        if (search.matches(strings.catDiscord, strings.discordShowTimestamps, strings.discordShowTimestampsDesc)) {
-            SettingsSwitchRow(
-                title = strings.discordShowTimestamps,
-                subtitle = strings.discordShowTimestampsDesc,
-                checked = settings.discordShowTimestamps,
-                primaryText = primaryText,
-                secondaryText = secondaryText,
-                onCheckedChange = { enabled ->
-                    onUpdateSettings { it.copy(discordShowTimestamps = enabled) }
-                },
-            )
-        }
-        if (search.matches(strings.catDiscord, strings.discordShowArtwork, strings.discordShowArtworkDesc)) {
-            SettingsSwitchRow(
-                title = strings.discordShowArtwork,
-                subtitle = strings.discordShowArtworkDesc,
-                checked = settings.discordShowArtwork,
-                primaryText = primaryText,
-                secondaryText = secondaryText,
-                onCheckedChange = { enabled ->
-                    onUpdateSettings { it.copy(discordShowArtwork = enabled) }
-                },
-            )
-        }
-        if (search.matches(strings.catDiscord, strings.discordShowButtons, strings.discordShowButtonsDesc)) {
-            SettingsSwitchRow(
-                title = strings.discordShowButtons,
-                subtitle = strings.discordShowButtonsDesc,
-                checked = settings.discordShowButtons,
-                primaryText = primaryText,
-                secondaryText = secondaryText,
-                onCheckedChange = { enabled ->
-                    onUpdateSettings { it.copy(discordShowButtons = enabled) }
-                },
-            )
+        addRow(dividerStart = ROW_INSET) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .padding(horizontal = ROW_INSET, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = SonataIcons.MusicNote,
+                    contentDescription = null,
+                    tint = secondaryText,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = strings.discordSimpleSummaryTitle,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = primaryText,
+                    )
+                    Text(
+                        text = strings.discordSimpleSummaryDesc,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = secondaryText,
+                    )
+                }
+            }
         }
     }
 }

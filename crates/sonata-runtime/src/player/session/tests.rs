@@ -492,6 +492,8 @@ fn fast_test_config() -> PlaybackSessionConfig {
         initial_gapless: true,
         initial_crossfade_secs: 0,
         initial_automix_enabled: false,
+        initial_motif_enabled: false,
+        initial_verse_enabled: true,
         automix_service: None,
         initial_eq_enabled: false,
         initial_eq_bands_db: [0.0; 10],
@@ -556,6 +558,8 @@ fn make_test_analysis(
         intro_end_secs: Some(16.0),
         outro_start_secs: outro,
         loudness_rms_db: -12.0,
+        camelot_key: None,
+        model_version: None,
         analyzed_at: 1_700_000_000,
     }
 }

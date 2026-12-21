@@ -4,6 +4,10 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
 import dev.sonata.android.data.DesignTheme
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 object LauncherIconManager {
     private const val ALIAS_BASIC = "dev.sonata.android.LauncherAliasBasic"
@@ -16,8 +20,22 @@ object LauncherIconManager {
         ALIAS_MATERIAL3,
     )
 
+    private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+
+    @Volatile
+    private var lastSyncedTheme: DesignTheme? = null
+
+    fun syncLauncherIconAsync(context: Context, theme: DesignTheme) {
+        if (lastSyncedTheme == theme) return
+        val appContext = context.applicationContext ?: context
+        syncScope.launch {
+            syncLauncherIcon(appContext, theme)
+        }
+    }
+
     fun syncLauncherIcon(context: Context, theme: DesignTheme) {
-        runCatching {
+        if (lastSyncedTheme == theme) return
+        val result = runCatching {
             val pm = context.packageManager
             val pkg = context.packageName
             val targetAlias = aliasForTheme(theme)
@@ -43,6 +61,9 @@ object LauncherIconManager {
                 }
             }
             dev.sonata.android.playback.PlaybackServices.target(context, theme)
+        }
+        if (result.isSuccess) {
+            lastSyncedTheme = theme
         }
     }
 

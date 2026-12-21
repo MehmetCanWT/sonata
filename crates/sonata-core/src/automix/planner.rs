@@ -103,6 +103,12 @@ pub struct TransitionPlan {
     pub loop_mix: Option<LoopMixPlan>,
     #[serde(default = "default_tempo_ratio")]
     pub tempo_ramp_start_ratio: f64,
+    #[serde(default)]
+    pub out_camelot_key: Option<String>,
+    #[serde(default)]
+    pub in_camelot_key: Option<String>,
+    #[serde(default)]
+    pub harmonic_compatible: Option<bool>,
     pub reason: String,
 }
 
@@ -173,6 +179,9 @@ impl TransitionPlanner {
                     in_bpm,
                     loop_mix: None,
                     tempo_ramp_start_ratio: 1.0,
+                    out_camelot_key: input.outgoing_analysis.and_then(|a| a.camelot_key.clone()),
+                    in_camelot_key: input.incoming_analysis.and_then(|a| a.camelot_key.clone()),
+                    harmonic_compatible: None,
                     reason: bypass_reason_key(reason).to_string(),
                 };
             }
@@ -331,6 +340,14 @@ impl TransitionPlanner {
                 false,
             ));
 
+        let out_camelot_key = out_ana.camelot_key.clone();
+        let in_camelot_key = in_ana.camelot_key.clone();
+        let harmonic_score = match (out_camelot_key.as_deref(), in_camelot_key.as_deref()) {
+            (Some(a), Some(b)) => Some(super::dsp::camelot_compatibility_score(a, b)),
+            _ => None,
+        };
+        let harmonic_compatible = harmonic_score.map(|s| s >= 0.9);
+
         if out_cue_has_vocals {
             if let Some(lm) = plan_instrumental_loopmix(out_ana, overlap_secs, out_dur) {
                 return TransitionPlan {
@@ -344,12 +361,17 @@ impl TransitionPlanner {
                     in_bpm: Some(ibpm),
                     loop_mix: Some(lm),
                     tempo_ramp_start_ratio,
+                    out_camelot_key,
+                    in_camelot_key,
+                    harmonic_compatible,
                     reason: "loop_mix_instrumental_outro".to_string(),
                 };
             }
         }
 
-        let reason = if vocal_clash_avoided {
+        let reason = if vocal_clash_avoided && harmonic_compatible == Some(true) {
+            "beat_aligned_harmonic_vocal_clear"
+        } else if vocal_clash_avoided {
             "beat_aligned_vocal_clear"
         } else {
             "beat_aligned_best_effort"
@@ -366,6 +388,9 @@ impl TransitionPlanner {
             in_bpm: Some(ibpm),
             loop_mix: None,
             tempo_ramp_start_ratio,
+            out_camelot_key,
+            in_camelot_key,
+            harmonic_compatible,
             reason: reason.to_string(),
         }
     }
@@ -390,6 +415,9 @@ fn plain_fallback(
         in_bpm,
         loop_mix: None,
         tempo_ramp_start_ratio: 1.0,
+        out_camelot_key: None,
+        in_camelot_key: None,
+        harmonic_compatible: None,
         reason: reason.to_string(),
     }
 }
@@ -593,6 +621,8 @@ mod tests {
             intro_end_secs,
             outro_start_secs,
             loudness_rms_db: -12.0,
+            camelot_key: None,
+            model_version: None,
             analyzed_at: 1_700_000_000,
         }
     }

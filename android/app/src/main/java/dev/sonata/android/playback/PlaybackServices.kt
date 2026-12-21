@@ -18,6 +18,9 @@ object PlaybackServices {
     @Volatile
     var running: Class<out PlaybackService>? = null
 
+    @Volatile
+    private var componentsSynced = false
+
     fun classFor(theme: DesignTheme): Class<out PlaybackService> = PlaybackService::class.java
 
     fun sessionIdFor(serviceClass: Class<*>): String = "sonata_${serviceClass.simpleName}"
@@ -32,7 +35,10 @@ object PlaybackServices {
             return active
         }
         val want = PlaybackService::class.java
-        runCatching {
+        if (componentsSynced) {
+            return want
+        }
+        val result = runCatching {
             val pm = context.packageManager
             val all = listOf(
                 PlaybackService::class.java,
@@ -40,15 +46,17 @@ object PlaybackServices {
                 PlaybackServiceMaterial3::class.java,
             )
             val wantComponent = ComponentName(context, want)
-            pm.setComponentEnabledSetting(
-                wantComponent,
-                PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-                PackageManager.DONT_KILL_APP,
-            )
+            if (!isEffectivelyEnabled(pm.getComponentEnabledSetting(wantComponent), defaultEnabled = true)) {
+                pm.setComponentEnabledSetting(
+                    wantComponent,
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                    PackageManager.DONT_KILL_APP,
+                )
+            }
             for (cls in all) {
                 if (cls == want) continue
                 val cn = ComponentName(context, cls)
-                if (pm.getComponentEnabledSetting(cn) != PackageManager.COMPONENT_ENABLED_STATE_DISABLED) {
+                if (isEffectivelyEnabled(pm.getComponentEnabledSetting(cn), defaultEnabled = false)) {
                     pm.setComponentEnabledSetting(
                         cn,
                         PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
@@ -57,6 +65,17 @@ object PlaybackServices {
                 }
             }
         }
+        if (result.isSuccess) {
+            componentsSynced = true
+        }
         return want
+    }
+
+    private fun isEffectivelyEnabled(state: Int, defaultEnabled: Boolean): Boolean = when (state) {
+        PackageManager.COMPONENT_ENABLED_STATE_ENABLED -> true
+        PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+        PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER,
+        PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED -> false
+        else -> defaultEnabled
     }
 }

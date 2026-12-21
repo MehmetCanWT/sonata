@@ -62,12 +62,12 @@ class SonataAutoArtworkProvider : ContentProvider() {
         val encoded = uri.lastPathSegment ?: return null
         if (uri.pathSegments.firstOrNull() == TAB_PATH) return serveFallbackTile(ctx, encoded, tab = true)
         val target = decodeTarget(encoded) ?: return null
-        // openFile runs on a Binder worker. Only locally registered hints can start a lookup.
-        val preferred = if (target.startsWith(RES_PREFIX)) null else runBlocking {
-            withTimeoutOrNull(ARTWORK_LOOKUP_MS) { SonataThumbnailInterceptor.preferredArtwork(target) }
-        }
-        return preferred?.let { runCatching { serveTarget(ctx, it) }.getOrNull() }
-            ?: runCatching { serveTarget(ctx, target) }.getOrNull()
+        return runCatching { serveTarget(ctx, target) }.getOrNull()
+            ?: (if (!target.startsWith(RES_PREFIX)) {
+                runBlocking {
+                    withTimeoutOrNull(ARTWORK_LOOKUP_MS) { SonataThumbnailInterceptor.preferredArtwork(target) }
+                }?.let { runCatching { serveTarget(ctx, it) }.getOrNull() }
+            } else null)
             ?: uri.getQueryParameter(FALLBACK_PARAM)?.let { fallback ->
                 runCatching { serveFallbackTile(ctx, fallback) }.getOrNull()
             }

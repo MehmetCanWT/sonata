@@ -774,7 +774,7 @@ internal class CarLyricsDriver(
         val now = android.os.SystemClock.elapsedRealtime()
         if (sameLine && previous?.page == page && now - lastArtAt < 280L) return
         val text = pages[page]
-        // TEXT mirrors Prism: lyric text travels through native metadata while base artwork stays untouched.
+        // TEXT mode sends lyric text through native metadata while leaving base artwork untouched.
         val artJpeg = if (cfg.style == CarLyricsStyle.TEXT) {
             null
         } else {

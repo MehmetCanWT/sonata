@@ -1,10 +1,10 @@
 /*
- * Dedicated Personalized Mix tab & Apple Music-style Playlist Detail screen for Sonata Android
+ * Dedicated Personalized Mix tab & Playlist Detail screen for Sonata Android
  * (all 3 themes: Basic, Crimson Reliquary, Material 3).
  *
- * - 8 permanent personalized mixes with localized 2K Nano Banana 3 studio covers (TR/EN/RU)
+ * - 8 permanent personalized mixes with localized 2K studio covers (TR/EN/RU)
  * - Full-screen Playlist Detail mode honoring settings.fullScreenCoverArt && settings.fullScreenDetailCover
- * - Seamless Apple Music-style looping Motion Art videos (res/raw) when animatedArtwork is enabled
+ * - Seamless looping Motion Art videos (res/raw) when animatedArtwork is enabled
  * - Stable daily snapshots: pull-to-refresh syncs without scrambling the day's mixes
  * - One-tap "Save to Library" syncing automatically to the active streaming platform account
  * - Per-track/artist "Don't recommend again" exclusions + Pause/Reset Listening History controls
@@ -227,9 +227,8 @@ fun RadioMixesScreen(
 
     PullToRefreshBox(
         isRefreshing = refreshing || personalMixesState.loading,
-        // Keep daily snapshots stable on pull-to-refresh (never scramble the user's 8 mixes).
         onRefresh = {
-            onLoadMixes(false)
+            onLoadMixes(true)
             onRefresh()
         },
         modifier = modifier.fillMaxSize(),
@@ -644,7 +643,7 @@ private fun PersonalMixGridCard(
 }
 
 /**
- * Apple Music / Sonata Playlist-style Mix Detail screen:
+ * Sonata Playlist-style Mix Detail screen:
  * - Full-bleed edge-to-edge Motion Art / 2K cover when [fullScreenCoverArt] is enabled
  * - Centered framed editorial cover sleeve when [fullScreenCoverArt] is disabled
  * - Floating glass Back + Refresh + Save top overlay controls
@@ -823,7 +822,7 @@ internal fun PersonalMixPlaylistDetailScreen(
                                     .align(Alignment.BottomCenter)
                                     .background(heroMeltBrush),
                             )
-                            // Centered Apple Music Editorial Header overlapping the faded lower region
+                            // Centered Editorial Header overlapping the faded lower region
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -868,6 +867,34 @@ internal fun PersonalMixPlaylistDetailScreen(
                                     color = tokens.onSurfaceSecondary.copy(alpha = 0.85f),
                                     textAlign = TextAlign.Center,
                                 )
+                                if (mix.usedMotifCount > 0u || mix.usedListeningEvents > 0u) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        if (mix.usedMotifCount > 0u) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(tokens.petalLavender.copy(alpha = 0.16f))
+                                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                                            ) {
+                                                Text(
+                                                    text = strings.motifBadgeLabel,
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                                    color = tokens.petalLavender,
+                                                )
+                                            }
+                                        }
+                                        if (mix.usedListeningEvents > 0u) {
+                                            Text(
+                                                text = strings.listeningEventsBadge(mix.usedListeningEvents.toInt()),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = tokens.onSurfaceSecondary.copy(alpha = 0.78f),
+                                            )
+                                        }
+                                    }
+                                }
                                 if (mix.skippedMissingCount > 0u) {
                                     Text(
                                         text = strings.skippedMissingNotice(mix.skippedMissingCount.toInt()),
@@ -944,6 +971,34 @@ internal fun PersonalMixPlaylistDetailScreen(
                                     color = tokens.onSurfaceSecondary.copy(alpha = 0.8f),
                                     textAlign = TextAlign.Center,
                                 )
+                                if (mix.usedMotifCount > 0u || mix.usedListeningEvents > 0u) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        if (mix.usedMotifCount > 0u) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(tokens.petalLavender.copy(alpha = 0.16f))
+                                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                                            ) {
+                                                Text(
+                                                    text = strings.motifBadgeLabel,
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                                    color = tokens.petalLavender,
+                                                )
+                                            }
+                                        }
+                                        if (mix.usedListeningEvents > 0u) {
+                                            Text(
+                                                text = strings.listeningEventsBadge(mix.usedListeningEvents.toInt()),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = tokens.onSurfaceSecondary.copy(alpha = 0.78f),
+                                            )
+                                        }
+                                    }
+                                }
                                 if (mix.skippedMissingCount > 0u) {
                                     Text(
                                         text = strings.skippedMissingNotice(mix.skippedMissingCount.toInt()),
@@ -1244,19 +1299,18 @@ private fun PersonalMixTrackRow(
                     .background(tokens.eclipseCard),
                 contentAlignment = Alignment.Center,
             ) {
+                Icon(
+                    imageVector = SonataIcons.MusicNote,
+                    contentDescription = null,
+                    tint = tokens.onSurfaceSecondary,
+                    modifier = Modifier.size(20.dp),
+                )
                 if (artReq != null) {
                     AsyncImage(
                         model = artReq,
                         contentDescription = track.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    Icon(
-                        imageVector = SonataIcons.MusicNote,
-                        contentDescription = null,
-                        tint = tokens.onSurfaceSecondary,
-                        modifier = Modifier.size(20.dp),
                     )
                 }
             }

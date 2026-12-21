@@ -1069,7 +1069,7 @@ class SonataConnectClient(
             val url = "${validateBaseUrl(baseUrl)}/connect/info"
             val request = Request.Builder().url(url).get().build()
             httpClient.newCall(request).awaitResponse().use { response ->
-                val body = response.body?.string().orEmpty()
+                val body = response.body.string()
                 if (!response.isSuccessful) {
                     throw ConnectClientException(ConnectError.CONNECTION_FAILED, response.code)
                 }
@@ -1094,7 +1094,7 @@ class SonataConnectClient(
                 .post(payload.toRequestBody(JSON_MEDIA_TYPE))
                 .build()
             httpClient.newCall(request).awaitResponse().use { response ->
-                val body = response.body?.string().orEmpty()
+                val body = response.body.string()
                 if (!response.isSuccessful) {
                     val err = if (response.code == 401 || response.code == 403) {
                         ConnectError.PAIRING_REJECTED
@@ -1122,7 +1122,7 @@ class SonataConnectClient(
                 .get()
                 .build()
             httpClient.newCall(request).awaitResponse().use { response ->
-                val body = response.body?.string().orEmpty()
+                val body = response.body.string()
                 if (response.code == 404 || response.code == 410) {
                     return@use PairStatusAck(
                         status = PairApprovalStatus.REJECTED,
@@ -1177,7 +1177,7 @@ class SonataConnectClient(
                     401 -> false
                     404 -> false
                     in 200..299 -> {
-                        val body = response.body?.string().orEmpty()
+                        val body = response.body.string()
                         runCatching { JSONObject(body).optBoolean("trusted", false) }.getOrDefault(false)
                     }
                     else -> throw ConnectClientException(ConnectError.CONNECTION_FAILED, response.code)
@@ -1207,7 +1207,7 @@ class SonataConnectClient(
                 .post(payload.toRequestBody(JSON_MEDIA_TYPE))
                 .build()
             httpClient.newCall(request).awaitResponse().use { response ->
-                val body = response.body?.string().orEmpty()
+                val body = response.body.string()
                 val parsed = PairAck.fromJson(body)
                 if (!response.isSuccessful) {
                     val err = if (response.code == 401 || response.code == 403) {
@@ -1248,7 +1248,7 @@ class SonataConnectClient(
                 builder.header(HEADER_SIGNATURE, signature)
             }
             httpClient.newCall(builder.build()).awaitResponse().use { response ->
-                val body = response.body?.string().orEmpty()
+                val body = response.body.string()
                 if (response.code == 401) {
                     throw ConnectClientException(ConnectError.TRUST_REVOKED, 401)
                 }

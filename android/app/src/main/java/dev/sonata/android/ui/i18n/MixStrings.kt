@@ -64,6 +64,8 @@ internal data class MixUiStrings(
     val reasonTimeEvening: String,
     val reasonTimeLateNight: String,
     val reasonColdStart: String,
+    val motifBadgeLabel: String,
+    val listeningEventsBadge: (Int) -> String,
     val close: String,
 )
 
@@ -127,6 +129,8 @@ internal fun mixUiStrings(
         reasonTimeEvening = "Akşam dinleme alışkanlığına uygun",
         reasonTimeLateNight = "Gece dinleme alışkanlığına uygun",
         reasonColdStart = "Kütüphanenden ve son dinlenenlerden",
+        motifBadgeLabel = "Sonata Motif v2",
+        listeningEventsBadge = { n -> "$n dinleme" },
         close = "Kapat",
     )
     "ru" -> MixUiStrings(
@@ -185,6 +189,8 @@ internal fun mixUiStrings(
         reasonTimeEvening = "Подходит для вечернего прослушивания",
         reasonTimeLateNight = "Подходит для ночного прослушивания",
         reasonColdStart = "Из вашей медиатеки и недавних",
+        motifBadgeLabel = "Sonata Motif v2",
+        listeningEventsBadge = { n -> "$n просл." },
         close = "Закрыть",
     )
     else -> MixUiStrings(
@@ -243,6 +249,8 @@ internal fun mixUiStrings(
         reasonTimeEvening = "Fits your evening listening",
         reasonTimeLateNight = "Fits your late-night listening",
         reasonColdStart = "From your library & recent plays",
+        motifBadgeLabel = "Sonata Motif v2",
+        listeningEventsBadge = { n -> "$n plays" },
         close = "Close",
     )
 }

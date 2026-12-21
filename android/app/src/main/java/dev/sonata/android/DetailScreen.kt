@@ -607,7 +607,7 @@ internal fun DetailScreen(
             )
         }
     }
-    // Lush full-page Apple Music color wash — stays tinted all the way down the tracklist.
+    // Lush full-page artwork color wash — stays tinted all the way down the tracklist.
     val midWash = remember(palette) {
         androidx.compose.ui.graphics.lerp(palette.wash, palette.background, 0.35f)
     }

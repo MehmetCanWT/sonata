@@ -2,11 +2,12 @@
 Name=Sonata
 GenericName=Music Player
 Comment=Cross-platform Hi-Fi music player with synced lyrics, Bit-Perfect audio, and streaming support
-Exec=sonata-desktop
+Exec=sonata-desktop %U
 Icon=sonata-desktop
 Terminal=false
 Type=Application
 Categories=AudioVideo;Audio;Player;
-Keywords=music;player;deezer;tidal;qobuz;youtube;lyrics;flac;hifi;bitperfect;
+Keywords=music;player;audio;flac;lossless;hifi;bitperfect;youtube;deezer;tidal;qobuz;jellyfin;subsonic;lyrics;
+MimeType=x-scheme-handler/sonata;x-scheme-handler/deezer;x-scheme-handler/tidal;audio/mpeg;audio/flac;audio/mp4;audio/aac;audio/ogg;audio/opus;audio/x-wav;audio/x-aiff;audio/webm;audio/x-matroska;audio/x-wavpack;audio/x-ape;audio/x-mpegurl;application/vnd.apple.mpegurl;
 StartupNotify=true
 StartupWMClass=sonata-desktop

@@ -1,7 +1,7 @@
 # Sonata Android Architecture & Research
 
 > [!NOTE]
-> **Historical Design & Platform Research (Archived)** — The Android client and UniFFI bridge (`crates/sonata-android` + `android/`) have shipped (`v1.0.6+`) with `minSdk = 31`, cancellable Tokio async UniFFI `0.29.5` exports, vendored `backdrop` Liquid Glass (without Haze), and custom `SonataWidgetProvider` (earlier `Violet` and `Moonflower` themes were later removed in favor of the unified monochrome `Basic` theme). This document is retained as early architecture research; see [architecture.md](architecture.md) for current implementation details.
+> **Historical Design & Platform Research (Archived)** — The Android client and UniFFI bridge (`crates/sonata-android` + `android/`) have shipped (`v1.0.6+`) with `minSdk = 31`, cancellable Tokio async UniFFI `0.29.5` exports, Sonata Liquid Glass, and custom `SonataWidgetProvider`. This document is retained as early architecture research; see [architecture.md](architecture.md) for current implementation details.
 
 **Target Stack:** **Kotlin (Jetpack Compose)** + **AndroidX Media3** + **Jetpack Glance** + **UniFFI (`uniffi`)** + **`cargo-ndk`** over **`sonata-core`**.
 
@@ -73,13 +73,13 @@
 
 ## 3. Jetpack Compose UI, 3-Skin Token System, Dynamic Palette, & Fullscreen Lyrics
 
-### 3-Skin Token Architecture (`CompositionLocal`)
+### 3-Theme Token Architecture (`CompositionLocal`)
 
-Port `DesktopSkin` (`Sonata`, `Spotify`, `YouTubeMusic`) and `GlassPalette` into an `@Immutable data class SonataThemeTokens` provided via `LocalSonataTokens` (wrapping `MaterialTheme.colorScheme` for system sheets and dialogs):
+Provide Sonata's three design systems (`Material 3 Expressive`, `Basic OLED`, and `Crimson Reliquary`) through an `@Immutable data class SonataThemeTokens` via `LocalSonataTokens` (wrapping `MaterialTheme.colorScheme` for system sheets and dialogs):
 
-- **Sonata Glass**: Translucent surface alphas (`0.68` / `0.48` / `0.28` / `0.78`), ambient top tint (`ambient_rgb` mixed at 58%), and `1.dp` hairline borders (`white.copy(alpha = 0.08f)`). On Android 12+ (`API 31+`), apply `RenderEffect.createBlurEffect` / `Modifier.blur(...)` selectively on floating bars and sheets, falling back to higher-alpha scrims on `API < 31`.
-- **Spotify**: `#000000` shell, `#121212` rounded panels, `#181818` cards, `#1ED760` accent, inverted circular Play CTA, `0.42` ambient surface mix.
-- **YouTube Music**: `#030303` canvas, `#212121` bottom bar with `#FF0033` top scrubber, `#161616` cards, `0.12` hairline dividers, high-contrast Play/CTA buttons.
+- **Material 3 Expressive**: Dynamic tonal surfaces, adaptive accent palettes, expressive motion springs, and `RenderEffect.createBlurEffect` / `Modifier.blur(...)` on floating bars and sheets on Android 12+ (`API 31+`), falling back to higher-alpha scrims on `API < 31`.
+- **Basic OLED**: True-black `#000000` canvas, restrained monochrome panels, crisp `1.dp` hairline dividers (`white.copy(alpha = 0.08f)`), and high-contrast transport controls.
+- **Crimson Reliquary**: Atmospheric dark reliquary palette with warm crimson accents, sculpted surface elevation, and album-derived ambient tinting.
 
 ### Dynamic Album-Art Palette
 
@@ -146,22 +146,17 @@ Port `DesktopSkin` (`Sonata`, `Spotify`, `YouTubeMusic`) and `GlassPalette` into
 
 ---
 
-## 9. Kotlin & Jetpack Compose Component Ecosystem ("shadcn for Compose")
+## 9. Kotlin & Jetpack Compose Component Architecture
 
-Sonata's Android UI supports three distinct visual skins (**Sonata Glass**, **Spotify**, and **YouTube Music**) with zero Material visual lock-in on custom player surfaces. Rather than fighting `androidx.compose.material3` defaults or reinventing focus/accessibility plumbing, Sonata adopts a layered **headless primitives + expressive motion + GPU glass** stack.
+Sonata's Android UI supports three distinct design systems (**Material 3 Expressive**, **Basic OLED**, and **Crimson Reliquary**) with zero visual lock-in on custom player surfaces. Sonata uses a layered **headless primitives + expressive motion + GPU Liquid Glass** architecture owned directly inside the app.
 
 > [!IMPORTANT]
 > **Standards Compliance (English-Only & Zero External References)**: All UI copy, resource strings, logs, package/symbol names, code comments, and documentation in Sonata MUST remain strictly in **English**. Never reference, port comments from, or expose external third-party music app names or branding inside Sonata's source files, UI tokens, or documentation.
 
-### 1. Headless & Copy-Paste Component Kits (shadcn / Radix Equivalents)
+### 1. Headless Primitives & Token-Driven Wrappers
 
-- **Compose Unstyled (`com.composables:core` / `com.composables:composeunstyled-*`)**:
-  - **Artifacts**: `com.composables:core:1.49.9` (1.x monolithic package) or the modular 2.x artifacts (`com.composables:composeunstyled-theming`, `composeunstyled-button`, `composeunstyled-text-field`, etc., latest **`2.10.2`** on Maven Central).
-  - **Role in Sonata**: Provides renderless, WCAG/ARIA-accessible primitives (`ModalBottomSheet` / flexible drawers, `Dialog`, `DropdownMenu` / `Menu`, `TabGroup` / `Tabs`, `TextField`, `Tooltip` with `Portal` anchoring) that manage gestures, focus trapping, outside-click dismissal, and keyboard navigation while emitting **zero default visual chrome**.
-  - **Why it fits Sonata**: Sonata wraps these unstyled primitives once in `LocalSonataTokens`-aware components (`SonataSheet`, `SonataDialog`, `SonataContextMenu`, `SonataSearchField`) so the exact same accessible behavior renders as frosted refractive glass in **Sonata Glass**, `#121212` flat cards in **Spotify**, or `#212121` sharp-hairline panels in **YouTube Music**.
-- **shadcn-Inspired Compose Kits & Copy-Paste Pattern**:
-  - **`io.github.ronjunevaldoz:shadcn-compose:0.2.9`**: A pre-styled Compose Multiplatform port of shadcn/ui useful when rapid desktop/mobile admin or settings forms are desired.
-  - **Recommended Sonata Pattern (Copy-Paste Own-Your-Components)**: Follow the core shadcn/Radix philosophy—keep **Compose Unstyled** for behavioral primitives and own thin, copy-pastable styling wrappers inside `dev.sonata.android.ui.components` driven by `CompositionLocal` theme tokens (`SonataThemeTokens`) instead of adopting an opinionated external design library.
+- **Renderless Behavioral Primitives**: Wrap accessible sheet, dialog, menu, tab, text-field, and tooltip primitives once in `LocalSonataTokens`-aware components (`SonataSheet`, `SonataDialog`, `SonataContextMenu`, `SonataSearchField`) so the exact same focus trapping, gesture handling, and dismissal behavior adapts across **Material 3 Expressive**, **Basic OLED**, and **Crimson Reliquary**.
+- **Owned Component Layer (`dev.sonata.android.ui.components`)**: Keep thin, self-owned styling wrappers driven by `CompositionLocal` theme tokens (`SonataThemeTokens`) instead of relying on opinionated external UI kits.
 
 ### 2. Material 3 Expressive (`material3` 1.4+) & `graphics-shapes`
 
@@ -174,38 +169,31 @@ Sonata's Android UI supports three distinct visual skins (**Sonata Glass**, **Sp
 
 ### 3. Liquid Glass, Continuous Curves & Backdrop Blur
 
-- **`Kyant0/backdrop` (`io.github.kyant0:backdrop:2.0.1`)**:
-  - **Architecture**: Uses Android 12+ `RenderNode` / `RenderEffect` for offscreen backdrop capture and blur, paired with Android 13+ AGSL `RuntimeShader` for refractive `lens` displacement, `colorControls`, directional specular `Highlight`, and `Shadow`.
-  - **Sonata Integration**: Sonata already maintains a vendored source copy of v2.0.0 under `dev.sonata.android.backdrop` (adding `GLASS_RESOLUTION_SCALE = 0.33f` / `FROST_RESOLUTION_SCALE = 0.25f` and unified Android `Platform.kt` SDK checks) wired through `dev.sonata.android.LiquidGlass` (`LocalAppBackdrop`, `Modifier.liquidGlass`, `Modifier.lightweightLiquidGlass`). Keeping it vendored avoids Compose binary ABI mismatches across BOM bumps while allowing custom resolution scaling.
-- **`Kyant0/Capsule` (`io.github.kyant0:capsule:2.1.3`)**:
-  - Provides **G2 continuous squircle** shapes (`ContinuousRoundedRectangle`) with smoother curvature continuity than Compose's standard `RoundedCornerShape`, matching modern glass/pill geometry on album cards, floating mini-player bars, and selection pills.
-- **Chris Banes Haze (`dev.chrisbanes.haze`)**:
-  - **Artifacts**: `android/app/build.gradle.kts` currently declares `dev.chrisbanes.haze:haze:1.3.1` + `haze-materials:1.3.1` (latest 1.x is `1.6.10`; Haze 2.x uses `dev.chrisbanes.haze:haze:2.1.0` + `haze-blur-materials:2.1.0`).
-  - **Role in Sonata**: Best suited for general progressive-blur top/bottom bars, sticky headers, and legacy/lightweight frosted surfaces where refractive `lens` distortion is unnecessary or disabled via `LocalGlassPerformance`.
+- **Sonata Backdrop Engine (`dev.sonata.android.backdrop` / `dev.sonata.android.LiquidGlass`)**:
+  - Uses Android 12+ `RenderNode` / `RenderEffect` for offscreen backdrop capture and blur, paired with Android 13+ AGSL `RuntimeShader` for refractive lens displacement, color controls, directional specular highlight, and shadows.
+  - Maintained directly under `dev.sonata.android.backdrop` with custom resolution scaling (`GLASS_RESOLUTION_SCALE = 0.33f` / `FROST_RESOLUTION_SCALE = 0.25f`) and unified Android `Platform.kt` SDK checks, wired through `dev.sonata.android.LiquidGlass` (`LocalAppBackdrop`, `Modifier.liquidGlass`, `Modifier.lightweightLiquidGlass`). Owning the engine in-tree avoids Compose binary ABI mismatches across BOM upgrades.
+- **Continuous Squircle Geometry**: Apply smooth G2-continuous rounded shapes for album cards, floating mini-player bars, and selection pills using custom Compose `Shape` helpers.
+- **Lightweight Progressive Blur Fallback**: On lower-end hardware or when `LocalGlassPerformance` reduces dynamic blur, route floating bars and sticky headers through lightweight translucent scrims and frosted `RenderEffect` blur without refractive lens passes.
 
-### 4. Music Player Specialized UI Packages
+### 4. Music Player Specialized UI Components
 
-- **`sh.calvin.reorderable:reorderable:3.1.0`**: Smooth 120fps drag-and-drop reordering (`ReorderableItem`, `rememberReorderableLazyListState`) for the **Up Next** playback queue and custom playlist tracks, with haptic feedback hooks and zero item-key flicker.
+- **Drag-and-Drop Reordering (`DragReorderList.kt`)**: Container-level `PointerEventPass.Initial` drag engines (`LazyListDragReorderState` + `ReorderableColumn`) handle smooth 120fps reordering for the **Up Next** playback queue, custom playlist tracks, and provider priority lists with haptic feedback and stable keys.
 - **Custom Waveform / Squiggly Scrubbers**: Implement in Compose `Canvas` / `Modifier.drawWithCache` using a phase-driven sine wave path when `isPlaying == true` (collapsing to a flat line via `animateFloatAsState` when paused) so scrubbing runs entirely in the draw phase with zero recompositions.
-- **Artwork Color Extraction & HCT Tinting**:
-  - `androidx.palette:palette-ktx:1.0.0` (currently in `build.gradle.kts`; merged into `androidx.palette:palette:1.1.0`) for fast dominant/vibrant swatch extraction from downscaled `64x64` artwork bitmaps.
-  - **`com.materialkolor:material-color-utilities`** / **`com.materialkolor:material-kolor`** for Google's perceptual **HCT / CAM16** tonal palettes when blending dynamic album art into Sonata's `ambientTop` / `ambientGlow` without muddy mid-tones.
+- **Artwork Color Extraction & Perceptual Tinting**:
+  - `androidx.palette:palette-ktx:1.0.0` (merged into `androidx.palette:palette:1.1.0`) for fast dominant/vibrant swatch extraction from downscaled `64x64` artwork bitmaps on `Dispatchers.Default`, feeding perceptual tonal blending into Sonata's `ambientTop` / `ambientGlow`.
 - **Coil 3 (`io.coil-kt.coil3:coil-compose:3.6.3` + `coil-network-okhttp:3.6.3`)**: Upgrade target from `3.1.0` currently in `build.gradle.kts`; configure `SizeResolver` per shelf card size and shared `ImageLoader` memory/disk limits.
 
-### Ecosystem Comparison Matrix
+### Component Stack Summary
 
-| Library | Maven Coordinate (Verified Latest) | Role in Sonata | API Requirement | Cost / Overhead |
+| Layer | Implementation / Coordinate | Role in Sonata | API Requirement | Cost / Overhead |
 | :--- | :--- | :--- | :--- | :--- |
-| **Compose Unstyled** | `com.composables:core:1.49.9` / `composeunstyled-*:2.10.2` | Headless accessible `Dialog`, `ModalBottomSheet`, `Menu`, `Tabs`, `TextField`, `Tooltip` for 3 skins | API 21+ | Very low; zero visual bloat, modular 2.x artifacts |
-| **shadcn-compose** | `io.github.ronjunevaldoz:shadcn-compose:0.2.9` | Optional pre-styled shadcn/ui components for rapid utility/settings screens | API 24+ | Low–Medium; opinionated styles if used outside settings |
-| **Material 3 Expressive** | `androidx.compose.material3:material3:1.5.0` (BOM `2026.11.00`) | `MotionScheme.expressive()`, `HorizontalFloatingToolbar`, `LinearWavyProgressIndicator` | API 21+ | Low; already in Compose BOM |
-| **Graphics Shapes** | `androidx.graphics:graphics-shapes:1.1.0` | `RoundedPolygon` & `Morph` animated play/pause, badge, and equalizer shapes | API 21+ | Minimal; small runtime footprint |
-| **Kyant0 Backdrop** | `io.github.kyant0:backdrop:2.0.1` (vendored in `dev.sonata.android.backdrop`) | Refractive Liquid Glass (`lens`, `Highlight`, `blur`, `Shadow`) on tab bar & mini-player | API 31+ (`RenderEffect`), API 33+ (AGSL `lens`) | Medium–High GPU pass; mitigated via `0.33f` resolution scale |
-| **Kyant0 Capsule** | `io.github.kyant0:capsule:2.1.3` | G2 continuous squircles (`ContinuousRoundedRectangle`) for cards, pills & mini-player | API 21+ | Negligible; pure geometry/path calculation |
-| **Haze** | `dev.chrisbanes.haze:haze:1.6.10` / `2.1.0` + `haze-blur-materials:2.1.0` | Progressive frosted blur on sticky headers, sheets & performance fallback mode | API 31+ (`RenderEffect`), scrim fallback `< 31` | Low–Medium; cheaper than refractive glass |
-| **Reorderable** | `sh.calvin.reorderable:reorderable:3.1.0` | 120fps drag-and-drop Up Next queue & playlist track reordering | API 21+ | Negligible; state-driven inside `LazyColumn` |
-| **Palette / Material Kolor** | `androidx.palette:palette:1.1.0` / `com.materialkolor:material-color-utilities` | Off-thread `64x64` cover swatch & perceptual HCT tonal palette extraction | API 21+ | Negligible when run on `Dispatchers.Default` |
-| **Coil 3** | `io.coil-kt.coil3:coil-compose:3.6.3` + `coil-network-okhttp:3.6.3` | Async artwork decoding, disk/RAM LRU cache, exact `SizeResolver` downscaling | API 21+ | Low; bounded heap cache (~20–25%) |
+| **Token-Driven Wrappers** | `dev.sonata.android.ui.components` + `LocalSonataTokens` | Accessible `Dialog`, `ModalBottomSheet`, `Menu`, `Tabs`, `TextField`, `Tooltip` across 3 themes | API 31+ | Very low; zero external visual bloat |
+| **Material 3 Expressive** | `androidx.compose.material3:material3:1.5.0` (BOM `2026.11.00`) | `MotionScheme.expressive()`, `HorizontalFloatingToolbar`, `LinearWavyProgressIndicator` | API 31+ | Low; already in Compose BOM |
+| **Graphics Shapes** | `androidx.graphics:graphics-shapes:1.1.0` | `RoundedPolygon` & `Morph` animated play/pause, badge, and equalizer shapes | API 31+ | Minimal; small runtime footprint |
+| **Sonata Liquid Glass** | `dev.sonata.android.backdrop` + `dev.sonata.android.LiquidGlass` | Refractive Liquid Glass (`lens`, `Highlight`, `blur`, `Shadow`) on tab bar & mini-player | API 31+ (`RenderEffect`), API 33+ (AGSL `lens`) | Medium–High GPU pass; mitigated via `0.33f` resolution scale |
+| **Drag Reordering** | `DragReorderList.kt` (`LazyListDragReorderState` + `ReorderableColumn`) | 120fps drag-and-drop queue, playlist track & priority reordering | API 31+ | Negligible; state-driven pointer pass |
+| **Artwork Palette** | `androidx.palette:palette:1.1.0` | Off-thread `64x64` cover swatch extraction for ambient tinting | API 31+ | Negligible when run on `Dispatchers.Default` |
+| **Coil 3** | `io.coil-kt.coil3:coil-compose:3.6.3` + `coil-network-okhttp:3.6.3` | Async artwork decoding, disk/RAM LRU cache, exact `SizeResolver` downscaling | API 31+ | Low; bounded heap cache (~20–25%) |
 
 ---
 

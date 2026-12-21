@@ -1,6 +1,6 @@
 /*
  * Lyric Share line-selection overlay and Video/Image Share modal sheet
- * with Gradient, Apple, and Spotify card styles plus Card (4:5) / Story (9:16) toggle.
+ * with Gradient, Ambient, and Classic card styles plus Card (4:5) / Story (9:16) toggle.
  */
 package dev.sonata.android.ui.lyrics
 
@@ -527,7 +527,7 @@ fun LyricShareSheet(
 
                 Spacer(Modifier.height(14.dp))
 
-                // Dual segmented pill rows: Format [ Video | Image ] and Style [ Gradient | Apple | Spotify ]
+                // Dual segmented pill rows: Format [ Video | Image ] and Style [ Gradient | Ambient | Classic ]
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -546,8 +546,8 @@ fun LyricShareSheet(
                     FrostedSegmentedPillRow(
                         options = listOf(
                             LyricShareStyle.GRADIENT to strings.lyricShare.styleGradient,
-                            LyricShareStyle.APPLE to strings.lyricShare.styleApple,
-                            LyricShareStyle.SPOTIFY to strings.lyricShare.styleSpotify,
+                            LyricShareStyle.AMBIENT to strings.lyricShare.styleAmbient,
+                            LyricShareStyle.CLASSIC to strings.lyricShare.styleClassic,
                         ),
                         selected = selectedStyle,
                         enabled = busyAction == null,
@@ -936,11 +936,11 @@ private fun LyricSharePreviewCard(
             LyricShareStyle.GRADIENT -> Brush.verticalGradient(
                 listOf(palette.gradientTop, palette.gradientMid, palette.gradientBottom),
             )
-            LyricShareStyle.APPLE -> Brush.verticalGradient(
-                listOf(palette.appleBgBase, palette.appleBgBase),
+            LyricShareStyle.AMBIENT -> Brush.verticalGradient(
+                listOf(palette.ambientBgBase, palette.ambientBgBase),
             )
-            LyricShareStyle.SPOTIFY -> Brush.linearGradient(
-                listOf(palette.spotifyAccentSheen, palette.spotifyCardBg),
+            LyricShareStyle.CLASSIC -> Brush.linearGradient(
+                listOf(palette.classicAccentSheen, palette.classicCardBg),
             )
         }
     }
@@ -994,14 +994,14 @@ private fun LyricSharePreviewCard(
                             center = Offset(w * 0.82f - dx * 0.8f, h * 0.78f - dy * 0.7f),
                         )
                     }
-                    LyricShareStyle.APPLE -> {
+                    LyricShareStyle.AMBIENT -> {
                         val dx = sin(phase) * w * 0.06f
                         val dy = cos(phase) * h * 0.04f
                         drawCircle(
                             brush = Brush.radialGradient(
                                 colors = listOf(
-                                    palette.appleBlobA.copy(alpha = 0.68f),
-                                    palette.appleBlobA.copy(alpha = 0f),
+                                    palette.ambientBlobA.copy(alpha = 0.68f),
+                                    palette.ambientBlobA.copy(alpha = 0f),
                                 ),
                                 center = Offset(w * 0.24f + dx, h * 0.24f + dy),
                                 radius = w * 0.85f,
@@ -1012,8 +1012,8 @@ private fun LyricSharePreviewCard(
                         drawCircle(
                             brush = Brush.radialGradient(
                                 colors = listOf(
-                                    palette.appleBlobB.copy(alpha = 0.58f),
-                                    palette.appleBlobB.copy(alpha = 0f),
+                                    palette.ambientBlobB.copy(alpha = 0.58f),
+                                    palette.ambientBlobB.copy(alpha = 0f),
                                 ),
                                 center = Offset(w * 0.80f - dx, h * 0.64f - dy),
                                 radius = w * 0.80f,
@@ -1023,7 +1023,7 @@ private fun LyricSharePreviewCard(
                         )
                         drawRect(Color.Black.copy(alpha = 0.24f))
                     }
-                    LyricShareStyle.SPOTIFY -> {
+                    LyricShareStyle.CLASSIC -> {
                         if (isVideoMode) {
                             val dx = sin(phase) * w * 0.05f
                             drawCircle(
@@ -1065,7 +1065,7 @@ private fun LyricSharePreviewCard(
                 .fillMaxSize()
                 .padding(horizontal = horizontalPad, vertical = verticalPad),
         ) {
-            if (style == LyricShareStyle.APPLE) {
+            if (style == LyricShareStyle.AMBIENT) {
                 Text(
                     text = "“",
                     style = MaterialTheme.typography.titleLarge.copy(
@@ -1090,8 +1090,8 @@ private fun LyricSharePreviewCard(
                     lines.forEachIndexed { idx, line ->
                         val inactiveAlpha = when (style) {
                             LyricShareStyle.GRADIENT -> 0.42f
-                            LyricShareStyle.APPLE -> 0.38f
-                            LyricShareStyle.SPOTIFY -> 0.48f
+                            LyricShareStyle.AMBIENT -> 0.38f
+                            LyricShareStyle.CLASSIC -> 0.48f
                         }
                         Text(
                             text = line.text,
@@ -1123,7 +1123,7 @@ private fun LyricSharePreviewCard(
                 }
             }
 
-            if (style != LyricShareStyle.SPOTIFY) {
+            if (style != LyricShareStyle.CLASSIC) {
                 HorizontalDivider(
                     color = Color.White.copy(alpha = 0.14f),
                     thickness = 0.6.dp,

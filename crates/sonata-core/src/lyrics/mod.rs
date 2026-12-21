@@ -12,11 +12,13 @@
 //! 6. **Translation & Romanization**: `translate` handles batched `LyricsState`-aligned
 //!    translation, portable offline script romanization, and private JSON caching.
 
+pub mod align;
 pub mod lrclib;
 pub mod providers;
 pub mod translate;
 pub mod ttml;
 
+pub use align::{align_plain_lyrics_with_verse, should_run_verse_alignment, verse_token_id};
 pub use translate::{
     contains_non_latin_letter, extract_lyrics_lines, romanize_lines_offline, romanize_lyrics_lines,
     romanize_lyrics_state, romanize_text, translate_lyrics_lines, translate_lyrics_state,
@@ -976,6 +978,7 @@ pub fn sanitize_artist(artist: &str) -> String {
 
 pub(crate) fn norm_words(s: &str) -> String {
     s.to_lowercase()
+        .replace('ё', "е")
         .chars()
         .map(|c| if c.is_alphanumeric() { c } else { ' ' })
         .collect::<String>()
@@ -1068,7 +1071,7 @@ pub fn lyrics_candidate_matches(
     cand_dur_secs: Option<u64>,
 ) -> bool {
     if let (Some(a), Some(b)) = (req_dur_secs, cand_dur_secs) {
-        if b > 0 && a.abs_diff(b) > 4 {
+        if a > 0 && b > 0 && a.abs_diff(b) > 7 {
             return false;
         }
     }

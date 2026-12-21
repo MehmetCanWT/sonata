@@ -1,9 +1,9 @@
 /*
  * Monochrome Inset-Grouped Settings Screen for Sonata Android.
  *
- * Implements an iOS-inspired pure monochrome inset-grouped settings hierarchy
+ * Implements a pure monochrome inset-grouped settings hierarchy
  * consistent across all design themes (pure black/white canvas, neutral surface
- * cards, hairline inset dividers, and green iOS switches):
+ * cards, hairline inset dividers, and accented switches):
  * - Root screen with large "Settings" display title, live search across all
  *   categories, pinned Account & Audio Quality groups, and drill-down categories.
  * - Single [SettingsCategoryRegistry] & [RenderSettingsSection] shared by both
@@ -35,6 +35,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -79,7 +82,6 @@ import dev.sonata.android.data.SmartSyncStatus
 import dev.sonata.android.data.SonataDownloadManager
 import dev.sonata.android.data.SonataPlatformBridgeHolder
 import dev.sonata.android.data.SonataSettingsState
-import dev.sonata.android.discord.DiscordConsentWarningDialog
 import dev.sonata.android.discord.DiscordLoginScreen
 import dev.sonata.android.discord.DiscordRpcStatus
 import dev.sonata.android.playback.AudioPipelineCoordinator
@@ -113,6 +115,7 @@ import dev.sonata.android.ui.screens.settings.SettingsPageTitle
 import dev.sonata.android.ui.screens.settings.SettingsRoute
 import dev.sonata.android.ui.screens.settings.SettingsRow
 import dev.sonata.android.ui.screens.settings.SettingsSearchField
+import dev.sonata.android.ui.screens.settings.SettingsAiModelsSection
 import dev.sonata.android.ui.screens.settings.SettingsSearchMatcher
 import dev.sonata.android.ui.screens.settings.StorageCategoryContent
 import dev.sonata.android.ui.screens.settings.StreamingPlatformsSwitcherSection
@@ -124,13 +127,14 @@ import dev.sonata.android.ui.screens.settings.localizedTitle
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import kotlinx.coroutines.launch
 import uniffi.sonata_android.AndroidAccountProfile
-import uniffi.sonata_android.AndroidAutomixModelsStatus
 import uniffi.sonata_android.AndroidCatalogProvider
 import uniffi.sonata_android.AndroidLastFmConfig
 import uniffi.sonata_android.AndroidListenBrainzConfig
+import uniffi.sonata_android.AndroidModelAnalysisCounts
 import uniffi.sonata_android.AndroidProviderAccountStatus
 import uniffi.sonata_android.AndroidScrobbleConfig
 import uniffi.sonata_android.AndroidServerProfile
+import uniffi.sonata_android.AndroidSonataModelsStatus
 import uniffi.sonata_android.AndroidStatsSummary
 import uniffi.sonata_android.AndroidTrack
 import uniffi.sonata_android.AndroidUpdateInfo
@@ -222,11 +226,10 @@ data class SettingsAppearanceBundle(
 @Immutable
 data class SettingsPlaybackBundle(
     val activeOutputDevice: AudioOutputDeviceInfo = AudioPipelineCoordinator.shared.activeOutputDevice.value,
-    val automixModelsStatus: AndroidAutomixModelsStatus? = null,
-    val onDownloadAutomixModels: () -> Unit = {},
-    val onDeleteAutomixModels: () -> Unit = {},
     val onOpenEqualizerStudio: () -> Unit = {},
     val onOpenAudioPipeline: () -> Unit = {},
+    val sonataModelsStatus: AndroidSonataModelsStatus? = null,
+    val modelAnalysisCounts: AndroidModelAnalysisCounts? = null,
 )
 
 @Immutable
@@ -320,6 +323,7 @@ internal enum class SettingsSectionId {
     EXTENSIONS,
     DOWNLOADS,
     PLAYBACK,
+    AI_MODELS,
     CONNECT,
     SCROBBLING,
     CONTENT_PREFERENCES,
@@ -345,6 +349,7 @@ internal object SettingsCategoryRegistry {
         SettingsCategory.PLAYBACK to listOf(
             SettingsSectionId.AUDIO_QUALITY,
             SettingsSectionId.PLAYBACK,
+            SettingsSectionId.AI_MODELS,
             SettingsSectionId.CONTENT_PREFERENCES,
         ),
         SettingsCategory.SOURCES to listOf(SettingsSectionId.YTM_ACCOUNT, SettingsSectionId.SOURCES_HUB),
@@ -414,6 +419,14 @@ internal object SettingsCategoryRegistry {
                 "Fade Out", "Speed", "Equalizer", "EQ", "Preset", "Device",
                 "Auto EQ", "Bluetooth", "USB", "Cihaz", "Ön Ayar",
                 "Устройство", "Пресет",
+            ),
+        ),
+        SearchEntry(
+            SettingsSectionId.AI_MODELS,
+            arrayOf(
+                "AI", "Models", "Model", "ONNX", "Cadence", "Motif", "Verse",
+                "Automix", "Smart Mix", "Lyrics", "Yapay Zeka", "Söz",
+                "Модели", "ИИ", "Автомикс", "Миксы", "Текст",
             ),
         ),
         SearchEntry(
@@ -513,11 +526,11 @@ fun SonataSettingsScreen(
     LaunchedEffect(route) { isDraggingReorder = false }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var confirmClearDownloads by remember { mutableStateOf(false) }
-    var showDiscordConsentDialog by remember { mutableStateOf(false) }
     var showDiscordLoginSheet by remember { mutableStateOf(false) }
-    val rootScrollState = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
-    val categoryScrollStates = SettingsCategory.entries.associateWith { category ->
-        rememberSaveable("settings_scroll_${category.name}", saver = ScrollState.Saver) { ScrollState(0) }
+    val rootListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val categoryListStates = remember { mutableMapOf<SettingsCategory, LazyListState>() }
+    val getCategoryListState: (SettingsCategory) -> LazyListState = remember {
+        { category -> categoryListStates.getOrPut(category) { LazyListState() } }
     }
     val platformBridge = remember(context) { SonataPlatformBridgeHolder.getOrCreate(context) }
     val connectedWearNodes by platformBridge.connectedWearNodes.collectAsStateWithLifecycle()
@@ -571,19 +584,6 @@ fun SonataSettingsScreen(
                     Text(strings.cancel, color = primaryText)
                 }
             },
-        )
-    }
-
-    if (showDiscordConsentDialog) {
-        DiscordConsentWarningDialog(
-            onConfirm = {
-                showDiscordConsentDialog = false
-                showDiscordLoginSheet = true
-            },
-            onDismiss = { showDiscordConsentDialog = false },
-            containerColor = cardBg,
-            titleColor = primaryText,
-            bodyColor = secondaryText,
         )
     }
 
@@ -687,19 +687,15 @@ fun SonataSettingsScreen(
                 label = "sonataSettingsRoute",
                 modifier = Modifier.weight(1f),
             ) { activeRoute ->
-                val activeScrollState = when (activeRoute) {
-                    SettingsRoute.Root -> rootScrollState
-                    is SettingsRoute.Category -> categoryScrollStates[activeRoute.category] ?: rootScrollState
-                    is SettingsRoute.Choice -> remember(activeRoute) { ScrollState(0) }
-                }
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(activeScrollState, enabled = !isDraggingReorder)
-                        .padding(bottom = 36.dp),
-                ) {
-                    when (activeRoute) {
-                        is SettingsRoute.Choice -> {
+                when (activeRoute) {
+                    is SettingsRoute.Choice -> {
+                        val choiceScroll = remember(activeRoute) { ScrollState(0) }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(choiceScroll, enabled = !isDraggingReorder)
+                                .padding(bottom = 36.dp),
+                        ) {
                             SettingsChoicePage(
                                 kind = activeRoute.kind,
                                 settings = settings,
@@ -712,50 +708,83 @@ fun SonataSettingsScreen(
                                 onSelectDone = navigateBack,
                             )
                         }
+                    }
 
-                        SettingsRoute.Root, is SettingsRoute.Category -> {
-                            val activeCategory = (activeRoute as? SettingsRoute.Category)?.category
-                            val search = remember(searchQuery, activeCategory) {
-                                SettingsSearchMatcher(if (activeCategory == null) searchQuery else "")
+                    SettingsRoute.Root, is SettingsRoute.Category -> {
+                        val activeCategory = (activeRoute as? SettingsRoute.Category)?.category
+                        val activeListState = if (activeCategory == null) {
+                            rootListState
+                        } else {
+                            getCategoryListState(activeCategory)
+                        }
+                        val search = remember(searchQuery, activeCategory) {
+                            SettingsSearchMatcher(if (activeCategory == null) searchQuery else "")
+                        }
+                        val pageTitle = activeCategory?.localizedTitle(strings, srcStrings, ecoStrings)
+                            ?: strings.settingsTitle
+                        val matchingSections = remember(searchQuery, activeCategory) {
+                            if (activeCategory == null && search.active) {
+                                SettingsCategoryRegistry.searchableSections
+                                    .filter { search.matches(*it.keywords) }
+                                    .map { it.section }
+                            } else {
+                                emptyList()
                             }
+                        }
+                        val categorySections = remember(activeCategory, sources.activeProvider) {
+                            if (activeCategory != null) {
+                                SettingsCategoryRegistry.sectionsFor(activeCategory).filter { section ->
+                                    section != SettingsSectionId.YTM_ACCOUNT ||
+                                        sources.activeProvider == AndroidCatalogProvider.YOU_TUBE_MUSIC
+                                }
+                            } else {
+                                emptyList()
+                            }
+                        }
+                        val wearNodeNames = remember(connectedWearNodes) {
+                            connectedWearNodes.map { it.displayName }
+                        }
 
-                            val pageTitle = activeCategory?.localizedTitle(strings, srcStrings, ecoStrings)
-                                ?: strings.settingsTitle
-                            SettingsPageTitle(title = pageTitle, color = primaryText)
-
+                        LazyColumn(
+                            state = activeListState,
+                            userScrollEnabled = !isDraggingReorder,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 36.dp),
+                        ) {
+                            item(key = "settings_title") {
+                                SettingsPageTitle(title = pageTitle, color = primaryText)
+                            }
                             if (activeCategory == null) {
-                                SettingsSearchField(
-                                    query = searchQuery,
-                                    onQueryChange = { searchQuery = it },
-                                    cardBg = cardBg,
-                                    primaryText = primaryText,
-                                    secondaryText = secondaryText,
-                                )
-
-                                if (!search.active) {
-                                    SettingsRootCategoryList(
-                                        settings = settings,
-                                        sources = sources,
-                                        downloads = downloads,
-                                        ecosystem = ecosystem,
-                                        connectedWearNodeNames = connectedWearNodes.map { it.displayName },
-                                        strings = strings,
-                                        srcStrings = srcStrings,
-                                        ecoStrings = ecoStrings,
+                                item(key = "settings_search") {
+                                    SettingsSearchField(
+                                        query = searchQuery,
+                                        onQueryChange = { searchQuery = it },
                                         cardBg = cardBg,
-                                        dividerColor = dividerColor,
                                         primaryText = primaryText,
                                         secondaryText = secondaryText,
-                                        accentTint = accentTint,
-                                        onSelectCategory = { route = SettingsRoute.Category(it) },
                                     )
-                                } else {
-                                    val matchingSections = remember(searchQuery) {
-                                        SettingsCategoryRegistry.searchableSections
-                                            .filter { search.matches(*it.keywords) }
-                                            .map { it.section }
+                                }
+                                if (!search.active) {
+                                    item(key = "settings_root_list") {
+                                        SettingsRootCategoryList(
+                                            settings = settings,
+                                            sources = sources,
+                                            downloads = downloads,
+                                            ecosystem = ecosystem,
+                                            connectedWearNodeNames = wearNodeNames,
+                                            strings = strings,
+                                            srcStrings = srcStrings,
+                                            ecoStrings = ecoStrings,
+                                            cardBg = cardBg,
+                                            dividerColor = dividerColor,
+                                            primaryText = primaryText,
+                                            secondaryText = secondaryText,
+                                            accentTint = accentTint,
+                                            onSelectCategory = { route = SettingsRoute.Category(it) },
+                                        )
                                     }
-                                    if (matchingSections.isEmpty()) {
+                                } else if (matchingSections.isEmpty()) {
+                                    item(key = "settings_search_empty") {
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -768,17 +797,27 @@ fun SonataSettingsScreen(
                                                 color = secondaryText,
                                             )
                                         }
-                                    } else {
-                                        RenderSettingsCategory(
-                                            sections = matchingSections,
-                                            dividerVerticalPadding = 8.dp,
+                                    }
+                                } else {
+                                    itemsIndexed(
+                                        items = matchingSections,
+                                        key = { _, section -> "search_${section.name}" },
+                                    ) { idx, section ->
+                                        if (idx > 0) {
+                                            SonataSectionDivider(
+                                                alpha = 0.7f,
+                                                modifier = Modifier.padding(vertical = 8.dp),
+                                            )
+                                        }
+                                        RenderSettingsSection(
+                                            section = section,
                                             settings = settings,
                                             appearance = appearance,
                                             playback = playback,
                                             sources = sources,
                                             downloads = downloads,
                                             ecosystem = ecosystem,
-                                            connectedWearNodeNames = connectedWearNodes.map { it.displayName },
+                                            connectedWearNodeNames = wearNodeNames,
                                             search = search,
                                             activeSearchQuery = searchQuery,
                                             strings = strings,
@@ -798,54 +837,66 @@ fun SonataSettingsScreen(
                                                 route = SettingsRoute.Category(SettingsCategory.DOWNLOADS)
                                             },
                                             onRequestClearAllDownloads = { confirmClearDownloads = true },
-                                            onRequestDiscordSignIn = { showDiscordConsentDialog = true },
+                                            onRequestDiscordSignIn = {
+    if (!dev.sonata.android.discord.DiscordOAuth.launchAuthorization(context)) {
+        showDiscordLoginSheet = true
+    }
+},
                                             onDraggingChanged = { isDraggingReorder = it },
                                             onBack = onBack,
                                         )
                                     }
                                 }
                             } else {
-                                val categorySections = remember(activeCategory, sources.activeProvider) {
-                                    SettingsCategoryRegistry.sectionsFor(activeCategory).filter { section ->
-                                        section != SettingsSectionId.YTM_ACCOUNT ||
-                                            sources.activeProvider == AndroidCatalogProvider.YOU_TUBE_MUSIC
+                                itemsIndexed(
+                                    items = categorySections,
+                                    key = { _, section -> "cat_${activeCategory.name}_${section.name}" },
+                                ) { idx, section ->
+                                    if (idx > 0) {
+                                        SonataSectionDivider(
+                                            alpha = 0.7f,
+                                            modifier = Modifier.padding(vertical = 10.dp),
+                                        )
                                     }
+                                    RenderSettingsSection(
+                                        section = section,
+                                        settings = settings,
+                                        appearance = appearance,
+                                        playback = playback,
+                                        sources = sources,
+                                        downloads = downloads,
+                                        ecosystem = ecosystem,
+                                        connectedWearNodeNames = wearNodeNames,
+                                        search = search,
+                                        activeSearchQuery = "",
+                                        strings = strings,
+                                        ecoStrings = ecoStrings,
+                                        wearStrings = wearStrings,
+                                        cardBg = cardBg,
+                                        dividerColor = dividerColor,
+                                        primaryText = primaryText,
+                                        secondaryText = secondaryText,
+                                        accentTint = accentTint,
+                                        destructiveColor = tokens.destructive,
+                                        onUpdateSettings = onUpdateSettings,
+                                        onOpenChoice = { kind ->
+                                            route = SettingsRoute.Choice(kind, SettingsRoute.Category(activeCategory))
+                                        },
+                                        onOpenDownloads = {
+                                            coroutineScope.launch {
+                                                getCategoryListState(SettingsCategory.DOWNLOADS).animateScrollToItem(0)
+                                            }
+                                        },
+                                        onRequestClearAllDownloads = { confirmClearDownloads = true },
+                                        onRequestDiscordSignIn = {
+    if (!dev.sonata.android.discord.DiscordOAuth.launchAuthorization(context)) {
+        showDiscordLoginSheet = true
+    }
+},
+                                        onDraggingChanged = { isDraggingReorder = it },
+                                        onBack = onBack,
+                                    )
                                 }
-                                RenderSettingsCategory(
-                                    sections = categorySections,
-                                    dividerVerticalPadding = 10.dp,
-                                    settings = settings,
-                                    appearance = appearance,
-                                    playback = playback,
-                                    sources = sources,
-                                    downloads = downloads,
-                                    ecosystem = ecosystem,
-                                    connectedWearNodeNames = connectedWearNodes.map { it.displayName },
-                                    search = search,
-                                    activeSearchQuery = "",
-                                    strings = strings,
-                                    ecoStrings = ecoStrings,
-                                    wearStrings = wearStrings,
-                                    cardBg = cardBg,
-                                    dividerColor = dividerColor,
-                                    primaryText = primaryText,
-                                    secondaryText = secondaryText,
-                                    accentTint = accentTint,
-                                    destructiveColor = tokens.destructive,
-                                    onUpdateSettings = onUpdateSettings,
-                                    onOpenChoice = { kind ->
-                                        route = SettingsRoute.Choice(kind, SettingsRoute.Category(activeCategory))
-                                    },
-                                    onOpenDownloads = {
-                                        coroutineScope.launch {
-                                            categoryScrollStates[SettingsCategory.DOWNLOADS]?.animateScrollTo(0)
-                                        }
-                                    },
-                                    onRequestClearAllDownloads = { confirmClearDownloads = true },
-                                    onRequestDiscordSignIn = { showDiscordConsentDialog = true },
-                                    onDraggingChanged = { isDraggingReorder = it },
-                                    onBack = onBack,
-                                )
                             }
                         }
                     }
@@ -1002,74 +1053,6 @@ private fun SettingsRootCategoryList(
             primaryText = primaryText,
             secondaryText = secondaryText,
             onClick = { onSelectCategory(SettingsCategory.WEAR_OS) },
-        )
-    }
-}
-
-@Composable
-private fun RenderSettingsCategory(
-    sections: List<SettingsSectionId>,
-    dividerVerticalPadding: Dp,
-    settings: SonataSettingsState,
-    appearance: SettingsAppearanceBundle,
-    playback: SettingsPlaybackBundle,
-    sources: SettingsSourcesBundle,
-    downloads: SettingsDownloadsBundle,
-    ecosystem: SettingsEcosystemBundle,
-    connectedWearNodeNames: List<String>,
-    search: SettingsSearchMatcher,
-    activeSearchQuery: String,
-    strings: SonataStrings,
-    ecoStrings: EcosystemStrings,
-    wearStrings: WearStrings,
-    cardBg: Color,
-    dividerColor: Color,
-    primaryText: Color,
-    secondaryText: Color,
-    accentTint: Color,
-    destructiveColor: Color,
-    onUpdateSettings: ((SonataSettingsState) -> SonataSettingsState) -> Unit,
-    onOpenChoice: (SettingsChoiceKind) -> Unit,
-    onOpenDownloads: () -> Unit,
-    onRequestClearAllDownloads: () -> Unit,
-    onRequestDiscordSignIn: () -> Unit,
-    onDraggingChanged: (Boolean) -> Unit,
-    onBack: () -> Unit,
-) {
-    sections.forEachIndexed { idx, section ->
-        if (idx > 0) {
-            SonataSectionDivider(
-                alpha = 0.7f,
-                modifier = Modifier.padding(vertical = dividerVerticalPadding),
-            )
-        }
-        RenderSettingsSection(
-            section = section,
-            settings = settings,
-            appearance = appearance,
-            playback = playback,
-            sources = sources,
-            downloads = downloads,
-            ecosystem = ecosystem,
-            connectedWearNodeNames = connectedWearNodeNames,
-            search = search,
-            activeSearchQuery = activeSearchQuery,
-            strings = strings,
-            ecoStrings = ecoStrings,
-            wearStrings = wearStrings,
-            cardBg = cardBg,
-            dividerColor = dividerColor,
-            primaryText = primaryText,
-            secondaryText = secondaryText,
-            accentTint = accentTint,
-            destructiveColor = destructiveColor,
-            onUpdateSettings = onUpdateSettings,
-            onOpenChoice = onOpenChoice,
-            onOpenDownloads = onOpenDownloads,
-            onRequestClearAllDownloads = onRequestClearAllDownloads,
-            onRequestDiscordSignIn = onRequestDiscordSignIn,
-            onDraggingChanged = onDraggingChanged,
-            onBack = onBack,
         )
     }
 }
@@ -1261,10 +1244,20 @@ private fun RenderSettingsSection(
             accentTint = accentTint,
             onUpdateSettings = onUpdateSettings,
             activeOutputDevice = playback.activeOutputDevice,
-            automixModelsStatus = playback.automixModelsStatus,
-            onDownloadAutomixModels = playback.onDownloadAutomixModels,
-            onDeleteAutomixModels = playback.onDeleteAutomixModels,
             onOpenEqualizerStudio = playback.onOpenEqualizerStudio,
+        )
+
+        SettingsSectionId.AI_MODELS -> SettingsAiModelsSection(
+            settings = settings,
+            modelsStatus = playback.sonataModelsStatus,
+            analysisCounts = playback.modelAnalysisCounts,
+            search = search,
+            cardBg = cardBg,
+            dividerColor = dividerColor,
+            primaryText = primaryText,
+            secondaryText = secondaryText,
+            accentTint = accentTint,
+            onUpdateSettings = onUpdateSettings,
         )
 
         SettingsSectionId.CONNECT -> ConnectCategoryContent(

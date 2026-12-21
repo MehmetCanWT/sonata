@@ -36,14 +36,6 @@
 /android/app/src/main/jniLibs/
 /android/local.properties
 
-# Tauri desktop frontend & generated schemas/sidecars
-/desktop-ui/node_modules/
-/desktop-ui/dist/
-/desktop-ui/tsconfig.tsbuildinfo
-/desktop-ui/tsconfig.node.tsbuildinfo
-/crates/sonata-desktop/binaries/
-/crates/sonata-desktop/gen/
-
 # Project website build artifacts & local taste-skill verification artifacts
 /website/node_modules/
 /website/dist/
@@ -74,6 +66,5 @@ skills-lock.json
 REDDIT_POSTS*.md
 /N3ON/
 /scripts/colab/artifacts/
-
-# sonata-gpui: local-only Sonora GPUI frontend experiment (never pushed)
-/crates/sonata-gpui/
+__pycache__/
+*.py[cod]

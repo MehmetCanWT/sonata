@@ -1,50 +1,49 @@
 //! Linux ONNX Runtime inference backend, bounded `ffmpeg` PCM decoding, and Automix service.
 //!
 //! 1. **ONNX Runtime Backend**: `OrtAutomixBackend` dynamically probes `ORT_DYLIB_PATH`,
-//!    executable-adjacent directories, and standard OS library names for `onnxruntime`,
-//!    initializes a single `Environment` via `ort::init_from`, and drops each `Session`
-//!    immediately after inference to release model memory.
-//! 2. **PCM Window Decode**: `decode_audio_window_ffmpeg` spawns bounded (`<= 45s`) `ffmpeg`
-//!    pipelines using `resolve_distro_binary` and `configure_background_std_command` to yield
-//!    stereo 44.1 kHz and resampled mono 22.05 kHz `f32` PCM windows.
-//! 3. **Service & Fallback**: `AutomixService` orchestrates `CacheDb` `TrackAnalysis` caching,
-//!    blocking inference offload, model download/deletion, and `TransitionPlanner` evaluation with
-//!    seamless `PlainCrossfadeFallback` whenever Automix is disabled, models are missing, or the
-//!    ONNX Runtime library is unavailable.
+//!    executable-adjacent directories, standard OS library paths, browser-bundled fallbacks, and
+//!    bare OS library names for `onnxruntime`, initializing a single process-wide `Environment`.
+//! 2. **PCM Window Decode**: `decode_audio_window_ffmpeg` and `decode_audio_16k_mono_ffmpeg` spawn
+//!    bounded `ffmpeg` pipelines using `resolve_distro_binary` and
+//!    `configure_background_std_command` yielding mono 22.05 kHz (Cadence/Motif) or 16 kHz (Verse)
+//!    `f32` PCM without wasteful stereo decoding overhead.
+//! 3. **Service & Fallback**: `AutomixService` wraps `SonataModelsOwner` (`Motif v2`,
+//!    `Cadence v1`, `Verse v1`) and `CacheDb`, saving both Cadence and Motif analyses keyed by
+//!    `track_id` and `canonical_key`, and falling back seamlessly to `PlainCrossfadeFallback` when
+//!    disabled, models are missing, or ONNX Runtime is unavailable.
 
 use crate::config::{configure_background_std_command, resolve_distro_binary};
+use crate::models::SonataModelsOwner;
 use ort::environment::Environment;
-use ort::session::builder::GraphOptimizationLevel;
-use ort::session::{Session, SessionOutputs};
-use ort::value::Tensor;
-use sonata_core::automix::dsp::downmix_and_resample_mono;
+use sonata_core::automix::dsp::{compute_rms_db, compute_sonata_mel_128, SONATA_MEL_SAMPLE_RATE};
 use sonata_core::automix::{
-    analyze_track_pcm, cached_covers_window, delete_automix_models, download_automix_models,
-    inspect_models_status, merge_track_analyses, rebase_window_analysis, AutomixInferenceBackend,
-    AutomixInferenceError, AutomixModelsStatus, BeatThisOutput, TrackAnalysis, TransitionPlan,
+    analyze_track_mel_with_cadence, cached_covers_window, cleanup_legacy_models,
+    ensure_sonata_models_from_dir, inspect_sonata_models_status, merge_track_analyses,
+    rebase_window_analysis, AutomixInferenceBackend, AutomixInferenceError, CadenceOutput,
+    MotifAnalysis, SonataModelKind, SonataModelsStatus, TrackAnalysis, TransitionPlan,
     TransitionPlanner, TransitionPlannerInput, AUTOMIX_ANALYSIS_VERSION,
-    AUTOMIX_DECODE_WINDOW_SECS, BEAT_THIS_MODEL_FILENAME, UMXHQ_VOCALS_MODEL_FILENAME,
+    AUTOMIX_DECODE_WINDOW_SECS, CADENCE_MODEL_FILENAME, MOTIF_MODEL_VERSION,
 };
 use sonata_core::cache::CacheDb;
 use sonata_core::player::RepeatMode;
 use sonata_core::providers::hifi::ResolvedStream;
 use sonata_core::providers::Track;
 use sonata_core::redaction::sensitive_text;
+use sonata_core::stats::canonical_track_key;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::io::AsyncReadExt as _;
 
 const FFMPEG_DECODE_TIMEOUT: Duration = Duration::from_secs(30);
-const UMXHQ_SAMPLE_RATE: u32 = 44_100;
-const BEAT_THIS_SAMPLE_RATE: u32 = 22_050;
-// 45s * 44100 Hz * 2 channels * 4 bytes = ~15.9 MiB; cap at 24 MiB as a safety guard.
-const MAX_FFMPEG_PCM_BYTES: usize = 24 * 1024 * 1024;
+// 45s * 22050 Hz * 1 channel * 4 bytes = ~3.97 MiB; cap at 12 MiB as a safety guard.
+const MAX_FFMPEG_PCM_BYTES: usize = 12 * 1024 * 1024;
+// 600s * 16000 Hz * 1 channel * 4 bytes = ~36.6 MiB; cap at 48 MiB for Verse alignment.
+const MAX_VERSE_PCM_BYTES: usize = 48 * 1024 * 1024;
 const MAX_FFMPEG_STDERR_BYTES: usize = 64 * 1024;
 const MAX_AUTOMIX_HTTP_FETCH_BYTES: usize = 64 * 1024 * 1024;
-const ORT_INTRA_THREADS: usize = 2;
 static AUTOMIX_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 struct AutomixTempFileGuard {
@@ -146,17 +145,16 @@ async fn fetch_authenticated_stream_to_private_temp(
     Ok((tmp_path, guard))
 }
 
-struct OrtRuntimeHandle {
-    env: Environment,
+pub(crate) struct OrtRuntimeHandle {
+    pub(crate) env: Environment,
 }
 
 static ORT_RUNTIME: OnceLock<Result<OrtRuntimeHandle, String>> = OnceLock::new();
 
-/// Decoded bounded PCM window ready for Beat This (22.05 kHz mono) and UMX-HQ (44.1 kHz stereo).
+/// Decoded bounded mono 22.05 kHz PCM window ready for Sonata Cadence v1 & Motif v2 inference.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DecodedAudioWindow {
     pub mono_22050: Vec<f32>,
-    pub stereo_44100: Vec<f32>,
     pub window_start_secs: f64,
     pub window_duration_secs: f64,
 }
@@ -245,33 +243,43 @@ pub fn candidate_ort_dylib_paths() -> Vec<PathBuf> {
         candidates.push(PathBuf::from(name));
     }
 
+    // Lowest-priority browser-bundled fallbacks on Linux desktops without system onnxruntime.
+    #[cfg(target_os = "linux")]
+    {
+        for path in [
+            "/opt/zen-browser-bin/libonnxruntime.so",
+            "/usr/lib/firefox/libonnxruntime.so",
+        ] {
+            let p = PathBuf::from(path);
+            if p.is_file() {
+                candidates.push(p);
+            }
+        }
+    }
+
     candidates
 }
 
-fn ensure_ort_runtime() -> Result<&'static OrtRuntimeHandle, String> {
+pub(crate) fn ensure_ort_runtime() -> Result<&'static OrtRuntimeHandle, String> {
     let result = ORT_RUNTIME.get_or_init(|| {
         let mut errors = Vec::new();
         for candidate in candidate_ort_dylib_paths() {
-            // Skip explicit filesystem paths that do not exist so we only dlopen plausible hits
-            // or bare OS library names that the dynamic linker can resolve via LD_LIBRARY_PATH.
             if candidate.components().count() > 1 && !candidate.is_file() {
                 continue;
             }
             match ort::init_from(&candidate) {
-                Ok(builder) => {
-                    match builder
-                        .with_name("sonata-automix")
-                        .with_telemetry(false)
-                        .build()
-                    {
-                        Ok(env) => {
-                            return Ok(OrtRuntimeHandle { env });
-                        }
-                        Err(err) => {
-                            errors.push(format!("{}: {err}", candidate.display()));
-                        }
+                Ok(builder) => match builder
+                    .with_name("sonata-models")
+                    .with_telemetry(false)
+                    .build()
+                {
+                    Ok(env) => {
+                        return Ok(OrtRuntimeHandle { env });
                     }
-                }
+                    Err(err) => {
+                        errors.push(format!("{}: {err}", candidate.display()));
+                    }
+                },
                 Err(err) => {
                     errors.push(format!("{}: {err}", candidate.display()));
                 }
@@ -290,16 +298,58 @@ fn ensure_ort_runtime() -> Result<&'static OrtRuntimeHandle, String> {
     result.as_ref().map_err(Clone::clone)
 }
 
-/// ONNX Runtime dynamic-loading inference backend for Sonata Automix.
-#[derive(Debug, Clone)]
+/// Locates bundled Sonata ONNX model directory (`SONATA_MODELS_DIR`, executable-adjacent paths,
+/// or development workspace `assets/models` fallback).
+pub fn resolve_bundled_models_dir() -> Option<PathBuf> {
+    if let Some(raw) = std::env::var_os("SONATA_MODELS_DIR") {
+        let p = PathBuf::from(raw);
+        if p.is_dir() && p.join(CADENCE_MODEL_FILENAME).is_file() {
+            return Some(p);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            for rel in ["models", "resources/models", "../share/sonata/models"] {
+                let candidate = exe_dir.join(rel);
+                if candidate.is_dir() && candidate.join(CADENCE_MODEL_FILENAME).is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let candidate = manifest_dir.join("../sonata-gpui/assets/models");
+    if candidate.is_dir() && candidate.join(CADENCE_MODEL_FILENAME).is_file() {
+        return Some(candidate);
+    }
+    None
+}
+
+/// ONNX Runtime inference backend strictly backed by [`SonataModelsOwner`] (`Cadence v1`).
+#[derive(Clone)]
 pub struct OrtAutomixBackend {
     models_dir: PathBuf,
+    owner: SonataModelsOwner,
+}
+
+impl std::fmt::Debug for OrtAutomixBackend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OrtAutomixBackend")
+            .field("models_dir", &self.models_dir)
+            .finish()
+    }
 }
 
 impl OrtAutomixBackend {
     /// Creates a backend bound to `models_dir` (`CorePaths::automix_models_dir()`).
     pub fn new(models_dir: PathBuf) -> Self {
-        Self { models_dir }
+        let owner = SonataModelsOwner::new(&models_dir);
+        Self { models_dir, owner }
+    }
+
+    /// Returns the shared [`SonataModelsOwner`] for Motif/Cadence/Verse inference.
+    pub fn owner(&self) -> &SonataModelsOwner {
+        &self.owner
     }
 
     /// Returns the configured model directory.
@@ -307,61 +357,10 @@ impl OrtAutomixBackend {
         &self.models_dir
     }
 
-    /// Returns `true` when both ONNX models exist locally.
+    /// Returns `true` when Sonata Cadence v1 is installed locally.
     pub fn models_ready(&self) -> bool {
-        inspect_models_status(&self.models_dir, false, None).ready
+        self.models_dir.join(CADENCE_MODEL_FILENAME).is_file()
     }
-}
-
-fn build_session(
-    env: &Environment,
-    model_path: &Path,
-    model_label: &'static str,
-) -> Result<Session, AutomixInferenceError> {
-    if !model_path.is_file() {
-        return Err(AutomixInferenceError::unavailable(format!(
-            "missing Automix ONNX model {}",
-            model_path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(model_label)
-        )));
-    }
-    let builder = Session::builder(env)
-        .map_err(|err| AutomixInferenceError::inference_failed(model_label, err.to_string()))?;
-    let builder = builder
-        .with_optimization_level(GraphOptimizationLevel::Level3)
-        .map_err(|err| AutomixInferenceError::inference_failed(model_label, err.to_string()))?;
-    let mut builder = builder
-        .with_intra_threads(ORT_INTRA_THREADS)
-        .map_err(|err| AutomixInferenceError::inference_failed(model_label, err.to_string()))?;
-    builder
-        .commit_from_file(model_path)
-        .map_err(|err| AutomixInferenceError::inference_failed(model_label, err.to_string()))
-}
-
-fn extract_output_f32_vec(
-    outputs: &SessionOutputs<'_>,
-    name: &str,
-    fallback_idx: usize,
-    model_label: &'static str,
-) -> Result<Vec<f32>, AutomixInferenceError> {
-    if let Some(val) = outputs.get(name) {
-        let (_, slice) = val
-            .try_extract_tensor::<f32>()
-            .map_err(|err| AutomixInferenceError::invalid_output(model_label, err.to_string()))?;
-        return Ok(slice.to_vec());
-    }
-    if fallback_idx < outputs.len() {
-        let (_, slice) = outputs[fallback_idx]
-            .try_extract_tensor::<f32>()
-            .map_err(|err| AutomixInferenceError::invalid_output(model_label, err.to_string()))?;
-        return Ok(slice.to_vec());
-    }
-    Err(AutomixInferenceError::invalid_output(
-        model_label,
-        format!("missing output tensor '{name}' (index {fallback_idx})"),
-    ))
 }
 
 impl AutomixInferenceBackend for OrtAutomixBackend {
@@ -369,76 +368,240 @@ impl AutomixInferenceBackend for OrtAutomixBackend {
         self.models_ready() && ensure_ort_runtime().is_ok()
     }
 
-    fn run_beat_this(
+    fn run_cadence(
         &self,
         mel: &[f32],
         frames: usize,
         n_mels: usize,
-    ) -> Result<BeatThisOutput, AutomixInferenceError> {
+    ) -> Result<CadenceOutput, AutomixInferenceError> {
         let expected_len = frames.saturating_mul(n_mels);
-        if frames == 0 || n_mels == 0 || mel.len() != expected_len {
+        if frames == 0 || n_mels != 128 || mel.len() != expected_len {
             return Err(AutomixInferenceError::invalid_input(format!(
-                "mel tensor length {} does not match [1, {frames}, {n_mels}]",
+                "cadence mel length {} does not match [1, {frames}, {n_mels}]",
                 mel.len()
             )));
         }
-
-        let runtime = ensure_ort_runtime().map_err(AutomixInferenceError::unavailable)?;
-        let model_path = self.models_dir.join(BEAT_THIS_MODEL_FILENAME);
-
-        let (beat_logits, downbeat_logits) = {
-            let mut session = build_session(&runtime.env, &model_path, "beat_this")?;
-            let input = Tensor::from_array((vec![1usize, frames, n_mels], mel.to_vec()))
-                .map_err(|err| AutomixInferenceError::invalid_input(err.to_string()))?;
-            let outputs = session.run(ort::inputs![input]).map_err(|err| {
-                AutomixInferenceError::inference_failed("beat_this", err.to_string())
-            })?;
-            let beat = extract_output_f32_vec(&outputs, "beat", 0, "beat_this")?;
-            let downbeat = extract_output_f32_vec(&outputs, "downbeat", 1, "beat_this")?;
-            drop(outputs);
-            drop(session);
-            (beat, downbeat)
-        };
-
-        Ok(BeatThisOutput {
-            beat_logits,
-            downbeat_logits,
-        })
+        if !self.models_ready() {
+            return Err(AutomixInferenceError::unavailable(
+                "sonata_cadence_v2_fp16.onnx is not installed",
+            ));
+        }
+        self.owner
+            .infer_cadence(mel, frames)
+            .map_err(|err| AutomixInferenceError::inference_failed("cadence", err.to_string()))
     }
+}
 
-    fn run_umxhq_vocals(
-        &self,
-        mag: &[f32],
-        frames: usize,
-        channels: usize,
-        freq_bins: usize,
-    ) -> Result<Vec<f32>, AutomixInferenceError> {
-        let expected_len = frames.saturating_mul(channels).saturating_mul(freq_bins);
-        if frames == 0 || channels == 0 || freq_bins == 0 || mag.len() != expected_len {
-            return Err(AutomixInferenceError::invalid_input(format!(
-                "mag tensor length {} does not match [1, {frames}, {channels}, {freq_bins}]",
-                mag.len()
+async fn decode_mono_pcm_ffmpeg(
+    url: &str,
+    headers: &[(String, String)],
+    sample_rate: u32,
+    start_secs: f64,
+    duration_secs: f64,
+    max_pcm_bytes: usize,
+    label: &str,
+) -> Result<Vec<f32>, String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err(format!("empty stream URL for {label} decode"));
+    }
+    let is_http = trimmed.starts_with("http://") || trimmed.starts_with("https://");
+    let validated_headers = format_ffmpeg_headers(headers)?;
+    let mut _temp_guard: Option<AutomixTempFileGuard> = None;
+    let (effective_input, protocol_whitelist) = if is_http && validated_headers.is_some() {
+        let (tmp_path, guard) =
+            fetch_authenticated_stream_to_private_temp(trimmed, headers).await?;
+        _temp_guard = Some(guard);
+        (tmp_path.to_string_lossy().into_owned(), "file,pipe")
+    } else if is_http {
+        let wl = if trimmed.starts_with("http://") {
+            sonata_core::providers::servers::validate_url_transport(trimmed, true, false)
+                .await
+                .map_err(|e| sensitive_text(&e.to_string()))?;
+            "http,https,tls,tcp"
+        } else {
+            "https,tls,tcp"
+        };
+        (trimmed.to_string(), wl)
+    } else {
+        (trimmed.to_string(), "file,pipe")
+    };
+
+    let ffmpeg_bin = resolve_distro_binary("ffmpeg");
+    let mut std_cmd = std::process::Command::new(&ffmpeg_bin);
+    configure_background_std_command(&mut std_cmd);
+    std_cmd.args([
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-nostdin",
+        "-enable_drefs",
+        "0",
+        "-protocol_whitelist",
+        protocol_whitelist,
+    ]);
+    if start_secs >= 0.05 {
+        std_cmd.arg("-ss").arg(format!("{start_secs:.3}"));
+    }
+    let input_arg = if !effective_input.contains("://") && effective_input.starts_with('-') {
+        format!("./{effective_input}")
+    } else {
+        effective_input
+    };
+    let rate_str = sample_rate.to_string();
+    std_cmd
+        .arg("-i")
+        .arg(input_arg)
+        .arg("-t")
+        .arg(format!("{duration_secs:.3}"))
+        .args([
+            "-vn", "-sn", "-dn", "-ac", "1", "-ar", &rate_str, "-f", "f32le", "pipe:1",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut cmd = tokio::process::Command::from(std_cmd);
+    cmd.kill_on_drop(true);
+    let mut child = cmd
+        .spawn()
+        .map_err(|err| sensitive_text(&format!("failed to spawn ffmpeg ({ffmpeg_bin}): {err}")))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "ffmpeg stdout unavailable".to_string())?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "ffmpeg stderr unavailable".to_string())?;
+
+    let decode_fut = async {
+        let mut stdout_buf = Vec::new();
+        let mut stderr_buf = Vec::new();
+        let out_fut = async {
+            let mut reader = stdout.take(max_pcm_bytes as u64);
+            let res = reader.read_to_end(&mut stdout_buf).await;
+            drop(reader);
+            res
+        };
+        let err_fut = async {
+            let mut reader = stderr.take(MAX_FFMPEG_STDERR_BYTES as u64);
+            let res = reader.read_to_end(&mut stderr_buf).await;
+            drop(reader);
+            res
+        };
+        let (out_res, _err_res, status_res) = tokio::join!(out_fut, err_fut, child.wait());
+        out_res.map_err(|err| sensitive_text(&format!("ffmpeg stdout error: {err}")))?;
+        let status =
+            status_res.map_err(|err| sensitive_text(&format!("ffmpeg wait error: {err}")))?;
+        if !status.success() {
+            return Err(sensitive_text(&format!(
+                "ffmpeg {label} PCM decode failed ({status}): {}",
+                String::from_utf8_lossy(&stderr_buf).trim()
             )));
         }
+        Ok(stdout_buf)
+    };
+    let stdout_bytes = tokio::time::timeout(FFMPEG_DECODE_TIMEOUT, decode_fut)
+        .await
+        .map_err(|_| format!("ffmpeg {label} PCM decode timed out"))??;
+    let aligned_len = (stdout_bytes.len().min(max_pcm_bytes) / 4) * 4;
+    if aligned_len == 0 {
+        return Err(format!(
+            "ffmpeg returned zero audio frames for {label} decode"
+        ));
+    }
+    let mut mono = Vec::with_capacity(aligned_len / 4);
+    let (chunks, _) = stdout_bytes[..aligned_len].as_chunks::<4>();
+    for &chunk in chunks {
+        let s = f32::from_le_bytes(chunk);
+        mono.push(if s.is_finite() { s } else { 0.0 });
+    }
+    Ok(mono)
+}
 
-        let runtime = ensure_ort_runtime().map_err(AutomixInferenceError::unavailable)?;
-        let model_path = self.models_dir.join(UMXHQ_VOCALS_MODEL_FILENAME);
+/// Decodes a bounded mono 16 kHz `f32` PCM clip via `ffmpeg` for Sonata Verse v1 lyric alignment.
+pub async fn decode_audio_16k_mono_ffmpeg(
+    url: &str,
+    headers: &[(String, String)],
+    max_secs: f64,
+) -> Result<Vec<f32>, String> {
+    let window_secs = if max_secs.is_finite() && max_secs > 0.0 {
+        max_secs.clamp(1.0, 600.0)
+    } else {
+        60.0
+    };
+    decode_mono_pcm_ffmpeg(
+        url,
+        headers,
+        16_000,
+        0.0,
+        window_secs,
+        MAX_VERSE_PCM_BYTES,
+        "Verse",
+    )
+    .await
+}
 
-        let vocals = {
-            let mut session = build_session(&runtime.env, &model_path, "umxhq_vocals")?;
-            let input =
-                Tensor::from_array((vec![1usize, frames, channels, freq_bins], mag.to_vec()))
-                    .map_err(|err| AutomixInferenceError::invalid_input(err.to_string()))?;
-            let outputs = session.run(ort::inputs![input]).map_err(|err| {
-                AutomixInferenceError::inference_failed("umxhq_vocals", err.to_string())
-            })?;
-            let vocals = extract_output_f32_vec(&outputs, "vocals_mag", 0, "umxhq_vocals")?;
-            drop(outputs);
-            drop(session);
-            vocals
-        };
-
-        Ok(vocals)
+#[allow(clippy::too_many_arguments)]
+fn run_window_models_once<F>(
+    track_id: &str,
+    canonical_key: &str,
+    mono: &[f32],
+    window_duration_secs: f64,
+    need_motif: bool,
+    need_cadence: bool,
+    cache_db: Option<&CacheDb>,
+    backend: &dyn AutomixInferenceBackend,
+    infer_motif: F,
+) -> Option<TrackAnalysis>
+where
+    F: FnOnce(&[f32], usize) -> Result<MotifAnalysis, String>,
+{
+    let (mel, frames) = compute_sonata_mel_128(mono);
+    if frames == 0 {
+        return None;
+    }
+    if need_motif {
+        match infer_motif(&mel, frames) {
+            Ok(motif) => {
+                if let Some(db) = cache_db {
+                    db.set_motif_analysis_with_key(track_id, canonical_key, &motif);
+                }
+            }
+            Err(err) => {
+                tracing::debug!(
+                    event = "motif_inference_skipped",
+                    track_id = %track_id,
+                    error = %err,
+                    "motif ONNX inference failed; continuing without aborting cadence"
+                );
+            }
+        }
+    }
+    if !need_cadence {
+        return None;
+    }
+    let loudness_rms_db = compute_rms_db(mono);
+    match analyze_track_mel_with_cadence(
+        track_id,
+        mono,
+        &mel,
+        frames,
+        window_duration_secs,
+        loudness_rms_db,
+        backend,
+    ) {
+        Ok(raw) => Some(raw),
+        Err(err) => {
+            tracing::debug!(
+                event = "automix_inference_skipped",
+                track_id = %track_id,
+                error = %err,
+                "automix ONNX inference unavailable or failed; falling back"
+            );
+            None
+        }
     }
 }
 
@@ -481,163 +644,42 @@ fn format_ffmpeg_headers(headers: &[(String, String)]) -> Result<Option<String>,
     }
 }
 
-/// Decodes a bounded (`<= 45s`) audio window from a local path or stream URL via `ffmpeg`,
-/// returning stereo 44.1 kHz and resampled mono 22.05 kHz `f32` PCM buffers.
+/// Decodes a bounded (`<= 45s`) mono 22.05 kHz audio window from a local path or stream URL via
+/// `ffmpeg` for Sonata Cadence v1 and Motif v2 inference.
 pub async fn decode_audio_window_ffmpeg(
     url: &str,
     headers: &[(String, String)],
     is_outro: bool,
     duration_secs: f64,
 ) -> Result<DecodedAudioWindow, String> {
-    let trimmed = url.trim();
-    if trimmed.is_empty() {
-        return Err("empty stream URL for Automix decode".to_string());
-    }
-
     let (window_start_secs, window_duration_secs) =
         compute_analysis_window(duration_secs, is_outro);
-
-    let is_http = trimmed.starts_with("http://") || trimmed.starts_with("https://");
-    let validated_headers = format_ffmpeg_headers(headers)?;
-    let mut _temp_guard: Option<AutomixTempFileGuard> = None;
-    let (effective_input, protocol_whitelist) = if is_http && validated_headers.is_some() {
-        // Download credentialed HTTP(S) streams into a 0o600 temp file so secrets never enter argv.
-        let (tmp_path, guard) =
-            fetch_authenticated_stream_to_private_temp(trimmed, headers).await?;
-        _temp_guard = Some(guard);
-        (tmp_path.to_string_lossy().into_owned(), "file,pipe")
-    } else if is_http {
-        let wl = if trimmed.starts_with("http://") {
-            sonata_core::providers::servers::validate_url_transport(trimmed, true, false)
-                .await
-                .map_err(|e| sensitive_text(&e.to_string()))?;
-            "http,https,tls,tcp"
-        } else {
-            "https,tls,tcp"
-        };
-        (trimmed.to_string(), wl)
-    } else {
-        (trimmed.to_string(), "file,pipe")
-    };
-
-    let ffmpeg_bin = resolve_distro_binary("ffmpeg");
-    let mut std_cmd = std::process::Command::new(&ffmpeg_bin);
-    configure_background_std_command(&mut std_cmd);
-    std_cmd.args([
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-nostdin",
-        "-enable_drefs",
-        "0",
-        "-protocol_whitelist",
-        protocol_whitelist,
-    ]);
-
-    if window_start_secs >= 0.05 {
-        std_cmd.arg("-ss").arg(format!("{window_start_secs:.3}"));
-    }
-
-    let input_arg = if !effective_input.contains("://") && effective_input.starts_with('-') {
-        format!("./{effective_input}")
-    } else {
-        effective_input
-    };
-    std_cmd
-        .arg("-i")
-        .arg(input_arg)
-        .arg("-t")
-        .arg(format!("{window_duration_secs:.3}"))
-        .args([
-            "-vn", "-sn", "-dn", "-ac", "2", "-ar", "44100", "-f", "f32le", "pipe:1",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    let mut cmd = tokio::process::Command::from(std_cmd);
-    cmd.kill_on_drop(true);
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|err| sensitive_text(&format!("failed to spawn ffmpeg ({ffmpeg_bin}): {err}")))?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| "ffmpeg stdout unavailable".to_string())?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| "ffmpeg stderr unavailable".to_string())?;
-
-    let decode_fut = async {
-        let mut stdout_buf = Vec::new();
-        let mut stderr_buf = Vec::new();
-        let out_fut = async {
-            let mut reader = stdout.take(MAX_FFMPEG_PCM_BYTES as u64);
-            let res = reader.read_to_end(&mut stdout_buf).await;
-            drop(reader);
-            res
-        };
-        let err_fut = async {
-            let mut reader = stderr.take(MAX_FFMPEG_STDERR_BYTES as u64);
-            let res = reader.read_to_end(&mut stderr_buf).await;
-            drop(reader);
-            res
-        };
-        let (out_res, err_res, status_res) = tokio::join!(out_fut, err_fut, child.wait());
-        let _ = out_res.map_err(|err| sensitive_text(&format!("ffmpeg stdout error: {err}")))?;
-        let _ = err_res;
-        let status =
-            status_res.map_err(|err| sensitive_text(&format!("ffmpeg wait error: {err}")))?;
-        if !status.success() {
-            let stderr_text = String::from_utf8_lossy(&stderr_buf);
-            return Err(sensitive_text(&format!(
-                "ffmpeg Automix PCM decode failed ({status}): {}",
-                stderr_text.trim()
-            )));
-        }
-        Ok(stdout_buf)
-    };
-
-    let stdout_bytes = tokio::time::timeout(FFMPEG_DECODE_TIMEOUT, decode_fut)
-        .await
-        .map_err(|_| "ffmpeg Automix PCM decode timed out".to_string())??;
-
-    let capped_len = stdout_bytes.len().min(MAX_FFMPEG_PCM_BYTES);
-    let aligned_len = (capped_len / 8) * 8;
-    if aligned_len == 0 {
-        return Err("ffmpeg returned zero audio frames for Automix decode".to_string());
-    }
-
-    let mut stereo_44100 = Vec::with_capacity(aligned_len / 4);
-    let (chunks, _) = stdout_bytes[..aligned_len].as_chunks::<4>();
-    for &chunk in chunks {
-        let sample = f32::from_le_bytes(chunk);
-        stereo_44100.push(if sample.is_finite() { sample } else { 0.0 });
-    }
-
-    let actual_duration_secs = (stereo_44100.len() / 2) as f64 / f64::from(UMXHQ_SAMPLE_RATE);
-    let mono_22050 =
-        downmix_and_resample_mono(&stereo_44100, UMXHQ_SAMPLE_RATE, 2, BEAT_THIS_SAMPLE_RATE);
-
+    let mono_22050 = decode_mono_pcm_ffmpeg(
+        url,
+        headers,
+        SONATA_MEL_SAMPLE_RATE,
+        window_start_secs,
+        window_duration_secs,
+        MAX_FFMPEG_PCM_BYTES,
+        "Automix",
+    )
+    .await?;
+    let actual_duration_secs = mono_22050.len() as f64 / f64::from(SONATA_MEL_SAMPLE_RATE);
     Ok(DecodedAudioWindow {
         mono_22050,
-        stereo_44100,
         window_start_secs,
         window_duration_secs: actual_duration_secs,
     })
 }
 
-/// High-level Linux Automix coordinator wrapping `CacheDb`, `OrtAutomixBackend`, model management,
-/// and `TransitionPlanner`.
+/// High-level Linux Sonata Models coordinator wrapping `CacheDb`, `SonataModelsOwner`, and
+/// `TransitionPlanner`.
 #[derive(Clone)]
 pub struct AutomixService {
     models_dir: PathBuf,
+    owner: SonataModelsOwner,
     cache_db: Option<CacheDb>,
     backend: Arc<dyn AutomixInferenceBackend>,
-    downloading: Arc<AtomicBool>,
-    last_error: Arc<Mutex<Option<String>>>,
 }
 
 impl std::fmt::Debug for AutomixService {
@@ -651,10 +693,38 @@ impl std::fmt::Debug for AutomixService {
 }
 
 impl AutomixService {
-    /// Creates an Automix service backed by [`OrtAutomixBackend`] and `CacheDb`.
+    /// Creates an Automix service backed strictly by [`SonataModelsOwner`] and `CacheDb`.
+    /// Cleans up legacy model files and syncs bundled Sonata models when found.
     pub fn new(models_dir: PathBuf, cache_db: Option<CacheDb>) -> Self {
-        let backend = Arc::new(OrtAutomixBackend::new(models_dir.clone()));
-        Self::with_backend(models_dir, cache_db, backend)
+        let _ = cleanup_legacy_models(&models_dir);
+        let effective_dir = if let Some(bundled) = resolve_bundled_models_dir() {
+            match ensure_sonata_models_from_dir(&bundled, &models_dir) {
+                Ok(status) if status.models.iter().any(|m| m.verified) => models_dir.clone(),
+                Ok(_) => {
+                    if inspect_sonata_models_status(&bundled, false)
+                        .models
+                        .iter()
+                        .any(|m| m.verified)
+                    {
+                        bundled
+                    } else {
+                        models_dir.clone()
+                    }
+                }
+                Err(_) => bundled,
+            }
+        } else {
+            models_dir.clone()
+        };
+        let backend_impl = OrtAutomixBackend::new(effective_dir.clone());
+        let owner = backend_impl.owner().clone();
+        let backend = Arc::new(backend_impl);
+        Self {
+            models_dir: effective_dir,
+            owner,
+            cache_db,
+            backend,
+        }
     }
 
     /// Creates an Automix service with an injected [`AutomixInferenceBackend`] (useful for tests).
@@ -663,71 +733,41 @@ impl AutomixService {
         cache_db: Option<CacheDb>,
         backend: Arc<dyn AutomixInferenceBackend>,
     ) -> Self {
+        let owner = SonataModelsOwner::new(&models_dir);
         Self {
             models_dir,
+            owner,
             cache_db,
             backend,
-            downloading: Arc::new(AtomicBool::new(false)),
-            last_error: Arc::new(Mutex::new(None)),
         }
     }
 
-    /// Returns the directory storing Automix ONNX models.
+    /// Returns the directory storing Sonata ONNX models.
     pub fn models_dir(&self) -> &Path {
         &self.models_dir
     }
 
-    /// Returns `true` when the inference backend reports both models and runtime are ready.
+    /// Returns the shared [`SonataModelsOwner`] (`Motif v2`, `Cadence v1`, `Verse v1`).
+    pub fn owner(&self) -> &SonataModelsOwner {
+        &self.owner
+    }
+
+    /// Returns `true` when Cadence v1 and ONNX Runtime are ready.
     pub fn is_available(&self) -> bool {
         self.backend.is_available()
     }
 
-    /// Returns current ONNX model availability, download status, and byte size.
-    pub fn models_status(&self) -> AutomixModelsStatus {
-        let downloading = self.downloading.load(Ordering::Acquire);
-        let last_error = self.last_error.lock().ok().and_then(|g| g.clone());
-        inspect_models_status(&self.models_dir, downloading, last_error)
+    /// Returns verification status for all three Sonata ONNX models (`Motif v2`, `Cadence v1`, `Verse v1`).
+    pub fn models_status(&self) -> SonataModelsStatus {
+        inspect_sonata_models_status(&self.models_dir, false)
     }
 
-    /// Downloads and SHA-256-verifies the Automix ONNX models into `models_dir`.
-    pub async fn download_models(&self) -> Result<AutomixModelsStatus, String> {
-        struct DownloadingGuard<'a>(&'a AtomicBool);
-        impl Drop for DownloadingGuard<'_> {
-            fn drop(&mut self) {
-                self.0.store(false, Ordering::Release);
-            }
-        }
-
-        if self.downloading.swap(true, Ordering::AcqRel) {
-            return Ok(self.models_status());
-        }
-        let _guard = DownloadingGuard(&self.downloading);
-        if let Ok(mut err) = self.last_error.lock() {
-            *err = None;
-        }
-        let res = download_automix_models(&self.models_dir, None).await;
-        match res {
-            Ok(status) => Ok(status),
-            Err(err) => {
-                let msg = sensitive_text(&err.to_string());
-                if let Ok(mut guard) = self.last_error.lock() {
-                    *guard = Some(msg.clone());
-                }
-                Err(msg)
-            }
-        }
-    }
-
-    /// Deletes downloaded Automix ONNX models from `models_dir`.
-    pub fn delete_models(&self) -> Result<AutomixModelsStatus, String> {
-        if self.downloading.load(Ordering::Acquire) {
-            return Err("cannot delete Automix models while download is in progress".to_string());
-        }
-        delete_automix_models(&self.models_dir).map_err(|e| sensitive_text(&e.to_string()))?;
-        if let Ok(mut guard) = self.last_error.lock() {
-            *guard = None;
-        }
-        Ok(self.models_status())
+    /// Returns cached analysis counts as `(motif_count, cadence_count, verse_count)`.
+    pub fn cached_analysis_counts(&self) -> (u64, u64, u64) {
+        self.cache_db
+            .as_ref()
+            .map(CacheDb::count_model_analyses)
+            .unwrap_or((0, 0, 0))
     }
 
     /// Reads a cached `TrackAnalysis` from SQLite on a blocking worker thread.
@@ -742,19 +782,22 @@ impl AutomixService {
 
     /// Persists a `TrackAnalysis` to SQLite on a blocking worker thread.
     pub async fn save_analysis(&self, analysis: TrackAnalysis) {
+        self.save_analysis_with_key(analysis, String::new()).await;
+    }
+
+    /// Persists a `TrackAnalysis` with normalized `canonical_key` to SQLite.
+    pub async fn save_analysis_with_key(&self, analysis: TrackAnalysis, canonical_key: String) {
         let Some(db) = self.cache_db.clone() else {
             return;
         };
         let _ = tokio::task::spawn_blocking(move || {
-            db.set_track_analysis(&analysis);
+            db.set_track_analysis_with_key(&analysis, &canonical_key);
         })
         .await;
     }
 
-    /// Retrieves cached analysis or decodes a bounded `<= 45s` window and runs ONNX inference.
-    ///
-    /// Returns `None` cleanly whenever models or ONNX Runtime dylib are missing or decoding fails,
-    /// allowing callers to fall back seamlessly to plain crossfade.
+    /// Retrieves cached analysis or decodes a bounded `<= 45s` mono 22.05 kHz window and runs
+    /// Sonata Cadence v1 (plus Motif v2 when `motif_enabled` is true).
     pub async fn analyze_or_load_track(
         &self,
         track_id: &str,
@@ -762,14 +805,43 @@ impl AutomixService {
         is_outro: bool,
         duration_secs: f64,
     ) -> Option<TrackAnalysis> {
-        let cached = self.get_cached_analysis(track_id).await;
-        if let Some(ref existing) = cached {
-            if cached_covers_window(existing, is_outro, duration_secs) {
-                return Some(existing.clone());
-            }
-        }
+        self.analyze_or_load_track_with_motif(track_id, "", stream, is_outro, duration_secs, false)
+            .await
+    }
 
-        if !self.backend.is_available() {
+    /// Retrieves cached analysis or decodes a bounded mono 22.05 kHz window, runs Cadence v1,
+    /// and optionally runs Motif v2 (persisting both with `canonical_key`).
+    pub async fn analyze_or_load_track_with_motif(
+        &self,
+        track_id: &str,
+        canonical_key: &str,
+        stream: &ResolvedStream,
+        is_outro: bool,
+        duration_secs: f64,
+        motif_enabled: bool,
+    ) -> Option<TrackAnalysis> {
+        let cached = self.get_cached_analysis(track_id).await;
+        let cadence_cached = cached
+            .as_ref()
+            .is_some_and(|existing| cached_covers_window(existing, is_outro, duration_secs));
+        let need_motif = if motif_enabled && self.owner.is_model_available(SonataModelKind::Motif) {
+            if let Some(db) = self.cache_db.clone() {
+                let id = track_id.to_string();
+                tokio::task::spawn_blocking(move || {
+                    db.get_motif_analysis(&id)
+                        .is_none_or(|m| m.model_version != MOTIF_MODEL_VERSION)
+                })
+                .await
+                .unwrap_or(false)
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        let need_cadence = !cadence_cached && self.backend.is_available();
+
+        if !need_motif && !need_cadence {
             return cached;
         }
 
@@ -790,33 +862,44 @@ impl AutomixService {
             };
 
         let backend = Arc::clone(&self.backend);
+        let owner = self.owner.clone();
+        let cache_db = self.cache_db.clone();
         let id = track_id.to_string();
+        let canon = canonical_key.to_string();
         let window_start = window.window_start_secs;
+        let window_duration = window.window_duration_secs;
         let full_duration = if duration_secs.is_finite() && duration_secs > 0.0 {
             duration_secs
         } else {
-            window.window_duration_secs
+            window_duration
         };
-        let stereo = window.stereo_44100;
+        let mono = window.mono_22050;
 
-        let inferred = tokio::task::spawn_blocking(move || {
-            analyze_track_pcm(&id, &stereo, UMXHQ_SAMPLE_RATE, 2, backend.as_ref())
+        let cadence_result = tokio::task::spawn_blocking(move || {
+            run_window_models_once(
+                &id,
+                &canon,
+                &mono,
+                window_duration,
+                need_motif,
+                need_cadence,
+                cache_db.as_ref(),
+                backend.as_ref(),
+                |mel, frames| {
+                    owner
+                        .infer_motif(mel, frames)
+                        .map_err(|err| err.to_string())
+                },
+            )
         })
         .await
-        .ok()?;
+        .ok()
+        .flatten();
 
-        let analysis = match inferred {
-            Ok(raw) => rebase_window_analysis(raw, window_start, full_duration),
-            Err(err) => {
-                tracing::debug!(
-                    event = "automix_inference_skipped",
-                    track_id = %track_id,
-                    error = %err,
-                    "automix ONNX inference unavailable or failed; falling back"
-                );
-                return cached;
-            }
+        let Some(raw) = cadence_result else {
+            return cached;
         };
+        let analysis = rebase_window_analysis(raw, window_start, full_duration);
 
         let final_analysis = match cached {
             Some(existing) if existing.analysis_version == AUTOMIX_ANALYSIS_VERSION => {
@@ -824,7 +907,8 @@ impl AutomixService {
             }
             _ => analysis,
         };
-        self.save_analysis(final_analysis.clone()).await;
+        self.save_analysis_with_key(final_analysis.clone(), canonical_key.to_string())
+            .await;
         Some(final_analysis)
     }
 
@@ -834,6 +918,7 @@ impl AutomixService {
     pub async fn plan_transition(
         &self,
         automix_enabled: bool,
+        motif_enabled: bool,
         configured_crossfade_secs: u8,
         video_mode: bool,
         audio_exclusive: bool,
@@ -852,18 +937,79 @@ impl AutomixService {
 
         if automix_enabled {
             if let Some(cur) = current_track {
+                let canon = canonical_track_key(&cur.title, &cur.artist);
                 outgoing_analysis = if let Some(stream) = outgoing_stream {
-                    self.analyze_or_load_track(&cur.id, stream, true, outgoing_duration_secs)
+                    let cached = self.get_cached_analysis(&cur.id).await;
+                    if cached
+                        .as_ref()
+                        .is_some_and(|c| cached_covers_window(c, true, outgoing_duration_secs))
+                    {
+                        if motif_enabled && self.owner.is_model_available(SonataModelKind::Motif) {
+                            let svc = self.clone();
+                            let tid = cur.id.clone();
+                            let s = stream.clone();
+                            tokio::spawn(async move {
+                                let _ = svc
+                                    .analyze_or_load_track_with_motif(
+                                        &tid,
+                                        &canon,
+                                        &s,
+                                        true,
+                                        outgoing_duration_secs,
+                                        true,
+                                    )
+                                    .await;
+                            });
+                        }
+                        cached
+                    } else {
+                        self.analyze_or_load_track_with_motif(
+                            &cur.id,
+                            &canon,
+                            stream,
+                            true,
+                            outgoing_duration_secs,
+                            motif_enabled,
+                        )
                         .await
+                    }
                 } else {
                     self.get_cached_analysis(&cur.id).await
                 };
             }
             if let Some(nxt) = next_track {
+                let canon = canonical_track_key(&nxt.title, &nxt.artist);
                 let in_dur = nxt.duration_secs.map(|d| d as f64).unwrap_or(0.0);
                 incoming_analysis = if let Some(stream) = incoming_stream {
-                    self.analyze_or_load_track(&nxt.id, stream, false, in_dur)
+                    let cached = self.get_cached_analysis(&nxt.id).await;
+                    if cached
+                        .as_ref()
+                        .is_some_and(|c| cached_covers_window(c, false, in_dur))
+                    {
+                        if motif_enabled && self.owner.is_model_available(SonataModelKind::Motif) {
+                            let svc = self.clone();
+                            let tid = nxt.id.clone();
+                            let s = stream.clone();
+                            tokio::spawn(async move {
+                                let _ = svc
+                                    .analyze_or_load_track_with_motif(
+                                        &tid, &canon, &s, false, in_dur, true,
+                                    )
+                                    .await;
+                            });
+                        }
+                        cached
+                    } else {
+                        self.analyze_or_load_track_with_motif(
+                            &nxt.id,
+                            &canon,
+                            stream,
+                            false,
+                            in_dur,
+                            motif_enabled,
+                        )
                         .await
+                    }
                 } else {
                     self.get_cached_analysis(&nxt.id).await
                 };
@@ -956,12 +1102,14 @@ mod tests {
             intro_end_secs: Some(12.0),
             outro_start_secs: Some(160.0),
             loudness_rms_db: -11.0,
+            camelot_key: Some("8A".to_string()),
+            model_version: Some(1),
             analyzed_at: 1_700_000_000,
         }
     }
 
     #[test]
-    fn ort_backend_returns_unavailable_without_panic_when_models_or_dylib_missing() {
+    fn ort_backend_returns_unavailable_without_panic_when_models_missing() {
         let dir = temp_automix_dir("missing_models");
         let backend = OrtAutomixBackend::new(dir.clone());
         assert!(!backend.models_ready());
@@ -969,15 +1117,9 @@ mod tests {
 
         let mel = vec![0.0f32; 10 * 128];
         let err = backend
-            .run_beat_this(&mel, 10, 128)
-            .expect_err("missing dylib/model must return error without panicking");
+            .run_cadence(&mel, 10, 128)
+            .expect_err("missing model must return error without panicking");
         assert!(matches!(err, AutomixInferenceError::Unavailable { .. }));
-
-        let mag = vec![0.0f32; 4 * 2 * 2049];
-        let err2 = backend
-            .run_umxhq_vocals(&mag, 4, 2, 2049)
-            .expect_err("missing dylib/model must return error without panicking");
-        assert!(matches!(err2, AutomixInferenceError::Unavailable { .. }));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1000,9 +1142,9 @@ mod tests {
         let t1 = test_track("test-track-1", "Album One");
         let t2 = test_track("test-track-2", "Album Two");
 
-        // Without models or cached analysis, Automix falls back cleanly to PlainCrossfadeFallback.
         let missing_plan = service
             .plan_transition(
+                true,
                 true,
                 8,
                 false,
@@ -1021,8 +1163,6 @@ mod tests {
         assert_eq!(missing_plan.kind, TransitionKind::PlainCrossfadeFallback);
         assert_eq!(missing_plan.reason, "missing_track_analysis");
 
-        // With cached analyses in SQLite, TransitionPlanner produces BeatAlignedCrossfade even
-        // when ONNX dylib is absent.
         service
             .save_analysis(synthetic_analysis(&t1.id, 120.0))
             .await;
@@ -1032,6 +1172,7 @@ mod tests {
 
         let beat_plan = service
             .plan_transition(
+                true,
                 true,
                 8,
                 false,
@@ -1051,9 +1192,9 @@ mod tests {
         assert!(beat_plan.out_cue_secs >= 140.0 && beat_plan.out_cue_secs < 180.0);
         assert!((beat_plan.overlap_secs - 8.0).abs() < 1e-6);
 
-        // When Automix is disabled, falls back to PlainCrossfadeFallback even with cached analyses.
         let disabled_plan = service
             .plan_transition(
+                false,
                 false,
                 8,
                 false,
@@ -1071,6 +1212,147 @@ mod tests {
             .await;
         assert_eq!(disabled_plan.kind, TransitionKind::PlainCrossfadeFallback);
         assert_eq!(disabled_plan.reason, "automix_disabled");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn run_window_models_once_isolates_motif_and_cadence_and_gates_motif() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct StubCadence {
+            fail: bool,
+            calls: AtomicUsize,
+        }
+
+        impl AutomixInferenceBackend for StubCadence {
+            fn is_available(&self) -> bool {
+                true
+            }
+
+            fn run_cadence(
+                &self,
+                _mel: &[f32],
+                frames: usize,
+                _n_mels: usize,
+            ) -> Result<CadenceOutput, AutomixInferenceError> {
+                self.calls.fetch_add(1, Ordering::Relaxed);
+                if self.fail {
+                    return Err(AutomixInferenceError::inference_failed("cadence", "boom"));
+                }
+                let mut camelot_probs = [0.0f32; 24];
+                camelot_probs[7] = 0.9;
+                Ok(CadenceOutput {
+                    model_version: 2,
+                    vocal_activity: vec![0.1; frames],
+                    section_energy: vec![0.5; frames],
+                    camelot_probs,
+                    beat_logits: Vec::new(),
+                    downbeat_logits: Vec::new(),
+                    tempo_probs: Vec::new(),
+                    loudness_lufs: Vec::new(),
+                })
+            }
+        }
+
+        let dir = temp_automix_dir("window_isolation");
+        let db = CacheDb::open_at(&dir.join("cache.db")).expect("open cache db");
+        let mono = vec![0.1f32; 22_050 * 4];
+        let dummy_motif = MotifAnalysis {
+            model_version: MOTIF_MODEL_VERSION,
+            embedding: vec![1.0; 64],
+            mood_scores: [0.5; 4],
+            genre_scores: vec![0.1; 20],
+        };
+
+        // 1. motif disabled -> 0 Motif calls, Cadence runs.
+        let cad = StubCadence {
+            fail: false,
+            calls: AtomicUsize::new(0),
+        };
+        let mut motif_calls = 0usize;
+        let out = run_window_models_once(
+            "t1",
+            "t1|a",
+            &mono,
+            4.0,
+            false,
+            true,
+            Some(&db),
+            &cad,
+            |_, _| {
+                motif_calls += 1;
+                Ok(dummy_motif.clone())
+            },
+        );
+        assert_eq!(motif_calls, 0);
+        assert_eq!(cad.calls.load(Ordering::Relaxed), 1);
+        assert!(out.is_some());
+        assert!(db.get_motif_analysis("t1").is_none());
+
+        // 2. Cadence cached (need_cadence = false), Motif enabled -> Motif runs, Cadence skipped.
+        let cad2 = StubCadence {
+            fail: false,
+            calls: AtomicUsize::new(0),
+        };
+        let out2 = run_window_models_once(
+            "t1",
+            "t1|a",
+            &mono,
+            4.0,
+            true,
+            false,
+            Some(&db),
+            &cad2,
+            |_, _| {
+                motif_calls += 1;
+                Ok(dummy_motif.clone())
+            },
+        );
+        assert_eq!(motif_calls, 1);
+        assert_eq!(cad2.calls.load(Ordering::Relaxed), 0);
+        assert!(out2.is_none());
+        assert!(db.get_motif_analysis("t1").is_some());
+
+        // 3. Motif fails -> Cadence still succeeds.
+        let cad3 = StubCadence {
+            fail: false,
+            calls: AtomicUsize::new(0),
+        };
+        let out3 = run_window_models_once(
+            "t2",
+            "t2|a",
+            &mono,
+            4.0,
+            true,
+            true,
+            Some(&db),
+            &cad3,
+            |_, _| Err("motif boom".to_string()),
+        );
+        assert_eq!(cad3.calls.load(Ordering::Relaxed), 1);
+        assert!(out3.is_some());
+        assert!(db.get_motif_analysis("t2").is_none());
+
+        // 4. Cadence fails -> Motif is still persisted.
+        let cad4 = StubCadence {
+            fail: true,
+            calls: AtomicUsize::new(0),
+        };
+        let out4 = run_window_models_once(
+            "t3",
+            "t3|a",
+            &mono,
+            4.0,
+            true,
+            true,
+            Some(&db),
+            &cad4,
+            |_, _| Ok(dummy_motif.clone()),
+        );
+        assert_eq!(cad4.calls.load(Ordering::Relaxed), 1);
+        assert!(out4.is_none());
+        assert!(db.get_motif_analysis("t3").is_some());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

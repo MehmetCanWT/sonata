@@ -177,8 +177,7 @@ fn truncate_badge_label(text: &str, max_chars: usize) -> String {
 pub(crate) fn render_artwork(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let s = sonata_runtime::i18n::strings(app.config.language);
     app.ui_rects.album_art_box = area;
-    let has_motion =
-        !app.anim_art_frames.is_empty() && app.config.motion_covers && !app.config.reduce_motion;
+    let has_motion = app.has_active_animated_artwork();
     let art_title = if has_motion {
         s.tui_motion_cover
     } else {

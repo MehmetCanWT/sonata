@@ -81,6 +81,7 @@ import dev.sonata.android.ui.PAGE_GUTTER
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.SonataSectionDivider
 import dev.sonata.android.ui.artworkAt
+import dev.sonata.android.ui.effectiveArtworkAt
 import dev.sonata.android.ui.components.normalizeCollectionId
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.i18n.sourcesStrings
@@ -324,7 +325,7 @@ internal fun Material3LibraryScreen(
                         M3GalleryCard(
                             title = album.title,
                             subtitle = album.subtitle,
-                            artworkUrl = album.thumbnailUrl,
+                            artworkUrl = album.effectiveArtworkAt(CARD_ART_PX),
                             onClick = {
                                 onOpenPlaylist(
                                     AndroidPlaylist(
@@ -641,7 +642,7 @@ internal fun Material3SearchScreen(
                             M3GalleryCard(
                                 title = tr.title,
                                 subtitle = tr.artist,
-                                artworkUrl = tr.thumbnailUrl,
+                                artworkUrl = tr.effectiveArtworkAt(CARD_ART_PX),
                                 onClick = { onPlayTrack(tr, recentTracks) },
                                 onLongClick = { bounds -> onTrackLongClick(tr, bounds) },
                                 modifier = Modifier.weight(1f),

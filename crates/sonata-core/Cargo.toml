@@ -33,3 +33,4 @@ workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 claxon = "0.4.3"
+webpki-root-certs.workspace = true

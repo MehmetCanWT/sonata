@@ -40,6 +40,8 @@ data class DiscordPresenceTrack(
     val isPlaying: Boolean = false,
     val positionMs: Long = 0L,
     val playbackSpeed: Float = 1.0f,
+    val platformName: String? = null,
+    val platformUrl: String? = null,
 )
 
 /**
@@ -67,17 +69,19 @@ sealed interface DiscordRpcStatus {
 }
 
 /**
- * Discord User Gateway v10 Rich Presence client for Sonata built on OkHttp WebSockets.
+ * Discord User Gateway v9 Rich Presence client for Sonata built on OkHttp WebSockets.
  *
- * Connects to `wss://gateway.discord.gg/?v=10&encoding=json`, authenticates via `IDENTIFY`
- * (op 2) with Android client properties, maintains `HEARTBEAT` (op 1) with jitter,
+ * Connects to `wss://gateway.discord.gg/?v=9&encoding=json`, authenticates via `IDENTIFY`
+ * (op 2) with unified Android Chrome Web client properties, maintains `HEARTBEAT` (op 1) with jitter,
  * supports `RESUME` (op 6) and exponential backoff reconnects on drops, proxies external
  * track artwork through `/api/v9/applications/{id}/external-assets` with per-URL caching
- * and failure cooldowns, and sends `SET_PRESENCE` (op 3) updates for active playback.
+ * and failure cooldowns, and sends throttled `SET_PRESENCE` (op 3) updates for active playback.
  */
 class DiscordRpcClient(
     private val httpClient: OkHttpClient = defaultOkHttpClient(),
     private val nowProviderMs: () -> Long = { System.currentTimeMillis() },
+    private val fallbackArtworkResolver: (suspend (DiscordPresenceTrack) -> String?)? = null,
+    private val tokenRefresher: (suspend () -> String?)? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val stateLock = Any()
@@ -86,15 +90,20 @@ class DiscordRpcClient(
     val status: StateFlow<DiscordRpcStatus> = _status.asStateFlow()
 
     private var token: String? = null
+    private var isOAuthToken: Boolean = false
+    private var refreshAttemptedForCurrentToken: Boolean = false
     private var config: DiscordPresenceConfig = DiscordPresenceConfig()
     private var currentTrack: DiscordPresenceTrack? = null
 
     private var webSocket: WebSocket? = null
     private var heartbeatJob: Job? = null
     private var reconnectJob: Job? = null
+    private var presenceThrottleJob: Job? = null
     private var sessionId: String? = null
     private var resumeGatewayUrl: String? = null
     private var lastSequence: Int? = null
+    private var lastDisconnectedAtMs: Long = 0L
+    private var lastPresenceSentAtMs: Long = 0L
     private var connectedUsername: String? = null
     private var presenceStatus: String = DEFAULT_PRESENCE_STATUS
     private var heartbeatAcked: Boolean = true
@@ -109,6 +118,12 @@ class DiscordRpcClient(
     }
     private val assetCooldownUntilMs = HashMap<AssetCacheKey, Long>()
     private val inFlightAssetKeys = HashSet<AssetCacheKey>()
+    private val fallbackUrlCache = object : LinkedHashMap<String, String>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
+            size > MAX_CACHED_ASSETS
+    }
+    private val fallbackCooldownUntilMs = HashMap<String, Long>()
+    private val inFlightFallbackTrackIds = HashSet<String>()
 
     private data class AssetCacheKey(
         val appId: String,
@@ -119,7 +134,11 @@ class DiscordRpcClient(
      * Updates authentication credentials and presence configuration, connecting or
      * disconnecting the Gateway socket as needed.
      */
-    fun updateAuthAndConfig(newToken: String?, newConfig: DiscordPresenceConfig) {
+    fun updateAuthAndConfig(
+        newToken: String?,
+        newConfig: DiscordPresenceConfig,
+        isOAuth: Boolean = false,
+    ) {
         val normalizedToken = DiscordApplication.sanitizeToken(newToken)
         val resolvedConfig = newConfig.copy(appId = DiscordApplication.DEFAULT_APP_ID)
 
@@ -130,20 +149,24 @@ class DiscordRpcClient(
 
         synchronized(stateLock) {
             if (disposed) return
-            val tokenChanged = token != normalizedToken
+            val tokenChanged = token != normalizedToken || isOAuthToken != isOAuth
             val configChanged = config != resolvedConfig
             if (!tokenChanged && !configChanged) return
 
             token = normalizedToken
+            isOAuthToken = isOAuth
             config = resolvedConfig
 
             if (tokenChanged) {
                 sessionId = null
                 resumeGatewayUrl = null
                 lastSequence = null
+                lastDisconnectedAtMs = 0L
+                lastPresenceSentAtMs = 0L
                 connectedUsername = null
                 presenceStatus = DEFAULT_PRESENCE_STATUS
                 authRejected = false
+                refreshAttemptedForCurrentToken = false
                 reconnectAttempts = 0
             }
 
@@ -192,6 +215,30 @@ class DiscordRpcClient(
             pushCurrentPresence()
         } else if (shouldReconnect) {
             openSocketIfEligible()
+        }
+    }
+
+    /**
+     * Triggers an immediate clean reconnect when device connectivity returns (e.g. Wi-Fi <-> cellular)
+     * so the client does not stay stuck in a canceled/backoff state.
+     */
+    fun onNetworkAvailable() {
+        val shouldReconnect: Boolean
+        synchronized(stateLock) {
+            if (disposed || authRejected || !config.enabled || token.isNullOrBlank()) return
+            if (isReady && webSocket != null) return
+            reconnectAttempts = 0
+            val expiredSession = lastDisconnectedAtMs > 0L &&
+                (nowProviderMs() - lastDisconnectedAtMs) > SESSION_MAX_AGE_MS
+            if (expiredSession || resumeGatewayUrl == null) {
+                sessionId = null
+                resumeGatewayUrl = null
+                lastSequence = null
+            }
+            shouldReconnect = true
+        }
+        if (shouldReconnect) {
+            reconnectLocked(forceFresh = false)
         }
     }
 
@@ -246,6 +293,8 @@ class DiscordRpcClient(
             heartbeatJob = null
             reconnectJob?.cancel()
             reconnectJob = null
+            presenceThrottleJob?.cancel()
+            presenceThrottleJob = null
             activeSocket = webSocket
             webSocket = null
             isReady = false
@@ -254,8 +303,11 @@ class DiscordRpcClient(
                 sessionId = null
                 resumeGatewayUrl = null
                 lastSequence = null
+                lastDisconnectedAtMs = 0L
                 connectedUsername = null
                 presenceStatus = DEFAULT_PRESENCE_STATUS
+            } else {
+                lastDisconnectedAtMs = nowProviderMs()
             }
             if (!authRejected || nextStatus == DiscordRpcStatus.AuthFailed || nextStatus == DiscordRpcStatus.Disconnected) {
                 _status.value = nextStatus
@@ -267,10 +319,19 @@ class DiscordRpcClient(
     private fun openSocketIfEligible() {
         val gatewayUrl: String
         val activeToken: String
+        val activeIsOAuth: Boolean
         synchronized(stateLock) {
             if (disposed || authRejected || !config.enabled) return
             activeToken = token ?: return
+            activeIsOAuth = isOAuthToken
             if (webSocket != null) return
+            val expiredSession = lastDisconnectedAtMs > 0L &&
+                (nowProviderMs() - lastDisconnectedAtMs) > SESSION_MAX_AGE_MS
+            if (expiredSession) {
+                sessionId = null
+                resumeGatewayUrl = null
+                lastSequence = null
+            }
             gatewayUrl = resumeGatewayUrl
                 ?.takeIf { !sessionId.isNullOrBlank() && it.startsWith("wss://") }
                 ?.let { base ->
@@ -284,10 +345,14 @@ class DiscordRpcClient(
 
         val request = Request.Builder()
             .url(gatewayUrl)
-            .header("User-Agent", DiscordApplication.GATEWAY_USER_AGENT)
+            .apply {
+                if (activeIsOAuth) {
+                    header("User-Agent", DiscordApplication.GATEWAY_USER_AGENT)
+                }
+            }
             .build()
 
-        val socket = httpClient.newWebSocket(request, GatewayListener(activeToken))
+        val socket = httpClient.newWebSocket(request, GatewayListener(activeToken, activeIsOAuth))
         synchronized(stateLock) {
             if (disposed || token != activeToken || !config.enabled) {
                 runCatching { socket.close(CLOSE_NORMAL, "Stale socket") }
@@ -339,7 +404,7 @@ class DiscordRpcClient(
                         seq = lastSequence
                     }
                     if (!canContinue) {
-                        Log.w(TAG, "Discord gateway heartbeat ACK missed; reconnecting")
+                        Log.d(TAG, "Discord gateway heartbeat ACK missed; reconnecting")
                         runCatching { socket.cancel() }
                         return@launch
                     }
@@ -382,7 +447,10 @@ class DiscordRpcClient(
         val cachedImage: String?
         val shouldFetchAsset: Boolean
         val targetArtworkUrl: String?
+        val shouldResolveFallbackUrl: Boolean
 
+        val nowAtDispatch = nowProviderMs()
+        val deferredWaitMs: Long
         synchronized(stateLock) {
             if (disposed || !isReady) return
             socket = webSocket ?: return
@@ -390,28 +458,60 @@ class DiscordRpcClient(
             activeConfig = config
             activeStatus = presenceStatus
             trackSnapshot = currentTrack
+            deferredWaitMs = computePresenceThrottleDelayMs(nowAtDispatch, lastPresenceSentAtMs)
+            if (deferredWaitMs > 0L) {
+                if (presenceThrottleJob?.isActive != true) {
+                    presenceThrottleJob = scope.launch {
+                        delay(deferredWaitMs)
+                        synchronized(stateLock) {
+                            presenceThrottleJob = null
+                        }
+                        pushCurrentPresence()
+                    }
+                }
+                return
+            }
+            presenceThrottleJob?.cancel()
+            presenceThrottleJob = null
+            lastPresenceSentAtMs = nowAtDispatch
             val rawArtworkUrl = trackSnapshot
-                ?.takeIf { it.isPlaying && activeConfig.enabled && activeConfig.showArtwork }
+                ?.takeIf { it.isPlaying && activeConfig.enabled }
                 ?.artworkUrl
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() }
 
-            val directAsset = rawArtworkUrl?.let { resolveDirectDiscordAsset(it) }
+            val candidateUrl = when {
+                rawArtworkUrl == null -> trackSnapshot?.id?.let { fallbackUrlCache[it] }
+                resolveDirectDiscordAsset(rawArtworkUrl) != null -> rawArtworkUrl
+                rawArtworkUrl.startsWith("http://") || rawArtworkUrl.startsWith("https://") -> rawArtworkUrl
+                else -> trackSnapshot?.id?.let { fallbackUrlCache[it] }
+            }
+
+            val directAsset = candidateUrl?.let { resolveDirectDiscordAsset(it) }
+            val now = nowProviderMs()
             if (directAsset != null) {
                 cachedImage = directAsset
                 shouldFetchAsset = false
                 targetArtworkUrl = null
-            } else if (rawArtworkUrl != null && (rawArtworkUrl.startsWith("http://") || rawArtworkUrl.startsWith("https://"))) {
-                val key = AssetCacheKey(DiscordApplication.DEFAULT_APP_ID, rawArtworkUrl)
+                shouldResolveFallbackUrl = false
+            } else if (candidateUrl != null && (candidateUrl.startsWith("http://") || candidateUrl.startsWith("https://"))) {
+                val key = AssetCacheKey(DiscordApplication.DEFAULT_APP_ID, candidateUrl)
                 cachedImage = assetCache[key]
-                val now = nowProviderMs()
                 val cooledDown = (assetCooldownUntilMs[key] ?: 0L) > now
                 shouldFetchAsset = cachedImage == null && !cooledDown && inFlightAssetKeys.add(key)
-                targetArtworkUrl = rawArtworkUrl
+                targetArtworkUrl = candidateUrl
+                shouldResolveFallbackUrl = false
+            } else if (trackSnapshot != null && trackSnapshot.isPlaying && activeConfig.enabled) {
+                cachedImage = null
+                shouldFetchAsset = false
+                targetArtworkUrl = null
+                val cooledDown = (fallbackCooldownUntilMs[trackSnapshot.id] ?: 0L) > now
+                shouldResolveFallbackUrl = !cooledDown && inFlightFallbackTrackIds.add(trackSnapshot.id)
             } else {
                 cachedImage = null
                 shouldFetchAsset = false
                 targetArtworkUrl = null
+                shouldResolveFallbackUrl = false
             }
         }
 
@@ -419,10 +519,43 @@ class DiscordRpcClient(
             track = trackSnapshot,
             config = activeConfig,
             largeImageAsset = cachedImage,
-            nowMs = nowProviderMs(),
+            nowMs = nowAtDispatch,
             presenceStatus = activeStatus,
         )
         runCatching { socket.send(payload.toString()) }
+
+        if (shouldResolveFallbackUrl && trackSnapshot != null) {
+            val trackId = trackSnapshot.id
+            scope.launch {
+                try {
+                    val resolvedUrl = runCatching { fallbackArtworkResolver?.invoke(trackSnapshot) }
+                        .getOrNull()
+                        ?.trim()
+                        ?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+                        ?: buildYoutubeFallbackArtworkUrl(trackId)
+                    val shouldRefresh = synchronized(stateLock) {
+                        inFlightFallbackTrackIds.remove(trackId)
+                        if (resolvedUrl != null) {
+                            fallbackUrlCache[trackId] = resolvedUrl
+                            fallbackCooldownUntilMs.remove(trackId)
+                            !disposed && isReady && config.enabled &&
+                                currentTrack?.id == trackId && currentTrack?.isPlaying == true
+                        } else {
+                            fallbackCooldownUntilMs[trackId] = nowProviderMs() + ASSET_FAILURE_COOLDOWN_MS
+                            false
+                        }
+                    }
+                    if (shouldRefresh) {
+                        pushCurrentPresence()
+                    }
+                } catch (_: Throwable) {
+                    synchronized(stateLock) {
+                        inFlightFallbackTrackIds.remove(trackId)
+                        fallbackCooldownUntilMs[trackId] = nowProviderMs() + ASSET_FAILURE_COOLDOWN_MS
+                    }
+                }
+            }
+        }
 
         if (shouldFetchAsset && !targetArtworkUrl.isNullOrBlank() && trackSnapshot != null) {
             val key = AssetCacheKey(DiscordApplication.DEFAULT_APP_ID, targetArtworkUrl)
@@ -433,6 +566,19 @@ class DiscordRpcClient(
                         appId = DiscordApplication.DEFAULT_APP_ID,
                         artworkUrl = targetArtworkUrl,
                     )
+                    if (result is ExternalAssetResult.Failed) {
+                        val resolverUrl = runCatching { fallbackArtworkResolver?.invoke(trackSnapshot) }
+                            .getOrNull()
+                            ?.trim()
+                            ?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+                        if (resolverUrl != null && resolverUrl != targetArtworkUrl) {
+                            result = fetchExternalAsset(
+                                token = activeToken,
+                                appId = DiscordApplication.DEFAULT_APP_ID,
+                                artworkUrl = resolverUrl,
+                            )
+                        }
+                    }
                     if (result is ExternalAssetResult.Failed) {
                         val fallbackUrl = buildYoutubeFallbackArtworkUrl(trackSnapshot.id)
                         if (fallbackUrl != null && fallbackUrl != targetArtworkUrl) {
@@ -452,8 +598,7 @@ class DiscordRpcClient(
                             isReady &&
                             config.enabled &&
                             currentTrack?.id == trackSnapshot.id &&
-                            currentTrack?.isPlaying == true &&
-                            currentTrack?.artworkUrl?.trim() == targetArtworkUrl
+                            currentTrack?.isPlaying == true
                     }
                     if (shouldRefreshPresence) {
                         pushCurrentPresence()
@@ -463,7 +608,7 @@ class DiscordRpcClient(
                         inFlightAssetKeys.remove(key)
                         assetCooldownUntilMs[key] = nowProviderMs() + ASSET_FAILURE_COOLDOWN_MS
                     }
-                    Log.w(
+                    Log.d(
                         TAG,
                         "External asset lookup failed: ${DiscordApplication.redactSensitiveText(t.message.orEmpty(), activeToken)}",
                     )
@@ -522,13 +667,17 @@ class DiscordRpcClient(
         val bodyJson = JSONObject().apply {
             put("urls", JSONArray().put(artworkUrl))
         }.toString()
+        val locale = Locale.getDefault().toLanguageTag().ifBlank { "en-US" }
+        val authHeaderValue = if (isOAuthToken) DiscordApplication.bearerToken(token) else token
         val request = Request.Builder()
             .url(DiscordApplication.externalAssetsUrl(appId))
-            .header("Authorization", token)
+            .header("Authorization", authHeaderValue)
             .header("User-Agent", DiscordApplication.GATEWAY_USER_AGENT)
-            .header("Origin", "https://discord.com")
-            .header("Referer", "https://discord.com/channels/@me")
-            .header("Accept", "application/json")
+            .apply {
+                if (isOAuthToken) {
+                    header("X-Super-Properties", DiscordApplication.buildSuperPropertiesBase64(locale))
+                }
+            }
             .header("Content-Type", "application/json")
             .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
             .build()
@@ -540,13 +689,18 @@ class DiscordRpcClient(
                 return ExternalAssetResult.RateLimited(cooldownMs)
             }
             if (!response.isSuccessful) {
-                Log.w(TAG, "Discord external-assets HTTP ${response.code}")
+                val errPreview = DiscordApplication.redactSensitiveText(
+                    response.body?.string().orEmpty().replace('\n', ' ').take(180),
+                    token,
+                )
+                Log.w(TAG, "Discord external-assets HTTP ${response.code}: $errPreview")
                 return ExternalAssetResult.Failed
             }
             val rawBody = response.body?.string().orEmpty()
             val externalPath = parseExternalAssetPath(rawBody) ?: return ExternalAssetResult.Failed
             val normalized = DiscordApplication.normalizeExternalAssetImage(externalPath)
             return if (normalized.isNotEmpty()) {
+                Log.i(TAG, "Discord external-assets OK")
                 ExternalAssetResult.Found(normalized)
             } else {
                 ExternalAssetResult.Failed
@@ -556,6 +710,7 @@ class DiscordRpcClient(
 
     private inner class GatewayListener(
         private val activeToken: String,
+        private val activeIsOAuth: Boolean,
     ) : WebSocketListener() {
 
         override fun onMessage(webSocket: WebSocket, text: String) {
@@ -575,20 +730,35 @@ class DiscordRpcClient(
                     val intervalMs = payload.optJSONObject("d")
                         ?.optLong("heartbeat_interval", DEFAULT_HEARTBEAT_INTERVAL_MS)
                         ?: DEFAULT_HEARTBEAT_INTERVAL_MS
-                    startHeartbeatLoop(webSocket, intervalMs)
 
                     val resumeInfo: Pair<String, Int>?
                     synchronized(stateLock) {
+                        val expiredSession = lastDisconnectedAtMs > 0L &&
+                            (nowProviderMs() - lastDisconnectedAtMs) > SESSION_MAX_AGE_MS
+                        if (expiredSession) {
+                            sessionId = null
+                            resumeGatewayUrl = null
+                            lastSequence = null
+                        }
                         val sid = sessionId
                         val lastSeq = lastSequence
                         resumeInfo = if (!sid.isNullOrBlank() && lastSeq != null) sid to lastSeq else null
                     }
+                    // Match BitChord handshake order: IDENTIFY/RESUME first, then start heartbeats.
+                    val authToken = if (activeIsOAuth) DiscordApplication.bearerToken(activeToken) else activeToken
                     val authFrame = if (resumeInfo != null) {
-                        buildResumePayload(activeToken, resumeInfo.first, resumeInfo.second)
+                        Log.i(TAG, "Discord gateway RESUME fp=${DiscordApplication.tokenFingerprint(activeToken)} oauth=$activeIsOAuth")
+                        buildResumePayload(authToken, resumeInfo.first, resumeInfo.second)
                     } else {
-                        buildIdentifyPayload(activeToken, Locale.getDefault().toLanguageTag())
+                        Log.i(TAG, "Discord gateway IDENTIFY fp=${DiscordApplication.tokenFingerprint(activeToken)} oauth=$activeIsOAuth len=${activeToken.length} dots=${activeToken.count { it == '.' }}")
+                        if (activeIsOAuth) {
+                            buildOAuthIdentifyPayload(authToken)
+                        } else {
+                            buildIdentifyPayload(activeToken, Locale.getDefault().toLanguageTag())
+                        }
                     }
                     webSocket.send(authFrame.toString())
+                    startHeartbeatLoop(webSocket, intervalMs)
                 }
 
                 OP_HEARTBEAT -> {
@@ -617,12 +787,14 @@ class DiscordRpcClient(
                                 if (this@DiscordRpcClient.webSocket !== webSocket) return
                                 sessionId = sid
                                 resumeGatewayUrl = resumeUrl
+                                lastDisconnectedAtMs = 0L
                                 connectedUsername = displayName
                                 presenceStatus = resolvedStatus
                                 isReady = true
                                 reconnectAttempts = 0
                                 _status.value = DiscordRpcStatus.Connected(displayName)
                             }
+                            Log.i(TAG, "Discord gateway READY: user=${displayName.orEmpty()}")
                             pushCurrentPresence()
                         }
 
@@ -630,6 +802,7 @@ class DiscordRpcClient(
                             val displayName: String?
                             synchronized(stateLock) {
                                 if (this@DiscordRpcClient.webSocket !== webSocket) return
+                                lastDisconnectedAtMs = 0L
                                 isReady = true
                                 reconnectAttempts = 0
                                 displayName = connectedUsername
@@ -674,8 +847,8 @@ class DiscordRpcClient(
                 httpCode?.let { "HTTP $it" }.orEmpty()
             }
             val safeMsg = DiscordApplication.redactSensitiveText(rawDetail, activeToken)
-            Log.w(TAG, "Discord gateway socket error: $safeMsg")
-            handleSocketEnded(webSocket, code = -1, httpCode = httpCode, reason = safeMsg)
+            Log.d(TAG, "Discord gateway socket error: $safeMsg")
+            handleSocketEnded(webSocket, code = -1, httpCode = httpCode, reason = safeMsg, resetSessionOnFailure = true)
         }
 
         private fun handleSocketEnded(
@@ -683,24 +856,58 @@ class DiscordRpcClient(
             code: Int,
             httpCode: Int?,
             reason: String,
+            resetSessionOnFailure: Boolean = false,
         ) {
             val shouldReconnect: Boolean
             val preserveError: Boolean
+            var customDelayMs: Long? = null
             synchronized(stateLock) {
                 if (this@DiscordRpcClient.webSocket !== socket) return
                 this@DiscordRpcClient.webSocket = null
                 heartbeatJob?.cancel()
                 heartbeatJob = null
+                presenceThrottleJob?.cancel()
+                presenceThrottleJob = null
                 isReady = false
+                lastDisconnectedAtMs = nowProviderMs()
 
-                if (code in FATAL_AUTH_CLOSE_CODES || httpCode == 401 || httpCode == 403) {
-                    authRejected = true
+                if (code in FATAL_AUTH_CLOSE_CODES || httpCode == 401) {
+                    val safeReason = DiscordApplication.redactSensitiveText(reason, activeToken)
+                    Log.w(TAG, "Discord gateway auth rejected: fp=${DiscordApplication.tokenFingerprint(activeToken)} oauth=$activeIsOAuth code=$code http=$httpCode reason=$safeReason")
                     sessionId = null
                     resumeGatewayUrl = null
                     lastSequence = null
                     connectedUsername = null
+                    if (activeIsOAuth && tokenRefresher != null && !refreshAttemptedForCurrentToken && !disposed) {
+                        refreshAttemptedForCurrentToken = true
+                        _status.value = DiscordRpcStatus.Reconnecting
+                        scope.launch {
+                            val refreshed = runCatching { tokenRefresher.invoke() }.getOrNull()
+                            val clean = DiscordApplication.sanitizeToken(refreshed)
+                            if (clean != null) {
+                                synchronized(stateLock) {
+                                    token = clean
+                                    isOAuthToken = true
+                                    authRejected = false
+                                    refreshAttemptedForCurrentToken = false
+                                }
+                                openSocketIfEligible()
+                            } else {
+                                synchronized(stateLock) {
+                                    authRejected = true
+                                    _status.value = DiscordRpcStatus.AuthFailed
+                                }
+                            }
+                        }
+                        return
+                    }
+                    authRejected = true
                     _status.value = DiscordRpcStatus.AuthFailed
                     return
+                }
+                if (code != CLOSE_NORMAL && !disposed) {
+                    val safeReason = DiscordApplication.redactSensitiveText(reason, activeToken)
+                    Log.w(TAG, "Discord gateway closed: code=$code http=$httpCode reason=$safeReason")
                 }
                 if (disposed || !config.enabled || token != activeToken) {
                     if (!authRejected) {
@@ -714,10 +921,14 @@ class DiscordRpcClient(
                     }
                     return
                 }
-                if (code == 4007 || code == 4009) {
+                // Clear dead resume hosts on socket failure or invalid/expired session codes.
+                if (resetSessionOnFailure || code == 4003 || code == 4007 || code == 4009) {
                     sessionId = null
                     resumeGatewayUrl = null
                     lastSequence = null
+                }
+                if (code == CLOSE_RATE_LIMITED) {
+                    customDelayMs = RATE_LIMITED_MIN_DELAY_MS
                 }
                 val isUnexpectedCloseError = code >= 4000 && code != CLOSE_RECONNECT && code != CLOSE_ZOMBIE
                 if (code < 0 || isUnexpectedCloseError) {
@@ -735,7 +946,7 @@ class DiscordRpcClient(
                 shouldReconnect = true
             }
             if (shouldReconnect) {
-                scheduleReconnect(preserveErrorStatus = preserveError)
+                scheduleReconnect(delayMs = customDelayMs, preserveErrorStatus = preserveError)
             }
         }
     }
@@ -757,25 +968,40 @@ class DiscordRpcClient(
         private const val CLOSE_NORMAL = 1000
         private const val CLOSE_RECONNECT = 4000
         private const val CLOSE_ZOMBIE = 4001
-        private val FATAL_AUTH_CLOSE_CODES = setOf(4004, 4010, 4011, 4013, 4014)
+        private const val CLOSE_RATE_LIMITED = 4008
+        internal val FATAL_AUTH_CLOSE_CODES = setOf(4004)
 
         private const val DEFAULT_HEARTBEAT_INTERVAL_MS = 41_250L
         private const val MIN_HEARTBEAT_INTERVAL_MS = 5_000L
         private const val BASE_RECONNECT_DELAY_MS = 1_500L
         private const val MAX_RECONNECT_DELAY_MS = 30_000L
+        private const val RATE_LIMITED_MIN_DELAY_MS = 15_000L
+        private const val SESSION_MAX_AGE_MS = 5 * 60_000L
+        internal const val PRESENCE_MIN_INTERVAL_MS = 4_000L
         private const val MAX_BACKOFF_SHIFT = 5
         private const val MAX_CACHED_ASSETS = 200
         private const val ASSET_FAILURE_COOLDOWN_MS = 60_000L
 
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val YOUTUBE_ID_REGEX = Regex("""^[A-Za-z0-9_-]{6,32}$""")
-        private val VISIBLE_STATUSES = setOf("online", "idle", "dnd")
+        internal val ALLOWED_STATUSES = setOf("online", "idle", "dnd", "invisible")
+
+        internal fun computePresenceThrottleDelayMs(
+            nowMs: Long,
+            lastSentAtMs: Long,
+            minIntervalMs: Long = PRESENCE_MIN_INTERVAL_MS,
+        ): Long {
+            if (lastSentAtMs <= 0L) return 0L
+            val elapsed = nowMs - lastSentAtMs
+            if (elapsed < 0L || elapsed >= minIntervalMs) return 0L
+            return minIntervalMs - elapsed
+        }
 
         fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
-            .pingInterval(0, TimeUnit.MILLISECONDS)
+            .pingInterval(25, TimeUnit.SECONDS)
             .build()
 
         internal fun resolveDirectDiscordAsset(rawUrl: String): String? {
@@ -805,7 +1031,7 @@ class DiscordRpcClient(
                 ?.optString("status", "")
                 ?.trim()
                 ?.lowercase(Locale.ROOT)
-            if (settingsStatus != null && settingsStatus in VISIBLE_STATUSES) {
+            if (settingsStatus != null && settingsStatus in ALLOWED_STATUSES) {
                 return settingsStatus
             }
             val sessions = readyData?.optJSONArray("sessions")
@@ -815,7 +1041,7 @@ class DiscordRpcClient(
                         ?.optString("status", "")
                         ?.trim()
                         ?.lowercase(Locale.ROOT)
-                    if (st != null && st in VISIBLE_STATUSES) {
+                    if (st != null && st in ALLOWED_STATUSES) {
                         return st
                     }
                 }
@@ -838,53 +1064,52 @@ class DiscordRpcClient(
             }
         }
 
+        /**
+         * Official Discord Social Layer OAuth2 IDENTIFY payload (modeled after Metrolist 2026).
+         * Expects [bearerToken] formatted as `Bearer <oauth_access_token>`.
+         */
+        internal fun buildOAuthIdentifyPayload(bearerToken: String): JSONObject = JSONObject().apply {
+            put("op", OP_IDENTIFY)
+            put(
+                "d",
+                JSONObject().apply {
+                    put("token", DiscordApplication.bearerToken(bearerToken))
+                    put("intents", 0)
+                    put(
+                        "properties",
+                        JSONObject().apply {
+                            put("os", "Android")
+                            put("browser", "Discord Android")
+                            put("device", DiscordApplication.DEFAULT_APP_ID)
+                        },
+                    )
+                    put("compress", false)
+                },
+            )
+        }
+
         internal fun buildIdentifyPayload(
             token: String,
-            locale: String = "en-US",
-        ): JSONObject {
-            val deviceName = runCatching { Build.MODEL }.getOrNull()?.takeIf { it.isNotBlank() } ?: "Android"
-            val osRelease = runCatching { Build.VERSION.RELEASE }.getOrNull()?.takeIf { it.isNotBlank() } ?: "14"
-            return JSONObject().apply {
-                put("op", OP_IDENTIFY)
-                put(
-                    "d",
-                    JSONObject().apply {
-                        put("token", token)
-                        put("capabilities", 65)
-                        put("large_threshold", 50)
-                        put(
-                            "properties",
-                            JSONObject().apply {
-                                put("os", "Android")
-                                put("browser", "Discord Android")
-                                put("device", deviceName)
-                                put("system_locale", locale.ifBlank { "en-US" })
-                                put("os_version", osRelease)
-                                put("release_channel", "googleRelease")
-                            },
-                        )
-                        put("compress", false)
-                        put(
-                            "client_state",
-                            JSONObject().apply {
-                                put("highest_last_message_id", "0")
-                                put("read_state_version", 0)
-                                put("user_guild_settings_version", -1)
-                                put("user_settings_version", -1)
-                            },
-                        )
-                        put(
-                            "presence",
-                            JSONObject().apply {
-                                put("status", DEFAULT_PRESENCE_STATUS)
-                                put("since", 0)
-                                put("activities", JSONArray())
-                                put("afk", false)
-                            },
-                        )
-                    },
-                )
-            }
+            @Suppress("UNUSED_PARAMETER") locale: String = "en-US",
+        ): JSONObject = JSONObject().apply {
+            put("op", OP_IDENTIFY)
+            put(
+                "d",
+                JSONObject().apply {
+                    put("capabilities", 65)
+                    put("compress", false)
+                    put("largeThreshold", 100)
+                    put(
+                        "properties",
+                        JSONObject().apply {
+                            put("browser", "Discord Client")
+                            put("device", "ktor")
+                            put("os", "Windows")
+                        },
+                    )
+                    put("token", token)
+                },
+            )
         }
 
         internal fun buildResumePayload(
@@ -963,33 +1188,41 @@ class DiscordRpcClient(
         ): JSONObject {
             val activities = JSONArray()
             if (config.enabled && track != null && track.isPlaying && track.title.isNotBlank()) {
+                val (rawPlatformLabel, platformUrl) = if (
+                    !track.platformName.isNullOrBlank() &&
+                    !track.platformUrl.isNullOrBlank() &&
+                    track.platformUrl.startsWith("https://") &&
+                    track.platformUrl.length <= DiscordApplication.MAX_BUTTON_URL_LEN
+                ) {
+                    track.platformName to track.platformUrl
+                } else {
+                    DiscordApplication.resolvePlatformButton(track.id, track.title, track.artist)
+                }
+                val platformLabel = clampDiscordField(rawPlatformLabel, DiscordApplication.MAX_BUTTON_LABEL_LEN)
                 val activity = JSONObject().apply {
                     put("name", DiscordApplication.DEFAULT_APP_NAME)
-                    put("type", config.activityType.gatewayType)
+                    put("type", DiscordActivityType.LISTENING.gatewayType)
                     put("application_id", DiscordApplication.DEFAULT_APP_ID)
-                    put("created_at", nowMs)
                     put("details", formatTrackDetails(track.title, track.playbackSpeed))
                     if (track.artist.isNotBlank()) {
                         put("state", clampDiscordField(track.artist))
                     }
-                    if (config.showTimestamps) {
-                        val (startMs, endMs) = computeAdjustedTimestamps(
-                            positionMs = track.positionMs,
-                            durationMs = track.durationMs,
-                            playbackSpeed = track.playbackSpeed,
-                            nowMs = nowMs,
-                        )
-                        put(
-                            "timestamps",
-                            JSONObject().apply {
-                                put("start", startMs)
-                                if (endMs != null) {
-                                    put("end", endMs)
-                                }
-                            },
-                        )
-                    }
-                    if (config.showArtwork && !largeImageAsset.isNullOrBlank()) {
+                    val (startMs, endMs) = computeAdjustedTimestamps(
+                        positionMs = track.positionMs,
+                        durationMs = track.durationMs,
+                        playbackSpeed = track.playbackSpeed,
+                        nowMs = nowMs,
+                    )
+                    put(
+                        "timestamps",
+                        JSONObject().apply {
+                            put("start", startMs)
+                            if (endMs != null) {
+                                put("end", endMs)
+                            }
+                        },
+                    )
+                    if (!largeImageAsset.isNullOrBlank()) {
                         val largeText = track.album.takeIf { it.isNotBlank() } ?: track.title
                         put(
                             "assets",
@@ -999,21 +1232,19 @@ class DiscordRpcClient(
                             },
                         )
                     }
-                    if (config.showButtons) {
-                        val buttonUrl = DiscordApplication.PROJECT_URL
-                        put("buttons", JSONArray().put(DiscordApplication.DEFAULT_BUTTON_LABEL))
-                        put(
-                            "metadata",
-                            JSONObject().apply {
-                                put("button_urls", JSONArray().put(buttonUrl))
-                            },
-                        )
-                    }
+                    // Both buttons are always shown on Android and cannot be disabled.
+                    put("buttons", JSONArray().put(platformLabel).put(DiscordApplication.GET_SONATA_BUTTON_LABEL))
+                    put(
+                        "metadata",
+                        JSONObject().apply {
+                            put("button_urls", JSONArray().put(platformUrl).put(DiscordApplication.PROJECT_URL))
+                        },
+                    )
                 }
                 activities.put(activity)
             }
 
-            val normalizedStatus = presenceStatus.takeIf { it in VISIBLE_STATUSES } ?: DEFAULT_PRESENCE_STATUS
+            val normalizedStatus = presenceStatus.takeIf { it in ALLOWED_STATUSES } ?: DEFAULT_PRESENCE_STATUS
             return JSONObject().apply {
                 put("op", OP_PRESENCE_UPDATE)
                 put(

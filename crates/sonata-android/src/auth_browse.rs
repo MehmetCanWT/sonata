@@ -37,7 +37,7 @@ impl SonataAndroidEngine {
     #[uniffi::constructor]
     pub fn new(config_dir: String, cache_dir: String) -> Result<Self, SonataAndroidError> {
         let paths = android_core_paths(&config_dir, &cache_dir);
-        let http = reqwest::Client::builder()
+        let http = sonata_core::providers::http_client_builder()
             .connect_timeout(std::time::Duration::from_secs(6))
             .timeout(std::time::Duration::from_secs(20))
             .tcp_nodelay(true)

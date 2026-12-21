@@ -536,6 +536,8 @@ data class SonataSettingsState(
     val crossfadeEnabled: Boolean = false,
     val crossfadeSeconds: Int = 4,
     val automixEnabled: Boolean = false,
+    val motifEnabled: Boolean = true,
+    val verseEnabled: Boolean = true,
     val normalizationMode: NormalizationMode = NormalizationMode.OFF,
     val skipSilenceEnabled: Boolean = false,
     val usbBitPerfectEnabled: Boolean = false,
@@ -711,6 +713,8 @@ data class SonataSettingsState(
         crossfadeEnabled = crossfadeEnabled,
         crossfadeSeconds = crossfadeSeconds,
         automixEnabled = automixEnabled,
+        motifEnabled = motifEnabled,
+        verseEnabled = verseEnabled,
         normalizationMode = normalizationMode,
         skipSilenceEnabled = skipSilenceEnabled,
         usbBitPerfectEnabled = usbBitPerfectEnabled,
@@ -853,7 +857,7 @@ class SonataPreferences internal constructor(
     private val prefsStore: KeyValuePrefsStore,
     private val discordAuthStore: KeyValuePrefsStore,
     private val secretCipher: SecretCipher = AndroidKeyStoreSecretCipher,
-    loadAsync: Boolean = false,
+    private val loadAsync: Boolean = false,
 ) {
     constructor(
         context: Context,
@@ -926,6 +930,9 @@ class SonataPreferences internal constructor(
     private val _discordToken = MutableStateFlow<String?>(null)
     val discordToken: StateFlow<String?> = _discordToken.asStateFlow()
 
+    private val _discordIsOAuth = MutableStateFlow(false)
+    val discordIsOAuth: StateFlow<Boolean> = _discordIsOAuth.asStateFlow()
+
     init {
         if (loadAsync) {
             ioScope.launch {
@@ -956,6 +963,7 @@ class SonataPreferences internal constructor(
         if (stateLoaded) return
         publishStateFlowsLocked(readState())
         _discordToken.value = readDiscordToken()
+        _discordIsOAuth.value = discordAuthStore.getBoolean(KEY_DISCORD_IS_OAUTH, false)
         stateLoaded = true
         _isLoaded.value = true
     }
@@ -972,6 +980,7 @@ class SonataPreferences internal constructor(
             0
         }
         _automixEnabled.value = next.automixEnabled
+        dev.sonata.android.ui.i18n.updateCachedAppLanguage(next.appLanguage)
         _connectEnabled.value = next.connectEnabled
         _connectDeviceName.value = next.connectDeviceName
         _lastFmEnabled.value = next.lastFmEnabled
@@ -990,36 +999,157 @@ class SonataPreferences internal constructor(
     }
 
     /**
-     * Persists or clears the Discord user token in dedicated private storage.
+     * Persists or clears the Discord user token in dedicated private storage off the calling thread.
      */
     fun setDiscordToken(token: String?) {
         val cleaned = DiscordApplication.sanitizeToken(token)
         synchronized(lock) {
             ensureStateLoadedLocked()
-            discordAuthStore.edit {
-                if (cleaned == null) {
-                    remove(KEY_DISCORD_AUTH_SECRET)
-                } else {
-                    putString(KEY_DISCORD_AUTH_SECRET, secretCipher.encrypt(cleaned))
+            _discordToken.value = cleaned
+        }
+        val persist = {
+            val encrypted = if (cleaned == null) {
+                null
+            } else if (secretCipher === AndroidKeyStoreSecretCipher) {
+                AndroidKeyStoreSecretCipher.encryptSafe(cleaned)
+            } else {
+                runCatching { secretCipher.encrypt(cleaned) }.getOrNull()
+            }
+            if (!(cleaned != null && encrypted == null)) {
+                discordAuthStore.edit {
+                    if (cleaned == null || encrypted == null) {
+                        remove(KEY_DISCORD_AUTH_SECRET)
+                    } else {
+                        putString(KEY_DISCORD_AUTH_SECRET, encrypted)
+                    }
                 }
             }
-            _discordToken.value = cleaned
+        }
+        if (loadAsync) {
+            ioScope.launch { persist() }
+        } else {
+            persist()
         }
     }
 
     fun clearDiscordToken() {
-        setDiscordToken(null)
+        synchronized(lock) {
+            ensureStateLoadedLocked()
+            _discordToken.value = null
+            _discordIsOAuth.value = false
+        }
+        val clear = {
+            discordAuthStore.edit {
+                remove(KEY_DISCORD_AUTH_SECRET)
+                remove(KEY_DISCORD_REFRESH_SECRET)
+                remove(KEY_DISCORD_EXPIRES_AT_SEC)
+                remove(KEY_DISCORD_IS_OAUTH)
+            }
+        }
+        if (loadAsync) {
+            ioScope.launch { clear() }
+        } else {
+            clear()
+        }
     }
+
+    fun isDiscordOAuthToken(): Boolean {
+        synchronized(lock) {
+            ensureStateLoadedLocked()
+            return _discordIsOAuth.value
+        }
+    }
+
+    fun getDiscordRefreshToken(): String? {
+        val stored = discordAuthStore.getString(KEY_DISCORD_REFRESH_SECRET, null) ?: return null
+        return if (secretCipher === AndroidKeyStoreSecretCipher) {
+            when (val res = AndroidKeyStoreSecretCipher.decryptDetailed(stored)) {
+                is AndroidKeyStoreSecretCipher.DecryptResult.Ok -> res.value.takeIf { it.isNotBlank() }
+                else -> null
+            }
+        } else {
+            secretCipher.decrypt(stored)?.takeIf { it.isNotBlank() }
+        }
+    }
+
+    fun getDiscordTokenExpiresAtSec(): Long =
+        discordAuthStore.getLong(KEY_DISCORD_EXPIRES_AT_SEC, 0L)
+
+    fun saveDiscordOAuthSession(
+        accessToken: String,
+        refreshToken: String,
+        expiresInSec: Long,
+    ) {
+        val cleanedAccess = DiscordApplication.sanitizeToken(accessToken) ?: return
+        val expiresAtSec = if (expiresInSec > 0L) {
+            (System.currentTimeMillis() / 1000L) + expiresInSec
+        } else {
+            0L
+        }
+        synchronized(lock) {
+            ensureStateLoadedLocked()
+            _discordToken.value = cleanedAccess
+            _discordIsOAuth.value = true
+        }
+        val persist = {
+            val encAccess = encryptDiscordSecret(cleanedAccess)
+            val encRefresh = refreshToken.trim().takeIf { it.isNotEmpty() }?.let(::encryptDiscordSecret)
+            if (encAccess != null) {
+                discordAuthStore.edit {
+                    putString(KEY_DISCORD_AUTH_SECRET, encAccess)
+                    if (encRefresh != null) {
+                        putString(KEY_DISCORD_REFRESH_SECRET, encRefresh)
+                    } else {
+                        remove(KEY_DISCORD_REFRESH_SECRET)
+                    }
+                    putLong(KEY_DISCORD_EXPIRES_AT_SEC, expiresAtSec)
+                    putBoolean(KEY_DISCORD_IS_OAUTH, true)
+                }
+            }
+        }
+        if (loadAsync) {
+            ioScope.launch { persist() }
+        } else {
+            persist()
+        }
+    }
+
+    private fun encryptDiscordSecret(value: String): String? =
+        if (secretCipher === AndroidKeyStoreSecretCipher) {
+            AndroidKeyStoreSecretCipher.encryptSafe(value)
+        } else {
+            runCatching { secretCipher.encrypt(value) }.getOrNull()
+        }
 
     fun hasDiscordToken(): Boolean = !getDiscordToken().isNullOrBlank()
 
     private fun readDiscordToken(): String? {
         val stored = discordAuthStore.getString(KEY_DISCORD_AUTH_SECRET, null) ?: return null
-        val decrypted = secretCipher.decrypt(stored) ?: return null
+        val decrypted = if (secretCipher === AndroidKeyStoreSecretCipher) {
+            when (val res = AndroidKeyStoreSecretCipher.decryptDetailed(stored)) {
+                is AndroidKeyStoreSecretCipher.DecryptResult.Ok -> res.value
+                is AndroidKeyStoreSecretCipher.DecryptResult.Empty -> return null
+                is AndroidKeyStoreSecretCipher.DecryptResult.Failed -> {
+                    when (val retry = AndroidKeyStoreSecretCipher.decryptDetailed(stored)) {
+                        is AndroidKeyStoreSecretCipher.DecryptResult.Ok -> retry.value
+                        else -> return null
+                    }
+                }
+            }
+        } else {
+            secretCipher.decrypt(stored) ?: return null
+        }
         val cleaned = DiscordApplication.sanitizeToken(decrypted) ?: return null
         if (!secretCipher.isEncrypted(stored)) {
-            discordAuthStore.edit {
-                putString(KEY_DISCORD_AUTH_SECRET, secretCipher.encrypt(cleaned))
+            val encrypted = if (secretCipher === AndroidKeyStoreSecretCipher) {
+                AndroidKeyStoreSecretCipher.encryptSafe(cleaned)
+            } else {
+                runCatching { secretCipher.encrypt(cleaned) }.getOrNull()
+            }
+            if (encrypted != null) {
+                discordAuthStore.edit {
+                    putString(KEY_DISCORD_AUTH_SECRET, encrypted)
+                }
             }
         }
         return cleaned
@@ -1227,6 +1357,9 @@ class SonataPreferences internal constructor(
         private const val PREFS_NAME = "sonata_preferences"
         private const val DISCORD_AUTH_PREFS_NAME = "sonata_discord_auth"
         private const val KEY_DISCORD_AUTH_SECRET = "discord_session_credential"
+        private const val KEY_DISCORD_REFRESH_SECRET = "discord_oauth_refresh"
+        private const val KEY_DISCORD_EXPIRES_AT_SEC = "discord_oauth_expires_at_sec"
+        private const val KEY_DISCORD_IS_OAUTH = "discord_is_oauth"
 
         private const val EQ_BAND_COUNT = EqDefaults.BAND_COUNT
         private const val MIN_EQ_DB = EqDefaults.MIN_DB
@@ -1507,6 +1640,8 @@ class SonataPreferences internal constructor(
             boolField("crossfade_enabled", { it.crossfadeEnabled }, { s, v -> s.copy(crossfadeEnabled = v) }),
             intField("crossfade_seconds", { it.crossfadeSeconds }, { s, v -> s.copy(crossfadeSeconds = v) }),
             boolField("automix_enabled", { it.automixEnabled }, { s, v -> s.copy(automixEnabled = v) }),
+            boolField("motif_enabled", { it.motifEnabled }, { s, v -> s.copy(motifEnabled = v) }),
+            boolField("verse_enabled", { it.verseEnabled }, { s, v -> s.copy(verseEnabled = v) }),
             customField(
                 key = "normalization_mode",
                 get = { it.normalizationMode },
@@ -1728,9 +1863,9 @@ class SonataPreferences internal constructor(
                 writeBackup = { obj, _ -> obj.put("discord_app_id", DiscordApplication.DEFAULT_APP_ID) },
             ),
             enumField("discord_activity_type", { it.discordActivityType }, { s, v -> s.copy(discordActivityType = v) }),
-            boolField("discord_show_timestamps", { it.discordShowTimestamps }, { s, v -> s.copy(discordShowTimestamps = v) }),
-            boolField("discord_show_artwork", { it.discordShowArtwork }, { s, v -> s.copy(discordShowArtwork = v) }),
-            boolField("discord_show_buttons", { it.discordShowButtons }, { s, v -> s.copy(discordShowButtons = v) }),
+            boolField("discord_show_timestamps", { it.discordShowTimestamps }, { s, _ -> s.copy(discordShowTimestamps = true) }),
+            boolField("discord_show_artwork", { it.discordShowArtwork }, { s, _ -> s.copy(discordShowArtwork = true) }),
+            boolField("discord_show_buttons", { it.discordShowButtons }, { s, _ -> s.copy(discordShowButtons = true) }),
 
             // Sonata Connect & Scrobbling
             boolField("connect_enabled", { it.connectEnabled }, { s, v -> s.copy(connectEnabled = v) }),
@@ -1914,6 +2049,10 @@ class SonataPreferences internal constructor(
                 ),
                 smartSyncIntervalHours = sanitizeSmartSyncIntervalHours(state.smartSyncIntervalHours),
                 discordAppId = DiscordApplication.DEFAULT_APP_ID,
+                discordActivityType = DiscordActivityType.LISTENING,
+                discordShowTimestamps = true,
+                discordShowArtwork = true,
+                discordShowButtons = true,
                 connectDeviceName = normalizeConnectDeviceName(state.connectDeviceName),
                 carFoldersCsv = state.carFoldersCsv.trim(),
                 carSessionButtonsCsv = CarSessionButton.toCsv(CarSessionButton.parseCsv(state.carSessionButtonsCsv)),

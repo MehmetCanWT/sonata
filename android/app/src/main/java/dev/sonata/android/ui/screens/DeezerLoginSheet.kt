@@ -12,9 +12,7 @@ import android.graphics.Bitmap
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
-import android.webkit.WebChromeClient
-import android.webkit.WebSettings
-import android.webkit.WebStorage
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
@@ -48,7 +46,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -66,11 +63,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.sonata.android.ui.SonataIcons
+import dev.sonata.android.ui.components.AuthWebViewSupport
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import kotlinx.coroutines.delay
 import java.net.URI
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 private const val DEEZER_LOGIN_URL = "https://www.deezer.com/login"
 private const val DEEZER_HOME_URL = "https://www.deezer.com/"
@@ -86,35 +85,28 @@ internal val DEEZER_COOKIE_ORIGINS = listOf(
     "https://www.deezer.com/en/",
 )
 
-internal fun clearWebViewOriginCookies(originsAndDomains: List<Pair<String, String>>) {
-    val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return
-    originsAndDomains.forEach { (origin, domainAttr) ->
-        val raw = cm.getCookie(origin).orEmpty()
-        raw.split(';')
-            .mapNotNull { part -> part.substringBefore('=', "").trim().takeIf { it.isNotEmpty() } }
-            .distinct()
-            .forEach { name ->
-                cm.setCookie(origin, "$name=; Max-Age=0; Path=/")
-                if (domainAttr.isNotBlank()) {
-                    cm.setCookie(origin, "$name=; Max-Age=0; Path=/; Domain=$domainAttr")
-                }
-            }
-        runCatching { WebStorage.getInstance().deleteOrigin(origin) }
-    }
-    runCatching { cm.flush() }
+internal fun clearWebViewOriginCookies(
+    originsAndDomains: List<Pair<String, String>>,
+    providerId: String = "default",
+) {
+    AuthWebViewSupport.clearProviderCookies(providerId, originsAndDomains)
 }
 
 internal fun clearDeezerWebViewSession() {
     clearWebViewOriginCookies(
-        listOf(
+        originsAndDomains = listOf(
             "https://www.deezer.com" to ".deezer.com",
             "https://deezer.com" to ".deezer.com",
             "https://account.deezer.com" to ".deezer.com",
             "https://connect.deezer.com" to ".deezer.com",
             "https://api.deezer.com" to ".deezer.com",
         ),
+        providerId = "deezer",
     )
 }
+
+private fun isDeezerOrigin(url: String?): Boolean =
+    AuthWebViewSupport.isAllowedOriginHost(url, setOf("deezer.com"))
 
 internal fun isDeezerAccountOrHomeUrl(url: String?): Boolean {
     val trimmed = url?.trim()?.takeIf { it.isNotEmpty() } ?: return false
@@ -154,30 +146,26 @@ private const val DEEZER_SESSION_PROBE_JS = """
 """
 
 @SuppressLint("SetJavaScriptEnabled")
-internal fun configureAuthWebView(webView: WebView) {
+internal fun configureAuthWebView(
+    webView: WebView,
+    providerId: String = "default",
+): CookieManager {
     webView.layoutParams = ViewGroup.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT,
         ViewGroup.LayoutParams.MATCH_PARENT,
     )
     webView.isNestedScrollingEnabled = true
+    val cm = AuthWebViewSupport.attachProviderSession(webView, providerId)
     webView.settings.apply {
-        javaScriptEnabled = true
-        domStorageEnabled = true
         useWideViewPort = true
         loadWithOverviewMode = true
         setSupportZoom(true)
         builtInZoomControls = true
         displayZoomControls = false
-        javaScriptCanOpenWindowsAutomatically = true
-        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-        userAgentString = userAgentString
-            .replace("; wv)", ")")
-            .replace(" wv)", ")")
+        javaScriptCanOpenWindowsAutomatically = false
     }
-    webView.webChromeClient = WebChromeClient()
-    val cm = CookieManager.getInstance()
-    cm.setAcceptCookie(true)
-    cm.setAcceptThirdPartyCookies(webView, true)
+    webView.webChromeClient = AuthWebViewSupport.createQuietWebChromeClient()
+    return cm
 }
 
 internal fun injectConsentViewportFix(view: WebView?) {
@@ -227,10 +215,10 @@ internal fun extractDeezerArlCookie(cookieHeader: String?): String? {
     return null
 }
 
-private fun readCurrentDeezerArl(): String? {
-    val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return null
+private fun readCurrentDeezerArl(cookieManager: CookieManager? = null): String? {
+    val cm = cookieManager ?: runCatching { CookieManager.getInstance() }.getOrNull() ?: return null
     for (origin in DEEZER_COOKIE_ORIGINS) {
-        val found = extractDeezerArlCookie(cm.getCookie(origin))
+        val found = extractDeezerArlCookie(runCatching { cm.getCookie(origin) }.getOrNull())
         if (found != null) return found
     }
     return null
@@ -254,14 +242,16 @@ fun DeezerLoginScreen(
     var webViewAttempt by remember { mutableIntStateOf(0) }
     var redirectedFromAccountToHome by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var activeCookieManager by remember { mutableStateOf<CookieManager?>(null) }
+    val webViewDestroyed = remember(webViewAttempt) { AtomicBoolean(false) }
     val attemptedArls = remember { mutableSetOf<String>() }
 
     fun tryCaptureDeezerArl(): Boolean {
         if (arlCaptured || submitting) return false
-        val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return false
-        runCatching { cm.flush() }
-        val arl = readCurrentDeezerArl() ?: return false
+        val cm = activeCookieManager ?: runCatching { CookieManager.getInstance() }.getOrNull() ?: return false
+        val arl = readCurrentDeezerArl(cm) ?: return false
         if (!attemptedArls.add(arl)) return false
+        AuthWebViewSupport.persistCookiesAsync(cm)
         arlCaptured = true
         onSubmitArl(arl)
         return true
@@ -281,16 +271,6 @@ fun DeezerLoginScreen(
         while (!arlCaptured && !submitting) {
             delay(800L)
             if (tryCaptureDeezerArl()) break
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            webViewRef?.apply {
-                stopLoading()
-                destroy()
-            }
-            webViewRef = null
         }
     }
 
@@ -420,17 +400,24 @@ fun DeezerLoginScreen(
                         modifier = Modifier.fillMaxSize(),
                         factory = { ctx ->
                             WebView(ctx).apply {
-                                configureAuthWebView(this)
+                                val cm = configureAuthWebView(this, providerId = "deezer")
+                                activeCookieManager = cm
                                 addJavascriptInterface(
                                     object {
                                         @JavascriptInterface
                                         fun onSessionActive() {
-                                            post { tryCaptureDeezerArl() }
+                                            if (webViewDestroyed.get()) return
+                                            post {
+                                                if (!webViewDestroyed.get() && isDeezerOrigin(url)) {
+                                                    tryCaptureDeezerArl()
+                                                }
+                                            }
                                         }
                                     },
                                     "SonataDeezerBridge",
                                 )
                                 fun handleDeezerUrlState(view: WebView?, url: String?) {
+                                    if (webViewDestroyed.get()) return
                                     if (tryCaptureDeezerArl()) return
                                     if (view == null || url.isNullOrBlank()) return
                                     val lower = url.lowercase(Locale.ROOT)
@@ -453,7 +440,9 @@ fun DeezerLoginScreen(
                                 webViewClient = object : WebViewClient() {
                                     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                         super.onPageStarted(view, url, favicon)
-                                        tryCaptureDeezerArl()
+                                        if (!webViewDestroyed.get()) {
+                                            tryCaptureDeezerArl()
+                                        }
                                     }
 
                                     override fun doUpdateVisitedHistory(
@@ -467,8 +456,26 @@ fun DeezerLoginScreen(
 
                                     override fun onPageFinished(view: WebView?, url: String?) {
                                         super.onPageFinished(view, url)
+                                        if (webViewDestroyed.get()) return
+                                        AuthWebViewSupport.persistCookiesAsync(cm)
                                         injectConsentViewportFix(view)
                                         handleDeezerUrlState(view, url)
+                                    }
+
+                                    override fun onRenderProcessGone(
+                                        view: WebView?,
+                                        detail: RenderProcessGoneDetail?,
+                                    ): Boolean {
+                                        if (webViewRef === view) {
+                                            webViewRef = null
+                                            activeCookieManager = null
+                                        }
+                                        AuthWebViewSupport.destroyWebViewSafely(
+                                            view,
+                                            webViewDestroyed,
+                                            listOf("SonataDeezerBridge"),
+                                        )
+                                        return true
                                     }
                                 }
                                 loadUrl(DEEZER_LOGIN_URL)
@@ -476,9 +483,15 @@ fun DeezerLoginScreen(
                             }
                         },
                         onRelease = { view ->
-                            view.stopLoading()
-                            view.destroy()
-                            if (webViewRef === view) webViewRef = null
+                            if (webViewRef === view) {
+                                webViewRef = null
+                                activeCookieManager = null
+                            }
+                            AuthWebViewSupport.destroyWebViewSafely(
+                                view,
+                                webViewDestroyed,
+                                listOf("SonataDeezerBridge"),
+                            )
                         },
                     )
                 }

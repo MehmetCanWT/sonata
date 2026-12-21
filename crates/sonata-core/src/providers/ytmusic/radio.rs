@@ -793,7 +793,7 @@ pub(super) fn no_redirect_http_client() -> Result<&'static Client> {
     if let Some(client) = NO_REDIRECT_HTTP.get() {
         return Ok(client);
     }
-    let built = Client::builder()
+    let built = crate::providers::http_client_builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(6))
         .build()

@@ -309,15 +309,21 @@ internal fun NowPlayingQueuePanel(
                             modifier = Modifier.size(17.dp),
                         )
                     }
+                    val repeatIsAutoplay = repeatMode == Player.REPEAT_MODE_OFF && autoplayEnabled
                     IconButton(onClick = onToggleRepeat, modifier = Modifier.size(30.dp)) {
                         Icon(
-                            imageVector = if (repeatMode == Player.REPEAT_MODE_ONE) SonataIcons.RepeatOne else SonataIcons.Repeat,
-                            contentDescription = when (repeatMode) {
-                                Player.REPEAT_MODE_ALL -> strings.repeatAll
-                                Player.REPEAT_MODE_ONE -> strings.repeatOne
+                            imageVector = when {
+                                repeatMode == Player.REPEAT_MODE_ONE -> SonataIcons.RepeatOne
+                                repeatIsAutoplay -> SonataIcons.RepeatAutoplay
+                                else -> SonataIcons.Repeat
+                            },
+                            contentDescription = when {
+                                repeatMode == Player.REPEAT_MODE_ALL -> strings.repeatAll
+                                repeatMode == Player.REPEAT_MODE_ONE -> strings.repeatOne
+                                repeatIsAutoplay -> strings.autoplay
                                 else -> strings.repeatOff
                             },
-                            tint = if (repeatMode != Player.REPEAT_MODE_OFF) Color.White else Color.White.copy(alpha = 0.50f),
+                            tint = if (repeatMode != Player.REPEAT_MODE_OFF || repeatIsAutoplay) Color.White else Color.White.copy(alpha = 0.50f),
                             modifier = Modifier.size(17.dp),
                         )
                     }

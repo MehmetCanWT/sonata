@@ -189,38 +189,33 @@ impl App {
         };
     }
 
-    pub(crate) fn trigger_automix_models_action(&mut self) {
+    pub(crate) fn toggle_motif(&mut self) {
+        self.config.motif_enabled = !self.config.motif_enabled;
+        self.save_config_async();
+        self.enqueue_session_cmd(SessionCommand::SetMotif(self.config.motif_enabled));
         let s = sonata_runtime::i18n::strings(self.config.language);
-        if self.automix_downloading {
-            self.status_line = s.automix_models_downloading_notice.to_string();
-            return;
+        self.status_line = if self.config.motif_enabled {
+            s.motif_enabled_notice.to_string()
+        } else {
+            s.motif_disabled_notice.to_string()
+        };
+        if self.config.motif_enabled {
+            self.maybe_analyze_current_track_with_motif();
         }
-        if self.automix_service.models_status().ready {
-            self.delete_automix_models();
-            return;
-        }
-        self.automix_downloading = true;
-        self.automix_error = None;
-        self.status_line = s.automix_models_downloading_notice.to_string();
-        let service = self.automix_service.clone();
-        let tx = self.tx.clone();
-        tokio::spawn(async move {
-            let res = service.download_models().await;
-            let _ = tx.send(AppEvent::AutomixModelsDownloadFinished(res));
-        });
     }
 
-    pub(crate) fn delete_automix_models(&mut self) {
+    pub(crate) fn toggle_verse(&mut self) {
+        self.config.verse_enabled = !self.config.verse_enabled;
+        self.save_config_async();
+        self.enqueue_session_cmd(SessionCommand::SetVerse(self.config.verse_enabled));
         let s = sonata_runtime::i18n::strings(self.config.language);
-        match self.automix_service.delete_models() {
-            Ok(_) => {
-                self.automix_error = None;
-                self.status_line = s.automix_models_deleted_notice.to_string();
-            }
-            Err(err) => {
-                self.automix_error = Some(err.clone());
-                self.status_line = format!("{}: {err}", s.automix_models_delete_failed);
-            }
+        self.status_line = if self.config.verse_enabled {
+            s.verse_enabled_notice.to_string()
+        } else {
+            s.verse_disabled_notice.to_string()
+        };
+        if self.config.verse_enabled {
+            self.maybe_align_current_lyrics_with_verse();
         }
     }
 
@@ -429,6 +424,8 @@ impl App {
                 self.playback.position_secs = position_secs;
                 self.playback.duration_secs = duration_secs;
                 self.playback.stream_badge = stream_badge;
+                self.motif_inflight_key = None;
+                self.verse_inflight_key = None;
                 self.last_session_persist_at = Some(Instant::now());
                 self.reload_lyrics_offset();
                 if let Some(track) = self.playback.current_track().cloned() {
@@ -468,6 +465,8 @@ impl App {
             } => {
                 self.finalize_listen_stats();
                 self.listen_telemetry.clear();
+                self.motif_inflight_key = None;
+                self.verse_inflight_key = None;
                 self.play_seq = generation.value();
                 if let Some(prev) = self.playback.current_index {
                     if prev != index && prev < self.playback.queue.len() {
@@ -532,6 +531,7 @@ impl App {
                 }
                 self.sync_discord_rpc();
                 self.persist_playback_session_async();
+                self.maybe_align_current_lyrics_with_verse();
             }
             SessionEvent::PlaybackStarted {
                 generation,
@@ -597,7 +597,12 @@ impl App {
                 } else {
                     self.resume_listen_tracking();
                 }
+                if was_initial_start {
+                    self.maybe_analyze_current_track_with_motif();
+                    self.maybe_align_current_lyrics_with_verse();
+                }
                 self.start_cover_enrichment();
+                self.start_motion_cover_for_current_track();
             }
             SessionEvent::AudioQualityUpdated {
                 generation,
@@ -809,6 +814,8 @@ impl App {
             SessionEvent::Stopped { generation } => {
                 self.finalize_listen_stats();
                 self.listen_telemetry.clear();
+                self.motif_inflight_key = None;
+                self.verse_inflight_key = None;
                 self.play_seq = generation.value();
                 self.media_loader.restart_tasks();
                 self.reload_lyrics_offset();
@@ -1120,6 +1127,339 @@ impl App {
         self.apply_lyrics_offset_action(LyricsOffsetAction::Set(0));
     }
 
+    pub(crate) fn reset_lyrics_display_and_refresh_transforms(&mut self) {
+        self.translated_lyrics = None;
+        self.romanized_lyrics = None;
+        self.lyrics_cache_rev = self.lyrics_cache_rev.wrapping_add(1);
+        self.lyrics_layout_cache = None;
+        self.lyrics_scroll_init = false;
+        self.lyrics_scroll_target = 0.0;
+        self.lyrics_scroll_vel = 0.0;
+        self.lyrics_prev_active = None;
+        self.lyrics_cur_active = None;
+        self.lyrics_manual_scroll_until = None;
+        self.refresh_lyrics_transforms();
+    }
+
+    pub(crate) fn maybe_analyze_current_track_with_motif(&mut self) {
+        if !self.config.motif_enabled {
+            return;
+        }
+        let Some(track) = self.playback.current_track().cloned() else {
+            return;
+        };
+        let Some(cache_db) = self.cache_db.clone() else {
+            return;
+        };
+        let owner = self.automix_service.owner().clone();
+        if !owner.is_model_available(sonata_core::automix::SonataModelKind::Motif) {
+            return;
+        }
+        let (url, headers) = if let Some(stream) = self.playback.active_stream.as_ref() {
+            (stream.url.clone(), stream.headers.clone())
+        } else if let Some(local_path) = track.id.strip_prefix("local:") {
+            (local_path.to_string(), Vec::new())
+        } else {
+            return;
+        };
+        let play_seq = self.play_seq;
+        if self
+            .motif_inflight_key
+            .as_ref()
+            .is_some_and(|(seq, tid)| *seq == play_seq && tid == &track.id)
+        {
+            return;
+        }
+        self.motif_inflight_key = Some((play_seq, track.id.clone()));
+        let duration_secs =
+            if self.playback.duration_secs.is_finite() && self.playback.duration_secs > 0.0 {
+                self.playback.duration_secs
+            } else {
+                track.duration_secs.unwrap_or(0) as f64
+            };
+        let tx = self.tx.clone();
+        let track_id = track.id;
+        let canonical_key = sonata_core::stats::canonical_track_key(&track.title, &track.artist);
+
+        self.media_loader.spawn(async move {
+            let db_check = cache_db.clone();
+            let tid_check = track_id.clone();
+            let already_cached = tokio::task::spawn_blocking(move || {
+                db_check
+                    .get_motif_analysis(&tid_check)
+                    .is_some_and(|m| m.model_version == sonata_core::automix::MOTIF_MODEL_VERSION)
+            })
+            .await
+            .unwrap_or(false);
+            if already_cached {
+                let _ = tx.send(AppEvent::MotifAnalysisFinished { play_seq, track_id });
+                return;
+            }
+
+            let window = match sonata_runtime::automix::decode_audio_window_ffmpeg(
+                &url,
+                &headers,
+                false,
+                duration_secs,
+            )
+            .await
+            {
+                Ok(w) => w,
+                Err(err) => {
+                    tracing::debug!(
+                        client = "tui",
+                        track_id = %track_id,
+                        error = %err,
+                        "standalone motif PCM decode skipped"
+                    );
+                    let _ = tx.send(AppEvent::MotifAnalysisFinished { play_seq, track_id });
+                    return;
+                }
+            };
+
+            let (mel, frames) = tokio::task::spawn_blocking(move || {
+                sonata_core::automix::dsp::compute_sonata_mel_128(&window.mono_22050)
+            })
+            .await
+            .unwrap_or_default();
+            if frames == 0 || mel.is_empty() {
+                let _ = tx.send(AppEvent::MotifAnalysisFinished { play_seq, track_id });
+                return;
+            }
+
+            match owner.infer_motif_blocking(mel, frames).await {
+                Ok(motif) => {
+                    let db_save = cache_db;
+                    let tid_save = track_id.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        db_save.set_motif_analysis_with_key(&tid_save, &canonical_key, &motif);
+                    })
+                    .await;
+                }
+                Err(err) => {
+                    tracing::debug!(
+                        client = "tui",
+                        track_id = %track_id,
+                        error = %err,
+                        "standalone motif inference skipped"
+                    );
+                }
+            }
+            let _ = tx.send(AppEvent::MotifAnalysisFinished { play_seq, track_id });
+        });
+    }
+
+    pub(crate) fn maybe_align_current_lyrics_with_verse(&mut self) {
+        if !self.config.verse_enabled {
+            return;
+        }
+        let plain_lines = match &self.lyrics {
+            LyricsState::Plain(lines)
+                if sonata_core::lyrics::should_run_verse_alignment(&self.lyrics) =>
+            {
+                lines.clone()
+            }
+            _ => return,
+        };
+        let Some(track) = self.playback.current_track().cloned() else {
+            return;
+        };
+        let lyrics_hash = sonata_core::lyrics::align::hash_plain_lyrics(&plain_lines);
+        if lyrics_hash.is_empty() {
+            return;
+        }
+        let play_seq = self.play_seq;
+        if self
+            .verse_inflight_key
+            .as_ref()
+            .is_some_and(|(seq, tid, h)| *seq == play_seq && tid == &track.id && h == &lyrics_hash)
+        {
+            return;
+        }
+
+        let stream_source = if let Some(stream) = self.playback.active_stream.as_ref() {
+            Some((stream.url.clone(), stream.headers.clone()))
+        } else {
+            track
+                .id
+                .strip_prefix("local:")
+                .map(|p| (p.to_string(), Vec::new()))
+        };
+
+        let owner = self.automix_service.owner().clone();
+        let has_cache = self.cache_db.is_some();
+        let model_ready = owner.is_model_available(sonata_core::automix::SonataModelKind::Verse);
+        if !has_cache && (!model_ready || stream_source.is_none()) {
+            return;
+        }
+
+        self.verse_inflight_key = Some((play_seq, track.id.clone(), lyrics_hash.clone()));
+        let cache_db = self.cache_db.clone();
+        let duration_secs =
+            if self.playback.duration_secs.is_finite() && self.playback.duration_secs > 0.0 {
+                self.playback.duration_secs
+            } else {
+                track.duration_secs.unwrap_or(0) as f64
+            };
+        let tx = self.tx.clone();
+        let track_id = track.id;
+
+        self.media_loader.spawn(async move {
+            if let Some(ref db) = cache_db {
+                let db_check = db.clone();
+                let tid_check = track_id.clone();
+                let hash_check = lyrics_hash.clone();
+                let cached = tokio::task::spawn_blocking(move || {
+                    db_check.get_verse_alignment(
+                        &tid_check,
+                        &hash_check,
+                        sonata_core::automix::VERSE_MODEL_VERSION,
+                    )
+                })
+                .await
+                .ok()
+                .flatten();
+                if let Some(lines) = cached {
+                    if !lines.is_empty() {
+                        let _ = tx.send(AppEvent::VerseLyricsAligned {
+                            play_seq,
+                            track_id,
+                            lyrics_hash,
+                            lines: Some(lines),
+                        });
+                        return;
+                    }
+                }
+            }
+
+            let Some((url, headers)) = stream_source else {
+                let _ = tx.send(AppEvent::VerseLyricsAligned {
+                    play_seq,
+                    track_id,
+                    lyrics_hash,
+                    lines: None,
+                });
+                return;
+            };
+            if !model_ready {
+                let _ = tx.send(AppEvent::VerseLyricsAligned {
+                    play_seq,
+                    track_id,
+                    lyrics_hash,
+                    lines: None,
+                });
+                return;
+            }
+
+            let max_secs = if duration_secs.is_finite() && duration_secs > 0.0 {
+                duration_secs.clamp(30.0, 600.0)
+            } else {
+                300.0
+            };
+            let mono_16k = match sonata_runtime::automix::decode_audio_16k_mono_ffmpeg(
+                &url, &headers, max_secs,
+            )
+            .await
+            {
+                Ok(pcm) => pcm,
+                Err(err) => {
+                    tracing::debug!(
+                        client = "tui",
+                        track_id = %track_id,
+                        error = %err,
+                        "verse 16k PCM decode skipped"
+                    );
+                    let _ = tx.send(AppEvent::VerseLyricsAligned {
+                        play_seq,
+                        track_id,
+                        lyrics_hash,
+                        lines: None,
+                    });
+                    return;
+                }
+            };
+
+            let (mel_16k, total_frames) = tokio::task::spawn_blocking(move || {
+                sonata_core::automix::dsp::compute_verse_mel_16k(&mono_16k)
+            })
+            .await
+            .unwrap_or_default();
+            if total_frames < 2 || mel_16k.is_empty() {
+                let _ = tx.send(AppEvent::VerseLyricsAligned {
+                    play_seq,
+                    track_id,
+                    lyrics_hash,
+                    lines: None,
+                });
+                return;
+            }
+
+            let (log_probs, out_frames) = match owner
+                .infer_verse_chunked_blocking(mel_16k, total_frames)
+                .await
+            {
+                Ok(out) => out,
+                Err(err) => {
+                    tracing::debug!(
+                        client = "tui",
+                        track_id = %track_id,
+                        error = %err,
+                        "verse ONNX inference skipped"
+                    );
+                    let _ = tx.send(AppEvent::VerseLyricsAligned {
+                        play_seq,
+                        track_id,
+                        lyrics_hash,
+                        lines: None,
+                    });
+                    return;
+                }
+            };
+
+            let tid_save = track_id.clone();
+            let hash_save = lyrics_hash.clone();
+            let aligned = tokio::task::spawn_blocking(move || {
+                let lines = sonata_core::lyrics::align::align_plain_lyrics_with_verse(
+                    &plain_lines,
+                    &log_probs,
+                    out_frames,
+                    sonata_core::automix::VERSE_OUTPUT_FPS,
+                    0.0,
+                )?;
+                if let Some(ref db) = cache_db {
+                    db.set_verse_alignment(
+                        &tid_save,
+                        &hash_save,
+                        sonata_core::automix::VERSE_MODEL_VERSION,
+                        &lines,
+                    );
+                }
+                Ok::<_, anyhow::Error>(lines)
+            })
+            .await;
+
+            let lines = match aligned {
+                Ok(Ok(lines)) if !lines.is_empty() => Some(lines),
+                Ok(Err(err)) => {
+                    tracing::debug!(
+                        client = "tui",
+                        track_id = %track_id,
+                        error = %err,
+                        "verse forced alignment failed"
+                    );
+                    None
+                }
+                _ => None,
+            };
+            let _ = tx.send(AppEvent::VerseLyricsAligned {
+                play_seq,
+                track_id,
+                lyrics_hash,
+                lines,
+            });
+        });
+    }
+
     pub(crate) fn refresh_lyrics_transforms(&mut self) {
         let Some(track_id) = self.playback.current_track().map(|t| t.id.clone()) else {
             return;
@@ -1305,8 +1645,8 @@ impl App {
             play_seq,
             &track,
             self.config.personal_only_mode,
-            self.config.motion_covers,
-            self.config.reduce_motion,
+            true,
+            false,
             true,
             !self.anim_art_frames.is_empty(),
             &http,
@@ -1441,10 +1781,7 @@ impl App {
         }
         let track_id = self.album_art_track_id.clone()?;
 
-        if !self.anim_art_frames.is_empty()
-            && self.config.motion_covers
-            && !self.config.reduce_motion
-        {
+        if self.has_active_animated_artwork() {
             let count = self
                 .anim_art_frames
                 .len()
@@ -1519,17 +1856,8 @@ impl App {
         };
         self.active_lyrics_provider_id = Some(found.provider_id.clone());
         self.lyrics = lyrics_provider_result_to_state(&found);
-        self.translated_lyrics = None;
-        self.romanized_lyrics = None;
-        self.lyrics_cache_rev = self.lyrics_cache_rev.wrapping_add(1);
-        self.lyrics_layout_cache = None;
-        self.lyrics_scroll_init = false;
-        self.lyrics_scroll_target = 0.0;
-        self.lyrics_scroll_vel = 0.0;
-        self.lyrics_prev_active = None;
-        self.lyrics_cur_active = None;
-        self.lyrics_manual_scroll_until = None;
-        self.refresh_lyrics_transforms();
+        self.reset_lyrics_display_and_refresh_transforms();
+        self.maybe_align_current_lyrics_with_verse();
         let s = sonata_runtime::i18n::strings(self.config.language);
         self.status_line = format!("{}: {}", s.lyrics_source, found.provider_name);
     }
@@ -2282,5 +2610,143 @@ mod tests {
             prepared: false,
         });
         assert_eq!(app.lyrics_offset_ms, 300);
+    }
+
+    #[tokio::test]
+    async fn toggle_motif_and_verse_enqueue_session_commands_and_save_config() {
+        let cfg = AppConfig {
+            motif_enabled: false,
+            verse_enabled: false,
+            ..Default::default()
+        };
+        let (mut app, _srx, _arx) = App::new_for_test(cfg);
+        app.pending_session_cmds.clear();
+        let initial_saves = app
+            .config_save_count
+            .load(std::sync::atomic::Ordering::Relaxed);
+
+        app.toggle_motif();
+        assert!(app.config.motif_enabled);
+        assert_eq!(
+            app.config_save_count
+                .load(std::sync::atomic::Ordering::Relaxed),
+            initial_saves + 1
+        );
+        assert!(matches!(
+            app.pending_session_cmds.back(),
+            Some(SessionCommand::SetMotif(true))
+        ));
+
+        app.toggle_verse();
+        assert!(app.config.verse_enabled);
+        assert_eq!(
+            app.config_save_count
+                .load(std::sync::atomic::Ordering::Relaxed),
+            initial_saves + 2
+        );
+        assert!(matches!(
+            app.pending_session_cmds.back(),
+            Some(SessionCommand::SetVerse(true))
+        ));
+
+        app.toggle_motif();
+        assert!(!app.config.motif_enabled);
+        assert!(matches!(
+            app.pending_session_cmds.back(),
+            Some(SessionCommand::SetMotif(false))
+        ));
+
+        app.toggle_verse();
+        assert!(!app.config.verse_enabled);
+        assert!(matches!(
+            app.pending_session_cmds.back(),
+            Some(SessionCommand::SetVerse(false))
+        ));
+    }
+
+    #[tokio::test]
+    async fn verse_alignment_applies_cached_plain_lyrics_without_overwriting_synced() {
+        use sonata_core::automix::VERSE_MODEL_VERSION;
+        use sonata_core::lyrics::align::hash_plain_lyrics;
+        use sonata_core::lyrics::{LyricLine, LyricVoice};
+
+        let cfg = AppConfig {
+            verse_enabled: true,
+            ..Default::default()
+        };
+        let (mut app, _srx, mut arx) = App::new_for_test(cfg);
+        let track = Track {
+            id: "ytm-verse-1".to_string(),
+            title: "Plain Song".to_string(),
+            artist: "Sonata".to_string(),
+            album: String::new(),
+            album_id: None,
+            duration_secs: Some(120),
+            thumbnail_url: None,
+            source: ProviderSource::YouTubeMusic,
+            liked: false,
+            is_explicit: false,
+            set_video_id: None,
+            audio_badge: None,
+        };
+        app.playback.queue = vec![track.clone()];
+        app.playback.current_index = Some(0);
+        app.play_seq = 7;
+
+        let plain_lines = vec![
+            "First plain line".to_string(),
+            "Second plain line".to_string(),
+        ];
+        let hash = hash_plain_lyrics(&plain_lines);
+        let cached_synced = vec![
+            LyricLine {
+                time_secs: 1.2,
+                text: "First plain line".to_string(),
+                words: Vec::new(),
+                voice: LyricVoice::Lead,
+            },
+            LyricLine {
+                time_secs: 4.5,
+                text: "Second plain line".to_string(),
+                words: Vec::new(),
+                voice: LyricVoice::Lead,
+            },
+        ];
+        app.cache_db
+            .as_ref()
+            .expect("cache db")
+            .set_verse_alignment(&track.id, &hash, VERSE_MODEL_VERSION, &cached_synced);
+
+        // Synced lyrics must never trigger Verse alignment or be overwritten.
+        let original_synced = vec![LyricLine::new(0.5, "Trusted LRC")];
+        app.lyrics = LyricsState::Synced(original_synced.clone());
+        app.maybe_align_current_lyrics_with_verse();
+        assert!(app.verse_inflight_key.is_none());
+        app.handle_app_event(AppEvent::VerseLyricsAligned {
+            play_seq: 7,
+            track_id: track.id.clone(),
+            lyrics_hash: hash.clone(),
+            lines: Some(cached_synced.clone()),
+        });
+        assert_eq!(app.lyrics, LyricsState::Synced(original_synced));
+
+        // Plain lyrics hit CacheDb and deliver VerseLyricsAligned via tx/rx.
+        app.lyrics = LyricsState::Plain(plain_lines);
+        app.maybe_align_current_lyrics_with_verse();
+        let ev = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if let Some(ev) = arx.recv().await {
+                    if matches!(ev, AppEvent::VerseLyricsAligned { .. }) {
+                        return ev;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("timed out waiting for VerseLyricsAligned");
+
+        app.handle_app_event(ev);
+        assert!(app.verse_inflight_key.is_none());
+        assert_eq!(app.lyrics, LyricsState::Synced(cached_synced));
     }
 }

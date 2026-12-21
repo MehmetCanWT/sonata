@@ -238,7 +238,7 @@ object EqDefaults {
     val LEGACY_FREQUENCIES_HZ = floatArrayOf(60f, 230f, 910f, 3600f, 14000f)
 
     /**
-     * Built-in 10-band curves matching Rust `crates/sonata-runtime/src/config.rs` and `desktop-ui`.
+     * Built-in 10-band curves matching Rust `crates/sonata-runtime/src/config.rs`.
      */
     val BUILTIN_EQ_PRESETS: List<Pair<String, List<Float>>> = listOf(
         "Flat" to listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f),

@@ -3,45 +3,49 @@
 //! 1. **FFT & STFT**: Iterative radix-2 Cooley-Tukey FFT, periodic Hann windowing, and
 //!    resampling/downmixing utilities without external native dependencies.
 //! 2. **Model Spectrograms**: Computes 128-bin Slaney log-Mel spectrograms (`22050 Hz`,
-//!    `n_fft=1024`, `hop=441`) for Beat This and stereo STFT magnitudes (`44100 Hz`,
-//!    `n_fft=4096`, `hop=1024`) for Open-Unmix `umxhq`.
-//! 3. **Post-Processing**: Decodes beat/downbeat activations (sigmoid, peak picking, median IBI
-//!    with 60–180 BPM octave folding, downbeat snapping), 150–4500 Hz vocal-activity envelopes,
-//!    intro/outro bounds, and track RMS loudness in dBFS.
+//!    `n_fft=1024`, `hop=441`) for Sonata Motif/Cadence and 80-bin 16 kHz log-Mel spectrograms
+//!    (`n_fft=400`, `hop=160`) for Sonata Verse v1 via exact Bluestein DFT.
+//! 3. **Post-Processing**: Estimates beats/downbeats from Mel spectral flux + Cadence energy,
+//!    downsamples Cadence vocal activity envelopes, detects intro/outro bounds, scores Camelot
+//!    harmonic compatibility, and computes track RMS loudness in dBFS.
 
 use std::f64::consts::PI;
 use std::sync::OnceLock;
 
-/// Sample rate expected by `CPJKU/beat_this`.
-pub const BEAT_THIS_SAMPLE_RATE: u32 = 22_050;
-/// FFT window size used for `CPJKU/beat_this` Mel spectrograms.
-pub const BEAT_THIS_N_FFT: usize = 1_024;
+/// Sample rate expected by Sonata Motif v2 and Cadence v1.
+pub const SONATA_MEL_SAMPLE_RATE: u32 = 22_050;
+/// FFT window size used for Sonata 128-bin Mel spectrograms.
+pub const SONATA_MEL_N_FFT: usize = 1_024;
 /// STFT hop length in samples at 22,050 Hz (50 frames/sec).
-pub const BEAT_THIS_HOP_LENGTH: usize = 441;
-/// Number of Mel filterbank bins expected by `CPJKU/beat_this`.
-pub const BEAT_THIS_N_MELS: usize = 128;
-/// Lower frequency bound for `CPJKU/beat_this` Mel filterbank (Hz).
-pub const BEAT_THIS_F_MIN_HZ: f64 = 30.0;
-/// Upper frequency bound for `CPJKU/beat_this` Mel filterbank (Hz).
-pub const BEAT_THIS_F_MAX_HZ: f64 = 11_000.0;
-/// Frame rate of `CPJKU/beat_this` activations (`22050 / 441 = 50.0` fps).
-pub const BEAT_THIS_FPS: f64 = 50.0;
-
-/// Sample rate expected by `sigsep/open-unmix-pytorch` (`umxhq`).
-pub const UMXHQ_SAMPLE_RATE: u32 = 44_100;
-/// FFT window size used for `umxhq` stereo STFT magnitudes.
-pub const UMXHQ_N_FFT: usize = 4_096;
-/// STFT hop length in samples for `umxhq`.
-pub const UMXHQ_HOP_LENGTH: usize = 1_024;
-/// One-sided STFT frequency bin count for `umxhq` (`4096 / 2 + 1`).
-pub const UMXHQ_FREQ_BINS: usize = UMXHQ_N_FFT / 2 + 1;
+pub const SONATA_MEL_HOP_LENGTH: usize = 441;
+/// Number of Mel filterbank bins expected by Sonata Motif v2 and Cadence v1.
+pub const SONATA_MEL_N_MELS: usize = 128;
+/// Lower frequency bound for Sonata 128-bin Mel filterbank (Hz).
+pub const SONATA_MEL_F_MIN_HZ: f64 = 30.0;
+/// Upper frequency bound for Sonata 128-bin Mel filterbank (Hz).
+pub const SONATA_MEL_F_MAX_HZ: f64 = 11_000.0;
+/// Frame rate of Sonata 128-bin Mel activations (`22050 / 441 = 50.0` fps).
+pub const SONATA_MEL_FPS: f64 = 50.0;
 
 /// Resolution in seconds of the persisted vocal-activity envelope.
 pub const VOCAL_ACTIVITY_HOP_SECS: f64 = 1.0;
-/// Lower vocal formant/presence band limit in Hz.
-pub const VOCAL_BAND_MIN_HZ: f64 = 150.0;
-/// Upper vocal formant/presence band limit in Hz.
-pub const VOCAL_BAND_MAX_HZ: f64 = 4_500.0;
+
+/// Sample rate expected by Sonata Verse v1 (16 kHz mono).
+pub const VERSE_SAMPLE_RATE: u32 = 16_000;
+/// FFT window size used for Sonata Verse v1 Mel spectrograms (non-power-of-two; solved via Bluestein).
+pub const VERSE_N_FFT: usize = 400;
+/// STFT hop length in samples at 16,000 Hz (100 frames/sec).
+pub const VERSE_HOP_LENGTH: usize = 160;
+/// Number of Mel filterbank bins expected by Sonata Verse v1.
+pub const VERSE_N_MELS: usize = 80;
+/// Lower frequency bound for Sonata Verse v1 Mel filterbank (Hz).
+pub const VERSE_F_MIN_HZ: f64 = 0.0;
+/// Upper frequency bound for Sonata Verse v1 Mel filterbank (Hz).
+pub const VERSE_F_MAX_HZ: f64 = 8_000.0;
+/// Natural-log compression floor matching `scripts/colab/train_sonata_lyric_sync_v1.py`.
+pub const VERSE_LOG_FLOOR: f32 = 1e-6;
+/// Radix-2 Bluestein convolution length (`>= 2 * VERSE_N_FFT - 1 = 799`).
+const VERSE_BLUESTEIN_M: usize = 1_024;
 
 const MIN_NORM_BPM: f64 = 60.0;
 const MAX_NORM_BPM: f64 = 180.0;
@@ -244,30 +248,519 @@ pub fn build_mel_filterbank(
     bank
 }
 
-struct BeatThisTables {
+struct SonataMelTables {
     window: Vec<f32>,
     twiddles: Vec<Complex>,
     sparse_mel: Vec<(usize, Vec<f32>)>,
 }
 
-struct UmxhqTables {
+struct VerseTables {
     window: Vec<f32>,
     twiddles: Vec<Complex>,
+    chirp: Vec<Complex>,
+    chirp_fft: Vec<Complex>,
+    sparse_mel: Vec<(usize, Vec<f32>)>,
 }
 
-fn beat_this_tables() -> &'static BeatThisTables {
-    static TABLES: OnceLock<BeatThisTables> = OnceLock::new();
+fn verse_tables() -> &'static VerseTables {
+    static TABLES: OnceLock<VerseTables> = OnceLock::new();
     TABLES.get_or_init(|| {
-        let n_freqs = BEAT_THIS_N_FFT / 2 + 1;
+        let n = VERSE_N_FFT;
+        let m = VERSE_BLUESTEIN_M;
+        let twiddles = build_twiddles(m);
+        let chirp: Vec<Complex> = (0..n)
+            .map(|k| {
+                // Use mod 2*n to keep phase exact and bounded.
+                let sq = ((k * k) % (2 * n)) as f64;
+                let angle = -PI * sq / (n as f64);
+                Complex::new(angle.cos(), angle.sin())
+            })
+            .collect();
+        let mut kernel = vec![Complex::default(); m];
+        kernel[0] = Complex::new(chirp[0].re, -chirp[0].im);
+        for k in 1..n {
+            let conj = Complex::new(chirp[k].re, -chirp[k].im);
+            kernel[k] = conj;
+            kernel[m - k] = conj;
+        }
+        fft_radix2_in_place(&mut kernel, &twiddles);
+
+        let n_freqs = n / 2 + 1;
         let dense = build_mel_filterbank(
-            BEAT_THIS_SAMPLE_RATE,
-            BEAT_THIS_N_FFT,
-            BEAT_THIS_N_MELS,
-            BEAT_THIS_F_MIN_HZ,
-            BEAT_THIS_F_MAX_HZ,
+            VERSE_SAMPLE_RATE,
+            VERSE_N_FFT,
+            VERSE_N_MELS,
+            VERSE_F_MIN_HZ,
+            VERSE_F_MAX_HZ,
         );
-        let mut sparse_mel = Vec::with_capacity(BEAT_THIS_N_MELS);
-        for m in 0..BEAT_THIS_N_MELS {
+        let mut sparse_mel = Vec::with_capacity(VERSE_N_MELS);
+        for bin in 0..VERSE_N_MELS {
+            let row = &dense[bin * n_freqs..(bin + 1) * n_freqs];
+            let first = row.iter().position(|&w| w != 0.0);
+            let last = row.iter().rposition(|&w| w != 0.0);
+            match (first, last) {
+                (Some(s), Some(e)) => sparse_mel.push((s, row[s..=e].to_vec())),
+                _ => sparse_mel.push((0, Vec::new())),
+            }
+        }
+        VerseTables {
+            window: hann_window(n),
+            twiddles,
+            chirp,
+            chirp_fft: kernel,
+            sparse_mel,
+        }
+    })
+}
+
+/// Computes Sonata Verse v1 log-Mel spectrogram (`16000 Hz` mono, `n_fft=400`, `hop=160`,
+/// `80` Slaney Mel bins `0..8000 Hz`, `ln(max(mel, 1e-6))`) using exact Bluestein 400-pt DFT.
+pub fn compute_verse_mel_16k(mono_16000: &[f32]) -> (Vec<f32>, usize) {
+    if mono_16000.is_empty() {
+        return (Vec::new(), 0);
+    }
+    let tables = verse_tables();
+    let n = VERSE_N_FFT;
+    let m = VERSE_BLUESTEIN_M;
+    let pad = n / 2;
+    let mut padded = vec![0.0f32; mono_16000.len() + 2 * pad];
+    padded[pad..pad + mono_16000.len()].copy_from_slice(mono_16000);
+    let num_frames = (padded.len() - n) / VERSE_HOP_LENGTH + 1;
+    let n_freqs = n / 2 + 1;
+
+    let mut out = vec![0.0f32; num_frames * VERSE_N_MELS];
+    let mut buf = vec![Complex::default(); m];
+    let mut mags = vec![0.0f32; n_freqs];
+    let inv_m = 1.0 / (m as f64);
+
+    for frame_idx in 0..num_frames {
+        let start = frame_idx * VERSE_HOP_LENGTH;
+        for slot in &mut buf {
+            *slot = Complex::default();
+        }
+        for k in 0..n {
+            let x = f64::from(padded[start + k] * tables.window[k]);
+            let c = tables.chirp[k];
+            buf[k] = Complex::new(x * c.re, x * c.im);
+        }
+        fft_radix2_in_place(&mut buf, &tables.twiddles);
+        for (b, &h) in buf.iter_mut().zip(tables.chirp_fft.iter()) {
+            *b = Complex::new(b.re * h.re - b.im * h.im, b.re * h.im + b.im * h.re);
+        }
+        // Inverse FFT via conjugate -> forward FFT -> conjugate / M.
+        for b in &mut buf {
+            b.im = -b.im;
+        }
+        fft_radix2_in_place(&mut buf, &tables.twiddles);
+        for (k, mag) in mags.iter_mut().enumerate() {
+            let z_re = buf[k].re * inv_m;
+            let z_im = -buf[k].im * inv_m;
+            let c = tables.chirp[k];
+            let dft_re = z_re * c.re - z_im * c.im;
+            let dft_im = z_re * c.im + z_im * c.re;
+            *mag = dft_re.hypot(dft_im) as f32;
+        }
+
+        let row_out = &mut out[frame_idx * VERSE_N_MELS..(frame_idx + 1) * VERSE_N_MELS];
+        for (mel_idx, (offset, weights)) in tables.sparse_mel.iter().enumerate() {
+            let mut acc = 0.0f64;
+            for (j, &w) in weights.iter().enumerate() {
+                acc += f64::from(mags[offset + j]) * f64::from(w);
+            }
+            let clamped = (acc as f32).max(VERSE_LOG_FLOOR);
+            row_out[mel_idx] = clamped.ln();
+        }
+    }
+
+    (out, num_frames)
+}
+
+/// Downsamples Cadence 50 fps `vocal_activity` frames into coarse `hop_secs` buckets in `[0, 1]`.
+pub fn downsample_cadence_vocal_activity(vocal_50fps: &[f32], fps: f64, hop_secs: f64) -> Vec<f32> {
+    if vocal_50fps.is_empty()
+        || !fps.is_finite()
+        || fps <= 0.0
+        || !hop_secs.is_finite()
+        || hop_secs <= 0.0
+    {
+        return Vec::new();
+    }
+    let duration = (vocal_50fps.len() as f64) / fps;
+    let bins = (duration / hop_secs).ceil().max(1.0) as usize;
+    if bins > 100_000 {
+        return Vec::new();
+    }
+    let mut sums = vec![0.0f64; bins];
+    let mut counts = vec![0usize; bins];
+    for (idx, &v) in vocal_50fps.iter().enumerate() {
+        if !v.is_finite() {
+            continue;
+        }
+        let t = (idx as f64) / fps;
+        let b = ((t / hop_secs).floor() as usize).min(bins - 1);
+        sums[b] += f64::from(v.clamp(0.0, 1.0));
+        counts[b] += 1;
+    }
+    sums.into_iter()
+        .zip(counts)
+        .map(|(s, c)| {
+            if c == 0 {
+                0.0
+            } else {
+                (s / (c as f64)).clamp(0.0, 1.0) as f32
+            }
+        })
+        .collect()
+}
+
+fn pick_logit_peaks(
+    logits: &[f32],
+    threshold: f32,
+    radius: usize,
+    min_spacing_secs: f64,
+    fps: f64,
+) -> Vec<usize> {
+    if logits.is_empty() || !fps.is_finite() || fps <= 0.0 {
+        return Vec::new();
+    }
+    let probs: Vec<f32> = logits
+        .iter()
+        .map(|&x| {
+            let c = x.clamp(-30.0, 30.0);
+            1.0 / (1.0 + (-c).exp())
+        })
+        .collect();
+    let n = probs.len();
+    let mut cands: Vec<(usize, f32)> = Vec::new();
+    for (i, &p) in probs.iter().enumerate() {
+        if !p.is_finite() || p < threshold {
+            continue;
+        }
+        let lo = i.saturating_sub(radius);
+        let hi = (i + radius).min(n - 1);
+        let is_peak = (lo..=hi).all(|j| {
+            if j == i {
+                true
+            } else if j < i {
+                p > probs[j]
+            } else {
+                p >= probs[j]
+            }
+        });
+        if is_peak {
+            cands.push((i, p));
+        }
+    }
+    cands.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let min_sep = min_spacing_secs * fps;
+    let mut chosen: Vec<usize> = Vec::new();
+    for (idx, _) in cands {
+        if chosen
+            .iter()
+            .all(|&prev| (idx as f64 - prev as f64).abs() >= min_sep)
+        {
+            chosen.push(idx);
+        }
+    }
+    chosen.sort_unstable();
+    chosen
+}
+
+/// Decodes neural Cadence v2 `beat_logits`, `downbeat_logits`, and `tempo_probs` (`40..=220` BPM).
+pub fn decode_cadence_v2_beats(
+    beat_logits: &[f32],
+    downbeat_logits: &[f32],
+    tempo_probs: &[f32],
+    fps: f64,
+) -> DecodedBeats {
+    if !fps.is_finite() || fps <= 0.0 {
+        return DecodedBeats {
+            beats: Vec::new(),
+            downbeats: Vec::new(),
+            bpm: None,
+        };
+    }
+    let b_idx = pick_logit_peaks(beat_logits, 0.5, 3, 0.25, fps);
+    let d_idx = pick_logit_peaks(downbeat_logits, 0.5, 4, 0.45, fps);
+    let beats: Vec<f64> = b_idx.iter().map(|&i| (i as f64) / fps).collect();
+    let downbeats: Vec<f64> = d_idx.iter().map(|&i| (i as f64) / fps).collect();
+
+    let head_bpm = (tempo_probs.len() == 181)
+        .then(|| {
+            tempo_probs
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.is_finite())
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .filter(|(_, &p)| p >= 0.25)
+                .map(|(idx, _)| (40 + idx) as f64)
+        })
+        .flatten();
+
+    let bpm = head_bpm.or_else(|| {
+        if beats.len() < 4 {
+            return None;
+        }
+        let mut ibis: Vec<f64> = beats
+            .windows(2)
+            .map(|w| w[1] - w[0])
+            .filter(|&d| (60.0 / 220.0..=60.0 / 40.0).contains(&d))
+            .collect();
+        if ibis.len() < 3 {
+            return None;
+        }
+        ibis.sort_by(f64::total_cmp);
+        let med = ibis[ibis.len() / 2];
+        Some((60.0 / med).clamp(40.0, 220.0))
+    });
+
+    DecodedBeats {
+        beats,
+        downbeats,
+        bpm,
+    }
+}
+
+/// Computes the mean finite LUFS across Cadence v2 `loudness_lufs` frames in `[-70, 0]`.
+pub fn mean_finite_lufs(lufs: &[f32]) -> Option<f64> {
+    let mut sum = 0.0f64;
+    let mut count = 0usize;
+    for &v in lufs {
+        if v.is_finite() && (-70.0..=0.0).contains(&v) {
+            sum += f64::from(v);
+            count += 1;
+        }
+    }
+    (count > 0).then(|| sum / (count as f64))
+}
+
+/// Estimates BPM, beat timestamps, and 4/4 downbeats directly from the 128-bin Mel spectrogram
+/// and optional Cadence `section_energy` curve (replacing the legacy beat model).
+pub fn estimate_beats_from_mel_and_energy(
+    mel: &[f32],
+    frames: usize,
+    n_mels: usize,
+    section_energy: &[f32],
+    fps: f64,
+) -> DecodedBeats {
+    if frames < 4 || n_mels == 0 || mel.len() != frames * n_mels || !fps.is_finite() || fps <= 0.0 {
+        return DecodedBeats {
+            beats: Vec::new(),
+            downbeats: Vec::new(),
+            bpm: None,
+        };
+    }
+
+    // 1. Positive spectral flux onset envelope weighted toward low-mid percussion bins.
+    let mut flux = vec![0.0f64; frames];
+    for t in 1..frames {
+        let prev = &mel[(t - 1) * n_mels..t * n_mels];
+        let curr = &mel[t * n_mels..(t + 1) * n_mels];
+        let mut s = 0.0f64;
+        for m in 0..n_mels {
+            let diff = f64::from(curr[m] - prev[m]);
+            if diff > 0.0 {
+                let w = if m < n_mels / 2 { 1.2 } else { 0.8 };
+                s += diff * w;
+            }
+        }
+        if let Some(&e_curr) = section_energy.get(t) {
+            if let Some(&e_prev) = section_energy.get(t - 1) {
+                let de = f64::from(e_curr - e_prev);
+                if de > 0.0 {
+                    s += de * 2.0;
+                }
+            }
+        }
+        flux[t] = s;
+    }
+
+    // Normalize onset envelope zero-mean.
+    let mean_flux = flux.iter().sum::<f64>() / (frames as f64);
+    for v in &mut flux {
+        *v = (*v - mean_flux).max(0.0);
+    }
+    let max_flux = flux.iter().copied().fold(0.0f64, f64::max);
+    if max_flux <= 1e-6 {
+        return DecodedBeats {
+            beats: Vec::new(),
+            downbeats: Vec::new(),
+            bpm: None,
+        };
+    }
+    for v in &mut flux {
+        *v /= max_flux;
+    }
+
+    // 2. Autocorrelation across lags corresponding to 60..=180 BPM.
+    let min_lag = ((fps * 60.0) / MAX_NORM_BPM).round().max(1.0) as usize;
+    let max_lag = ((fps * 60.0) / MIN_NORM_BPM)
+        .round()
+        .min((frames / 2) as f64) as usize;
+    if max_lag <= min_lag {
+        return DecodedBeats {
+            beats: Vec::new(),
+            downbeats: Vec::new(),
+            bpm: None,
+        };
+    }
+
+    let mut best_lag = min_lag;
+    let mut best_corr = f64::NEG_INFINITY;
+    for lag in min_lag..=max_lag {
+        let mut sum = 0.0f64;
+        let count = frames - lag;
+        for t in 0..count {
+            sum += flux[t] * flux[t + lag];
+        }
+        let norm_corr = sum / (count as f64);
+        // Gentle perceptual prior centered around 120 BPM.
+        let bpm_cand = (fps * 60.0) / (lag as f64);
+        let prior = (-(bpm_cand.log2() - 120.0_f64.log2()).powi(2) / 0.5).exp();
+        let score = norm_corr * (0.85 + 0.15 * prior);
+        if score > best_corr {
+            best_corr = score;
+            best_lag = lag;
+        }
+    }
+    let bpm = ((fps * 60.0) / (best_lag as f64)).clamp(MIN_NORM_BPM, MAX_NORM_BPM);
+
+    // 3. Find optimal beat phase alignment maximizing total onset energy.
+    let period = (fps * 60.0) / bpm;
+    let max_phase = period.round().max(1.0) as usize;
+    let mut best_phase = 0.0f64;
+    let mut best_phase_score = f64::NEG_INFINITY;
+    for p in 0..max_phase {
+        let phase = p as f64;
+        let mut score = 0.0f64;
+        let mut k = 0usize;
+        loop {
+            let pos = phase + (k as f64) * period;
+            let idx = pos.round() as usize;
+            if idx >= frames {
+                break;
+            }
+            let lo = idx.saturating_sub(1);
+            let hi = (idx + 1).min(frames - 1);
+            let local_max = flux[lo..=hi].iter().copied().fold(0.0f64, f64::max);
+            score += local_max;
+            k += 1;
+        }
+        if score > best_phase_score {
+            best_phase_score = score;
+            best_phase = phase;
+        }
+    }
+
+    // 4. Local-snap beats around the constant-tempo grid.
+    let search_rad = ((period * 0.15).round() as isize).clamp(1, 3);
+    let mut beat_frames: Vec<usize> = Vec::new();
+    let mut k = 0usize;
+    loop {
+        let center = (best_phase + (k as f64) * period).round() as isize;
+        if center >= frames as isize {
+            break;
+        }
+        let lo = (center - search_rad).max(0) as usize;
+        let hi = (center + search_rad).min(frames as isize - 1) as usize;
+        let mut best_idx = center.clamp(0, frames as isize - 1) as usize;
+        let mut best_v = flux[best_idx];
+        for (i, &val) in flux.iter().enumerate().take(hi + 1).skip(lo) {
+            if val > best_v {
+                best_v = val;
+                best_idx = i;
+            }
+        }
+        if beat_frames.last().copied() != Some(best_idx) {
+            beat_frames.push(best_idx);
+        }
+        k += 1;
+    }
+
+    // 5. Select best 4/4 downbeat offset using onset + section_energy strength.
+    let mut best_bar_off = 0usize;
+    let mut best_bar_score = f64::NEG_INFINITY;
+    for off in 0..4usize {
+        let mut s = 0.0f64;
+        for &bf in beat_frames.iter().skip(off).step_by(4) {
+            let e = section_energy.get(bf).copied().unwrap_or(0.0) as f64;
+            s += flux[bf] + 0.5 * e;
+        }
+        if s > best_bar_score {
+            best_bar_score = s;
+            best_bar_off = off;
+        }
+    }
+
+    let beats: Vec<f64> = beat_frames.iter().map(|&f| (f as f64) / fps).collect();
+    let downbeats: Vec<f64> = beat_frames
+        .iter()
+        .skip(best_bar_off)
+        .step_by(4)
+        .map(|&f| (f as f64) / fps)
+        .collect();
+    let bpm_opt = (beats.len() >= 2).then_some(bpm);
+
+    DecodedBeats {
+        beats,
+        downbeats,
+        bpm: bpm_opt,
+    }
+}
+
+fn parse_camelot_key(raw: &str) -> Option<(u8, char)> {
+    let trimmed = raw.trim().to_ascii_uppercase();
+    if trimmed.len() < 2 || trimmed.len() > 3 {
+        return None;
+    }
+    let (num_str, mode_str) = trimmed.split_at(trimmed.len() - 1);
+    let num: u8 = num_str.parse().ok()?;
+    let mode = mode_str.chars().next()?;
+    if (1..=12).contains(&num) && (mode == 'A' || mode == 'B') {
+        Some((num, mode))
+    } else {
+        None
+    }
+}
+
+/// Returns harmonic compatibility in `[0.2, 1.0]` between two Camelot wheel keys (`1A..12B`).
+/// Returns `0.5` when either key is missing or malformed.
+pub fn camelot_compatibility_score(key_a: &str, key_b: &str) -> f64 {
+    let (Some((na, ma)), Some((nb, mb))) = (parse_camelot_key(key_a), parse_camelot_key(key_b))
+    else {
+        return 0.5;
+    };
+    let diff = {
+        let d = (na as i8 - nb as i8).abs();
+        d.min(12 - d)
+    };
+    if ma == mb {
+        match diff {
+            0 => 1.0,
+            1 => 0.9,
+            2 => 0.6,
+            _ => 0.2,
+        }
+    } else if diff == 0 {
+        0.9
+    } else {
+        0.2
+    }
+}
+
+fn sonata_mel_tables() -> &'static SonataMelTables {
+    static TABLES: OnceLock<SonataMelTables> = OnceLock::new();
+    TABLES.get_or_init(|| {
+        let n_freqs = SONATA_MEL_N_FFT / 2 + 1;
+        let dense = build_mel_filterbank(
+            SONATA_MEL_SAMPLE_RATE,
+            SONATA_MEL_N_FFT,
+            SONATA_MEL_N_MELS,
+            SONATA_MEL_F_MIN_HZ,
+            SONATA_MEL_F_MAX_HZ,
+        );
+        let mut sparse_mel = Vec::with_capacity(SONATA_MEL_N_MELS);
+        for m in 0..SONATA_MEL_N_MELS {
             let row = &dense[m * n_freqs..(m + 1) * n_freqs];
             let first = row.iter().position(|&w| w != 0.0);
             let last = row.iter().rposition(|&w| w != 0.0);
@@ -276,45 +769,38 @@ fn beat_this_tables() -> &'static BeatThisTables {
                 _ => sparse_mel.push((0, Vec::new())),
             }
         }
-        BeatThisTables {
-            window: hann_window(BEAT_THIS_N_FFT),
-            twiddles: build_twiddles(BEAT_THIS_N_FFT),
+        SonataMelTables {
+            window: hann_window(SONATA_MEL_N_FFT),
+            twiddles: build_twiddles(SONATA_MEL_N_FFT),
             sparse_mel,
         }
     })
 }
 
-fn umxhq_tables() -> &'static UmxhqTables {
-    static TABLES: OnceLock<UmxhqTables> = OnceLock::new();
-    TABLES.get_or_init(|| UmxhqTables {
-        window: hann_window(UMXHQ_N_FFT),
-        twiddles: build_twiddles(UMXHQ_N_FFT),
-    })
-}
-
-/// Computes Beat This log-Mel spectrogram (`22050 Hz`, `n_fft=1024`, `hop=441`, `128` Mel bins,
-/// `ln(1 + 1000 * mel)`), returning `(row_major_mel, num_frames)`.
-pub fn compute_beat_this_mel(mono_22050: &[f32]) -> (Vec<f32>, usize) {
+/// Computes 128-bin Slaney log-Mel spectrogram for Sonata Motif v2 and Cadence v1 (`22050 Hz`,
+/// `n_fft=1024`, `hop=441`, `128` Mel bins, `ln(1 + 1000 * mel)`), returning
+/// `(row_major_mel, num_frames)`.
+pub fn compute_sonata_mel_128(mono_22050: &[f32]) -> (Vec<f32>, usize) {
     if mono_22050.is_empty() {
         return (Vec::new(), 0);
     }
 
-    let pad = BEAT_THIS_N_FFT / 2;
+    let pad = SONATA_MEL_N_FFT / 2;
     let padded_len = mono_22050.len() + 2 * pad;
     let mut padded = vec![0.0f32; padded_len];
     padded[pad..pad + mono_22050.len()].copy_from_slice(mono_22050);
 
-    let num_frames = (padded_len - BEAT_THIS_N_FFT) / BEAT_THIS_HOP_LENGTH + 1;
-    let n_freqs = BEAT_THIS_N_FFT / 2 + 1;
-    let tables = beat_this_tables();
+    let num_frames = (padded_len - SONATA_MEL_N_FFT) / SONATA_MEL_HOP_LENGTH + 1;
+    let n_freqs = SONATA_MEL_N_FFT / 2 + 1;
+    let tables = sonata_mel_tables();
 
-    let mut scratch = vec![Complex::default(); BEAT_THIS_N_FFT];
+    let mut scratch = vec![Complex::default(); SONATA_MEL_N_FFT];
     let mut mag_frame = vec![0.0f32; n_freqs];
-    let mut mel_out = Vec::with_capacity(num_frames * BEAT_THIS_N_MELS);
+    let mut mel_out = Vec::with_capacity(num_frames * SONATA_MEL_N_MELS);
 
     for frame_idx in 0..num_frames {
-        let start = frame_idx * BEAT_THIS_HOP_LENGTH;
-        let frame = &padded[start..start + BEAT_THIS_N_FFT];
+        let start = frame_idx * SONATA_MEL_HOP_LENGTH;
+        let frame = &padded[start..start + SONATA_MEL_N_FFT];
         rfft_magnitudes_into(
             frame,
             &tables.window,
@@ -337,268 +823,6 @@ pub fn compute_beat_this_mel(mono_22050: &[f32]) -> (Vec<f32>, usize) {
     }
 
     (mel_out, num_frames)
-}
-
-/// Computes interleaved-input stereo STFT magnitudes (`44100 Hz`, `n_fft=4096`, `hop=1024`,
-/// `2049` bins) laid out as `[1, frames, 2, 2049]`, returning `(mag_data, frames)`.
-pub fn compute_umxhq_stft_mag(stereo_44100: &[f32]) -> (Vec<f32>, usize) {
-    let total_samples = stereo_44100.len() / 2;
-    if total_samples == 0 {
-        return (Vec::new(), 0);
-    }
-
-    let pad = UMXHQ_N_FFT / 2;
-    let padded_len = total_samples + 2 * pad;
-    let mut left = vec![0.0f32; padded_len];
-    let mut right = vec![0.0f32; padded_len];
-    for i in 0..total_samples {
-        left[pad + i] = stereo_44100[i * 2];
-        right[pad + i] = stereo_44100[i * 2 + 1];
-    }
-
-    let num_frames = (padded_len - UMXHQ_N_FFT) / UMXHQ_HOP_LENGTH + 1;
-    let tables = umxhq_tables();
-    let mut scratch = vec![Complex::default(); UMXHQ_N_FFT];
-    let mut mag_out = vec![0.0f32; num_frames * 2 * UMXHQ_FREQ_BINS];
-
-    for frame_idx in 0..num_frames {
-        let start = frame_idx * UMXHQ_HOP_LENGTH;
-        let base_out = frame_idx * 2 * UMXHQ_FREQ_BINS;
-        rfft_magnitudes_into(
-            &left[start..start + UMXHQ_N_FFT],
-            &tables.window,
-            &tables.twiddles,
-            &mut scratch,
-            &mut mag_out[base_out..base_out + UMXHQ_FREQ_BINS],
-        );
-        rfft_magnitudes_into(
-            &right[start..start + UMXHQ_N_FFT],
-            &tables.window,
-            &tables.twiddles,
-            &mut scratch,
-            &mut mag_out[base_out + UMXHQ_FREQ_BINS..base_out + 2 * UMXHQ_FREQ_BINS],
-        );
-    }
-
-    (mag_out, num_frames)
-}
-
-#[inline]
-fn sigmoid(x: f32) -> f32 {
-    if !x.is_finite() {
-        return 0.0;
-    }
-    1.0 / (1.0 + (-x).exp())
-}
-
-fn pick_activation_peaks(
-    probs: &[f32],
-    fps: f64,
-    threshold: f32,
-    local_radius_secs: f64,
-    min_spacing_secs: f64,
-) -> Vec<f64> {
-    if probs.is_empty() || !fps.is_finite() || fps <= 0.0 {
-        return Vec::new();
-    }
-    let radius = (local_radius_secs * fps).round().max(1.0) as usize;
-    let mut candidates: Vec<(usize, f32)> = Vec::new();
-
-    for (idx, &p) in probs.iter().enumerate() {
-        if !p.is_finite() || p < threshold {
-            continue;
-        }
-        let lo = idx.saturating_sub(radius);
-        let hi = (idx + radius).min(probs.len() - 1);
-        let is_local_max = probs[lo..=hi].iter().enumerate().all(|(offset, &other)| {
-            let neighbor_idx = lo + offset;
-            if neighbor_idx == idx {
-                true
-            } else if neighbor_idx < idx {
-                p > other
-            } else {
-                p >= other
-            }
-        });
-        if is_local_max {
-            candidates.push((idx, p));
-        }
-    }
-
-    // Greedy non-maximum suppression prioritizing strongest activations.
-    candidates.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-
-    let mut chosen_times: Vec<f64> = Vec::with_capacity(candidates.len());
-    for (idx, _) in candidates {
-        let time = (idx as f64) / fps;
-        if chosen_times
-            .iter()
-            .all(|&existing| (existing - time).abs() >= min_spacing_secs)
-        {
-            chosen_times.push(time);
-        }
-    }
-    chosen_times.sort_by(f64::total_cmp);
-    chosen_times
-}
-
-fn normalize_bpm_octave(raw_bpm: f64) -> Option<f64> {
-    if !raw_bpm.is_finite() || raw_bpm <= 0.0 {
-        return None;
-    }
-    let mut bpm = raw_bpm;
-    while bpm < MIN_NORM_BPM {
-        bpm *= 2.0;
-    }
-    while bpm > MAX_NORM_BPM {
-        bpm *= 0.5;
-    }
-    Some(bpm)
-}
-
-/// Decodes Beat This frame-level logits into beat/downbeat timestamps and an octave-normalized
-/// BPM (`60.0..=180.0`) via sigmoid, peak picking, median IBI, and downbeat snapping.
-pub fn decode_beat_this_activations(
-    beat_logits: &[f32],
-    downbeat_logits: &[f32],
-    fps: f64,
-) -> DecodedBeats {
-    if beat_logits.is_empty() || !fps.is_finite() || fps <= 0.0 {
-        return DecodedBeats {
-            beats: Vec::new(),
-            downbeats: Vec::new(),
-            bpm: None,
-        };
-    }
-
-    let beat_probs: Vec<f32> = beat_logits.iter().copied().map(sigmoid).collect();
-    let downbeat_probs: Vec<f32> = downbeat_logits.iter().copied().map(sigmoid).collect();
-
-    let beats = pick_activation_peaks(&beat_probs, fps, 0.5, 0.06, 0.25);
-    let raw_downbeats = pick_activation_peaks(&downbeat_probs, fps, 0.5, 0.08, 0.45);
-
-    // Snap each downbeat peak to the nearest beat within 120 ms when aligned.
-    let mut downbeats: Vec<f64> = Vec::with_capacity(raw_downbeats.len());
-    for db in raw_downbeats {
-        let snapped = beats
-            .iter()
-            .copied()
-            .min_by(|a, b| (a - db).abs().total_cmp(&(b - db).abs()))
-            .filter(|&nearest| (nearest - db).abs() <= 0.12)
-            .unwrap_or(db);
-        if downbeats
-            .last()
-            .is_none_or(|&prev| (snapped - prev).abs() >= 0.25)
-        {
-            downbeats.push(snapped);
-        }
-    }
-
-    let mut ibis: Vec<f64> = beats
-        .windows(2)
-        .filter_map(|pair| {
-            let dt = pair[1] - pair[0];
-            (dt > 0.15 && dt < 2.5).then_some(dt)
-        })
-        .collect();
-
-    let bpm = if ibis.is_empty() {
-        None
-    } else {
-        ibis.sort_by(f64::total_cmp);
-        let mid = ibis.len() / 2;
-        let median_ibi = if ibis.len().is_multiple_of(2) {
-            0.5 * (ibis[mid - 1] + ibis[mid])
-        } else {
-            ibis[mid]
-        };
-        normalize_bpm_octave(60.0 / median_ibi)
-    };
-
-    DecodedBeats {
-        beats,
-        downbeats,
-        bpm,
-    }
-}
-
-/// Computes a `[0.0, 1.0]` vocal-to-mix RMS ratio envelope in the `150..=4500 Hz` band
-/// binned at `hop_secs` (typically `1.0` second per bin).
-pub fn compute_vocal_activity_envelope(
-    mix_mag: &[f32],
-    vocals_mag: &[f32],
-    frames: usize,
-    sample_rate: u32,
-    hop_length: usize,
-    hop_secs: f64,
-) -> Vec<f32> {
-    if frames == 0
-        || sample_rate == 0
-        || hop_length == 0
-        || !hop_secs.is_finite()
-        || hop_secs < 0.005
-    {
-        return Vec::new();
-    }
-    let Some(expected_len) = frames
-        .checked_mul(2)
-        .and_then(|n| n.checked_mul(UMXHQ_FREQ_BINS))
-    else {
-        return Vec::new();
-    };
-    if mix_mag.len() < expected_len || vocals_mag.len() < expected_len {
-        return Vec::new();
-    }
-
-    let n_fft = (UMXHQ_FREQ_BINS - 1) * 2;
-    let bin_lo = ((VOCAL_BAND_MIN_HZ * (n_fft as f64)) / f64::from(sample_rate)).ceil() as usize;
-    let bin_hi = (((VOCAL_BAND_MAX_HZ * (n_fft as f64)) / f64::from(sample_rate)).floor() as usize)
-        .min(UMXHQ_FREQ_BINS - 1);
-    if bin_lo > bin_hi {
-        return Vec::new();
-    }
-
-    let frame_secs = (hop_length as f64) / f64::from(sample_rate);
-    let total_secs = (frames as f64) * frame_secs;
-    let raw_bins = (total_secs / hop_secs).ceil();
-    if !raw_bins.is_finite() || raw_bins < 0.0 || raw_bins > 65_536.0 {
-        return Vec::new();
-    }
-    let num_bins = (raw_bins as usize).clamp(1, 65_536);
-
-    let mut mix_sq = vec![0.0f64; num_bins];
-    let mut vocal_sq = vec![0.0f64; num_bins];
-
-    for frame_idx in 0..frames {
-        let bin = (((frame_idx as f64) * frame_secs) / hop_secs).floor() as usize;
-        let out_bin = bin.min(num_bins - 1);
-        let frame_base = frame_idx * 2 * UMXHQ_FREQ_BINS;
-        for ch in 0..2 {
-            let ch_base = frame_base + ch * UMXHQ_FREQ_BINS;
-            for k in bin_lo..=bin_hi {
-                let m = f64::from(mix_mag[ch_base + k]);
-                let v = f64::from(vocals_mag[ch_base + k]);
-                if m.is_finite() {
-                    mix_sq[out_bin] += m * m;
-                }
-                if v.is_finite() {
-                    vocal_sq[out_bin] += v * v;
-                }
-            }
-        }
-    }
-
-    mix_sq
-        .iter()
-        .zip(vocal_sq.iter())
-        .map(|(&m, &v)| {
-            if m <= 1e-12 {
-                0.0
-            } else {
-                ((v / m).sqrt()).clamp(0.0, 1.0) as f32
-            }
-        })
-        .collect()
 }
 
 /// Estimates `(intro_end_secs, outro_start_secs)` from mono PCM energy and vocal activity.
@@ -853,138 +1077,18 @@ mod tests {
     }
 
     #[test]
-    fn beat_this_mel_produces_expected_shape_and_finite_values() {
+    fn sonata_mel_128_produces_expected_shape_and_finite_values() {
         // 1.0 second of 22050 Hz sine wave -> 51 frames (center padded: 22050 + 1024 - 1024) / 441 + 1
-        let samples: Vec<f32> = (0..BEAT_THIS_SAMPLE_RATE as usize)
+        let samples: Vec<f32> = (0..SONATA_MEL_SAMPLE_RATE as usize)
             .map(|i| {
-                (2.0 * PI * 440.0 * (i as f64) / f64::from(BEAT_THIS_SAMPLE_RATE)).sin() as f32
+                (2.0 * PI * 440.0 * (i as f64) / f64::from(SONATA_MEL_SAMPLE_RATE)).sin() as f32
             })
             .collect();
-        let (mel, frames) = compute_beat_this_mel(&samples);
+        let (mel, frames) = compute_sonata_mel_128(&samples);
         assert_eq!(frames, 51);
-        assert_eq!(mel.len(), frames * BEAT_THIS_N_MELS);
+        assert_eq!(mel.len(), frames * SONATA_MEL_N_MELS);
         assert!(mel.iter().all(|v| v.is_finite() && *v >= 0.0));
         assert!(mel.iter().any(|&v| v > 1.0));
-    }
-
-    #[test]
-    fn umxhq_stft_mag_produces_expected_stereo_shape() {
-        // 1.0 second of 44100 Hz interleaved stereo -> 45 frames
-        let mut stereo = Vec::with_capacity((UMXHQ_SAMPLE_RATE as usize) * 2);
-        for i in 0..UMXHQ_SAMPLE_RATE as usize {
-            let l = (2.0 * PI * 300.0 * (i as f64) / f64::from(UMXHQ_SAMPLE_RATE)).sin() as f32;
-            let r = (2.0 * PI * 600.0 * (i as f64) / f64::from(UMXHQ_SAMPLE_RATE)).sin() as f32;
-            stereo.push(l);
-            stereo.push(r);
-        }
-        let (mag, frames) = compute_umxhq_stft_mag(&stereo);
-        assert_eq!(frames, 44);
-        assert_eq!(mag.len(), frames * 2 * UMXHQ_FREQ_BINS);
-        assert!(mag.iter().all(|v| v.is_finite() && *v >= 0.0));
-    }
-
-    #[test]
-    fn decodes_beats_octave_folds_bpm_and_snaps_downbeats() {
-        // 120 BPM = 0.5s per beat = 25 frames at 50 fps.
-        // Test 300 frames (6.0 seconds). Beats at frames 25, 50, 75, ..., 275.
-        let frames = 300usize;
-        let mut beat_logits = vec![-6.0f32; frames];
-        let mut downbeat_logits = vec![-6.0f32; frames];
-
-        for frame in (25..=275).step_by(25) {
-            beat_logits[frame] = 6.0;
-        }
-        // Downbeat slightly offset by 1 frame (20ms) from beats at 25 and 125 -> should snap!
-        downbeat_logits[26] = 6.0;
-        downbeat_logits[124] = 6.0;
-
-        let decoded = decode_beat_this_activations(&beat_logits, &downbeat_logits, BEAT_THIS_FPS);
-        assert_eq!(decoded.beats.len(), 11);
-        assert!((decoded.beats[0] - 0.5).abs() < 1e-6);
-        assert!((decoded.beats[1] - 1.0).abs() < 1e-6);
-        let bpm = decoded.bpm.expect("bpm");
-        assert!((bpm - 120.0).abs() < 1e-3, "got bpm={bpm}");
-
-        // Downbeats snapped cleanly to exact beat timestamps 0.5 and 2.5.
-        assert_eq!(decoded.downbeats.len(), 2);
-        assert!((decoded.downbeats[0] - 0.5).abs() < 1e-6);
-        assert!((decoded.downbeats[1] - 2.5).abs() < 1e-6);
-
-        // Octave folding: 40 BPM (1.5s IBI = 75 frames) folds up to 80 BPM;
-        // 200 BPM (0.3s IBI = 15 frames) folds down to 100 BPM.
-        let mut slow_beats = vec![-6.0f32; 400];
-        for frame in (50..350).step_by(75) {
-            slow_beats[frame] = 5.0;
-        }
-        let slow = decode_beat_this_activations(&slow_beats, &vec![-6.0; 400], BEAT_THIS_FPS);
-        assert!((slow.bpm.unwrap() - 80.0).abs() < 1e-3);
-
-        let mut fast_beats = vec![-6.0f32; 200];
-        for frame in (15..180).step_by(15) {
-            fast_beats[frame] = 5.0;
-        }
-        let fast = decode_beat_this_activations(&fast_beats, &vec![-6.0; 200], BEAT_THIS_FPS);
-        assert!((fast.bpm.unwrap() - 100.0).abs() < 1e-3);
-    }
-
-    #[test]
-    fn vocal_activity_envelope_distinguishes_vocal_from_instrumental_bins() {
-        // 44100 Hz / 1024 hop ≈ 43.066 frames/sec -> 172 frames ≈ 4.0 seconds.
-        let frames = 172usize;
-        let stride = 2 * UMXHQ_FREQ_BINS;
-        let mut mix_mag = vec![0.0f32; frames * stride];
-        let mut vocals_mag = vec![0.0f32; frames * stride];
-
-        // Vocal bin inside 150..4500 Hz (~1000 Hz -> bin ~93).
-        let vocal_bin = 93usize;
-        // Sub-bass bin below 150 Hz (~43 Hz -> bin 4) should be ignored.
-        let sub_bin = 4usize;
-
-        for f in 0..frames {
-            for ch in 0..2 {
-                let idx_v = f * stride + ch * UMXHQ_FREQ_BINS + vocal_bin;
-                let idx_s = f * stride + ch * UMXHQ_FREQ_BINS + sub_bin;
-                mix_mag[idx_v] = 1.0;
-                mix_mag[idx_s] = 10.0;
-                // Frames 44..130 (~1.02..3.02s) have strong vocals; bin 0 and bin 3 are instrumental.
-                if (44..130).contains(&f) {
-                    vocals_mag[idx_v] = 0.85;
-                } else {
-                    vocals_mag[idx_v] = 0.05;
-                }
-                vocals_mag[idx_s] = 10.0; // outside 150..4500 Hz, must not affect ratio
-            }
-        }
-
-        let env = compute_vocal_activity_envelope(
-            &mix_mag,
-            &vocals_mag,
-            frames,
-            UMXHQ_SAMPLE_RATE,
-            UMXHQ_HOP_LENGTH,
-            VOCAL_ACTIVITY_HOP_SECS,
-        );
-        assert_eq!(env.len(), 4);
-        assert!(
-            env[0] < 0.1,
-            "bin 0 expected low vocal activity: {}",
-            env[0]
-        );
-        assert!(
-            env[1] > 0.8,
-            "bin 1 expected high vocal activity: {}",
-            env[1]
-        );
-        assert!(
-            env[2] > 0.8,
-            "bin 2 expected high vocal activity: {}",
-            env[2]
-        );
-        assert!(
-            env[3] < 0.1,
-            "bin 3 expected low vocal activity: {}",
-            env[3]
-        );
     }
 
     #[test]
@@ -1007,60 +1111,136 @@ mod tests {
     }
 
     #[test]
-    fn vocal_activity_envelope_rejects_excessive_bins_and_overflow() {
-        let tiny_hop =
-            compute_vocal_activity_envelope(&[0.0; 1024], &[0.0; 1024], 1, 44100, 512, 1e-12);
-        assert!(tiny_hop.is_empty());
-
-        let huge_frames = compute_vocal_activity_envelope(&[], &[], usize::MAX, 44100, 512, 0.5);
-        assert!(huge_frames.is_empty());
-    }
-
-    #[test]
-    fn sparse_beat_this_mel_matches_dense_filterbank() {
-        let pcm: Vec<f32> = (0..BEAT_THIS_SAMPLE_RATE)
+    fn sparse_sonata_mel_128_matches_dense_filterbank() {
+        let pcm: Vec<f32> = (0..SONATA_MEL_SAMPLE_RATE)
             .map(|i| {
-                (2.0 * PI * 440.0 * (i as f64) / f64::from(BEAT_THIS_SAMPLE_RATE)).sin() as f32
+                (2.0 * PI * 440.0 * (i as f64) / f64::from(SONATA_MEL_SAMPLE_RATE)).sin() as f32
             })
             .collect();
-        let (sparse_mel, num_frames) = compute_beat_this_mel(&pcm);
-        assert_eq!(sparse_mel.len(), num_frames * BEAT_THIS_N_MELS);
+        let (sparse_mel, num_frames) = compute_sonata_mel_128(&pcm);
+        assert_eq!(sparse_mel.len(), num_frames * SONATA_MEL_N_MELS);
 
         let dense_bank = build_mel_filterbank(
-            BEAT_THIS_SAMPLE_RATE,
-            BEAT_THIS_N_FFT,
-            BEAT_THIS_N_MELS,
-            BEAT_THIS_F_MIN_HZ,
-            BEAT_THIS_F_MAX_HZ,
+            SONATA_MEL_SAMPLE_RATE,
+            SONATA_MEL_N_FFT,
+            SONATA_MEL_N_MELS,
+            SONATA_MEL_F_MIN_HZ,
+            SONATA_MEL_F_MAX_HZ,
         );
-        let pad = BEAT_THIS_N_FFT / 2;
+        let pad = SONATA_MEL_N_FFT / 2;
         let mut padded = vec![0.0f32; pcm.len() + 2 * pad];
         padded[pad..pad + pcm.len()].copy_from_slice(&pcm);
-        let n_freqs = BEAT_THIS_N_FFT / 2 + 1;
-        let window = hann_window(BEAT_THIS_N_FFT);
-        let twiddles = build_twiddles(BEAT_THIS_N_FFT);
-        let mut scratch = vec![Complex::default(); BEAT_THIS_N_FFT];
+        let n_freqs = SONATA_MEL_N_FFT / 2 + 1;
+        let window = hann_window(SONATA_MEL_N_FFT);
+        let twiddles = build_twiddles(SONATA_MEL_N_FFT);
+        let mut scratch = vec![Complex::default(); SONATA_MEL_N_FFT];
         let mut mag = vec![0.0f32; n_freqs];
 
         for frame_idx in 0..num_frames {
-            let start = frame_idx * BEAT_THIS_HOP_LENGTH;
+            let start = frame_idx * SONATA_MEL_HOP_LENGTH;
             rfft_magnitudes_into(
-                &padded[start..start + BEAT_THIS_N_FFT],
+                &padded[start..start + SONATA_MEL_N_FFT],
                 &window,
                 &twiddles,
                 &mut scratch,
                 &mut mag,
             );
-            for m in 0..BEAT_THIS_N_MELS {
+            for m in 0..SONATA_MEL_N_MELS {
                 let row = &dense_bank[m * n_freqs..(m + 1) * n_freqs];
                 let mut acc = 0.0f64;
                 for (&v, &w) in mag.iter().zip(row.iter()) {
                     acc += f64::from(v) * f64::from(w);
                 }
                 let expected = (1.0 + 1_000.0 * acc.max(0.0)).ln() as f32;
-                let got = sparse_mel[frame_idx * BEAT_THIS_N_MELS + m];
+                let got = sparse_mel[frame_idx * SONATA_MEL_N_MELS + m];
                 assert!((got - expected).abs() < 1e-5);
             }
         }
+    }
+
+    #[test]
+    fn verse_mel_16k_matches_naive_dft_and_shape() {
+        let pcm: Vec<f32> = (0..(VERSE_SAMPLE_RATE as usize / 2))
+            .map(|i| {
+                (2.0 * PI * 520.0 * (i as f64) / f64::from(VERSE_SAMPLE_RATE)).sin() as f32 * 0.6
+            })
+            .collect();
+        let (mel, num_frames) = compute_verse_mel_16k(&pcm);
+        let expected_frames = (pcm.len() + VERSE_N_FFT - VERSE_N_FFT) / VERSE_HOP_LENGTH + 1;
+        assert_eq!(num_frames, expected_frames);
+        assert_eq!(mel.len(), num_frames * VERSE_N_MELS);
+        assert!(mel.iter().all(|v| v.is_finite()));
+
+        // Verify frame 10 against naive O(N^2) 400-pt DFT.
+        let pad = VERSE_N_FFT / 2;
+        let mut padded = vec![0.0f32; pcm.len() + 2 * pad];
+        padded[pad..pad + pcm.len()].copy_from_slice(&pcm);
+        let win = hann_window(VERSE_N_FFT);
+        let dense = build_mel_filterbank(
+            VERSE_SAMPLE_RATE,
+            VERSE_N_FFT,
+            VERSE_N_MELS,
+            VERSE_F_MIN_HZ,
+            VERSE_F_MAX_HZ,
+        );
+        let n_freqs = VERSE_N_FFT / 2 + 1;
+        let check_frame = 10usize;
+        let start = check_frame * VERSE_HOP_LENGTH;
+        let mut mags = vec![0.0f64; n_freqs];
+        for (k, mag) in mags.iter_mut().enumerate() {
+            let mut re = 0.0f64;
+            let mut im = 0.0f64;
+            for n in 0..VERSE_N_FFT {
+                let x = f64::from(padded[start + n] * win[n]);
+                let angle = -2.0 * PI * (k as f64) * (n as f64) / (VERSE_N_FFT as f64);
+                re += x * angle.cos();
+                im += x * angle.sin();
+            }
+            *mag = re.hypot(im);
+        }
+        for m in 0..VERSE_N_MELS {
+            let row = &dense[m * n_freqs..(m + 1) * n_freqs];
+            let acc: f64 = mags
+                .iter()
+                .zip(row.iter())
+                .map(|(&v, &w)| v * f64::from(w))
+                .sum();
+            let expected = (acc as f32).max(VERSE_LOG_FLOOR).ln();
+            let got = mel[check_frame * VERSE_N_MELS + m];
+            assert!(
+                (got - expected).abs() < 1e-4,
+                "bin {m}: got {got}, expected {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn estimate_beats_from_mel_and_energy_detects_synthetic_120_bpm() {
+        let frames = 400usize;
+        let n_mels = 128usize;
+        let mut mel = vec![0.1f32; frames * n_mels];
+        let mut energy = vec![0.2f32; frames];
+        // 120 BPM at 50 fps -> kick pulse every 25 frames.
+        for t in (0..frames).step_by(25) {
+            for m in 0..32 {
+                mel[t * n_mels + m] = 4.0;
+            }
+            energy[t] = if t % 100 == 0 { 1.0 } else { 0.7 };
+        }
+        let decoded = estimate_beats_from_mel_and_energy(&mel, frames, n_mels, &energy, 50.0);
+        let bpm = decoded.bpm.expect("estimated bpm");
+        assert!((bpm - 120.0).abs() < 3.0, "expected ~120 BPM, got {bpm}");
+        assert!(decoded.beats.len() >= 10);
+        assert!(!decoded.downbeats.is_empty());
+    }
+
+    #[test]
+    fn camelot_compatibility_score_matches_wheel_rules() {
+        assert!((camelot_compatibility_score("8A", "8A") - 1.0).abs() < 1e-9);
+        assert!((camelot_compatibility_score("12A", "1A") - 0.9).abs() < 1e-9);
+        assert!((camelot_compatibility_score("8A", "8B") - 0.9).abs() < 1e-9);
+        assert!((camelot_compatibility_score("8A", "10A") - 0.6).abs() < 1e-9);
+        assert!((camelot_compatibility_score("8A", "2B") - 0.2).abs() < 1e-9);
+        assert!((camelot_compatibility_score("invalid", "8A") - 0.5).abs() < 1e-9);
     }
 }

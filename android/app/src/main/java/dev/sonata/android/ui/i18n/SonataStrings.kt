@@ -627,14 +627,25 @@ data class SettingsStrings(
     val crossfade: String,
     val automixTitle: String,
     val automixDesc: String,
-    val automixModelsLabel: String,
-    val automixModelsReady: String,
-    val automixModelsMissing: String,
-    val automixModelsDownloading: String,
-    val automixDownloadModels: String,
-    val automixDeleteModels: String,
-    val automixModelsReleaseMissing: String,
-    val automixModelsFallbackHint: String,
+    val aiModelsHeader: String,
+    val aiModelsFooter: String,
+    val aiModelsStatusVerified: String,
+    val aiModelsStatusMissing: String,
+    val aiModelsStatusVerifying: String,
+    val aiModelsAnalyzedCount: (Long) -> String,
+    val aiModelsAlignedCount: (Long) -> String,
+    val aiModelsCadenceTitle: String,
+    val aiModelsCadenceDesc: String,
+    val aiModelsCadenceBadge: String,
+    val aiModelsMotifTitle: String,
+    val aiModelsMotifDesc: String,
+    val aiModelsMotifBadge: String,
+    val aiModelsVerseTitle: String,
+    val aiModelsVerseDesc: String,
+    val aiModelsVerseBadge: String,
+    val aiModelsVerseLyricsToggle: String,
+    val mixingCadenceBadge: String,
+    val lyricsVerseBadge: String,
     val skipSilenceDesc: String,
     val sleepTimerFadeOut: String,
     val sleepTimerFadeOutDesc: String,
@@ -870,6 +881,8 @@ data class DiscordStrings(
     val discordShowArtworkDesc: String,
     val discordShowButtons: String,
     val discordShowButtonsDesc: String,
+    val discordSimpleSummaryTitle: String,
+    val discordSimpleSummaryDesc: String,
     val discordStatusLabel: String,
     val discordStatusConnected: String,
     val discordStatusConnectedAs: (String) -> String,
@@ -913,8 +926,8 @@ data class LyricShareStrings(
     val formatVideo: String,
     val formatImage: String,
     val styleGradient: String,
-    val styleApple: String,
-    val styleSpotify: String,
+    val styleAmbient: String,
+    val styleClassic: String,
     val switchToCard: String,
     val switchToStory: String,
     val showSonataLogo: String,
@@ -1204,8 +1217,8 @@ private val EnglishLyricShareStrings = LyricShareStrings(
     formatVideo = "Video",
     formatImage = "Image",
     styleGradient = "Gradient",
-    styleApple = "Apple",
-    styleSpotify = "Spotify",
+    styleAmbient = "Ambient",
+    styleClassic = "Classic",
     switchToCard = "Switch to Card",
     switchToStory = "Switch to Story",
     showSonataLogo = "Show Sonata logo",
@@ -1407,8 +1420,8 @@ private val TurkishLyricShareStrings = LyricShareStrings(
     formatVideo = "Video",
     formatImage = "Görsel",
     styleGradient = "Gradyan",
-    styleApple = "Apple",
-    styleSpotify = "Spotify",
+    styleAmbient = "Ambiyans",
+    styleClassic = "Klasik",
     switchToCard = "Karta dönüştür",
     switchToStory = "Hikâyeye dönüştür",
     showSonataLogo = "Sonata logosunu göster",
@@ -1604,8 +1617,8 @@ private val RussianLyricShareStrings = LyricShareStrings(
     formatVideo = "Видео",
     formatImage = "Картинка",
     styleGradient = "Градиент",
-    styleApple = "Apple",
-    styleSpotify = "Spotify",
+    styleAmbient = "Эмбиент",
+    styleClassic = "Классика",
     switchToCard = "В карточку",
     switchToStory = "В историю",
     showSonataLogo = "Показывать логотип Sonata",
@@ -2717,14 +2730,25 @@ data class SonataStrings(
     val crossfade: String get() = settings.crossfade
     val automixTitle: String get() = settings.automixTitle
     val automixDesc: String get() = settings.automixDesc
-    val automixModelsLabel: String get() = settings.automixModelsLabel
-    val automixModelsReady: String get() = settings.automixModelsReady
-    val automixModelsMissing: String get() = settings.automixModelsMissing
-    val automixModelsDownloading: String get() = settings.automixModelsDownloading
-    val automixDownloadModels: String get() = settings.automixDownloadModels
-    val automixDeleteModels: String get() = settings.automixDeleteModels
-    val automixModelsReleaseMissing: String get() = settings.automixModelsReleaseMissing
-    val automixModelsFallbackHint: String get() = settings.automixModelsFallbackHint
+    val aiModelsHeader: String get() = settings.aiModelsHeader
+    val aiModelsFooter: String get() = settings.aiModelsFooter
+    val aiModelsStatusVerified: String get() = settings.aiModelsStatusVerified
+    val aiModelsStatusMissing: String get() = settings.aiModelsStatusMissing
+    val aiModelsStatusVerifying: String get() = settings.aiModelsStatusVerifying
+    val aiModelsAnalyzedCount: (Long) -> String get() = settings.aiModelsAnalyzedCount
+    val aiModelsAlignedCount: (Long) -> String get() = settings.aiModelsAlignedCount
+    val aiModelsCadenceTitle: String get() = settings.aiModelsCadenceTitle
+    val aiModelsCadenceDesc: String get() = settings.aiModelsCadenceDesc
+    val aiModelsCadenceBadge: String get() = settings.aiModelsCadenceBadge
+    val aiModelsMotifTitle: String get() = settings.aiModelsMotifTitle
+    val aiModelsMotifDesc: String get() = settings.aiModelsMotifDesc
+    val aiModelsMotifBadge: String get() = settings.aiModelsMotifBadge
+    val aiModelsVerseTitle: String get() = settings.aiModelsVerseTitle
+    val aiModelsVerseDesc: String get() = settings.aiModelsVerseDesc
+    val aiModelsVerseBadge: String get() = settings.aiModelsVerseBadge
+    val aiModelsVerseLyricsToggle: String get() = settings.aiModelsVerseLyricsToggle
+    val mixingCadenceBadge: String get() = settings.mixingCadenceBadge
+    val lyricsVerseBadge: String get() = settings.lyricsVerseBadge
     val skipSilenceDesc: String get() = settings.skipSilenceDesc
     val sleepTimerFadeOut: String get() = settings.sleepTimerFadeOut
     val sleepTimerFadeOutDesc: String get() = settings.sleepTimerFadeOutDesc
@@ -2928,6 +2952,8 @@ data class SonataStrings(
     val discordShowArtworkDesc: String get() = discord.discordShowArtworkDesc
     val discordShowButtons: String get() = discord.discordShowButtons
     val discordShowButtonsDesc: String get() = discord.discordShowButtonsDesc
+    val discordSimpleSummaryTitle: String get() = discord.discordSimpleSummaryTitle
+    val discordSimpleSummaryDesc: String get() = discord.discordSimpleSummaryDesc
     val discordStatusLabel: String get() = discord.discordStatusLabel
     val discordStatusConnected: String get() = discord.discordStatusConnected
     val discordStatusConnectedAs: (String) -> String get() = discord.discordStatusConnectedAs
@@ -3673,15 +3699,26 @@ val EnglishSonataStrings = SonataStrings(
         autoplayDesc = "Continue playing personalized related tracks when queue finishes",
         crossfade = "Crossfade",
         automixTitle = "Automix",
-        automixDesc = "Beat-aligned, vocal-aware transitions using on-device ONNX models",
-        automixModelsLabel = "Automix ONNX Models",
-        automixModelsReady = "Ready",
-        automixModelsMissing = "Not downloaded",
-        automixModelsDownloading = "Downloading...",
-        automixDownloadModels = "Download Models",
-        automixDeleteModels = "Delete Models",
-        automixModelsReleaseMissing = "Automix models release (automix-models-v1) is not published yet on GitHub",
-        automixModelsFallbackHint = "Falls back to plain crossfade until ONNX models are downloaded",
+        automixDesc = "Beat-aligned, vocal-aware transitions powered by Sonata Cadence v2",
+        aiModelsHeader = "On-Device AI Models",
+        aiModelsFooter = "All three Sonata ONNX models are bundled offline, SHA-256 verified, and run privately on your device.",
+        aiModelsStatusVerified = "Verified",
+        aiModelsStatusMissing = "Missing",
+        aiModelsStatusVerifying = "Checking…",
+        aiModelsAnalyzedCount = { n -> "$n analyzed" },
+        aiModelsAlignedCount = { n -> "$n aligned" },
+        aiModelsCadenceTitle = "Sonata Cadence v2",
+        aiModelsCadenceDesc = "Vocal activity, section energy & 24-key Camelot harmony for beat-aligned Automix transitions",
+        aiModelsCadenceBadge = "Cadence v1 · 1.8 MB",
+        aiModelsMotifTitle = "Sonata Motif v2",
+        aiModelsMotifDesc = "64-D acoustic embeddings, 4 moods & 20 genres fused with listening history for Smart Mixes",
+        aiModelsMotifBadge = "Motif v2 · 7.0 MB",
+        aiModelsVerseTitle = "Sonata Verse v1",
+        aiModelsVerseDesc = "Multilingual singing-voice CTC forced alignment to time-sync plain lyrics offline",
+        aiModelsVerseBadge = "Verse v1 · 13.3 MB",
+        aiModelsVerseLyricsToggle = "Auto-sync plain lyrics (Verse v1)",
+        mixingCadenceBadge = "Cadence v1",
+        lyricsVerseBadge = "Sonata Verse v1",
         skipSilenceDesc = "Shorten silent gaps during playback",
         sleepTimerFadeOut = "Sleep Timer Fade Out",
         sleepTimerFadeOutDesc = "Gently lower volume over the final seconds before pausing",
@@ -3831,6 +3868,8 @@ val EnglishSonataStrings = SonataStrings(
         discordShowArtworkDesc = "Proxy album covers through Discord external assets",
         discordShowButtons = "Show Listen Button",
         discordShowButtonsDesc = "Include a Listen on Sonata button on your activity card",
+        discordSimpleSummaryTitle = "Artwork, Song Title & Artist",
+        discordSimpleSummaryDesc = "Always includes Listening status, artwork, track title, artist, and permanent \"Listen on <Platform>\" + \"Get Sonata\" buttons.",
         discordStatusLabel = "Connection Status",
         discordStatusConnected = "Connected",
         discordStatusConnectedAs = { user -> "Connected as $user" },
@@ -4585,15 +4624,26 @@ val TurkishSonataStrings = SonataStrings(
         autoplayDesc = "Liste veya sıra bittiğinde kişiselleştirilmiş benzer şarkılarla devam et",
         crossfade = "Geçiş (Crossfade)",
         automixTitle = "Automix",
-        automixDesc = "Cihaz içi ONNX modelleriyle ritme ve vokale duyarlı akıllı geçişler",
-        automixModelsLabel = "Automix ONNX Modelleri",
-        automixModelsReady = "Hazır",
-        automixModelsMissing = "İndirilmedi",
-        automixModelsDownloading = "İndiriliyor...",
-        automixDownloadModels = "Modelleri İndir",
-        automixDeleteModels = "Modelleri Sil",
-        automixModelsReleaseMissing = "Automix model sürümü (automix-models-v1) henüz GitHub'da yayınlanmadı",
-        automixModelsFallbackHint = "ONNX modelleri indirilene kadar standart crossfade uygulanır",
+        automixDesc = "Sonata Cadence v2 destekli ritme ve vokale duyarlı akıllı geçişler",
+        aiModelsHeader = "Cihaz İçi Yapay Zeka Modelleri",
+        aiModelsFooter = "Üç Sonata ONNX modeli de uygulamaya gömülüdür, SHA-256 doğrulamalıdır ve tamamen cihazınızda gizli çalışır.",
+        aiModelsStatusVerified = "Doğrulandı",
+        aiModelsStatusMissing = "Eksik",
+        aiModelsStatusVerifying = "Kontrol ediliyor…",
+        aiModelsAnalyzedCount = { n -> "$n analiz edildi" },
+        aiModelsAlignedCount = { n -> "$n hizalandı" },
+        aiModelsCadenceTitle = "Sonata Cadence v2",
+        aiModelsCadenceDesc = "Ritme hizalı Automix geçişleri için vokal aktivitesi, bölüm enerjisi ve 24 anahtarlı Camelot uyumu",
+        aiModelsCadenceBadge = "Cadence v1 · 1,8 MB",
+        aiModelsMotifTitle = "Sonata Motif v2",
+        aiModelsMotifDesc = "Akıllı Miksler için dinleme geçmişiyle birleşen 64-D akustik vektör, 4 ruh hali ve 20 tür",
+        aiModelsMotifBadge = "Motif v2 · 7,0 MB",
+        aiModelsVerseTitle = "Sonata Verse v1",
+        aiModelsVerseDesc = "Düz şarkı sözlerini çevrimdışı senkronize eden çok dilli CTC vokal hizalama",
+        aiModelsVerseBadge = "Verse v1 · 13,3 MB",
+        aiModelsVerseLyricsToggle = "Düz sözleri otomatik hizala (Verse v1)",
+        mixingCadenceBadge = "Cadence v1",
+        lyricsVerseBadge = "Sonata Verse v1",
         skipSilenceDesc = "Oynatma sırasındaki sessiz boşlukları atla",
         sleepTimerFadeOut = "Uyku Zamanlayıcısı Kısılması",
         sleepTimerFadeOutDesc = "Duraklatmadan önceki son saniyelerde sesi yavaşça kıs",
@@ -4743,6 +4793,8 @@ val TurkishSonataStrings = SonataStrings(
         discordShowArtworkDesc = "Albüm kapaklarını Discord harici varlıkları üzerinden ilet",
         discordShowButtons = "Dinle Düğmesini Göster",
         discordShowButtonsDesc = "Etkinlik kartında Sonata'da Dinle düğmesini göster",
+        discordSimpleSummaryTitle = "Kapak, Şarkı Adı ve Sanatçı",
+        discordSimpleSummaryDesc = "Dinliyor durumu, kapak, şarkı adı, sanatçı ve kapatılamayan \"Listen on <Platform>\" + \"Get Sonata\" düğmeleri her zaman gösterilir.",
         discordStatusLabel = "Bağlantı Durumu",
         discordStatusConnected = "Bağlı",
         discordStatusConnectedAs = { user -> "$user olarak bağlı" },
@@ -5544,15 +5596,26 @@ val RussianSonataStrings = SonataStrings(
         autoplayDesc = "Продолжать поток похожими треками после завершения очереди",
         crossfade = "Кроссфейд",
         automixTitle = "Автомикс",
-        automixDesc = "Умные переходы по битам и вокалу с локальными моделями ONNX",
-        automixModelsLabel = "Модели ONNX для автомикса",
-        automixModelsReady = "Готово",
-        automixModelsMissing = "Не загружены",
-        automixModelsDownloading = "Загрузка...",
-        automixDownloadModels = "Загрузить модели",
-        automixDeleteModels = "Удалить модели",
-        automixModelsReleaseMissing = "Релиз моделей автомикса (automix-models-v1) ещё не опубликован на GitHub",
-        automixModelsFallbackHint = "Пока модели ONNX не загружены, используется обычный кроссфейд",
+        automixDesc = "Умные переходы по битам и вокалу на базе Sonata Cadence v2",
+        aiModelsHeader = "Локальные ИИ-модели",
+        aiModelsFooter = "Все три модели Sonata ONNX встроены в приложение, проверены SHA-256 и работают полностью локально.",
+        aiModelsStatusVerified = "Проверено",
+        aiModelsStatusMissing = "Отсутствует",
+        aiModelsStatusVerifying = "Проверка…",
+        aiModelsAnalyzedCount = { n -> "Проанализировано: $n" },
+        aiModelsAlignedCount = { n -> "Синхронизировано: $n" },
+        aiModelsCadenceTitle = "Sonata Cadence v2",
+        aiModelsCadenceDesc = "Активность вокала, энергия секций и 24 тональности Camelot для переходов автомикса",
+        aiModelsCadenceBadge = "Cadence v1 · 1,8 МБ",
+        aiModelsMotifTitle = "Sonata Motif v2",
+        aiModelsMotifDesc = "64-мерные эмбеддинги, 4 настроения и 20 жанров с историей прослушиваний для Умных миксов",
+        aiModelsMotifBadge = "Motif v2 · 7,0 МБ",
+        aiModelsVerseTitle = "Sonata Verse v1",
+        aiModelsVerseDesc = "Мультиязычное CTC-выравнивание вокала для синхронизации обычных текстов офлайн",
+        aiModelsVerseBadge = "Verse v1 · 13,3 МБ",
+        aiModelsVerseLyricsToggle = "Автосинхронизация текстов (Verse v1)",
+        mixingCadenceBadge = "Cadence v1",
+        lyricsVerseBadge = "Sonata Verse v1",
         skipSilenceDesc = "Сокращать тихие паузы во время воспроизведения",
         sleepTimerFadeOut = "Затухание таймера сна",
         sleepTimerFadeOutDesc = "Плавно снижать громкость перед остановкой по таймеру",
@@ -5702,6 +5765,8 @@ val RussianSonataStrings = SonataStrings(
         discordShowArtworkDesc = "Проксировать обложки через внешние ресурсы Discord",
         discordShowButtons = "Показывать кнопку «Слушать»",
         discordShowButtonsDesc = "Добавить кнопку «Слушать в Sonata» в карточку активности",
+        discordSimpleSummaryTitle = "Обложка, название и исполнитель",
+        discordSimpleSummaryDesc = "Всегда показываются статус прослушивания, обложка, название, исполнитель и постоянные кнопки «Listen on <Platform>» и «Get Sonata».",
         discordStatusLabel = "Статус подключения",
         discordStatusConnected = "Подключено",
         discordStatusConnectedAs = { user -> "Подключено: $user" },
@@ -6175,11 +6240,26 @@ fun resolveSonataStrings(
     }
 }
 
+@Volatile
+private var cachedAppLanguage: AppLanguage? = null
+
 /**
- * Resolves the active [SonataStrings] from persisted `sonata_preferences` (`app_language`)
- * and the current device locale, usable from background services and managers.
+ * Updates the in-memory [AppLanguage] cache so [resolveAppSonataStrings] avoids main-thread
+ * SharedPreferences disk reads after initial load.
+ */
+fun updateCachedAppLanguage(appLanguage: AppLanguage) {
+    cachedAppLanguage = appLanguage
+}
+
+/**
+ * Resolves the active [SonataStrings] from the cached [AppLanguage] (falling back to
+ * persisted `sonata_preferences` once on cold start) and the current device locale.
  */
 fun resolveAppSonataStrings(context: Context): SonataStrings {
+    val cached = cachedAppLanguage
+    if (cached != null) {
+        return resolveSonataStrings(cached)
+    }
     val rawLang = runCatching {
         context.applicationContext
             .getSharedPreferences("sonata_preferences", Context.MODE_PRIVATE)
@@ -6188,6 +6268,7 @@ fun resolveAppSonataStrings(context: Context): SonataStrings {
     val appLanguage = rawLang
         ?.let { name -> AppLanguage.entries.firstOrNull { it.name == name } }
         ?: AppLanguage.SYSTEM
+    cachedAppLanguage = appLanguage
     return resolveSonataStrings(appLanguage)
 }
 

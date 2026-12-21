@@ -49,6 +49,15 @@
                 <data android:scheme="sonata" android:host="session-grant" />
                 <data android:scheme="mornye" android:host="session-grant" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="sonata-auth"
+                    android:host="discord"
+                    android:path="/callback" />
+            </intent-filter>
         </activity>
 
         <!-- Translucent lock-screen-safe handler for "Hey Google, play ... on Sonata" (Assistant & Android Auto). -->
@@ -222,6 +231,11 @@
             android:authorities="${applicationId}.autoartwork"
             android:exported="true"
             android:grantUriPermissions="true" />
+
+        <provider
+            android:name="ai.onnxruntime.TelemetryInitializer"
+            android:authorities="${applicationId}.onnxruntime_telemetry_initializer"
+            tools:node="remove" />
     </application>
 
 </manifest>

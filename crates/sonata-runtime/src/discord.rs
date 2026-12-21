@@ -8,7 +8,7 @@
 //!    title, optional playback speed badge, artist, speed-scaled `start`/`end` timestamps while
 //!    playing, timestamp omission or clean clear-activity on pause/stop, artwork URLs, and buttons.
 //! 4. **Async Controller**: Exposes [`DiscordRpcHandle`] and [`DiscordConfig`] locked to
-//!    [`DEFAULT_SONATA_DISCORD_APP_ID`] for `sonata-tui` and `sonata-desktop`,
+//!    [`DEFAULT_SONATA_DISCORD_APP_ID`] for `sonata-tui` and GPUI Desktop (`sonata-gpui`),
 //!    handling absent Discord clients and mid-session reconnects gracefully without blocking callers.
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -296,9 +296,10 @@ impl DiscordTrackInfo {
         };
 
         let listen_url = derive_listen_url(track);
+        let button_url = listen_url.as_deref().unwrap_or(SONATA_PROJECT_URL);
         let buttons = vec![DiscordButton {
             label: DEFAULT_SONATA_DISCORD_BUTTON_LABEL.to_string(),
-            url: SONATA_PROJECT_URL.to_string(),
+            url: button_url.to_string(),
         }];
 
         let album = if track.album.trim().is_empty() {
@@ -728,8 +729,8 @@ fn current_uid() -> Option<u32> {
 }
 
 /// Returns ordered candidate Unix socket paths for Discord Local IPC (`discord-ipc-0..9`) across
-/// `$XDG_RUNTIME_DIR`, `/run/user/$UID`, Snap (`snap.discord`), Flatpak
-/// (`app/com.discordapp.Discord`), and `$TMPDIR` / `/tmp`.
+/// `$XDG_RUNTIME_DIR`, `/run/user/$UID`, Flatpak Discord/Canary/PTB/Vesktop, Snap Discord/Canary,
+/// and `$TMPDIR` / `/tmp`.
 pub fn candidate_ipc_socket_paths() -> Vec<PathBuf> {
     let xdg_runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
         .filter(|v| !v.is_empty())
@@ -772,7 +773,11 @@ pub fn candidate_ipc_socket_paths_from(
         let subdirs = [
             base.clone(),
             base.join("app/com.discordapp.Discord"),
+            base.join("app/com.discordapp.DiscordCanary"),
+            base.join("app/com.discordapp.DiscordPTB"),
+            base.join("app/dev.vencord.Vesktop"),
             base.join("snap.discord"),
+            base.join("snap.discord-canary"),
         ];
         for dir in subdirs {
             for idx in 0..10 {
@@ -793,6 +798,7 @@ pub fn discover_existing_ipc_sockets() -> Vec<PathBuf> {
     {
         (0..10)
             .map(|idx| PathBuf::from(format!(r"\\.\pipe\discord-ipc-{idx}")))
+            .filter(|pipe| std::fs::metadata(pipe).is_ok())
             .collect()
     }
     #[cfg(not(windows))]
@@ -989,9 +995,14 @@ impl IpcConnection {
         .await
         .context("timed out writing Discord SET_ACTIVITY")??;
 
-        // Drain the immediate response and handle any PING/CLOSE frames from Discord.
+        // Drain pending frames until the response matching our nonce arrives, handling PING/CLOSE.
+        let deadline = Instant::now() + RESPONSE_TIMEOUT;
         loop {
-            let reply = timeout(RESPONSE_TIMEOUT, read_ipc_packet(&mut self.stream))
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                bail!("timed out reading Discord SET_ACTIVITY reply");
+            }
+            let reply = timeout(remaining, read_ipc_packet(&mut self.stream))
                 .await
                 .context("timed out reading Discord SET_ACTIVITY reply")??;
             match IpcOpcode::try_from(reply.opcode) {
@@ -1002,6 +1013,12 @@ impl IpcConnection {
                     bail!("Discord IPC closed connection");
                 }
                 Ok(IpcOpcode::Frame) => {
+                    let reply_nonce = reply.payload.get("nonce").and_then(Value::as_str);
+                    if let Some(got) = reply_nonce {
+                        if got != nonce {
+                            continue;
+                        }
+                    }
                     if reply.payload.get("evt").and_then(Value::as_str) == Some("ERROR") {
                         let msg = reply
                             .payload
@@ -1015,6 +1032,29 @@ impl IpcConnection {
                 }
                 _ => break,
             }
+        }
+        Ok(())
+    }
+
+    async fn poll_idle_frame(&mut self) -> Result<()> {
+        #[cfg(unix)]
+        {
+            self.stream
+                .readable()
+                .await
+                .context("Discord IPC socket readiness error")?;
+        }
+        let reply = timeout(RESPONSE_TIMEOUT, read_ipc_packet(&mut self.stream))
+            .await
+            .context("timed out reading Discord idle IPC frame")??;
+        match IpcOpcode::try_from(reply.opcode) {
+            Ok(IpcOpcode::Ping) => {
+                write_ipc_packet(&mut self.stream, IpcOpcode::Pong, &reply.payload).await?;
+            }
+            Ok(IpcOpcode::Close) => {
+                bail!("Discord IPC closed connection");
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -1288,6 +1328,19 @@ async fn run_discord_actor<F>(
                         break;
                     }
                 }
+                res = active.poll_idle_frame() => {
+                    if let Err(err) = res {
+                        tracing::debug!(
+                            error = %err,
+                            "Discord IPC connection dropped while idle"
+                        );
+                        conn = None;
+                        last_sent = None;
+                        backoff = INITIAL_RECONNECT_BACKOFF;
+                        next_retry = Some(Instant::now() + backoff);
+                        let _ = status_tx.send(DiscordRpcStatus::Disconnected);
+                    }
+                }
             }
         } else {
             let retry_deadline = next_retry.unwrap_or_else(|| Instant::now() + backoff);
@@ -1516,7 +1569,7 @@ mod tests {
             info.buttons,
             vec![DiscordButton {
                 label: "Listen on Sonata".to_string(),
-                url: SONATA_PROJECT_URL.to_string(),
+                url: "https://music.youtube.com/watch?v=abc123xyz".to_string(),
             }]
         );
 
@@ -1588,11 +1641,23 @@ mod tests {
         assert!(paths.contains(&PathBuf::from(
             "/run/user/1000/app/com.discordapp.Discord/discord-ipc-0"
         )));
+        assert!(paths.contains(&PathBuf::from(
+            "/run/user/1000/app/com.discordapp.DiscordCanary/discord-ipc-0"
+        )));
+        assert!(paths.contains(&PathBuf::from(
+            "/run/user/1000/app/com.discordapp.DiscordPTB/discord-ipc-0"
+        )));
+        assert!(paths.contains(&PathBuf::from(
+            "/run/user/1000/app/dev.vencord.Vesktop/discord-ipc-0"
+        )));
         assert!(paths.contains(&PathBuf::from("/run/user/1000/snap.discord/discord-ipc-0")));
+        assert!(paths.contains(&PathBuf::from(
+            "/run/user/1000/snap.discord-canary/discord-ipc-0"
+        )));
         assert!(paths.contains(&PathBuf::from("/tmp/discord-ipc-0")));
 
-        // Verify deduplication when XDG_RUNTIME_DIR == /run/user/$UID (3 subdirs * 10 * 2 bases = 60).
-        assert_eq!(paths.len(), 60);
+        // Verify deduplication when XDG_RUNTIME_DIR == /run/user/$UID (7 subdirs * 10 * 2 bases = 140).
+        assert_eq!(paths.len(), 140);
 
         // When XDG_RUNTIME_DIR differs from /run/user/$UID, both base directories are searched.
         let distinct = candidate_ipc_socket_paths_from(
@@ -1605,7 +1670,7 @@ mod tests {
         assert!(distinct.contains(&PathBuf::from(
             "/run/user/1001/app/com.discordapp.Discord/discord-ipc-9"
         )));
-        assert_eq!(distinct.len(), 90);
+        assert_eq!(distinct.len(), 210);
     }
 
     #[cfg(unix)]

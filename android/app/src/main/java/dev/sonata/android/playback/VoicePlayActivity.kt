@@ -10,7 +10,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
-import dev.sonata.android.data.SonataPreferences
+import dev.sonata.android.PlaybackService
 
 /**
  * Translucent, lock-screen-compatible handler for `android.media.action.MEDIA_PLAY_FROM_SEARCH`.
@@ -24,9 +24,7 @@ class VoicePlayActivity : Activity() {
         val query = intent?.getStringExtra(SearchManager.QUERY)?.trim().orEmpty()
         val extras = VoiceSearch.extrasOf(intent?.extras)
         val app = applicationContext
-        val theme = runCatching { SonataPreferences(app).ensureLoadedState().designTheme }
-            .getOrDefault(dev.sonata.android.data.DesignTheme.BASIC)
-        val targetService = PlaybackServices.target(app, theme)
+        val targetService = PlaybackService::class.java
         val future = MediaController.Builder(app, SessionToken(app, ComponentName(app, targetService))).buildAsync()
         future.addListener(
             {

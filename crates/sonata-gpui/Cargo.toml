@@ -1,0 +1,398 @@
+[workspace]
+resolver = "3"
+members = [
+    "vendor/sonata/crates/artwork",
+    "vendor/sonata/crates/cli",
+    "vendor/sonata/crates/deezer",
+    "vendor/sonata/crates/embed",
+    "vendor/sonata/crates/engine",
+    "vendor/sonata/crates/i18n",
+    "vendor/sonata/crates/icons",
+    "vendor/sonata/crates/input",
+    "vendor/sonata/crates/jellyfin",
+    "vendor/sonata/crates/local",
+    "vendor/sonata/crates/logic",
+    "vendor/sonata/crates/lyric-sources",
+    "vendor/sonata/crates/lyrics",
+    "vendor/sonata/crates/music",
+    "vendor/sonata/crates/router",
+    "vendor/sonata/crates/scrobble",
+    "vendor/sonata/crates/soloist",
+    "vendor/sonata/crates/sonata",
+    "vendor/sonata/crates/sound",
+    "vendor/sonata/crates/state",
+    "vendor/sonata/crates/storage",
+    "vendor/sonata/crates/subsonic",
+    "vendor/sonata/crates/tidal",
+    "vendor/sonata/crates/ui",
+    "vendor/sonata/crates/views",
+    "vendor/sonata/crates/webview",
+    "vendor/sonata/crates/widevine",
+    "vendor/sonata/crates/youtube",
+]
+default-members = ["vendor/sonata/crates/sonata"]
+exclude = [
+    "vendor/deps/gpui",
+    "vendor/deps/symphonia",
+    "vendor/deps/rodio",
+    "vendor/deps/cpal",
+    "vendor/deps/opensubsonic-rs",
+    "vendor/deps/pulseaudio-rs",
+    "vendor/deps/ytmusic-rs",
+]
+
+[workspace.package]
+version = "1.2.3"
+edition = "2024"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/MehmetCanWT/sonata"
+
+[workspace.dependencies]
+aes = "0.9"
+ctr = "0.10"
+artwork = { path = "vendor/sonata/crates/artwork" }
+cli = { path = "vendor/sonata/crates/cli" }
+deezer = { path = "vendor/sonata/crates/deezer" }
+embed = { path = "vendor/sonata/crates/embed" }
+engine = { path = "vendor/sonata/crates/engine" }
+i18n = { path = "vendor/sonata/crates/i18n" }
+icons = { path = "vendor/sonata/crates/icons" }
+input = { path = "vendor/sonata/crates/input" }
+jellyfin = { path = "vendor/sonata/crates/jellyfin" }
+local = { path = "vendor/sonata/crates/local" }
+logic = { path = "vendor/sonata/crates/logic" }
+lyric-sources = { path = "vendor/sonata/crates/lyric-sources" }
+lyrics = { path = "vendor/sonata/crates/lyrics" }
+music = { path = "vendor/sonata/crates/music" }
+router = { path = "vendor/sonata/crates/router" }
+scrobble = { path = "vendor/sonata/crates/scrobble" }
+soloist = { path = "vendor/sonata/crates/soloist" }
+sound = { path = "vendor/sonata/crates/sound" }
+state = { path = "vendor/sonata/crates/state" }
+storage = { path = "vendor/sonata/crates/storage" }
+subsonic = { path = "vendor/sonata/crates/subsonic" }
+tidal = { path = "vendor/sonata/crates/tidal" }
+ui = { path = "vendor/sonata/crates/ui" }
+views = { path = "vendor/sonata/crates/views" }
+webview = { path = "vendor/sonata/crates/webview" }
+widevine = { path = "vendor/sonata/crates/widevine" }
+youtube = { path = "vendor/sonata/crates/youtube" }
+
+alsa = "0.12"
+anyhow = "1.0"
+ardftsrc = "0.5"
+async-trait = "0.1"
+base64 = "0.23"
+blowfish = "0.10"
+bytes = "1"
+cbc = "0.2"
+cc = "1"
+clap = { version = "4", default-features = false, features = [
+    "std",
+    "help",
+    "usage",
+    "error-context",
+    "derive",
+] }
+clap_complete = "4.6"
+flate2 = "1"
+cpal = "0.18"
+dirs = "7"
+discord-rich-presence = "1.2"
+deunicode = "1.6"
+env_logger = "0.11"
+fastrand = "2.5"
+futures = "0.3"
+gethostname = "1.1"
+fluent-bundle = "0.16"
+gpui = { path = "vendor/deps/gpui/crates/gpui" }
+gpui_platform = { path = "vendor/deps/gpui/crates/gpui_platform", features = [
+    "font-kit",
+    "wayland",
+    "x11",
+] }
+hdrhistogram = "7.6"
+sysinfo = "0.40"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-log = "0.2"
+winresource = "0.1"
+x11rb = { version = "0.14", features = ["allow-unsafe-code"] }
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Power",
+    "Win32_System_Registry",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+webview2-com = "0.39"
+interprocess = "2.4"
+widestring = "1.2"
+image = { version = "0.25", default-features = false, features = [
+    "jpeg",
+    "png",
+    "webp",
+] }
+fast_image_resize = { version = "6.2", default-features = false, features = ["image"] }
+jiff = { version = "1.0", default-features = false, features = [
+    "std",
+    "tz-system",
+    "tzdb-bundle-platform",
+    "tzdb-zoneinfo",
+] }
+kakasi = "0.1"
+ksni = { version = "0.3", default-features = false, features = [
+    "async-io",
+    "blocking",
+] }
+# zbus 6 dropped its workarounds for xdg-dbus-proxy older than 0.1.6, which Ubuntu 24.04 and Linux
+# Mint 22 still ship, so every Flatpak bus connection fails its handshake there. Stay on zbus 5
+# until those releases carry a newer proxy.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+libc = "0.2"
+lofty = "0.26"
+log = "0.4"
+md-5 = "0.11"
+mdns-sd = "0.23"
+moka = { version = "0.12", features = ["future", "sync"] }
+mpris-server = "0.11"
+notify = "9.0"
+open = "5.4"
+pinyin = { version = "0.11", default-features = false, features = ["with_tone"] }
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+] }
+objc2-core-audio = "0.3"
+objc2-web-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "objc2-app-kit",
+    "objc2-core-foundation",
+    "WKHTTPCookieStore",
+    "WKNavigation",
+    "WKUserContentController",
+    "WKUserScript",
+    "WKWebView",
+    "WKWebViewConfiguration",
+    "WKWebsiteDataStore",
+] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSAccessibility",
+    "NSApplication",
+    "NSMenu",
+    "NSMenuItem",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSStatusItem",
+    "NSWorkspace",
+] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "CFString",
+] }
+objc2-io-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "pwr_mgt",
+] }
+ashpd = { version = "0.13", default-features = false, features = [
+    "async-io",
+    "background",
+    "inhibit",
+    "settings",
+] }
+reqwest = { version = "0.13", default-features = false, features = [
+    "blocking",
+    "brotli",
+    "deflate",
+    "form",
+    "gzip",
+    "json",
+    "query",
+    "rustls-no-provider",
+    "http2",
+    "socks",
+] }
+qrcodegen = "1"
+raw-window-handle = "0.6"
+resvg = { version = "0.51", default-features = false }
+ring = "0.17"
+roxmltree = "0.21"
+rodio = { version = "0.22", default-features = false, features = [
+    "playback",
+    "experimental",
+] }
+rtrb = "0.4"
+rusqlite = { version = "0.44", features = ["bundled"] }
+# Pinned exactly: a young crate, and the decoder every HE-AAC stream goes through.
+rusty_aac = { version = "=2.3.1", default-features = false }
+rustfft = "6.4"
+rustls = { version = "0.23", default-features = false, features = [
+    "aws-lc-rs",
+    "std",
+] }
+rustls-platform-verifier = "0.7"
+serde = { version = "1.0", features = ["derive", "rc"] }
+serde_json = { version = "1.0", features = ["raw_value"] }
+serde-saphyr = { version = "3.1", default-features = false, features = [
+    "deserialize",
+] }
+sha1 = "0.11"
+sha2 = "0.11"
+smallvec = { version = "1.16", features = ["union"] }
+souvlaki = "0.9"
+sys-locale = "0.3"
+# `id3v2` lets the probe skip an ID3v2 tag, so an MP3 whose cover art outgrows the 1 MiB
+# probe window still opens.
+symphonia = { version = "0.6.1", default-features = false, features = [
+    "aac",
+    "id3v2",
+    "mkv",
+    "ogg",
+    "isomp4",
+] }
+# The decoder rodio's `symphonia-libopus` feature brings, named so `sound::opus` can wrap it.
+symphonia-adapter-libopus = "0.3"
+tempfile = "3.27"
+toml_edit = "0.25"
+tray-icon = { version = "0.28", default-features = false }
+unic-langid = { version = "0.9", features = ["macros"] }
+unicode-bidi = "0.3"
+unicode-normalization = "0.1"
+unicode-segmentation = "1.13"
+ytmusic = { path = "vendor/deps/ytmusic-rs" }
+
+percent-encoding = "2.3"
+prost = "0.14"
+pulseaudio = "0.3.2"
+# Without a provider of its own, so every client shares the aws-lc-rs provider installed at startup.
+# The patched crate adds the rustls-no-provider feature, several music folders per request,
+# and cover art for radio stations.
+opensubsonic = { version = "0.7", default-features = false, features = ["rustls-no-provider"] }
+tokio = { version = "1.55", features = [
+    "rt-multi-thread",
+    "net",
+    "fs",
+    "io-util",
+    "macros",
+    "process",
+    "sync",
+    "time",
+] }
+tokio-rustls = { version = "0.26", default-features = false, features = [
+    "aws-lc-rs",
+    "tls12",
+] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = [
+    "connect",
+    "rustls-tls-native-roots",
+] }
+
+[patch.crates-io]
+# Symphonia 0.6.1 plus a fix that decodes the 33-bit side channel of 32-bit stereo FLAC. Every
+# Symphonia crate comes from the vendored fork, so the codec traits rodio and Sonata share stay one type.
+symphonia = { path = "vendor/deps/symphonia/symphonia" }
+symphonia-core = { path = "vendor/deps/symphonia/symphonia-core" }
+symphonia-common = { path = "vendor/deps/symphonia/symphonia-common" }
+symphonia-metadata = { path = "vendor/deps/symphonia/symphonia-metadata" }
+symphonia-bundle-flac = { path = "vendor/deps/symphonia/symphonia-bundle-flac" }
+symphonia-bundle-mp3 = { path = "vendor/deps/symphonia/symphonia-bundle-mp3" }
+symphonia-codec-aac = { path = "vendor/deps/symphonia/symphonia-codec-aac" }
+symphonia-codec-alac = { path = "vendor/deps/symphonia/symphonia-codec-alac" }
+symphonia-codec-pcm = { path = "vendor/deps/symphonia/symphonia-codec-pcm" }
+symphonia-codec-vorbis = { path = "vendor/deps/symphonia/symphonia-codec-vorbis" }
+symphonia-format-isomp4 = { path = "vendor/deps/symphonia/symphonia-format-isomp4" }
+symphonia-format-mkv = { path = "vendor/deps/symphonia/symphonia-format-mkv" }
+symphonia-format-ogg = { path = "vendor/deps/symphonia/symphonia-format-ogg" }
+symphonia-format-riff = { path = "vendor/deps/symphonia/symphonia-format-riff" }
+# RustAudio/rodio#920, which moves rodio to Symphonia 0.6, with its seeks fixed to keep the channel
+# order and to end the track when a seek lands past what the demuxer can reach, and the cpal stream
+# under a device sink handed out so the PulseAudio stream can be renamed.
+rodio = { path = "vendor/deps/rodio" }
+# cpal 0.18.2 plus RustAudio/cpal#1409, which lets the PulseAudio host name the application and
+# its streams instead of `cpal-pulseaudio-<pid>`, so Discord's screen share and volume mixers see
+# Sonata, a rename of a PulseAudio stream while it plays, and an AVFoundation output on macOS,
+# which Spatialize Stereo needs.
+cpal = { path = "vendor/deps/cpal" }
+# pulseaudio 0.3.2 renaming a stream by its channel, which is how servers look it up, rather than
+# its sink-input index, so volume mixers can show the playing song.
+pulseaudio = { path = "vendor/deps/pulseaudio-rs" }
+opensubsonic = { path = "vendor/deps/opensubsonic-rs" }
+
+[workspace.lints.clippy]
+redundant_clone = "warn"
+needless_collect = "warn"
+dbg_macro = "warn"
+empty_drop = "warn"
+cloned_instead_of_copied = "warn"
+flat_map_option = "warn"
+inefficient_to_string = "warn"
+set_contains_or_insert = "warn"
+branches_sharing_code = "warn"
+collection_is_never_read = "warn"
+large_stack_frames = "warn"
+or_fun_call = "warn"
+large_types_passed_by_value = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 8
+strip = "debuginfo"
+
+[profile.dev]
+split-debuginfo = "unpacked"
+# File and line numbers for backtraces and profilers, without the types and variables a debugger
+# shows. Full debug info made compiling the workspace crates take 30% more CPU time.
+debug = "line-tables-only"
+
+[profile.dev.package.sonata-core]
+opt-level = 0
+
+[profile.dev.package.sonata-runtime]
+opt-level = 0
+
+[profile.dev.package."*"]
+debug = false
+opt-level = 2
+
+# The audio path runs in real time, decoding, resampling and mixing every sample, so it is built
+# fully optimised even in debug builds.
+[profile.dev.package.sound]
+opt-level = 3
+
+[profile.dev.package.engine]
+opt-level = 3
+
+[profile.dev.package.rodio]
+opt-level = 3
+
+[profile.dev.package.cpal]
+opt-level = 3
+
+[profile.dev.package.ardftsrc]
+opt-level = 3
+
+[profile.dev.package.realfft]
+opt-level = 3
+
+[profile.dev.package.rustfft]
+opt-level = 3
+
+[profile.dev.package.rusty_aac]
+opt-level = 3

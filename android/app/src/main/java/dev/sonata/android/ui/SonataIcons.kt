@@ -232,6 +232,7 @@ object SonataIcons {
         }.build()
     }
 
+    // Official Lucide `repeat` (24x24, stroke=2.0) — wide 12px interior keeps badges clean.
     val Repeat: ImageVector by lazy {
         ImageVector.Builder(
             name = "sonata_repeat",
@@ -240,24 +241,17 @@ object SonataIcons {
             viewportWidth = 24f,
             viewportHeight = 24f,
         ).apply {
-            path(
+            addPath(
+                pathData = addPathNodes("m17 2 4 4-4 4 M3 11v-1a4 4 0 0 1 4-4h14 M7 22l-4-4 4-4 M21 13v1a4 4 0 0 1-4 4H3"),
                 stroke = stroke,
-                strokeLineWidth = STROKE,
+                strokeLineWidth = 2.0f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round,
-            ) {
-                moveTo(8.6f, 7.6f)
-                lineTo(15.4f, 7.6f)
-                arcToRelative(4.4f, 4.4f, 0f, isMoreThanHalf = false, isPositiveArc = true, 0f, 8.8f)
-                lineTo(8.6f, 16.4f)
-                arcToRelative(4.4f, 4.4f, 0f, isMoreThanHalf = false, isPositiveArc = true, 0f, -8.8f)
-                close()
-                moveTo(13.5f, 5.7f); lineTo(15.4f, 7.6f); lineTo(13.5f, 9.5f)
-                moveTo(10.5f, 14.5f); lineTo(8.6f, 16.4f); lineTo(10.5f, 18.3f)
-            }
+            )
         }.build()
     }
 
+    // Official Lucide `repeat-1` (24x24, stroke=2.0) with centered numeral.
     val RepeatOne: ImageVector by lazy {
         ImageVector.Builder(
             name = "sonata_repeat_one",
@@ -266,26 +260,45 @@ object SonataIcons {
             viewportWidth = 24f,
             viewportHeight = 24f,
         ).apply {
-            path(
+            addPath(
+                pathData = addPathNodes("m17 2 4 4-4 4 M3 11v-1a4 4 0 0 1 4-4h14 M7 22l-4-4 4-4 M21 13v1a4 4 0 0 1-4 4H3 M11 10h1v4"),
                 stroke = stroke,
-                strokeLineWidth = STROKE,
+                strokeLineWidth = 2.0f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round,
-            ) {
-                moveTo(8.6f, 7.6f)
-                lineTo(15.4f, 7.6f)
-                arcToRelative(4.4f, 4.4f, 0f, isMoreThanHalf = false, isPositiveArc = true, 0f, 8.8f)
-                lineTo(8.6f, 16.4f)
-                arcToRelative(4.4f, 4.4f, 0f, isMoreThanHalf = false, isPositiveArc = true, 0f, -8.8f)
+            )
+        }.build()
+    }
+
+    // Official Lucide `repeat` frame paired with a compact centered 4-point sparkle
+    // inside the 12px interior (2.5px clear margin top/bottom and left/right of arrowheads).
+    val RepeatAutoplay: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "sonata_repeat_autoplay",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            addPath(
+                pathData = addPathNodes("m17 2 4 4-4 4 M3 11v-1a4 4 0 0 1 4-4h14 M7 22l-4-4 4-4 M21 13v1a4 4 0 0 1-4 4H3"),
+                stroke = stroke,
+                strokeLineWidth = 2.0f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            )
+            path(fill = stroke) {
+                moveTo(12.0f, 9.5f)
+                quadTo(12.35f, 11.65f, 14.5f, 12.0f)
+                quadTo(12.35f, 12.35f, 12.0f, 14.5f)
+                quadTo(11.65f, 12.35f, 9.5f, 12.0f)
+                quadTo(11.65f, 11.65f, 12.0f, 9.5f)
                 close()
-                moveTo(13.5f, 5.7f); lineTo(15.4f, 7.6f); lineTo(13.5f, 9.5f)
-                moveTo(10.5f, 14.5f); lineTo(8.6f, 16.4f); lineTo(10.5f, 18.3f)
-                // Centered "1" numeral inside the track loop.
-                moveTo(11.3f, 10.7f); lineTo(12.2f, 10.0f); lineTo(12.2f, 14.0f)
             }
         }.build()
     }
 
+    // Official Lucide `infinity` (24x24, stroke=2.0).
     val Infinity: ImageVector by lazy {
         ImageVector.Builder(
             name = "sonata_infinity",
@@ -294,20 +307,13 @@ object SonataIcons {
             viewportWidth = 24f,
             viewportHeight = 24f,
         ).apply {
-            path(
+            addPath(
+                pathData = addPathNodes("M6 16c5 0 7-8 12-8a4 4 0 0 1 0 8c-5 0-7-8-12-8a4 4 0 1 0 0 8"),
                 stroke = stroke,
-                strokeLineWidth = STROKE,
+                strokeLineWidth = 2.0f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round,
-            ) {
-                moveTo(12f, 12f)
-                curveTo(10.1f, 9.1f, 8.7f, 8f, 7.1f, 8f)
-                arcToRelative(4f, 4f, 0f, isMoreThanHalf = false, isPositiveArc = false, 0f, 8f)
-                curveTo(8.7f, 16f, 10.1f, 14.9f, 12f, 12f)
-                curveTo(13.9f, 9.1f, 15.3f, 8f, 16.9f, 8f)
-                arcToRelative(4f, 4f, 0f, isMoreThanHalf = false, isPositiveArc = true, 0f, 8f)
-                curveTo(15.3f, 16f, 13.9f, 14.9f, 12f, 12f)
-            }
+            )
         }.build()
     }
 

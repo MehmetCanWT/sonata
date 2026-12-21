@@ -692,23 +692,28 @@ pub struct UiStrings {
     pub playlist_dedup_personal_only: &'static str,
     pub tui_help_playlist_io: &'static str,
 
-    // Automix & ONNX Models
+    // Automix & Sonata On-Device ONNX Models
     pub automix: &'static str,
     pub automix_desc: &'static str,
     pub automix_models_label: &'static str,
     pub automix_models_ready: &'static str,
     pub automix_models_missing: &'static str,
-    pub automix_models_downloading: &'static str,
-    pub automix_download_models: &'static str,
-    pub automix_delete_models: &'static str,
     pub automix_enabled_notice: &'static str,
     pub automix_disabled_notice: &'static str,
-    pub automix_models_downloaded_notice: &'static str,
-    pub automix_models_deleted_notice: &'static str,
-    pub automix_models_download_failed: &'static str,
-    pub automix_models_delete_failed: &'static str,
-    pub automix_models_downloading_notice: &'static str,
-    pub automix_models_release_missing: &'static str,
+    pub cadence_model_name: &'static str,
+    pub cadence_model_desc: &'static str,
+    pub motif_model_name: &'static str,
+    pub motif_model_desc: &'static str,
+    pub motif_enabled_notice: &'static str,
+    pub motif_disabled_notice: &'static str,
+    pub verse_model_name: &'static str,
+    pub verse_model_desc: &'static str,
+    pub verse_enabled_notice: &'static str,
+    pub verse_disabled_notice: &'static str,
+    pub models_status_title: &'static str,
+    pub models_status_verified: &'static str,
+    pub models_status_partial: &'static str,
+    pub models_analyzed_counts: &'static str,
     pub mixing_label: &'static str,
     pub mixing_loop_bars: &'static str,
     pub mixing_beat_sync: &'static str,
@@ -790,6 +795,7 @@ pub struct UiStrings {
     pub provider_tidal_poll_failed: &'static str,
     pub provider_tidal_signed_in: &'static str,
     pub provider_tidal_error: &'static str,
+    pub provider_tidal_expired: &'static str,
     pub flac_upgrade_checking: &'static str,
     pub flac_upgrade_summary: &'static str,
     pub deleting_playlist_status: &'static str,
@@ -859,14 +865,6 @@ pub fn localize_playback_error(lang: AppLanguage, raw: &str) -> String {
     }
     if let Some(detail) = raw.strip_prefix("prepare_next_failed:") {
         return format!("{}: {detail}", s.prepare_next_failed_prefix);
-    }
-    raw.to_string()
-}
-
-/// Localizes stable typed error codes emitted during Automix ONNX model downloads.
-pub fn localize_automix_error(lang: AppLanguage, raw: &str) -> String {
-    if raw.trim() == sonata_core::automix::AUTOMIX_MODELS_RELEASE_MISSING_CODE {
-        return strings(lang).automix_models_release_missing.to_string();
     }
     raw.to_string()
 }
@@ -1967,17 +1965,22 @@ mod tests {
             assert!(!s.automix_models_label.is_empty());
             assert!(!s.automix_models_ready.is_empty());
             assert!(!s.automix_models_missing.is_empty());
-            assert!(!s.automix_models_downloading.is_empty());
-            assert!(!s.automix_download_models.is_empty());
-            assert!(!s.automix_delete_models.is_empty());
             assert!(!s.automix_enabled_notice.is_empty());
             assert!(!s.automix_disabled_notice.is_empty());
-            assert!(!s.automix_models_downloaded_notice.is_empty());
-            assert!(!s.automix_models_deleted_notice.is_empty());
-            assert!(!s.automix_models_download_failed.is_empty());
-            assert!(!s.automix_models_delete_failed.is_empty());
-            assert!(!s.automix_models_downloading_notice.is_empty());
-            assert!(!s.automix_models_release_missing.is_empty());
+            assert!(!s.cadence_model_name.is_empty());
+            assert!(!s.cadence_model_desc.is_empty());
+            assert!(!s.motif_model_name.is_empty());
+            assert!(!s.motif_model_desc.is_empty());
+            assert!(!s.motif_enabled_notice.is_empty());
+            assert!(!s.motif_disabled_notice.is_empty());
+            assert!(!s.verse_model_name.is_empty());
+            assert!(!s.verse_model_desc.is_empty());
+            assert!(!s.verse_enabled_notice.is_empty());
+            assert!(!s.verse_disabled_notice.is_empty());
+            assert!(!s.models_status_title.is_empty());
+            assert!(!s.models_status_verified.is_empty());
+            assert!(!s.models_status_partial.is_empty());
+            assert!(!s.models_analyzed_counts.is_empty());
             assert!(!s.mixing_label.is_empty());
             assert!(!s.mixing_loop_bars.is_empty());
             assert!(!s.mixing_beat_sync.is_empty());
@@ -2006,17 +2009,6 @@ mod tests {
         assert_eq!(
             super::localize_playback_error(AppLanguage::En, "raw error"),
             "raw error"
-        );
-        assert_ne!(
-            super::localize_automix_error(
-                AppLanguage::Tr,
-                sonata_core::automix::AUTOMIX_MODELS_RELEASE_MISSING_CODE
-            ),
-            sonata_core::automix::AUTOMIX_MODELS_RELEASE_MISSING_CODE
-        );
-        assert_eq!(
-            super::localize_automix_error(AppLanguage::En, "other error"),
-            "other error"
         );
     }
 }

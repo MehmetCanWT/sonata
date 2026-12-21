@@ -60,9 +60,9 @@ export const ru: SiteStrings = {
       {
         id: "desktop",
         label: "Десктоп и Терминал",
-        caption: "Десктопный клиент Tauri v2 (Linux, macOS, Windows) и быстрый терминальный клиент Ratatui с обложками Kitty/Sixel.",
+        caption: "Десктопный клиент GPUI с аппаратным ускорением (Linux, macOS, Windows) и быстрый терминальный клиент Ratatui с обложками Kitty/Sixel.",
         alt: "Десктопный интерфейс Sonata и терминальный клиент Ratatui",
-        tags: ["Tauri v2", "Ratatui TUI", "Kitty / Ghostty / Sixel", "MPRIS2 и Waybar"],
+        tags: ["GPUI", "Ratatui TUI", "Kitty / Ghostty / Sixel", "MPRIS2 и Waybar"],
       },
     ],
     desktopLeftLabel: "Десктоп (sonata-desktop)",
@@ -96,7 +96,7 @@ export const ru: SiteStrings = {
       },
       {
         title: "Единое ядро на Rust",
-        detail: "Один крейт sonata-core питает Android (UniFFI + Media3), Десктоп (Tauri v2 + React) и Терминал (Ratatui + mpv IPC) без дублирования логики.",
+        detail: "Один крейт sonata-core питает Android (UniFFI + Media3), Десктоп (Rust + GPUI) и Терминал (Ratatui + mpv IPC) без дублирования логики.",
         tag: "Rust + UniFFI",
       },
       {

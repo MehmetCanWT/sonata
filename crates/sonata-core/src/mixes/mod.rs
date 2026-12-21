@@ -10,18 +10,19 @@
 //! 4. **Time of Day** (`time_of_day`): circadian Laplace-smoothed listening fit.
 //! 5. **Taste Cluster Mixes** (`cluster:0..N`): PMI session co-occurrence + Label Propagation.
 
+use crate::automix::MotifAnalysis;
 use crate::error::CoreError;
 use crate::providers::Track;
 use crate::stats::{
     canonical_track_key, normalize_artist_key, MixExclusion, PlayEventRecord, PlayOutcome, StatsDb,
-    StoredMixSnapshot,
+    StoredMixSnapshot, UserTasteProfile,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const MIX_CONFIG_VERSION: u32 = 4;
+pub const MIX_CONFIG_VERSION: u32 = 6;
 pub const DEFAULT_MIX_TRACK_LIMIT: usize = 50;
 const COLD_START_MIN_VALID_PLAYS: usize = 10;
 const COLD_START_MIN_LIKES: usize = 3;
@@ -126,18 +127,49 @@ pub struct MixSnapshot {
     pub generated_at_unix: u64,
     pub is_personalized: bool,
     pub skipped_missing_count: u32,
+    #[serde(default)]
+    pub used_motif_count: u32,
+    #[serde(default)]
+    pub used_listening_events: u32,
     pub tracks: Vec<MixTrack>,
 }
 
 /// Inputs passed into [`MixEngine::generate_all`] or [`MixEngine::refresh_one`].
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct MixBuildInput {
     pub candidates: Vec<Track>,
     pub liked_track_ids: HashSet<String>,
+    pub disliked_track_ids: HashSet<String>,
     pub acoustic_by_track_id: HashMap<String, AcousticHint>,
+    pub acoustic_by_canonical_key: HashMap<String, AcousticHint>,
+    pub motif_by_track_id: HashMap<String, MotifAnalysis>,
+    pub motif_by_canonical_key: HashMap<String, MotifAnalysis>,
+    pub cover_url_by_track_id: HashMap<String, String>,
     pub local_hour: Option<u8>,
     pub now_unix: Option<u64>,
     pub track_limit: usize,
+    pub scope_key: String,
+    pub motif_enabled: bool,
+}
+
+impl Default for MixBuildInput {
+    fn default() -> Self {
+        Self {
+            candidates: Vec::new(),
+            liked_track_ids: HashSet::new(),
+            disliked_track_ids: HashSet::new(),
+            acoustic_by_track_id: HashMap::new(),
+            acoustic_by_canonical_key: HashMap::new(),
+            motif_by_track_id: HashMap::new(),
+            motif_by_canonical_key: HashMap::new(),
+            cover_url_by_track_id: HashMap::new(),
+            local_hour: None,
+            now_unix: None,
+            track_limit: 0,
+            scope_key: String::new(),
+            motif_enabled: true,
+        }
+    }
 }
 
 /// Pure-Rust deterministic `SplitMix64` PRNG for reproducible seeded tie-breaking and refresh.
@@ -174,6 +206,8 @@ impl SplitMix64 {
 struct TrackSignal {
     short_term_score: f64,
     long_term_score: f64,
+    completed_decay_weight: f64,
+    partial_decay_weight: f64,
     completed_count: u32,
     partial_count: u32,
     skip_count: u32,
@@ -188,6 +222,8 @@ impl Default for TrackSignal {
         Self {
             short_term_score: 0.0,
             long_term_score: 0.0,
+            completed_decay_weight: 0.0,
+            partial_decay_weight: 0.0,
             completed_count: 0,
             partial_count: 0,
             skip_count: 0,
@@ -208,6 +244,7 @@ struct CandidateEntry {
     liked: bool,
     order_idx: usize,
     acoustic: Option<AcousticHint>,
+    motif: Option<MotifAnalysis>,
 }
 
 /// Offline-first Personalized Mix Engine backed by SQLite `StatsDb`.
@@ -229,9 +266,36 @@ impl<'a> MixEngine<'a> {
         let now_unix = input.now_unix.unwrap_or_else(now_unix_secs);
         let events = self.stats.query_play_events_for_mixes(2_500)?;
         let exclusions = self.stats.list_mix_exclusions()?;
+        let db_disliked = self.stats.list_disliked_keys().unwrap_or_default();
+        let db_liked = self.stats.list_liked_keys().unwrap_or_default();
+        let (max_event_id, feedback_updated_at) =
+            self.stats.current_history_watermark().unwrap_or((0, 0));
         let base_seed = derive_day_seed(now_unix);
 
-        let prepared = prepare_state(input, &events, &exclusions, now_unix);
+        let prepared = prepare_state(
+            input,
+            &events,
+            &exclusions,
+            &db_disliked,
+            &db_liked,
+            now_unix,
+        );
+        if let Some(ref profile) = prepared.taste_profile {
+            if !self.stats.is_history_paused().unwrap_or(false) {
+                let _ = self.stats.save_user_taste_profile(profile);
+            }
+        }
+
+        let time_bucket = TimeBucket::from_hour(input.local_hour.unwrap_or(14));
+        let watermark = build_mix_watermark(
+            max_event_id,
+            feedback_updated_at,
+            input,
+            prepared.used_motif_count,
+            time_bucket,
+        );
+        let scope_key = input.scope_key.trim();
+
         let mix_specs: Vec<(String, MixKind, Option<u16>)> = vec![
             ("on_repeat".to_string(), MixKind::OnRepeat, None),
             ("forgotten".to_string(), MixKind::ForgottenFavorites, None),
@@ -243,14 +307,16 @@ impl<'a> MixEngine<'a> {
             ("energy_boost".to_string(), MixKind::EnergyBoost, None),
         ];
 
-        let today_bucket = now_unix / 86_400;
         let mut snapshots = Vec::with_capacity(mix_specs.len());
+        let mut to_persist: Vec<StoredMixSnapshot> = Vec::new();
         for (idx, (mix_id, kind, cluster_id)) in mix_specs.into_iter().enumerate() {
             let cached = self.stats.load_mix_snapshot(&mix_id)?;
             if !force_refresh {
                 if let Some(ref c) = cached {
-                    let same_day = (c.generated_at_unix / 86_400) == today_bucket;
-                    if same_day && c.config_version == MIX_CONFIG_VERSION {
+                    let watermark_ok = c.config_version == MIX_CONFIG_VERSION
+                        && c.scope_key == scope_key
+                        && c.history_watermark == watermark;
+                    if watermark_ok {
                         if let Ok(mut cached_tracks) =
                             serde_json::from_str::<Vec<MixTrack>>(&c.tracks_json)
                         {
@@ -262,6 +328,19 @@ impl<'a> MixEngine<'a> {
                                 }
                                 !prepared.is_track_excluded(&mt.track)
                             });
+                            for mt in &mut cached_tracks {
+                                let hydrated = resolve_mix_cover(
+                                    mt.track.thumbnail_url.as_deref(),
+                                    &mt.track.id,
+                                    &mt.track.title,
+                                    &mt.track.artist,
+                                    &prepared.cover_by_id,
+                                    &prepared.cover_by_canon,
+                                );
+                                if hydrated.is_some() && mt.track.thumbnail_url != hydrated {
+                                    mt.track.thumbnail_url = hydrated;
+                                }
+                            }
                             let was_cold_start_only = !cached_tracks.is_empty()
                                 && cached_tracks.iter().all(|mt| {
                                     matches!(mt.reason, MixReason::ColdStartRecentlyAdded)
@@ -280,6 +359,8 @@ impl<'a> MixEngine<'a> {
                                     is_personalized: prepared.is_personalized,
                                     skipped_missing_count: skipped_missing
                                         .max(prepared.skipped_missing_count),
+                                    used_motif_count: prepared.used_motif_count,
+                                    used_listening_events: prepared.used_listening_events,
                                     tracks: cached_tracks,
                                 });
                                 continue;
@@ -310,9 +391,24 @@ impl<'a> MixEngine<'a> {
                 &prepared,
             );
             if !built.tracks.is_empty() {
-                let _ = self.persist_snapshot(&built);
+                if let Ok(tracks_json) = serde_json::to_string(&built.tracks) {
+                    to_persist.push(StoredMixSnapshot {
+                        mix_id: built.id.clone(),
+                        config_version: built.config_version,
+                        seed: built.seed,
+                        generated_at_unix: built.generated_at_unix,
+                        title: built.title.clone(),
+                        subtitle: built.subtitle.clone(),
+                        tracks_json,
+                        scope_key: scope_key.to_string(),
+                        history_watermark: watermark.clone(),
+                    });
+                }
                 snapshots.push(built);
             }
+        }
+        if !to_persist.is_empty() {
+            let _ = self.stats.save_mix_snapshots(&to_persist);
         }
         Ok(snapshots)
     }
@@ -327,7 +423,31 @@ impl<'a> MixEngine<'a> {
         let now_unix = input.now_unix.unwrap_or_else(now_unix_secs);
         let events = self.stats.query_play_events_for_mixes(2_500)?;
         let exclusions = self.stats.list_mix_exclusions()?;
-        let prepared = prepare_state(input, &events, &exclusions, now_unix);
+        let db_disliked = self.stats.list_disliked_keys().unwrap_or_default();
+        let db_liked = self.stats.list_liked_keys().unwrap_or_default();
+        let (max_event_id, feedback_updated_at) =
+            self.stats.current_history_watermark().unwrap_or((0, 0));
+        let prepared = prepare_state(
+            input,
+            &events,
+            &exclusions,
+            &db_disliked,
+            &db_liked,
+            now_unix,
+        );
+        if let Some(ref profile) = prepared.taste_profile {
+            if !self.stats.is_history_paused().unwrap_or(false) {
+                let _ = self.stats.save_user_taste_profile(profile);
+            }
+        }
+        let time_bucket = TimeBucket::from_hour(input.local_hour.unwrap_or(14));
+        let watermark = build_mix_watermark(
+            max_event_id,
+            feedback_updated_at,
+            input,
+            prepared.used_motif_count,
+            time_bucket,
+        );
 
         let (kind, cluster_id) = match mix_id.trim() {
             "on_repeat" => (MixKind::OnRepeat, None),
@@ -368,11 +488,16 @@ impl<'a> MixEngine<'a> {
         if built.tracks.is_empty() {
             return Ok(None);
         }
-        let _ = self.persist_snapshot(&built);
+        let _ = self.persist_snapshot(&built, input.scope_key.trim(), &watermark);
         Ok(Some(built))
     }
 
-    fn persist_snapshot(&self, snap: &MixSnapshot) -> Result<(), CoreError> {
+    fn persist_snapshot(
+        &self,
+        snap: &MixSnapshot,
+        scope_key: &str,
+        watermark: &str,
+    ) -> Result<(), CoreError> {
         let tracks_json =
             serde_json::to_string(&snap.tracks).map_err(|e| CoreError::cache(e.to_string()))?;
         self.stats.save_mix_snapshot(&StoredMixSnapshot {
@@ -383,6 +508,8 @@ impl<'a> MixEngine<'a> {
             title: snap.title.clone(),
             subtitle: snap.subtitle.clone(),
             tracks_json,
+            scope_key: scope_key.to_string(),
+            history_watermark: watermark.to_string(),
         })
     }
 }
@@ -405,8 +532,50 @@ struct PreparedMixState {
     cluster_descriptors: Vec<ClusterDescriptor>,
     excluded_tracks: HashSet<String>,
     excluded_artists: HashSet<String>,
+    cover_by_id: HashMap<String, String>,
+    cover_by_canon: HashMap<String, String>,
+    taste_centroid: Option<Vec<f32>>,
+    taste_profile: Option<UserTasteProfile>,
+    used_motif_count: u32,
+    used_listening_events: u32,
     is_personalized: bool,
     skipped_missing_count: u32,
+}
+
+const DEEZER_EMPTY_MD5: &str = "d41d8cd98f00b204e9800998ecf8427e";
+
+fn normalize_valid_cover(url: Option<&str>) -> Option<String> {
+    let trimmed = url?.trim();
+    if trimmed.is_empty()
+        || trimmed.contains("/images/cover//")
+        || trimmed.to_ascii_lowercase().contains(DEEZER_EMPTY_MD5)
+    {
+        return None;
+    }
+    Some(trimmed.replace("e-cdns-images.dzcdn.net", "cdn-images.dzcdn.net"))
+}
+
+fn resolve_mix_cover(
+    existing: Option<&str>,
+    track_id: &str,
+    title: &str,
+    artist: &str,
+    cover_by_id: &HashMap<String, String>,
+    cover_by_canon: &HashMap<String, String>,
+) -> Option<String> {
+    if let Some(valid) = normalize_valid_cover(existing) {
+        return Some(valid);
+    }
+    if let Some(url) = cover_by_id.get(track_id) {
+        return Some(url.clone());
+    }
+    let canon = canonical_track_key(title, artist);
+    if !canon.is_empty() {
+        if let Some(url) = cover_by_canon.get(&canon) {
+            return Some(url.clone());
+        }
+    }
+    None
 }
 
 impl PreparedMixState {
@@ -430,10 +599,42 @@ fn is_missing_local_file(track: &Track) -> bool {
     !Path::new(clean).exists()
 }
 
+fn lookup_acoustic(
+    track_id: &str,
+    canon: &str,
+    by_id: &HashMap<String, AcousticHint>,
+    by_canon: &HashMap<String, AcousticHint>,
+) -> Option<AcousticHint> {
+    by_id.get(track_id).copied().or_else(|| {
+        (!canon.is_empty())
+            .then(|| by_canon.get(canon).copied())
+            .flatten()
+    })
+}
+
+fn lookup_motif(
+    enabled: bool,
+    track_id: &str,
+    canon: &str,
+    by_id: &HashMap<String, MotifAnalysis>,
+    by_canon: &HashMap<String, MotifAnalysis>,
+) -> Option<MotifAnalysis> {
+    if !enabled {
+        return None;
+    }
+    by_id.get(track_id).cloned().or_else(|| {
+        (!canon.is_empty())
+            .then(|| by_canon.get(canon).cloned())
+            .flatten()
+    })
+}
+
 fn prepare_state(
     input: &MixBuildInput,
     events: &[PlayEventRecord],
     exclusions: &[MixExclusion],
+    db_disliked: &[String],
+    db_liked: &[String],
     now_unix: u64,
 ) -> PreparedMixState {
     let mut excluded_tracks: HashSet<String> = HashSet::new();
@@ -444,6 +645,58 @@ fn prepare_state(
             excluded_artists.insert(normalize_artist_key(&ex.key));
         } else {
             excluded_tracks.insert(ex.key.trim().to_lowercase());
+        }
+    }
+    for key in &input.disliked_track_ids {
+        let clean = key.trim().to_lowercase();
+        if !clean.is_empty() {
+            excluded_tracks.insert(clean);
+        }
+    }
+    for key in db_disliked {
+        let clean = key.trim().to_lowercase();
+        if !clean.is_empty() {
+            excluded_tracks.insert(clean);
+        }
+    }
+    let db_liked_set: HashSet<String> = db_liked
+        .iter()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    // Build cover lookup table from cache enrichment, live candidates, and historical play events.
+    let mut cover_by_id: HashMap<String, String> = HashMap::new();
+    let mut cover_by_canon: HashMap<String, String> = HashMap::new();
+    for (id, url) in &input.cover_url_by_track_id {
+        if let Some(valid) = normalize_valid_cover(Some(url.as_str())) {
+            cover_by_id.entry(id.clone()).or_insert(valid);
+        }
+    }
+    for track in &input.candidates {
+        if let Some(valid) = normalize_valid_cover(track.thumbnail_url.as_deref()) {
+            cover_by_id
+                .entry(track.id.clone())
+                .or_insert_with(|| valid.clone());
+            let canon = canonical_track_key(&track.title, &track.artist);
+            if !canon.is_empty() {
+                cover_by_canon.entry(canon).or_insert(valid);
+            }
+        }
+    }
+    for ev in events {
+        if let Some(valid) = normalize_valid_cover(ev.thumbnail_url.as_deref()) {
+            cover_by_id
+                .entry(ev.track_id.clone())
+                .or_insert_with(|| valid.clone());
+            let canon = if ev.canonical_key.is_empty() {
+                canonical_track_key(&ev.title, &ev.artist)
+            } else {
+                ev.canonical_key.clone()
+            };
+            if !canon.is_empty() {
+                cover_by_canon.entry(canon).or_insert(valid);
+            }
         }
     }
 
@@ -481,9 +734,33 @@ fn prepare_state(
                 .entry(artist_key.clone())
                 .or_insert_with(|| track.artist.trim().to_string());
         }
-        let liked = track.liked || input.liked_track_ids.contains(&track.id);
+        let liked = track.liked
+            || input.liked_track_ids.contains(&track.id)
+            || db_liked_set.contains(&track.id.to_lowercase())
+            || (!canon.is_empty() && db_liked_set.contains(&canon));
+        let mut hydrated_track = track.clone();
+        hydrated_track.thumbnail_url = resolve_mix_cover(
+            hydrated_track.thumbnail_url.as_deref(),
+            &hydrated_track.id,
+            &hydrated_track.title,
+            &hydrated_track.artist,
+            &cover_by_id,
+            &cover_by_canon,
+        );
         candidates.push(CandidateEntry {
-            acoustic: input.acoustic_by_track_id.get(&track.id).copied(),
+            acoustic: lookup_acoustic(
+                &track.id,
+                &canon,
+                &input.acoustic_by_track_id,
+                &input.acoustic_by_canonical_key,
+            ),
+            motif: lookup_motif(
+                input.motif_enabled,
+                &track.id,
+                &canon,
+                &input.motif_by_track_id,
+                &input.motif_by_canonical_key,
+            ),
             album_key: crate::playlists::normalize_title_for_dedup(&track.album),
             canonical_key: if canon.is_empty() {
                 track.id.to_lowercase()
@@ -493,7 +770,7 @@ fn prepare_state(
             artist_key,
             liked,
             order_idx: idx,
-            track: track.clone(),
+            track: hydrated_track,
         });
     }
 
@@ -527,7 +804,14 @@ fn prepare_state(
             artist: ev.artist.clone(),
             album: ev.album.clone(),
             duration_secs: (ev.duration_secs > 0).then_some(ev.duration_secs),
-            thumbnail_url: None,
+            thumbnail_url: resolve_mix_cover(
+                ev.thumbnail_url.as_deref(),
+                &ev.track_id,
+                &ev.title,
+                &ev.artist,
+                &cover_by_id,
+                &cover_by_canon,
+            ),
             source: infer_source_from_id(&ev.track_id),
             audio_badge: None,
             set_video_id: None,
@@ -548,8 +832,23 @@ fn prepare_state(
                 .entry(artist_key.clone())
                 .or_insert_with(|| ev.artist.trim().to_string());
         }
+        let synth_liked = input.liked_track_ids.contains(&synth.id)
+            || db_liked_set.contains(&synth.id.to_lowercase())
+            || (!canon.is_empty() && db_liked_set.contains(&canon));
         candidates.push(CandidateEntry {
-            acoustic: input.acoustic_by_track_id.get(&synth.id).copied(),
+            acoustic: lookup_acoustic(
+                &synth.id,
+                &canon,
+                &input.acoustic_by_track_id,
+                &input.acoustic_by_canonical_key,
+            ),
+            motif: lookup_motif(
+                input.motif_enabled,
+                &synth.id,
+                &canon,
+                &input.motif_by_track_id,
+                &input.motif_by_canonical_key,
+            ),
             album_key: crate::playlists::normalize_title_for_dedup(&synth.album),
             canonical_key: if canon.is_empty() {
                 synth.id.to_lowercase()
@@ -557,7 +856,7 @@ fn prepare_state(
                 canon
             },
             artist_key,
-            liked: synth.liked,
+            liked: synth_liked,
             order_idx: base_len + extra_idx,
             track: synth,
         });
@@ -612,6 +911,7 @@ fn prepare_state(
         match ev.outcome {
             PlayOutcome::Completed => {
                 entry.completed_count += 1;
+                entry.completed_decay_weight += decay_long;
                 if age_days <= 7.0 {
                     entry.recent_7d_plays += 1;
                 }
@@ -619,6 +919,7 @@ fn prepare_state(
             }
             PlayOutcome::Partial => {
                 entry.partial_count += 1;
+                entry.partial_decay_weight += 0.35 * decay_long;
                 if age_days <= 7.0 {
                     entry.recent_7d_plays += 1;
                 }
@@ -666,6 +967,28 @@ fn prepare_state(
     let is_personalized =
         valid_play_count >= COLD_START_MIN_VALID_PLAYS || liked_count >= COLD_START_MIN_LIKES;
 
+    // Build normalized 64-D Motif user taste profile (centroid + mood + genre) from liked/completed tracks,
+    // repelling away from early-skipped and disliked Motif vectors.
+    let disliked_motifs = if input.motif_enabled {
+        collect_disliked_motifs(input, &excluded_tracks)
+    } else {
+        Vec::new()
+    };
+    let taste_profile = if input.motif_enabled {
+        compute_taste_profile(
+            &candidates,
+            &signals_by_key,
+            &disliked_motifs,
+            input.scope_key.trim(),
+            now_unix,
+        )
+    } else {
+        None
+    };
+    let taste_centroid = taste_profile.as_ref().map(|p| p.centroid.clone());
+    let used_motif_count = candidates.iter().filter(|c| c.motif.is_some()).count() as u32;
+    let used_listening_events = events.len() as u32;
+
     PreparedMixState {
         candidates,
         signals_by_key,
@@ -676,9 +999,189 @@ fn prepare_state(
         cluster_descriptors,
         excluded_tracks,
         excluded_artists,
+        cover_by_id,
+        cover_by_canon,
+        taste_centroid,
+        taste_profile,
+        used_motif_count,
+        used_listening_events,
         is_personalized,
         skipped_missing_count,
     }
+}
+
+fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
+    if a.is_empty() || a.len() != b.len() {
+        return 0.0;
+    }
+    let mut dot = 0.0f64;
+    let mut na = 0.0f64;
+    let mut nb = 0.0f64;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        let xf = f64::from(x);
+        let yf = f64::from(y);
+        dot += xf * yf;
+        na += xf * xf;
+        nb += yf * yf;
+    }
+    let denom = (na * nb).sqrt();
+    if denom <= 1e-9 {
+        0.0
+    } else {
+        (dot / denom).clamp(-1.0, 1.0)
+    }
+}
+
+fn collect_disliked_motifs(
+    input: &MixBuildInput,
+    excluded_tracks: &HashSet<String>,
+) -> Vec<MotifAnalysis> {
+    let mut out = Vec::new();
+    let mut seen_keys: HashSet<String> = HashSet::new();
+    for (id, motif) in &input.motif_by_track_id {
+        if motif.embedding.is_empty() {
+            continue;
+        }
+        let lower = id.trim().to_lowercase();
+        if excluded_tracks.contains(&lower) && seen_keys.insert(format!("id:{lower}")) {
+            out.push(motif.clone());
+        }
+    }
+    for (canon, motif) in &input.motif_by_canonical_key {
+        if motif.embedding.is_empty() {
+            continue;
+        }
+        let lower = canon.trim().to_lowercase();
+        if excluded_tracks.contains(&lower) && seen_keys.insert(format!("canon:{lower}")) {
+            out.push(motif.clone());
+        }
+    }
+    out
+}
+
+fn compute_taste_profile(
+    candidates: &[CandidateEntry],
+    signals_by_key: &HashMap<String, TrackSignal>,
+    disliked_motifs: &[MotifAnalysis],
+    scope_key: &str,
+    now_unix: u64,
+) -> Option<UserTasteProfile> {
+    let mut sum: Vec<f64> = Vec::new();
+    let mut mood_sum = [0.0f64; 4];
+    let mut genre_sum: Vec<f64> = Vec::new();
+    let mut total_w = 0.0f64;
+    let mut sample_count = 0u32;
+    let mut model_version = 2u32;
+    for c in candidates {
+        let Some(ref motif) = c.motif else {
+            continue;
+        };
+        if motif.embedding.is_empty() {
+            continue;
+        }
+        let sig = signals_by_key.get(&c.canonical_key);
+        let pos_w = (if c.liked { 2.0 } else { 0.0 })
+            + sig
+                .map(|s| s.completed_decay_weight.min(5.0) + s.partial_decay_weight.min(2.0))
+                .unwrap_or(0.0);
+        if pos_w <= 0.0 {
+            continue;
+        }
+        if sum.is_empty() {
+            sum.resize(motif.embedding.len(), 0.0);
+        }
+        if sum.len() != motif.embedding.len() {
+            continue;
+        }
+        for (dst, &val) in sum.iter_mut().zip(motif.embedding.iter()) {
+            *dst += f64::from(val) * pos_w;
+        }
+        for (dst, &val) in mood_sum.iter_mut().zip(motif.mood_scores.iter()) {
+            *dst += f64::from(val.clamp(0.0, 1.0)) * pos_w;
+        }
+        if genre_sum.is_empty() && !motif.genre_scores.is_empty() {
+            genre_sum.resize(motif.genre_scores.len(), 0.0);
+        }
+        if genre_sum.len() == motif.genre_scores.len() {
+            for (dst, &val) in genre_sum.iter_mut().zip(motif.genre_scores.iter()) {
+                *dst += f64::from(val.clamp(0.0, 1.0)) * pos_w;
+            }
+        }
+        model_version = motif.model_version.max(1);
+        total_w += pos_w;
+        sample_count += 1;
+    }
+    if sample_count == 0 || total_w <= 0.0 || sum.is_empty() {
+        return None;
+    }
+    // Repel centroid away from early-skipped tracks (-0.35 per skip, capped at -1.0).
+    for c in candidates {
+        let Some(ref motif) = c.motif else {
+            continue;
+        };
+        if motif.embedding.len() != sum.len() {
+            continue;
+        }
+        let skips = signals_by_key
+            .get(&c.canonical_key)
+            .map(|s| s.skip_count)
+            .unwrap_or(0);
+        if skips == 0 {
+            continue;
+        }
+        let repel = (f64::from(skips) * 0.35).min(1.0);
+        for (dst, &val) in sum.iter_mut().zip(motif.embedding.iter()) {
+            *dst -= f64::from(val) * repel;
+        }
+    }
+    // Repel centroid away from disliked/excluded tracks (-0.8 per track).
+    for motif in disliked_motifs {
+        if motif.embedding.len() != sum.len() {
+            continue;
+        }
+        for (dst, &val) in sum.iter_mut().zip(motif.embedding.iter()) {
+            *dst -= f64::from(val) * 0.8;
+        }
+    }
+    let norm = sum.iter().map(|v| v * v).sum::<f64>().sqrt();
+    if norm <= 1e-9 {
+        return None;
+    }
+    let centroid: Vec<f32> = sum.into_iter().map(|v| (v / norm) as f32).collect();
+    let mood_pref: [f32; 4] = [
+        (mood_sum[0] / total_w) as f32,
+        (mood_sum[1] / total_w) as f32,
+        (mood_sum[2] / total_w) as f32,
+        (mood_sum[3] / total_w) as f32,
+    ];
+    let genre_pref: Vec<f32> = genre_sum
+        .into_iter()
+        .map(|v| (v / total_w) as f32)
+        .collect();
+    let scope = if scope_key.is_empty() {
+        "global".to_string()
+    } else {
+        scope_key.to_string()
+    };
+    Some(UserTasteProfile {
+        scope,
+        model_version,
+        centroid,
+        mood_pref,
+        genre_pref,
+        sample_count,
+        updated_at_unix: now_unix,
+    })
+}
+
+fn motif_genre_score(motif: &MotifAnalysis, indices: &[usize]) -> f64 {
+    let mut best = 0.0f64;
+    for &idx in indices {
+        if let Some(&v) = motif.genre_scores.get(idx) {
+            best = best.max(f64::from(v.clamp(0.0, 1.0)));
+        }
+    }
+    best
 }
 
 fn build_session_clusters(
@@ -1007,6 +1510,12 @@ fn build_single_mix(
                     .map(|(_, pmi)| *pmi * 0.95)
                     .unwrap_or(0.0);
                 let acoustic_boost = if c.acoustic.is_some() { 0.25 } else { 0.0 };
+                let motif_taste_boost = match (&c.motif, &state.taste_centroid) {
+                    (Some(m), Some(centroid)) => {
+                        cosine_similarity(&m.embedding, centroid).max(0.0) * 1.4
+                    }
+                    _ => 0.0,
+                };
                 // Strongly favor genuinely unheard & non-liked tracks (e.g., provider radio/recommendations)
                 // while demoting already-liked tracks so Discovery Mix actually introduces new music.
                 let unheard_bonus = if !c.liked && plays == 0 { 2.6 } else { 0.0 };
@@ -1015,7 +1524,8 @@ fn build_single_mix(
                     + session_boost
                     + unheard_bonus
                     + 0.9
-                    + acoustic_boost)
+                    + acoustic_boost
+                    + motif_taste_boost)
                     * novelty
                     * liked_factor)
                     - skip_pen
@@ -1081,6 +1591,17 @@ fn build_single_mix(
                             .cluster_descriptors
                             .get(target_cid as usize)
                             .is_some_and(|d| d.artist_keys.contains(&c.artist_key))
+                } else if let (Some(ref motif), Some(ref centroid)) =
+                    (&c.motif, &state.taste_centroid)
+                {
+                    // Embedding-clustered fallback when session PMI is sparse: split along
+                    // similarity to user taste centroid vs complementary half.
+                    let sim = cosine_similarity(&motif.embedding, centroid);
+                    if target_cid.is_multiple_of(2) {
+                        sim >= 0.45
+                    } else {
+                        sim < 0.45
+                    }
                 } else {
                     // Deterministic artist-partition fallback so Daily Mix 1 & 2 are always distinct.
                     let key_for_hash = if c.artist_key.is_empty() {
@@ -1089,6 +1610,12 @@ fn build_single_mix(
                         c.artist_key.as_str()
                     };
                     (fnv1a_64(key_for_hash) % 2) == (target_cid as u64 % 2)
+                };
+                let motif_sim_boost = match (&c.motif, &state.taste_centroid) {
+                    (Some(m), Some(centroid)) => {
+                        cosine_similarity(&m.embedding, centroid).max(0.0) * 0.9
+                    }
+                    _ => 0.0,
                 };
                 let plays = sig
                     .map(|s| s.completed_count + s.partial_count)
@@ -1099,6 +1626,7 @@ fn build_single_mix(
                     + if c.liked { 1.15 } else { 0.45 + fresh_blend }
                     + artist_aff * 0.25
                     + cluster_bonus
+                    + motif_sim_boost
                     + jitter;
                 let seed_artist = state
                     .cluster_descriptors
@@ -1132,22 +1660,39 @@ fn build_single_mix(
                             as f64
                     })
                     .unwrap_or(0.0);
-                let acoustic_chill = c.acoustic.map_or_else(
-                    || {
-                        let hash_tilt = ((fnv1a_64(&c.canonical_key) >> 8) % 100) as f64 / 100.0;
-                        hash_tilt * 1.4
-                    },
-                    |ac| {
-                        let bpm_fit = if ac.bpm > 40.0 {
-                            ((118.0 - ac.bpm).max(-20.0) / 40.0) as f64
-                        } else {
-                            0.0
-                        };
-                        let vocal_fit = (1.0 - ac.vocal_ratio as f64) * 0.6;
-                        bpm_fit + vocal_fit + 0.6
-                    },
-                );
-                let s = base + calm_hours * 0.28 + acoustic_chill + jitter;
+                let acoustic_chill = if let Some(ref motif) = c.motif {
+                    // mood_scores = [energy, valence, chill, acousticness]
+                    let mood_fit = f64::from(motif.mood_scores[2].clamp(0.0, 1.0)) * 1.4
+                        + f64::from(motif.mood_scores[3].clamp(0.0, 1.0)) * 0.8
+                        + f64::from((1.0 - motif.mood_scores[0]).clamp(0.0, 1.0)) * 0.9;
+                    // genres: lofi_chill(8), ambient(10), classical(14), acoustic_folk(15)
+                    let genre_fit = motif_genre_score(motif, &[8, 10, 14, 15]) * 0.7;
+                    mood_fit + genre_fit
+                } else {
+                    c.acoustic.map_or_else(
+                        || {
+                            let hash_tilt =
+                                ((fnv1a_64(&c.canonical_key) >> 8) % 100) as f64 / 100.0;
+                            hash_tilt * 1.4
+                        },
+                        |ac| {
+                            let bpm_fit = if ac.bpm > 40.0 {
+                                ((118.0 - ac.bpm).max(-20.0) / 40.0) as f64
+                            } else {
+                                0.0
+                            };
+                            let vocal_fit = (1.0 - ac.vocal_ratio as f64) * 0.6;
+                            bpm_fit + vocal_fit + 0.6
+                        },
+                    )
+                };
+                let motif_taste_sim = match (&c.motif, &state.taste_centroid) {
+                    (Some(m), Some(centroid)) => {
+                        cosine_similarity(&m.embedding, centroid).max(0.0) * 0.5
+                    }
+                    _ => 0.0,
+                };
+                let s = base + calm_hours * 0.28 + acoustic_chill + motif_taste_sim + jitter;
                 let r = if let Some(ac) = c.acoustic.filter(|a| a.bpm > 40.0) {
                     MixReason::AcousticMatch {
                         bpm: Some(ac.bpm.round() as u32),
@@ -1178,23 +1723,40 @@ fn build_single_mix(
                             as f64
                     })
                     .unwrap_or(0.0);
-                let acoustic_energy = c.acoustic.map_or_else(
-                    || {
-                        let hash_tilt =
-                            1.0 - (((fnv1a_64(&c.canonical_key) >> 8) % 100) as f64 / 100.0);
-                        hash_tilt * 1.4
-                    },
-                    |ac| {
-                        let bpm_fit = if ac.bpm > 40.0 {
-                            ((ac.bpm - 102.0).max(-20.0) / 40.0) as f64
-                        } else {
-                            0.0
-                        };
-                        let loud_fit = ((ac.loudness_rms_db + 18.0).clamp(0.0, 14.0) / 14.0) as f64;
-                        bpm_fit + loud_fit * 0.7 + 0.5
-                    },
-                );
-                let s = base + active_hours * 0.28 + acoustic_energy + jitter;
+                let acoustic_energy = if let Some(ref motif) = c.motif {
+                    // mood_scores = [energy, valence, chill, acousticness]
+                    let mood_fit = f64::from(motif.mood_scores[0].clamp(0.0, 1.0)) * 1.5
+                        + f64::from(motif.mood_scores[1].clamp(0.0, 1.0)) * 0.5
+                        + f64::from((1.0 - motif.mood_scores[2]).clamp(0.0, 1.0)) * 0.7;
+                    // genres: rock(0), metal(1), hiphop_rap(6), trap_phonk(7), electronic_edm(9)
+                    let genre_fit = motif_genre_score(motif, &[0, 1, 6, 7, 9]) * 0.7;
+                    mood_fit + genre_fit
+                } else {
+                    c.acoustic.map_or_else(
+                        || {
+                            let hash_tilt =
+                                1.0 - (((fnv1a_64(&c.canonical_key) >> 8) % 100) as f64 / 100.0);
+                            hash_tilt * 1.4
+                        },
+                        |ac| {
+                            let bpm_fit = if ac.bpm > 40.0 {
+                                ((ac.bpm - 102.0).max(-20.0) / 40.0) as f64
+                            } else {
+                                0.0
+                            };
+                            let loud_fit =
+                                ((ac.loudness_rms_db + 18.0).clamp(0.0, 14.0) / 14.0) as f64;
+                            bpm_fit + loud_fit * 0.7 + 0.5
+                        },
+                    )
+                };
+                let motif_taste_sim = match (&c.motif, &state.taste_centroid) {
+                    (Some(m), Some(centroid)) => {
+                        cosine_similarity(&m.embedding, centroid).max(0.0) * 0.5
+                    }
+                    _ => 0.0,
+                };
+                let s = base + active_hours * 0.28 + acoustic_energy + motif_taste_sim + jitter;
                 let r = if let Some(ac) = c.acoustic.filter(|a| a.bpm > 40.0) {
                     MixReason::AcousticMatch {
                         bpm: Some(ac.bpm.round() as u32),
@@ -1322,6 +1884,8 @@ fn build_single_mix(
         generated_at_unix: now_unix,
         is_personalized: state.is_personalized,
         skipped_missing_count: state.skipped_missing_count,
+        used_motif_count: state.used_motif_count,
+        used_listening_events: state.used_listening_events,
         tracks,
     }
 }
@@ -1405,7 +1969,10 @@ fn candidate_similarity(a: &CandidateEntry, b: &CandidateEntry) -> f64 {
     if !a.album_key.is_empty() && a.album_key == b.album_key {
         sim += 0.25;
     }
-    if let (Some(ac_a), Some(ac_b)) = (a.acoustic, b.acoustic) {
+    if let (Some(ref ma), Some(ref mb)) = (&a.motif, &b.motif) {
+        let emb_sim = cosine_similarity(&ma.embedding, &mb.embedding).max(0.0);
+        sim += 0.25 * emb_sim;
+    } else if let (Some(ac_a), Some(ac_b)) = (a.acoustic, b.acoustic) {
         let bpm_sim = (1.0 - (ac_a.bpm - ac_b.bpm).abs() as f64 / 60.0).clamp(0.0, 1.0);
         let rms_sim = (1.0 - (ac_a.loudness_rms_db - ac_b.loudness_rms_db).abs() as f64 / 18.0)
             .clamp(0.0, 1.0);
@@ -1490,6 +2057,40 @@ fn infer_source_from_id(id: &str) -> crate::providers::ProviderSource {
     } else {
         crate::providers::ProviderSource::YouTubeMusic
     }
+}
+
+fn hash_string_set(set: &HashSet<String>) -> u64 {
+    if set.is_empty() {
+        return 0;
+    }
+    let mut sorted: Vec<&str> = set.iter().map(String::as_str).collect();
+    sorted.sort_unstable();
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for s in sorted {
+        for b in s.as_bytes() {
+            hash ^= *b as u64;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+fn build_mix_watermark(
+    max_event_id: i64,
+    feedback_updated_at: i64,
+    input: &MixBuildInput,
+    used_motif_count: u32,
+    time_bucket: TimeBucket,
+) -> String {
+    let liked_hash = hash_string_set(&input.liked_track_ids);
+    let disliked_hash = hash_string_set(&input.disliked_track_ids);
+    let motif_bit = u8::from(input.motif_enabled);
+    format!(
+        "{max_event_id}:{feedback_updated_at}:{liked_hash}:{disliked_hash}:{used_motif_count}:{motif_bit}:{}",
+        time_bucket.index()
+    )
 }
 
 fn fnv1a_64(input: &str) -> u64 {
@@ -1791,5 +2392,347 @@ mod tests {
         assert!(mixes.iter().any(|m| m.kind == MixKind::EnergyBoost));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn motif_ranks_chill_energy_and_discovery_deterministically() {
+        let root = temp_dir("motif_ranking");
+        let paths = CorePaths::for_app_roots(&root, &root);
+        let db = StatsDb::open_with_paths(&paths).unwrap();
+        let now = 1_750_000_000u64;
+
+        let chill_track = mk_track("dz:chill", "Calm Waves", "Artist A", "A");
+        let energy_track = mk_track("dz:energy", "Hyper Beat", "Artist B", "B");
+        let liked_seed = mk_track("dz:seed", "Seed", "Artist C", "C");
+        let discovery_match = mk_track("dz:match", "Soundalike", "Artist D", "D");
+        let discovery_other = mk_track("dz:other", "Distant", "Artist E", "E");
+
+        let mut emb_seed = vec![0.0f32; 64];
+        emb_seed[0] = 1.0;
+        let mut emb_match = vec![0.0f32; 64];
+        emb_match[0] = 0.98;
+        emb_match[1] = 0.19;
+        let mut emb_other = vec![0.0f32; 64];
+        emb_other[2] = 1.0;
+
+        let mut motif_by_track_id = HashMap::new();
+        motif_by_track_id.insert(
+            "dz:chill".to_string(),
+            MotifAnalysis {
+                model_version: 2,
+                embedding: emb_other.clone(),
+                mood_scores: [0.1, 0.4, 0.95, 0.85],
+                genre_scores: {
+                    let mut g = vec![0.0f32; 20];
+                    g[10] = 0.95; // ambient
+                    g
+                },
+            },
+        );
+        motif_by_track_id.insert(
+            "dz:energy".to_string(),
+            MotifAnalysis {
+                model_version: 2,
+                embedding: emb_other.clone(),
+                mood_scores: [0.98, 0.8, 0.05, 0.05],
+                genre_scores: {
+                    let mut g = vec![0.0f32; 20];
+                    g[9] = 0.95; // electronic_edm
+                    g
+                },
+            },
+        );
+        motif_by_track_id.insert(
+            "dz:seed".to_string(),
+            MotifAnalysis {
+                model_version: 2,
+                embedding: emb_seed,
+                mood_scores: [0.5, 0.5, 0.5, 0.5],
+                genre_scores: vec![0.0f32; 20],
+            },
+        );
+        motif_by_track_id.insert(
+            "dz:match".to_string(),
+            MotifAnalysis {
+                model_version: 2,
+                embedding: emb_match,
+                mood_scores: [0.5, 0.5, 0.5, 0.5],
+                genre_scores: vec![0.0f32; 20],
+            },
+        );
+        motif_by_track_id.insert(
+            "dz:other".to_string(),
+            MotifAnalysis {
+                model_version: 2,
+                embedding: emb_other,
+                mood_scores: [0.5, 0.5, 0.5, 0.5],
+                genre_scores: vec![0.0f32; 20],
+            },
+        );
+
+        let liked_track_ids: HashSet<String> = ["dz:seed", "dz:l1", "dz:l2"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let input = MixBuildInput {
+            candidates: vec![
+                chill_track,
+                energy_track,
+                liked_seed,
+                discovery_match,
+                discovery_other,
+                mk_track("dz:l1", "L1", "Artist F", "F"),
+                mk_track("dz:l2", "L2", "Artist G", "G"),
+            ],
+            liked_track_ids,
+            motif_by_track_id,
+            now_unix: Some(now),
+            local_hour: Some(22),
+            track_limit: 10,
+            ..Default::default()
+        };
+
+        let engine = MixEngine::new(&db);
+        let mixes = engine.generate_all(&input, true).unwrap();
+        let chill = mixes
+            .iter()
+            .find(|m| m.kind == MixKind::ChillFocus)
+            .unwrap();
+        let energy = mixes
+            .iter()
+            .find(|m| m.kind == MixKind::EnergyBoost)
+            .unwrap();
+        let disc = mixes.iter().find(|m| m.kind == MixKind::Discovery).unwrap();
+
+        assert_eq!(chill.tracks[0].track.id, "dz:chill");
+        assert_eq!(energy.tracks[0].track.id, "dz:energy");
+        assert_eq!(disc.tracks[0].track.id, "dz:match");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hydrates_mix_covers_from_history_and_cache_even_for_cached_snapshots() {
+        let root = temp_dir("cover_hydration");
+        let db = StatsDb::open_at(&root.join("stats.db")).unwrap();
+        let now = 1_700_500_000u64;
+        db.record_play_with_outcome_and_thumb(
+            "deezer:track:101",
+            "Track A",
+            "Artist A",
+            "Album A",
+            "DZR",
+            180,
+            180,
+            now - 120,
+            PlayOutcome::Completed,
+            Some(14),
+            true,
+            Some("https://e-cdns-images.dzcdn.net/images/cover/aaa/500x500-000000-80-0-0.jpg"),
+        )
+        .unwrap();
+        db.record_play_with_outcome(
+            "deezer:track:102",
+            "Track B",
+            "Artist B",
+            "Album B",
+            "DZR",
+            190,
+            190,
+            now - 60,
+            PlayOutcome::Completed,
+            Some(14),
+            true,
+        )
+        .unwrap();
+
+        let engine = MixEngine::new(&db);
+        // First generate snapshots with NO cache covers so track 102 is cached with thumbnail_url=None.
+        let initial = engine
+            .generate_all(
+                &MixBuildInput {
+                    now_unix: Some(now),
+                    local_hour: Some(14),
+                    track_limit: 10,
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let on_repeat_initial = initial.iter().find(|m| m.id == "on_repeat").unwrap();
+        let t101 = on_repeat_initial
+            .tracks
+            .iter()
+            .find(|t| t.track.id == "deezer:track:101")
+            .unwrap();
+        let t102 = on_repeat_initial
+            .tracks
+            .iter()
+            .find(|t| t.track.id == "deezer:track:102")
+            .unwrap();
+        assert_eq!(
+            t101.track.thumbnail_url.as_deref(),
+            Some("https://cdn-images.dzcdn.net/images/cover/aaa/500x500-000000-80-0-0.jpg")
+        );
+        assert_eq!(t102.track.thumbnail_url, None);
+
+        // Second call hits cached snapshot; passing cover_url_by_track_id must hydrate track 102 in place.
+        let mut covers = HashMap::new();
+        covers.insert(
+            "deezer:track:102".to_string(),
+            "https://cdn-images.dzcdn.net/images/cover/bbb/1000x1000-000000-80-0-0.jpg".to_string(),
+        );
+        let hydrated = engine
+            .generate_all(
+                &MixBuildInput {
+                    cover_url_by_track_id: covers,
+                    now_unix: Some(now + 10),
+                    local_hour: Some(14),
+                    track_limit: 10,
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let on_repeat_hydrated = hydrated.iter().find(|m| m.id == "on_repeat").unwrap();
+        let t102_after = on_repeat_hydrated
+            .tracks
+            .iter()
+            .find(|t| t.track.id == "deezer:track:102")
+            .unwrap();
+        assert_eq!(
+            t102_after.track.thumbnail_url.as_deref(),
+            Some("https://cdn-images.dzcdn.net/images/cover/bbb/1000x1000-000000-80-0-0.jpg")
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn taste_profile_repels_skipped_and_disliked_and_respects_history_pause() {
+        let root = temp_dir("taste_repulsion");
+        let db = StatsDb::open_at(&root.join("stats.db")).unwrap();
+        let now = 1_750_000_000u64;
+
+        let t_like = mk_track("dz:like", "Like Me", "Artist A", "A");
+        let t_skip = mk_track("dz:skip", "Skip Me", "Artist B", "B");
+        let t_dis = mk_track("dz:dis", "Dislike Me", "Artist C", "C");
+
+        // Record 2 early skips for t_skip.
+        for i in 0..2 {
+            db.record_play_with_outcome(
+                &t_skip.id,
+                &t_skip.title,
+                &t_skip.artist,
+                &t_skip.album,
+                "DZR",
+                200,
+                10,
+                now - 60 * (i + 1),
+                PlayOutcome::EarlySkip,
+                Some(12),
+                false,
+            )
+            .unwrap();
+        }
+
+        let mut emb_like = vec![0.0f32; 64];
+        emb_like[0] = 1.0;
+        let mut emb_skip = vec![0.0f32; 64];
+        emb_skip[1] = 1.0;
+        let mut emb_dis = vec![0.0f32; 64];
+        emb_dis[2] = 1.0;
+
+        let mut motif_by_track_id = HashMap::new();
+        motif_by_track_id.insert(
+            t_like.id.clone(),
+            MotifAnalysis {
+                model_version: 2,
+                embedding: emb_like,
+                mood_scores: [0.5, 0.5, 0.5, 0.5],
+                genre_scores: vec![0.1; 20],
+            },
+        );
+        motif_by_track_id.insert(
+            t_skip.id.clone(),
+            MotifAnalysis {
+                model_version: 2,
+                embedding: emb_skip,
+                mood_scores: [0.5, 0.5, 0.5, 0.5],
+                genre_scores: vec![0.1; 20],
+            },
+        );
+        motif_by_track_id.insert(
+            t_dis.id.clone(),
+            MotifAnalysis {
+                model_version: 2,
+                embedding: emb_dis,
+                mood_scores: [0.5, 0.5, 0.5, 0.5],
+                genre_scores: vec![0.1; 20],
+            },
+        );
+
+        let input = MixBuildInput {
+            candidates: vec![t_like.clone(), t_skip.clone(), t_dis.clone()],
+            liked_track_ids: HashSet::from([t_like.id.clone()]),
+            disliked_track_ids: HashSet::from([t_dis.id.clone()]),
+            motif_by_track_id,
+            now_unix: Some(now),
+            local_hour: Some(12),
+            track_limit: 10,
+            scope_key: "test".to_string(),
+            motif_enabled: true,
+            ..Default::default()
+        };
+
+        let engine = MixEngine::new(&db);
+        let _ = engine.generate_all(&input, true).unwrap();
+        let saved = db
+            .load_user_taste_profile("test")
+            .unwrap()
+            .expect("saved profile");
+        assert!(saved.centroid[0] > 0.0, "positive pull along dim 0");
+        assert!(saved.centroid[1] < 0.0, "skip repulsion along dim 1");
+        assert!(saved.centroid[2] < 0.0, "dislike repulsion along dim 2");
+
+        // When history is paused, profile must NOT be saved/updated.
+        db.clear_mix_history().unwrap();
+        db.set_mix_history_paused(true).unwrap();
+        let _ = engine.generate_all(&input, true).unwrap();
+        assert_eq!(db.load_user_taste_profile("test").unwrap(), None);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn mix_watermark_changes_on_likes_dislikes_and_motif_toggle() {
+        let base = MixBuildInput {
+            liked_track_ids: HashSet::from(["a".to_string()]),
+            disliked_track_ids: HashSet::new(),
+            motif_enabled: true,
+            ..Default::default()
+        };
+        let w_base = build_mix_watermark(10, 20, &base, 3, TimeBucket::Afternoon);
+
+        let mut changed_likes = base.clone();
+        changed_likes.liked_track_ids.insert("b".to_string());
+        assert_ne!(
+            w_base,
+            build_mix_watermark(10, 20, &changed_likes, 3, TimeBucket::Afternoon)
+        );
+
+        let mut changed_dislikes = base.clone();
+        changed_dislikes.disliked_track_ids.insert("x".to_string());
+        assert_ne!(
+            w_base,
+            build_mix_watermark(10, 20, &changed_dislikes, 3, TimeBucket::Afternoon)
+        );
+
+        let mut changed_motif = base;
+        changed_motif.motif_enabled = false;
+        assert_ne!(
+            w_base,
+            build_mix_watermark(10, 20, &changed_motif, 3, TimeBucket::Afternoon)
+        );
     }
 }

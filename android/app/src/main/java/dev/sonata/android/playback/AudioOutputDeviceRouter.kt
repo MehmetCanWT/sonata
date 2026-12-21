@@ -6,9 +6,15 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.os.Handler
+import dev.sonata.android.data.AppLanguage
 import dev.sonata.android.ui.i18n.SonataStrings
 import dev.sonata.android.ui.i18n.SonataStringsResolver
 import dev.sonata.android.ui.i18n.resolveAppSonataStrings
+import dev.sonata.android.ui.i18n.resolveSonataStrings
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 /**
@@ -215,14 +221,43 @@ class AudioOutputDeviceRouter(
     private val onDeviceChanged: (AudioOutputDeviceInfo) -> Unit,
     private val onUsbDeviceChanged: ((AudioDeviceInfo?) -> Unit)? = null,
 ) {
+    private val appContext = context.applicationContext ?: context
+    private val stringsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var audioManager: AudioManager? = null
     private var audioDeviceCallback: AudioDeviceCallback? = null
+    private var registeredHandler: Handler? = null
     private var lastUsbDeviceId: Int? = null
+
+    @Volatile
+    private var cachedStrings: SonataStrings = resolveSonataStrings(AppLanguage.SYSTEM)
+
+    private fun refreshStringsAsync() {
+        stringsScope.launch {
+            val loaded = resolveAppSonataStrings(appContext)
+            val previous = cachedStrings
+            cachedStrings = loaded
+            if (loaded !== previous) {
+                val am = audioManager ?: return@launch
+                val dispatch = Runnable {
+                    if (audioManager === am) {
+                        refresh(am)
+                    }
+                }
+                val targetHandler = registeredHandler
+                if (targetHandler != null) {
+                    targetHandler.post(dispatch)
+                } else {
+                    Handler(appContext.mainLooper).post(dispatch)
+                }
+            }
+        }
+    }
 
     fun register(handler: Handler?) {
         unregister()
         val am = runCatching { context.getSystemService(AudioManager::class.java) }.getOrNull() ?: return
         audioManager = am
+        registeredHandler = handler
         val callback = object : AudioDeviceCallback() {
             override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
                 refresh(am)
@@ -235,11 +270,13 @@ class AudioOutputDeviceRouter(
         audioDeviceCallback = callback
         am.registerAudioDeviceCallback(callback, handler)
         refresh(am)
+        refreshStringsAsync()
     }
 
     fun refreshCurrent() {
         val am = audioManager ?: return
         refresh(am)
+        refreshStringsAsync()
     }
 
     fun unregister() {
@@ -247,6 +284,7 @@ class AudioOutputDeviceRouter(
         runCatching { audioManager?.unregisterAudioDeviceCallback(cb) }
         audioDeviceCallback = null
         audioManager = null
+        registeredHandler = null
     }
 
     private fun refresh(am: AudioManager) {
@@ -273,7 +311,6 @@ class AudioOutputDeviceRouter(
                 encodings = encs,
             )
         }
-        val strings = resolveAppSonataStrings(context)
-        onDeviceChanged(classifyActiveOutputDevice(rawDevices, strings))
+        onDeviceChanged(classifyActiveOutputDevice(rawDevices, cachedStrings))
     }
 }

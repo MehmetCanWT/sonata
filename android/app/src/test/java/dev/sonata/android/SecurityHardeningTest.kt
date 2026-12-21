@@ -143,8 +143,14 @@ class SecurityHardeningTest {
 
         val prefs = SonataPreferences(ctx)
         prefs.setDiscordToken("test-discord-token-1")
-        val rawDiscord = ctx.stores["sonata_discord_auth"]!!.backing["discord_session_credential"] as String
-        assertTrue(rawDiscord.startsWith(AndroidKeyStoreSecretCipher.ENCRYPTED_PREFIX))
+        val deadlineMs = System.currentTimeMillis() + 2_000L
+        var rawDiscord: String? = null
+        while (rawDiscord == null && System.currentTimeMillis() < deadlineMs) {
+            rawDiscord = ctx.stores["sonata_discord_auth"]?.backing?.get("discord_session_credential") as? String
+            if (rawDiscord == null) Thread.sleep(5L)
+        }
+        assertTrue("Expected encrypted Discord token to be persisted", rawDiscord != null)
+        assertTrue(rawDiscord!!.startsWith(AndroidKeyStoreSecretCipher.ENCRYPTED_PREFIX))
         assertFalse(rawDiscord.contains("test-discord-token-1"))
         assertEquals("test-discord-token-1", prefs.getDiscordToken())
 

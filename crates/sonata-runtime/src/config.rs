@@ -1068,7 +1068,7 @@ pub struct AppConfig {
     pub transparent_bg: bool,
     #[serde(default)]
     pub liquid_glass: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub motion_covers: bool,
     pub reduce_motion: bool,
     pub hyprland_opacity: f32,
@@ -1125,9 +1125,15 @@ pub struct AppConfig {
     /// Track transition crossfade duration in seconds (`0..=12`, `0` disables crossfade).
     #[serde(default)]
     pub crossfade_secs: u8,
-    /// Whether beat-aligned ONNX Automix transitions are enabled (defaults to `false`).
+    /// Whether beat-aligned ONNX Automix transitions (Sonata Cadence v1) are enabled.
     #[serde(default)]
     pub automix_enabled: bool,
+    /// Whether on-device Sonata Motif v2 audio embeddings/mood/genre power Smart Mixes.
+    #[serde(default = "default_true")]
+    pub motif_enabled: bool,
+    /// Whether on-device Sonata Verse v1 aligns plain lyrics without LRC timestamps.
+    #[serde(default = "default_true")]
+    pub verse_enabled: bool,
     /// Whether the Sonata Connect LAN discovery and remote control server is enabled.
     #[serde(default)]
     pub connect_enabled: bool,
@@ -1167,7 +1173,7 @@ pub struct AppConfig {
     /// Streaming audio quality ceiling (`Lossless`, `High`, `Medium`, `Low`).
     #[serde(default)]
     pub audio_quality: StreamQualityTier,
-    /// Persistent priority order for parallel multi-provider lyrics lookup (default NetEase `#1`).
+    /// Persistent priority order for parallel multi-provider lyrics lookup (default lrc.red `#1`).
     #[serde(default = "default_lyrics_provider_order")]
     pub lyrics_provider_order: Vec<String>,
     /// Automatically upgrade existing lossy offline downloads to lossless FLAC when available (default OFF).
@@ -1197,7 +1203,7 @@ impl Default for AppConfig {
             cache_limit_gb: DEFAULT_CACHE_LIMIT_GB,
             transparent_bg: true,
             liquid_glass: false,
-            motion_covers: false,
+            motion_covers: true,
             reduce_motion: false,
             hyprland_opacity: 0.90,
             left_pane_pct: 32,
@@ -1223,6 +1229,8 @@ impl Default for AppConfig {
             gapless_enabled: true,
             crossfade_secs: 0,
             automix_enabled: false,
+            motif_enabled: true,
+            verse_enabled: true,
             connect_enabled: false,
             connect_device_name: DEFAULT_CONNECT_DEVICE_NAME.to_string(),
             eq_enabled: false,

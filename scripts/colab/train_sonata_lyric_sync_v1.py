@@ -60,7 +60,9 @@ SHARDS_TRAIN_POOL = 200
 SHARDS_VAL_POOL = 22
 
 DEMUCS_BATCH_SIZE = int(os.environ.get("SONATA_DEMUCS_BS", "2"))
-MMS_BATCH_SIZE = int(os.environ.get("SONATA_MMS_BS", "8"))
+# torchaudio's MMS_FA wrapper expands a singleton alignment tensor internally;
+# batch-1 keeps tensor shapes valid across the Colab runtime versions.
+MMS_BATCH_SIZE = 1
 EPOCHS = int(os.environ.get("SONATA_EPOCHS", "35"))
 BATCH_SIZE = int(os.environ.get("SONATA_BS", "24"))
 LR = float(os.environ.get("SONATA_LR", "1.2e-3"))
@@ -894,7 +896,7 @@ def main() -> None:
     export_kwargs = dict(
         input_names=["mel_16k"],
         output_names=["log_probs"],
-        dynamic_axes={"mel_16k": {1: "frames"}},
+        dynamic_axes={"mel_16k": {1: "frames"}, "log_probs": {1: "out_frames"}},
         opset_version=17,
         do_constant_folding=True,
     )

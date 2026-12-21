@@ -7,10 +7,7 @@ import uniffi.sonata_android.AndroidAlbumStat
 import uniffi.sonata_android.AndroidArtistPage
 import uniffi.sonata_android.AndroidArtistStat
 import uniffi.sonata_android.AndroidAudioQualityTier
-import uniffi.sonata_android.AndroidAutomixModelsStatus
-import uniffi.sonata_android.AndroidBeatThisMel
 import uniffi.sonata_android.AndroidCatalogProvider
-import uniffi.sonata_android.AndroidDecodedBeats
 import uniffi.sonata_android.AndroidDeduplicateResult
 import uniffi.sonata_android.AndroidExploreFeed
 import uniffi.sonata_android.AndroidExtensionActionResult
@@ -56,12 +53,19 @@ import uniffi.sonata_android.AndroidStatsWindow
 import uniffi.sonata_android.AndroidTidalDeviceAuthPollOutcome
 import uniffi.sonata_android.AndroidTidalDeviceAuthSession
 import uniffi.sonata_android.AndroidTidalPkceAuthStart
+import uniffi.sonata_android.AndroidCadenceDecoded
+import uniffi.sonata_android.AndroidModelAnalysisCounts
+import uniffi.sonata_android.AndroidMotifAnalysis
+import uniffi.sonata_android.AndroidSonataMel
+import uniffi.sonata_android.AndroidSonataModelKind
+import uniffi.sonata_android.AndroidSonataModelsStatus
 import uniffi.sonata_android.AndroidTrack
 import uniffi.sonata_android.AndroidTrackAnalysis
 import uniffi.sonata_android.AndroidTrackStat
 import uniffi.sonata_android.AndroidTransitionPlan
-import uniffi.sonata_android.AndroidUmxhqStft
 import uniffi.sonata_android.AndroidUpdateInfo
+import uniffi.sonata_android.AndroidUserTasteProfile
+import uniffi.sonata_android.AndroidVerseMel
 import uniffi.sonata_android.AndroidWebDavListing
 import uniffi.sonata_android.SonataAndroidEngine
 
@@ -206,6 +210,7 @@ interface MediaStreamGateway {
         storefront: String?,
         countryCode: String?,
     ): AndroidMotionMedia?
+    suspend fun resolveFallbackArtworkUrl(track: AndroidTrack): String? = null
     suspend fun resolveMusicVideoCandidate(track: AndroidTrack): AndroidMusicVideoCandidate?
     suspend fun resolveMusicVideoStreams(videoId: String): AndroidResolvedMusicVideo
 }
@@ -285,16 +290,32 @@ interface PersonalStatsGateway {
     suspend fun getPersonalMixes(
         candidates: List<AndroidTrack>,
         likedTrackIds: List<String>,
+        dislikedTrackIds: List<String> = emptyList(),
         localHour: UByte?,
         forceRefresh: Boolean,
+        scopeKey: String = "",
+        motifEnabled: Boolean = true,
     ): List<uniffi.sonata_android.AndroidPersonalMix> = emptyList()
 
     suspend fun refreshPersonalMix(
         mixId: String,
         candidates: List<AndroidTrack>,
         likedTrackIds: List<String>,
+        dislikedTrackIds: List<String> = emptyList(),
         localHour: UByte?,
+        scopeKey: String = "",
+        motifEnabled: Boolean = true,
     ): uniffi.sonata_android.AndroidPersonalMix? = null
+
+    suspend fun syncTrackFeedback(
+        trackId: String,
+        title: String,
+        artist: String,
+        liked: Boolean,
+        disliked: Boolean,
+    ) = Unit
+
+    suspend fun checkpointStatsDb() = Unit
 
     suspend fun excludeFromMixes(scope: String, key: String, displayLabel: String) = Unit
     suspend fun removeMixExclusion(scope: String, key: String) = Unit
@@ -307,29 +328,70 @@ interface PersonalStatsGateway {
     suspend fun checkForUpdatesForVersion(currentVersion: String): AndroidUpdateInfo
 }
 
+private val DEDUP_TRAILING_SUFFIXES = listOf(
+    "(official audio)",
+    "(official video)",
+    "(lyric video)",
+    "(official lyric video)",
+    "(official music video)",
+    "[official audio]",
+    "[official video]",
+    "[lyric video]",
+    "[official lyric video]",
+    "[official music video]",
+)
+
+/**
+ * Pure-Kotlin mirror of Rust `sonata_core::stats::canonical_track_key` for JVM unit tests
+ * and fallback gateways where `libsonata_android.so` is not loaded.
+ */
+internal fun pureKotlinCanonicalTrackKey(title: String, artist: String): String {
+    fun normalizeForDedup(raw: String): String {
+        var current = raw.trim()
+            .split(Regex("\\s+"))
+            .filter { it.isNotEmpty() }
+            .joinToString(" ")
+            .lowercase(java.util.Locale.ROOT)
+        while (true) {
+            var stripped = false
+            for (suffix in DEDUP_TRAILING_SUFFIXES) {
+                if (current.endsWith(suffix)) {
+                    current = current.removeSuffix(suffix).trim()
+                    stripped = true
+                    break
+                }
+            }
+            if (!stripped) break
+        }
+        return current
+    }
+
+    val primaryArtist = artist
+        .substringBefore(',')
+        .substringBefore('&')
+        .substringBefore(" feat.")
+        .substringBefore(" ft.")
+    val t = normalizeForDedup(title)
+    val a = normalizeForDedup(primaryArtist)
+    return if (t.isEmpty() && a.isEmpty()) "" else "$t|$a"
+}
+
 /**
  * Automix ONNX model lifecycle, track analysis cache, DSP kernels, and transition planner seam.
  */
 interface AutomixGateway {
-    suspend fun automixModelsStatus(): AndroidAutomixModelsStatus
-    suspend fun downloadAutomixModels(): AndroidAutomixModelsStatus
-    suspend fun deleteAutomixModels(): AndroidAutomixModelsStatus
+    fun canonicalTrackKey(title: String, artist: String): String =
+        pureKotlinCanonicalTrackKey(title, artist)
+
+    suspend fun syncLikedTracksBatch(tracks: List<AndroidTrack>): UInt = 0u
+
+    suspend fun getUserTasteProfile(scope: String): AndroidUserTasteProfile? = null
+
     suspend fun getCachedTrackAnalysis(trackId: String): AndroidTrackAnalysis?
     suspend fun saveTrackAnalysis(analysis: AndroidTrackAnalysis)
-    suspend fun computeBeatThisMel(monoPcm22050Le: ByteArray): AndroidBeatThisMel
-    suspend fun decodeBeatThisActivations(
-        beatLogits: List<Float>,
-        downbeatLogits: List<Float>,
-    ): AndroidDecodedBeats
-    suspend fun computeUmxhqStftMag(stereoPcm44100Le: ByteArray): AndroidUmxhqStft
-    suspend fun computeVocalActivityEnvelope(
-        mixMagLe: ByteArray,
-        vocalsMagLe: ByteArray,
-        frames: UInt,
-        channels: UInt,
-        freqBins: UInt,
-        hopSecs: Double,
-    ): List<Float>
+    suspend fun saveTrackAnalysisWithKey(analysis: AndroidTrackAnalysis, canonicalKey: String) =
+        saveTrackAnalysis(analysis)
+    suspend fun computeSonataMel(monoPcm22050Le: ByteArray): AndroidSonataMel
     suspend fun computeIntroOutroAndRms(
         monoPcm22050Le: ByteArray,
         vocalActivity: List<Float>,
@@ -351,6 +413,56 @@ interface AutomixGateway {
         outgoingAnalysis: AndroidTrackAnalysis?,
         incomingAnalysis: AndroidTrackAnalysis?,
     ): AndroidTransitionPlan
+
+    suspend fun sonataModelsStatus(verifyHashes: Boolean = false): AndroidSonataModelsStatus =
+        AndroidSonataModelsStatus(modelsDir = "", allVerified = false, totalBytes = 0uL, models = emptyList())
+
+    suspend fun installBundledSonataModel(kind: AndroidSonataModelKind, bytes: ByteArray): String = ""
+
+    suspend fun cleanupLegacyAutomixModels(): List<String> = emptyList()
+
+    suspend fun decodeCadenceOutputs(
+        monoPcm22050Le: ByteArray,
+        melDataLe: ByteArray,
+        melFrames: UInt,
+        vocalActivity50fps: List<Float>,
+        sectionEnergy50fps: List<Float>,
+        camelotProbs: List<Float>,
+        durationSecs: Double,
+        beatLogits50fps: List<Float> = emptyList(),
+        downbeatLogits50fps: List<Float> = emptyList(),
+        tempoProbs: List<Float> = emptyList(),
+        loudnessLufs50fps: List<Float> = emptyList(),
+    ): AndroidCadenceDecoded = error("decodeCadenceOutputs unavailable")
+
+    suspend fun getModelAnalysisCounts(): AndroidModelAnalysisCounts =
+        AndroidModelAnalysisCounts(motifCount = 0uL, cadenceCount = 0uL, verseCount = 0uL)
+
+    suspend fun getCachedMotifAnalysis(trackId: String): AndroidMotifAnalysis? = null
+
+    suspend fun saveMotifAnalysis(trackId: String, analysis: AndroidMotifAnalysis) = Unit
+
+    suspend fun saveMotifAnalysisWithKey(
+        trackId: String,
+        canonicalKey: String,
+        analysis: AndroidMotifAnalysis,
+    ) = saveMotifAnalysis(trackId, analysis)
+
+    suspend fun computeVerseMel16k(monoPcm16000Le: ByteArray): AndroidVerseMel =
+        AndroidVerseMel(frames = 0u, nMels = 80u, data = ByteArray(0))
+
+    suspend fun getCachedVerseAlignment(
+        trackId: String,
+        plainLines: List<String>,
+    ): List<AndroidLyricLine>? = null
+
+    suspend fun alignAndCacheVerseLyrics(
+        trackId: String,
+        plainLines: List<String>,
+        logProbs: List<Float>,
+        frames: UInt,
+        offsetSecs: Double,
+    ): List<AndroidLyricLine> = emptyList()
 }
 
 internal fun emptyExtensionsSnapshot(): AndroidExtensionsSnapshot = AndroidExtensionsSnapshot(
@@ -726,6 +838,9 @@ class NativeSonataEngineGateway(
         countryCode: String?,
     ): AndroidMotionMedia? = engine.resolveMotionMedia(track, storefront, countryCode)
 
+    override suspend fun resolveFallbackArtworkUrl(track: AndroidTrack): String? =
+        engine.resolveFallbackArtworkUrl(track)
+
     override suspend fun resolveMusicVideoCandidate(
         track: AndroidTrack,
     ): AndroidMusicVideoCandidate? = engine.resolveMusicVideoCandidate(track)
@@ -891,18 +1006,48 @@ class NativeSonataEngineGateway(
     override suspend fun getPersonalMixes(
         candidates: List<AndroidTrack>,
         likedTrackIds: List<String>,
+        dislikedTrackIds: List<String>,
         localHour: UByte?,
         forceRefresh: Boolean,
-    ): List<uniffi.sonata_android.AndroidPersonalMix> =
-        engine.getPersonalMixes(candidates, likedTrackIds, localHour, forceRefresh)
+        scopeKey: String,
+        motifEnabled: Boolean,
+    ): List<uniffi.sonata_android.AndroidPersonalMix> = engine.getPersonalMixes(
+        candidates = candidates,
+        likedTrackIds = likedTrackIds,
+        dislikedTrackIds = dislikedTrackIds,
+        localHour = localHour,
+        forceRefresh = forceRefresh,
+        scopeKey = scopeKey,
+        motifEnabled = motifEnabled,
+    )
 
     override suspend fun refreshPersonalMix(
         mixId: String,
         candidates: List<AndroidTrack>,
         likedTrackIds: List<String>,
+        dislikedTrackIds: List<String>,
         localHour: UByte?,
-    ): uniffi.sonata_android.AndroidPersonalMix? =
-        engine.refreshPersonalMix(mixId, candidates, likedTrackIds, localHour)
+        scopeKey: String,
+        motifEnabled: Boolean,
+    ): uniffi.sonata_android.AndroidPersonalMix? = engine.refreshPersonalMix(
+        mixId = mixId,
+        candidates = candidates,
+        likedTrackIds = likedTrackIds,
+        dislikedTrackIds = dislikedTrackIds,
+        localHour = localHour,
+        scopeKey = scopeKey,
+        motifEnabled = motifEnabled,
+    )
+
+    override suspend fun syncTrackFeedback(
+        trackId: String,
+        title: String,
+        artist: String,
+        liked: Boolean,
+        disliked: Boolean,
+    ) = engine.syncTrackFeedback(trackId, title, artist, liked, disliked)
+
+    override suspend fun checkpointStatsDb() = engine.checkpointStatsDb()
 
     override suspend fun excludeFromMixes(scope: String, key: String, displayLabel: String) =
         engine.excludeFromMixes(scope, key, displayLabel)
@@ -919,47 +1064,19 @@ class NativeSonataEngineGateway(
 
     override suspend fun clearMixHistory() = engine.clearMixHistory()
 
-    override suspend fun automixModelsStatus(): AndroidAutomixModelsStatus =
-        engine.automixModelsStatus()
-
-    override suspend fun downloadAutomixModels(): AndroidAutomixModelsStatus =
-        engine.downloadAutomixModels()
-
-    override suspend fun deleteAutomixModels(): AndroidAutomixModelsStatus =
-        engine.deleteAutomixModels()
-
     override suspend fun getCachedTrackAnalysis(trackId: String): AndroidTrackAnalysis? =
         engine.getCachedTrackAnalysis(trackId)
 
     override suspend fun saveTrackAnalysis(analysis: AndroidTrackAnalysis) =
         engine.saveTrackAnalysis(analysis)
 
-    override suspend fun computeBeatThisMel(monoPcm22050Le: ByteArray): AndroidBeatThisMel =
-        engine.computeBeatThisMel(monoPcm22050Le)
+    override suspend fun saveTrackAnalysisWithKey(
+        analysis: AndroidTrackAnalysis,
+        canonicalKey: String,
+    ) = engine.saveTrackAnalysisWithKey(analysis, canonicalKey)
 
-    override suspend fun decodeBeatThisActivations(
-        beatLogits: List<Float>,
-        downbeatLogits: List<Float>,
-    ): AndroidDecodedBeats = engine.decodeBeatThisActivations(beatLogits, downbeatLogits)
-
-    override suspend fun computeUmxhqStftMag(stereoPcm44100Le: ByteArray): AndroidUmxhqStft =
-        engine.computeUmxhqStftMag(stereoPcm44100Le)
-
-    override suspend fun computeVocalActivityEnvelope(
-        mixMagLe: ByteArray,
-        vocalsMagLe: ByteArray,
-        frames: UInt,
-        channels: UInt,
-        freqBins: UInt,
-        hopSecs: Double,
-    ): List<Float> = engine.computeVocalActivityEnvelope(
-        mixMagLe = mixMagLe,
-        vocalsMagLe = vocalsMagLe,
-        frames = frames,
-        channels = channels,
-        freqBins = freqBins,
-        hopSecs = hopSecs,
-    )
+    override suspend fun computeSonataMel(monoPcm22050Le: ByteArray): AndroidSonataMel =
+        engine.computeSonataMel(monoPcm22050Le)
 
     override suspend fun computeIntroOutroAndRms(
         monoPcm22050Le: ByteArray,
@@ -1001,6 +1118,89 @@ class NativeSonataEngineGateway(
         incomingDurationSecs = incomingDurationSecs,
         outgoingAnalysis = outgoingAnalysis,
         incomingAnalysis = incomingAnalysis,
+    )
+
+    override fun canonicalTrackKey(title: String, artist: String): String =
+        engine.canonicalTrackKey(title, artist)
+
+    override suspend fun syncLikedTracksBatch(tracks: List<AndroidTrack>): UInt =
+        engine.syncLikedTracksBatch(tracks)
+
+    override suspend fun getUserTasteProfile(scope: String): AndroidUserTasteProfile? =
+        engine.getUserTasteProfile(scope)
+
+    override suspend fun sonataModelsStatus(verifyHashes: Boolean): AndroidSonataModelsStatus =
+        engine.sonataModelsStatus(verifyHashes)
+
+    override suspend fun installBundledSonataModel(
+        kind: AndroidSonataModelKind,
+        bytes: ByteArray,
+    ): String = engine.installBundledSonataModel(kind, bytes)
+
+    override suspend fun cleanupLegacyAutomixModels(): List<String> =
+        engine.cleanupLegacyAutomixModels()
+
+    override suspend fun decodeCadenceOutputs(
+        monoPcm22050Le: ByteArray,
+        melDataLe: ByteArray,
+        melFrames: UInt,
+        vocalActivity50fps: List<Float>,
+        sectionEnergy50fps: List<Float>,
+        camelotProbs: List<Float>,
+        durationSecs: Double,
+        beatLogits50fps: List<Float>,
+        downbeatLogits50fps: List<Float>,
+        tempoProbs: List<Float>,
+        loudnessLufs50fps: List<Float>,
+    ): AndroidCadenceDecoded = engine.decodeCadenceOutputs(
+        monoPcm22050Le = monoPcm22050Le,
+        melDataLe = melDataLe,
+        melFrames = melFrames,
+        vocalActivity50fps = vocalActivity50fps,
+        sectionEnergy50fps = sectionEnergy50fps,
+        camelotProbs = camelotProbs,
+        beatLogits50fps = beatLogits50fps,
+        downbeatLogits50fps = downbeatLogits50fps,
+        tempoProbs = tempoProbs,
+        loudnessLufs50fps = loudnessLufs50fps,
+        durationSecs = durationSecs,
+    )
+
+    override suspend fun getModelAnalysisCounts(): AndroidModelAnalysisCounts =
+        engine.getModelAnalysisCounts()
+
+    override suspend fun getCachedMotifAnalysis(trackId: String): AndroidMotifAnalysis? =
+        engine.getCachedMotifAnalysis(trackId)
+
+    override suspend fun saveMotifAnalysis(trackId: String, analysis: AndroidMotifAnalysis) =
+        engine.saveMotifAnalysis(trackId, analysis)
+
+    override suspend fun saveMotifAnalysisWithKey(
+        trackId: String,
+        canonicalKey: String,
+        analysis: AndroidMotifAnalysis,
+    ) = engine.saveMotifAnalysisWithKey(trackId, canonicalKey, analysis)
+
+    override suspend fun computeVerseMel16k(monoPcm16000Le: ByteArray): AndroidVerseMel =
+        engine.computeVerseMel16k(monoPcm16000Le)
+
+    override suspend fun getCachedVerseAlignment(
+        trackId: String,
+        plainLines: List<String>,
+    ): List<AndroidLyricLine>? = engine.getCachedVerseAlignment(trackId, plainLines)
+
+    override suspend fun alignAndCacheVerseLyrics(
+        trackId: String,
+        plainLines: List<String>,
+        logProbs: List<Float>,
+        frames: UInt,
+        offsetSecs: Double,
+    ): List<AndroidLyricLine> = engine.alignAndCacheVerseLyrics(
+        trackId = trackId,
+        plainLines = plainLines,
+        logProbs = logProbs,
+        frames = frames,
+        offsetSecs = offsetSecs,
     )
 
     override suspend fun extensionsSnapshot(): AndroidExtensionsSnapshot = engine.extensionsSnapshot()

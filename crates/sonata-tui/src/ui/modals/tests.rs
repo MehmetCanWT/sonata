@@ -7,6 +7,7 @@
 use super::general::localized_help_lines;
 use super::settings::{build_settings_entries, SettingValueKind};
 use super::{settings_label_width, settings_popup_rect, sized_popup, SettingsRow};
+use crate::App;
 use ratatui::layout::Rect;
 
 #[test]
@@ -69,10 +70,6 @@ async fn settings_row_count_matches_built_entries_and_includes_dsp_rows() {
     };
     let s = sonata_runtime::i18n::strings(AppLanguage::En);
     assert_eq!(find_row(SettingsRow::Automix).label, s.automix);
-    assert_eq!(
-        find_row(SettingsRow::AutomixModels).label,
-        s.automix_models_label
-    );
     assert_eq!(find_row(SettingsRow::Normalization).label, s.normalization);
     assert_eq!(find_row(SettingsRow::Equalizer).label, s.equalizer_title);
     assert_eq!(find_row(SettingsRow::AudioDevice).label, s.output_device);
@@ -471,4 +468,88 @@ async fn deezer_playlists_remain_visible_even_with_legacy_spotify_provider_mode(
         })
         .collect();
     assert_eq!(visible_names, vec!["Liked Songs", "Late Night Jazz"]);
+}
+
+#[tokio::test]
+async fn settings_models_status_reports_per_model_health_and_cached_counts() {
+    use sonata_core::automix::{
+        AutomixInferenceBackend, AutomixInferenceError, CadenceOutput, MotifAnalysis,
+        MOTIF_MODEL_FILENAME, MOTIF_MODEL_SIZE_BYTES, MOTIF_MODEL_VERSION, VERSE_MODEL_VERSION,
+    };
+    use sonata_core::lyrics::LyricLine;
+    use sonata_core::stats::TasteProfileSummary;
+    use sonata_runtime::automix::AutomixService;
+    use sonata_runtime::config::AppConfig;
+    use std::sync::Arc;
+
+    struct StubBackend;
+    impl AutomixInferenceBackend for StubBackend {
+        fn is_available(&self) -> bool {
+            false
+        }
+        fn run_cadence(
+            &self,
+            _mel: &[f32],
+            _frames: usize,
+            _n_mels: usize,
+        ) -> Result<CadenceOutput, AutomixInferenceError> {
+            Err(AutomixInferenceError::unavailable("stub"))
+        }
+    }
+
+    let (mut app, _srx, _arx) = App::new_for_test(AppConfig::default());
+    let models_dir = app.paths.automix_models_dir().join("isolated_motif_only");
+    let _ = std::fs::remove_dir_all(&models_dir);
+    std::fs::create_dir_all(&models_dir).expect("models dir");
+    // Only Motif is installed with exact expected size; Cadence & Verse are absent.
+    let motif_file = std::fs::File::create(models_dir.join(MOTIF_MODEL_FILENAME)).expect("file");
+    motif_file.set_len(MOTIF_MODEL_SIZE_BYTES).expect("set_len");
+
+    let db = app.cache_db.as_ref().expect("cache db");
+    db.set_motif_analysis_with_key(
+        "t-m1",
+        "song|artist",
+        &MotifAnalysis {
+            model_version: MOTIF_MODEL_VERSION,
+            embedding: vec![0.1; 64],
+            mood_scores: [0.8, 0.5, 0.2, 0.1],
+            genre_scores: vec![0.7; 20],
+        },
+    );
+    db.set_verse_alignment(
+        "t-v1",
+        "hash123",
+        VERSE_MODEL_VERSION,
+        &[LyricLine::new(1.0, "Hello")],
+    );
+
+    app.automix_service =
+        AutomixService::with_backend(models_dir, app.cache_db.clone(), Arc::new(StubBackend));
+    app.taste_profile = Some(TasteProfileSummary {
+        top_moods: vec![("energy".to_string(), 0.9)],
+        top_genres: vec![("indie_alt".to_string(), 0.8)],
+    });
+
+    let entries = build_settings_entries(&app);
+    let models_row = entries
+        .iter()
+        .find(|e| e.row == SettingsRow::ModelsStatus)
+        .expect("models status row");
+    match &models_row.value {
+        SettingValueKind::Text(txt) => {
+            assert_eq!(txt, "Motif ✓ (1) · Cadence ✗ (0) · Verse ✗ (1)");
+        }
+        _ => panic!("expected text value for ModelsStatus"),
+    }
+
+    let stats_row = entries
+        .iter()
+        .find(|e| e.row == SettingsRow::ListeningStats)
+        .expect("listening stats row");
+    match &stats_row.value {
+        SettingValueKind::Text(txt) => {
+            assert!(txt.contains("energy/indie alt"), "got {txt}");
+        }
+        _ => panic!("expected text value for ListeningStats"),
+    }
 }

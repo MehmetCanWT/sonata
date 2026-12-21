@@ -1,0 +1,54 @@
+[package]
+name = "opensubsonic"
+version = "0.7.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Complete async Rust client for the OpenSubsonic/Subsonic REST API"
+repository = "https://github.com/M0Rf30/opensubsonic-rs"
+keywords = ["subsonic", "opensubsonic", "navidrome", "music", "api"]
+categories = ["api-bindings", "multimedia::audio", "network-programming"]
+rust-version = "1.85"
+documentation = "https://docs.rs/opensubsonic"
+readme = "README.md"
+include = ["src/**/*", "tests/**/*", "Cargo.toml", "README.md", "CHANGELOG.md", "LICENSE-*"]
+
+[features]
+default = ["rustls"]
+# TLS through rustls with reqwest's built-in aws-lc-rs crypto provider.
+rustls = ["reqwest/rustls"]
+# TLS through rustls without a built-in crypto provider, for applications that already use another
+# one (such as ring). The application must install a default `rustls::crypto::CryptoProvider`
+# before it builds a `Client`.
+rustls-no-provider = ["reqwest/rustls-no-provider"]
+
+[dependencies]
+# HTTP client
+reqwest = { version = "0.13", features = ["json", "stream"], default-features = false }
+
+# Serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Auth hashing
+md-5 = "0.11"
+rand = "0.10"
+
+# URL handling
+url = "2"
+
+# Byte buffers
+bytes = "1"
+
+# Async
+futures-util = "0.3"
+
+# Logging
+log = "0.4"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full"] }
+wiremock = "0.6.5"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"

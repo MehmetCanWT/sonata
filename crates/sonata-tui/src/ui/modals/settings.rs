@@ -64,7 +64,9 @@ pub(crate) enum SettingsRow {
     GaplessPlayback,
     Crossfade,
     Automix,
-    AutomixModels,
+    MotifModel,
+    VerseModel,
+    ModelsStatus,
     SleepTimer,
     Normalization,
     Equalizer,
@@ -75,7 +77,6 @@ pub(crate) enum SettingsRow {
     LyricsRomanize,
     Language,
     ColorTheme,
-    MotionCovers,
     TransparentBg,
     HyprOpacity,
     CacheLimit,
@@ -465,42 +466,54 @@ pub(crate) fn build_settings_entries(app: &App) -> Vec<SettingEntry> {
         category: SettingsCategory::Audio,
         section: None,
         label: s.automix,
-        description: s.automix_desc,
+        description: s.cadence_model_desc,
         value: SettingValueKind::Toggle(app.config.automix_enabled, s.enabled, s.disabled),
         adjustable: true,
     });
-    if app.config.automix_enabled || app.automix_downloading {
-        let status = app.automix_service.models_status();
-        all.push(SettingEntry {
-            row: SettingsRow::AutomixModels,
-            category: SettingsCategory::Audio,
-            section: None,
-            label: s.automix_models_label,
-            description: if app.automix_downloading || status.downloading {
-                s.automix_models_downloading_notice
-            } else if status.ready {
-                s.automix_delete_models
+    all.push(SettingEntry {
+        row: SettingsRow::MotifModel,
+        category: SettingsCategory::Audio,
+        section: None,
+        label: s.motif_model_name,
+        description: s.motif_model_desc,
+        value: SettingValueKind::Toggle(app.config.motif_enabled, s.enabled, s.disabled),
+        adjustable: true,
+    });
+    all.push(SettingEntry {
+        row: SettingsRow::VerseModel,
+        category: SettingsCategory::Audio,
+        section: None,
+        label: s.verse_model_name,
+        description: s.verse_model_desc,
+        value: SettingValueKind::Toggle(app.config.verse_enabled, s.enabled, s.disabled),
+        adjustable: true,
+    });
+    all.push(SettingEntry {
+        row: SettingsRow::ModelsStatus,
+        category: SettingsCategory::Audio,
+        section: None,
+        label: s.models_status_title,
+        description: s.automix_models_label,
+        value: SettingValueKind::Text({
+            use sonata_core::automix::SonataModelKind;
+            let st = app.automix_service.models_status();
+            let (m_cnt, c_cnt, v_cnt) = app.automix_service.cached_analysis_counts();
+            let badge = |kind: SonataModelKind| if st.is_verified(kind) { "✓" } else { "✗" };
+            let health = format!(
+                "Motif {} ({m_cnt}) · Cadence {} ({c_cnt}) · Verse {} ({v_cnt})",
+                badge(SonataModelKind::Motif),
+                badge(SonataModelKind::Cadence),
+                badge(SonataModelKind::Verse),
+            );
+            if st.all_verified {
+                let mb = format!("{:.1}", st.total_bytes as f64 / (1024.0 * 1024.0));
+                format!("{health} · {mb}M")
             } else {
-                s.automix_download_models
-            },
-            value: SettingValueKind::Text(if app.automix_downloading || status.downloading {
-                s.automix_models_downloading.to_string()
-            } else if status.ready {
-                if status.total_bytes > 0 {
-                    format!(
-                        "{} ({:.1} MB)",
-                        s.automix_models_ready,
-                        (status.total_bytes as f64) / (1024.0 * 1024.0)
-                    )
-                } else {
-                    s.automix_models_ready.to_string()
-                }
-            } else {
-                s.automix_models_missing.to_string()
-            }),
-            adjustable: true,
-        });
-    }
+                health
+            }
+        }),
+        adjustable: false,
+    });
     all.push(SettingEntry {
         row: SettingsRow::PlaybackSpeed,
         category: SettingsCategory::Audio,
@@ -569,19 +582,6 @@ pub(crate) fn build_settings_entries(app: &App) -> Vec<SettingEntry> {
         label: s.romanize_lyrics,
         description: s.romanize_lyrics_desc,
         value: SettingValueKind::Toggle(app.config.lyrics_romanize, s.enabled, s.disabled),
-        adjustable: true,
-    });
-    all.push(SettingEntry {
-        row: SettingsRow::MotionCovers,
-        category: SettingsCategory::Appearance,
-        section: None,
-        label: s.motion_covers,
-        description: s.motion_covers_desc,
-        value: SettingValueKind::Toggle(
-            app.config.motion_covers && !app.config.reduce_motion,
-            s.enabled,
-            s.static_label,
-        ),
         adjustable: true,
     });
     all.push(SettingEntry {
@@ -746,13 +746,35 @@ pub(crate) fn build_settings_entries(app: &App) -> Vec<SettingEntry> {
         section: None,
         label: s.listening_stats,
         description: s.listening_stats_desc,
-        value: SettingValueKind::Text(format!(
-            "{} {} · {}{}",
-            app.stats_summary.total_plays,
-            s.total_plays,
-            app.stats_summary.total_minutes,
-            s.min_short
-        )),
+        value: SettingValueKind::Text({
+            let base = format!(
+                "{} {} · {}{}",
+                app.stats_summary.total_plays,
+                s.total_plays,
+                app.stats_summary.total_minutes,
+                s.min_short
+            );
+            if let Some(ref taste) = app.taste_profile {
+                let top_mood = taste
+                    .top_moods
+                    .first()
+                    .filter(|(_, score)| *score > 0.0)
+                    .map(|(lbl, _)| lbl.as_str());
+                let top_genre = taste
+                    .top_genres
+                    .first()
+                    .filter(|(_, score)| *score > 0.0)
+                    .map(|(lbl, _)| lbl.replace('_', " "));
+                match (top_mood, top_genre) {
+                    (Some(m), Some(g)) => format!("{base} · {m}/{g}"),
+                    (Some(m), None) => format!("{base} · {m}"),
+                    (None, Some(g)) => format!("{base} · {g}"),
+                    (None, None) => base,
+                }
+            } else {
+                base
+            }
+        }),
         adjustable: true,
     });
     all.push(SettingEntry {

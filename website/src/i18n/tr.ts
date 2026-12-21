@@ -59,9 +59,9 @@ export const tr: SiteStrings = {
       {
         id: "desktop",
         label: "Masaüstü & Terminal",
-        caption: "Tauri v2 mat obsidian masaüstü arayüzü (Linux, macOS, Windows) ve Kitty/Sixel kapaklı Ratatui terminal istemcisi.",
+        caption: "GPU hızlandırmalı GPUI masaüstü arayüzü (Linux, macOS, Windows) ve Kitty/Sixel kapaklı Ratatui terminal istemcisi.",
         alt: "Sonata Masaüstü GUI ve Ratatui Terminal TUI",
-        tags: ["Tauri v2", "Ratatui TUI", "Kitty / Ghostty / Sixel", "MPRIS2 & Waybar"],
+        tags: ["GPUI", "Ratatui TUI", "Kitty / Ghostty / Sixel", "MPRIS2 & Waybar"],
       },
     ],
     desktopLeftLabel: "Masaüstü (sonata-desktop)",
@@ -95,7 +95,7 @@ export const tr: SiteStrings = {
       },
       {
         title: "Tek Taşınabilir Rust Çekirdeği",
-        detail: "Tek sonata-core kütüphanesi Android (UniFFI + Media3), Masaüstü (Tauri v2 + React) ve Terminali (Ratatui + mpv IPC) sıfır kod tekrarıyla çalıştırır.",
+        detail: "Tek sonata-core kütüphanesi Android (UniFFI + Media3), Masaüstü (Rust + GPUI) ve Terminali (Ratatui + mpv IPC) sıfır kod tekrarıyla çalıştırır.",
         tag: "Rust + UniFFI",
       },
       {

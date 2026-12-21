@@ -12,6 +12,7 @@ import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
@@ -45,7 +46,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -64,10 +64,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.sonata.android.ui.SonataIcons
+import dev.sonata.android.ui.components.AuthWebViewSupport
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import kotlinx.coroutines.delay
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicBoolean
 
 private const val QOBUZ_PLAY_URL = "https://play.qobuz.com/login"
 
@@ -80,14 +82,18 @@ internal val QOBUZ_COOKIE_ORIGINS = listOf(
 
 internal fun clearQobuzWebViewSession() {
     clearWebViewOriginCookies(
-        listOf(
+        originsAndDomains = listOf(
             "https://play.qobuz.com" to ".qobuz.com",
             "https://www.qobuz.com" to ".qobuz.com",
             "https://qobuz.com" to ".qobuz.com",
             "https://api.qobuz.com" to ".qobuz.com",
         ),
+        providerId = "qobuz",
     )
 }
+
+private fun isQobuzOrigin(url: String?): Boolean =
+    AuthWebViewSupport.isAllowedOriginHost(url, setOf("qobuz.com"))
 
 internal fun extractQobuzAuthToken(raw: String?): String? {
     val trimmed = raw?.trim()?.removeSurrounding("\"")?.replace("\\\"", "\"")?.trim().orEmpty()
@@ -122,10 +128,10 @@ internal fun extractQobuzAuthToken(raw: String?): String? {
     return trimmed
 }
 
-private fun readCurrentQobuzCookieToken(): String? {
-    val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return null
+private fun readCurrentQobuzCookieToken(cookieManager: CookieManager? = null): String? {
+    val cm = cookieManager ?: runCatching { CookieManager.getInstance() }.getOrNull() ?: return null
     for (origin in QOBUZ_COOKIE_ORIGINS) {
-        val found = extractQobuzAuthToken(cm.getCookie(origin))
+        val found = extractQobuzAuthToken(runCatching { cm.getCookie(origin) }.getOrNull())
         if (found != null) return found
     }
     return null
@@ -154,20 +160,28 @@ private const val QOBUZ_TOKEN_HOOK_JS = """
     }
     if (typeof window.fetch === 'function') {
       var origFetch = window.fetch;
-      window.fetch = function(input, init) {
-        try {
-          var headers = init && init.headers;
-          if (headers) {
-            if (typeof headers.get === 'function') {
-              report(headers.get('x-user-auth-token') || headers.get('X-User-Auth-Token'));
-            } else if (typeof headers === 'object') {
-              for (var k in headers) {
-                if (Object.prototype.hasOwnProperty.call(headers, k) && k.toLowerCase() === 'x-user-auth-token') {
-                  report(String(headers[k]));
-                }
-              }
+      var inspectHeaders = function(headers) {
+        if (!headers) return;
+        if (typeof headers.get === 'function') {
+          report(headers.get('x-user-auth-token') || headers.get('X-User-Auth-Token'));
+        } else if (Array.isArray(headers)) {
+          for (var i = 0; i < headers.length; i++) {
+            if (headers[i] && String(headers[i][0]).toLowerCase() === 'x-user-auth-token') {
+              report(String(headers[i][1]));
             }
           }
+        } else if (typeof headers === 'object') {
+          for (var k in headers) {
+            if (Object.prototype.hasOwnProperty.call(headers, k) && k.toLowerCase() === 'x-user-auth-token') {
+              report(String(headers[k]));
+            }
+          }
+        }
+      };
+      window.fetch = function(input, init) {
+        try {
+          if (input && input.headers) inspectHeaders(input.headers);
+          if (init && init.headers) inspectHeaders(init.headers);
         } catch (e) {}
         return origFetch.apply(this, arguments);
       };
@@ -218,12 +232,15 @@ fun QobuzLoginScreen(
     var tokenCaptured by remember { mutableStateOf(false) }
     var webViewAttempt by remember { mutableIntStateOf(0) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var activeCookieManager by remember { mutableStateOf<CookieManager?>(null) }
+    val webViewDestroyed = remember(webViewAttempt) { AtomicBoolean(false) }
     val attemptedTokens = remember { mutableSetOf<String>() }
 
     fun trySubmitCandidateToken(raw: String?): Boolean {
         if (tokenCaptured || submitting) return false
         val token = extractQobuzAuthToken(raw) ?: return false
         if (!attemptedTokens.add(token)) return false
+        activeCookieManager?.let(AuthWebViewSupport::persistCookiesAsync)
         tokenCaptured = true
         onSubmitToken(token)
         return true
@@ -238,28 +255,24 @@ fun QobuzLoginScreen(
     // Check existing WebView cookies immediately on open, and poll WebView storage in Web/SSO mode.
     LaunchedEffect(mode, tokenCaptured, submitting, webViewAttempt) {
         if (tokenCaptured || submitting) return@LaunchedEffect
-        val existingCookieToken = readCurrentQobuzCookieToken()
+        val existingCookieToken = readCurrentQobuzCookieToken(activeCookieManager)
         if (existingCookieToken != null && trySubmitCandidateToken(existingCookieToken)) {
             return@LaunchedEffect
         }
         if (mode != 1) return@LaunchedEffect
-        while (!tokenCaptured && !submitting) {
+        while (!tokenCaptured && !submitting && !webViewDestroyed.get()) {
             delay(900L)
-            val cookieTok = readCurrentQobuzCookieToken()
+            if (webViewDestroyed.get()) break
+            val cookieTok = readCurrentQobuzCookieToken(activeCookieManager)
             if (cookieTok != null && trySubmitCandidateToken(cookieTok)) break
-            webViewRef?.evaluateJavascript(QOBUZ_STORAGE_PROBE_JS) { raw ->
-                trySubmitCandidateToken(raw)
+            val wv = webViewRef ?: continue
+            runCatching {
+                wv.evaluateJavascript(QOBUZ_STORAGE_PROBE_JS) { raw ->
+                    if (!webViewDestroyed.get()) {
+                        trySubmitCandidateToken(raw)
+                    }
+                }
             }
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            webViewRef?.apply {
-                stopLoading()
-                destroy()
-            }
-            webViewRef = null
         }
     }
 
@@ -442,31 +455,39 @@ fun QobuzLoginScreen(
                             .weight(1f),
                         factory = { ctx ->
                             WebView(ctx).apply {
-                                configureAuthWebView(this)
+                                val cm = configureAuthWebView(this, providerId = "qobuz")
+                                activeCookieManager = cm
                                 addJavascriptInterface(
                                     object {
                                         @JavascriptInterface
                                         fun onToken(raw: String?) {
-                                            post { trySubmitCandidateToken(raw) }
+                                            if (webViewDestroyed.get()) return
+                                            post {
+                                                if (!webViewDestroyed.get() && isQobuzOrigin(url)) {
+                                                    trySubmitCandidateToken(raw)
+                                                }
+                                            }
                                         }
                                     },
                                     "SonataQobuzBridge",
                                 )
                                 fun probeQobuzPage(view: WebView?) {
-                                    if (tokenCaptured || view == null) return
+                                    if (tokenCaptured || view == null || webViewDestroyed.get()) return
                                     runCatching { view.evaluateJavascript(QOBUZ_TOKEN_HOOK_JS, null) }
-                                    val cookieTok = readCurrentQobuzCookieToken()
+                                    val cookieTok = readCurrentQobuzCookieToken(cm)
                                     if (cookieTok != null && trySubmitCandidateToken(cookieTok)) return
                                     runCatching {
                                         view.evaluateJavascript(QOBUZ_STORAGE_PROBE_JS) { raw ->
-                                            trySubmitCandidateToken(raw)
+                                            if (!webViewDestroyed.get()) {
+                                                trySubmitCandidateToken(raw)
+                                            }
                                         }
                                     }
                                 }
                                 webViewClient = object : WebViewClient() {
                                     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                         super.onPageStarted(view, url, favicon)
-                                        if (view != null) {
+                                        if (view != null && !webViewDestroyed.get()) {
                                             runCatching { view.evaluateJavascript(QOBUZ_TOKEN_HOOK_JS, null) }
                                         }
                                     }
@@ -481,8 +502,26 @@ fun QobuzLoginScreen(
                                     }
 
                                     override fun onPageFinished(view: WebView?, url: String?) {
+                                        if (webViewDestroyed.get()) return
+                                        AuthWebViewSupport.persistCookiesAsync(cm)
                                         injectConsentViewportFix(view)
                                         probeQobuzPage(view)
+                                    }
+
+                                    override fun onRenderProcessGone(
+                                        view: WebView?,
+                                        detail: RenderProcessGoneDetail?,
+                                    ): Boolean {
+                                        if (webViewRef === view) {
+                                            webViewRef = null
+                                            activeCookieManager = null
+                                        }
+                                        AuthWebViewSupport.destroyWebViewSafely(
+                                            view,
+                                            webViewDestroyed,
+                                            listOf("SonataQobuzBridge"),
+                                        )
+                                        return true
                                     }
                                 }
                                 loadUrl(QOBUZ_PLAY_URL)
@@ -490,9 +529,15 @@ fun QobuzLoginScreen(
                             }
                         },
                         onRelease = { view ->
-                            view.stopLoading()
-                            view.destroy()
-                            if (webViewRef === view) webViewRef = null
+                            if (webViewRef === view) {
+                                webViewRef = null
+                                activeCookieManager = null
+                            }
+                            AuthWebViewSupport.destroyWebViewSafely(
+                                view,
+                                webViewDestroyed,
+                                listOf("SonataQobuzBridge"),
+                            )
                         },
                     )
                 }

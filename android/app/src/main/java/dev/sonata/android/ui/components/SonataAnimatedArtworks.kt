@@ -71,7 +71,7 @@ private fun FlowStationArtwork(
 }
 
 /**
- * Animated personal station artwork backed by studio Veo Motion Art and a matching WebP poster.
+ * Animated personal station artwork backed by Sonata studio Motion Art and a matching WebP poster.
  */
 @Composable
 fun SonataPersonalStationArt(
@@ -86,7 +86,7 @@ fun SonataPersonalStationArt(
 }
 
 /**
- * Animated discovery station artwork backed by studio Veo Motion Art and a matching WebP poster.
+ * Animated discovery station artwork backed by Sonata studio Motion Art and a matching WebP poster.
  */
 @Composable
 fun SonataDiscoveryStationArt(

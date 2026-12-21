@@ -33,13 +33,14 @@ pub const MIN_LYRIC_OFFSET_MS: i32 = -5_000;
 pub const MAX_LYRIC_OFFSET_MS: i32 = 5_000;
 pub const LYRIC_OFFSET_STEP_MS: i32 = 100;
 
-const CACHE_SCHEMA_VERSION: i64 = 5;
+const CACHE_SCHEMA_VERSION: i64 = 7;
 const MAX_CACHE_DB_PAGES: i64 = 32_768;
 const MAX_CACHED_STREAMS: i64 = 2_048;
 const MAX_CACHED_PLAYLISTS: i64 = 500;
 const MAX_CACHED_LIBRARIES: i64 = 64;
 const MAX_CACHED_ENRICHMENTS: i64 = 4_000;
-const MAX_CACHED_ANALYSES: i64 = 1_000;
+const MAX_CACHED_ANALYSES: i64 = 8_000;
+const IN_QUERY_CHUNK_SIZE: usize = 400;
 const MAX_PLAYLIST_JSON_BYTES: usize = 16 * 1024 * 1024;
 const PRUNE_WRITE_INTERVAL: usize = 32;
 
@@ -143,8 +144,8 @@ impl CacheDb {
              PRAGMA temp_store = MEMORY;
              PRAGMA cache_size = -4096;
              PRAGMA mmap_size = 8388608;
-             PRAGMA wal_autocheckpoint = 1000;
-             PRAGMA journal_size_limit = 16777216;
+             PRAGMA wal_autocheckpoint = 250;
+             PRAGMA journal_size_limit = 8388608;
              PRAGMA max_page_count = 32768;
              BEGIN IMMEDIATE;
              CREATE TABLE IF NOT EXISTS stream_cache (
@@ -190,7 +191,27 @@ impl CacheDb {
                  intro_end_secs REAL,
                  outro_start_secs REAL,
                  loudness_rms_db REAL NOT NULL,
+                 camelot_key TEXT,
+                 model_version INTEGER,
+                 canonical_key TEXT NOT NULL DEFAULT '',
                  analyzed_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS motif_analysis (
+                 track_id TEXT PRIMARY KEY,
+                 model_version INTEGER NOT NULL,
+                 embedding_json TEXT NOT NULL,
+                 mood_scores_json TEXT NOT NULL,
+                 genre_scores_json TEXT NOT NULL,
+                 canonical_key TEXT NOT NULL DEFAULT '',
+                 analyzed_at INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS verse_lyric_alignment (
+                 track_id TEXT NOT NULL,
+                 lyrics_hash TEXT NOT NULL,
+                 model_version INTEGER NOT NULL,
+                 lines_json TEXT NOT NULL,
+                 aligned_at INTEGER NOT NULL,
+                 PRIMARY KEY (track_id, lyrics_hash, model_version)
              );
              CREATE INDEX IF NOT EXISTS stream_cache_expiry_idx ON stream_cache(expires_at);
              CREATE INDEX IF NOT EXISTS playlist_cache_updated_idx ON playlist_cache(updated_at);
@@ -198,7 +219,9 @@ impl CacheDb {
              CREATE INDEX IF NOT EXISTS track_enrichment_lyrics_idx ON track_enrichment(lyrics_status, updated_at);
              CREATE INDEX IF NOT EXISTS track_enrichment_updated_idx ON track_enrichment(updated_at);
              CREATE INDEX IF NOT EXISTS track_analysis_analyzed_idx ON track_analysis(analyzed_at);
-             PRAGMA user_version = 5;
+             CREATE INDEX IF NOT EXISTS motif_analysis_analyzed_idx ON motif_analysis(analyzed_at);
+             CREATE INDEX IF NOT EXISTS verse_lyric_alignment_idx ON verse_lyric_alignment(aligned_at);
+             PRAGMA user_version = 7;
              COMMIT;",
         ) {
             tracing::warn!(
@@ -207,6 +230,25 @@ impl CacheDb {
             );
             return None;
         }
+        // Idempotent v5 -> v6 / v6 -> v7 column additions for existing tables.
+        ensure_table_column(&conn, "track_analysis", "camelot_key", "TEXT");
+        ensure_table_column(&conn, "track_analysis", "model_version", "INTEGER");
+        ensure_table_column(
+            &conn,
+            "track_analysis",
+            "canonical_key",
+            "TEXT NOT NULL DEFAULT ''",
+        );
+        ensure_table_column(
+            &conn,
+            "motif_analysis",
+            "canonical_key",
+            "TEXT NOT NULL DEFAULT ''",
+        );
+        let _ = conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS track_analysis_canonical_idx ON track_analysis(canonical_key);
+             CREATE INDEX IF NOT EXISTS motif_analysis_canonical_idx ON motif_analysis(canonical_key);",
+        );
         if prev_user_version > 0 && prev_user_version < 3 {
             // One-time invalidation of legacy durationless / pre-lrc.red cached lyrics.
             let _ = conn.execute(
@@ -222,8 +264,8 @@ impl CacheDb {
         ) {
             tracing::warn!("[sonata:cache] stream-expiry-cleanup failed error={error}");
         }
-        if prev_user_version > 0 && prev_user_version < CACHE_SCHEMA_VERSION {
-            // One-time legacy cover & volatile stream cleanup gated by persisted schema version.
+        if prev_user_version > 0 && prev_user_version < 5 {
+            // One-time legacy cover & volatile stream cleanup gated by persisted schema version < 5.
             if let Err(error) = conn.execute(
                 "DELETE FROM stream_cache WHERE lower(url) LIKE '%googlevideo.com%'",
                 [],
@@ -244,12 +286,20 @@ impl CacheDb {
         prune_library_cache_to(&conn, MAX_CACHED_LIBRARIES);
         prune_track_enrichment_to(&conn, MAX_CACHED_ENRICHMENTS);
         prune_track_analysis_to(&conn, MAX_CACHED_ANALYSES);
+        prune_motif_analysis_to(&conn, MAX_CACHED_ANALYSES);
+        prune_verse_alignment_to(&conn, MAX_CACHED_ANALYSES);
         Some(Self {
             conn: Arc::new(Mutex::new(conn)),
             enabled: Arc::new(AtomicBool::new(true)),
             write_ops: Arc::new(AtomicUsize::new(0)),
             lyrics_cache_dir,
         })
+    }
+
+    /// Runs `PRAGMA wal_checkpoint(TRUNCATE)` and `PRAGMA optimize` to keep cache WAL compact.
+    pub fn checkpoint(&self) {
+        let conn = self.lock_conn();
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;");
     }
 
     /// Disable cache reads and writes, and discard retained database records when turned off.
@@ -294,6 +344,8 @@ impl CacheDb {
              DELETE FROM library_cache;
              DELETE FROM track_enrichment;
              DELETE FROM track_analysis;
+             DELETE FROM motif_analysis;
+             DELETE FROM verse_lyric_alignment;
              COMMIT;
              PRAGMA wal_checkpoint(TRUNCATE);
              VACUUM;",
@@ -311,6 +363,7 @@ impl CacheDb {
             ) {
                 tracing::warn!("[sonata:cache] lyrics-clear failed error={error}");
             }
+            let _ = guard.execute("DELETE FROM verse_lyric_alignment", []);
         }
         let _ = std::fs::remove_dir_all(lyrics_cache_dir);
     }
@@ -379,7 +432,14 @@ impl CacheDb {
         if !self.enabled.load(Ordering::Relaxed)
             || !matches!(
                 source,
-                "deezer" | "apple" | "ytm" | "spotify" | "jiosaavn" | "tidal" | "qobuz"
+                "deezer"
+                    | "apple"
+                    | "ytm"
+                    | "spotify"
+                    | "jiosaavn"
+                    | "tidal"
+                    | "qobuz"
+                    | "musicbrainz"
             )
         {
             return;
@@ -401,6 +461,32 @@ impl CacheDb {
         {
             prune_track_enrichment_to(&conn, MAX_CACHED_ENRICHMENTS);
         }
+    }
+
+    /// Returns a map of `track_id -> cover_url` for all enriched tracks with non-empty covers.
+    pub fn get_track_covers_map(&self) -> std::collections::HashMap<String, String> {
+        let mut map = std::collections::HashMap::new();
+        if !self.enabled.load(Ordering::Relaxed) {
+            return map;
+        }
+        let conn = self.lock_conn();
+        let Ok(mut stmt) = conn.prepare_cached(
+            "SELECT track_id, cover_url FROM track_enrichment
+             WHERE cover_url IS NOT NULL AND trim(cover_url) != ''",
+        ) else {
+            return map;
+        };
+        if let Ok(rows) = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        }) {
+            for (id, url) in rows.flatten() {
+                let clean = url.trim();
+                if !clean.is_empty() {
+                    map.insert(id, clean.to_string());
+                }
+            }
+        }
+        map
     }
 
     pub fn set_track_lyrics(
@@ -729,6 +815,8 @@ impl CacheDb {
             intro_end_secs: Option<f64>,
             outro_start_secs: Option<f64>,
             loudness_rms_db: f64,
+            camelot_key: Option<String>,
+            model_version: Option<i64>,
             analyzed_at: i64,
         }
 
@@ -739,7 +827,8 @@ impl CacheDb {
         let row_data = guard
             .prepare_cached(
                 "SELECT analysis_version, duration_secs, bpm, beats_json, downbeats_json,
-                        vocal_activity_json, intro_end_secs, outro_start_secs, loudness_rms_db, analyzed_at
+                        vocal_activity_json, intro_end_secs, outro_start_secs, loudness_rms_db,
+                        camelot_key, model_version, analyzed_at
                  FROM track_analysis WHERE track_id = ?1",
             )
             .ok()?
@@ -754,7 +843,9 @@ impl CacheDb {
                     intro_end_secs: row.get(6)?,
                     outro_start_secs: row.get(7)?,
                     loudness_rms_db: row.get(8)?,
-                    analyzed_at: row.get(9)?,
+                    camelot_key: row.get(9)?,
+                    model_version: row.get(10)?,
+                    analyzed_at: row.get(11)?,
                 })
             })
             .ok()?;
@@ -797,12 +888,23 @@ impl CacheDb {
             intro_end_secs: row_data.intro_end_secs,
             outro_start_secs: row_data.outro_start_secs,
             loudness_rms_db: row_data.loudness_rms_db,
+            camelot_key: row_data.camelot_key,
+            model_version: row_data.model_version.and_then(|v| u32::try_from(v).ok()),
             analyzed_at: row_data.analyzed_at,
         })
     }
 
     /// Persists an Automix `TrackAnalysis` record, respecting cache enablement.
     pub fn set_track_analysis(&self, analysis: &crate::automix::TrackAnalysis) {
+        self.set_track_analysis_with_key(analysis, "");
+    }
+
+    /// Persists an Automix `TrackAnalysis` record along with its normalized `canonical_key`.
+    pub fn set_track_analysis_with_key(
+        &self,
+        analysis: &crate::automix::TrackAnalysis,
+        canonical_key: &str,
+    ) {
         if !self.enabled.load(Ordering::Relaxed) || analysis.track_id.is_empty() {
             return;
         }
@@ -819,9 +921,10 @@ impl CacheDb {
             .prepare_cached(
                 "INSERT INTO track_analysis (
                      track_id, analysis_version, duration_secs, bpm, beats_json, downbeats_json,
-                     vocal_activity_json, intro_end_secs, outro_start_secs, loudness_rms_db, analyzed_at
+                     vocal_activity_json, intro_end_secs, outro_start_secs, loudness_rms_db,
+                     camelot_key, model_version, canonical_key, analyzed_at
                  )
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
                  ON CONFLICT(track_id) DO UPDATE SET
                      analysis_version = excluded.analysis_version,
                      duration_secs = excluded.duration_secs,
@@ -832,6 +935,9 @@ impl CacheDb {
                      intro_end_secs = excluded.intro_end_secs,
                      outro_start_secs = excluded.outro_start_secs,
                      loudness_rms_db = excluded.loudness_rms_db,
+                     camelot_key = excluded.camelot_key,
+                     model_version = excluded.model_version,
+                     canonical_key = CASE WHEN excluded.canonical_key != '' THEN excluded.canonical_key ELSE track_analysis.canonical_key END,
                      analyzed_at = excluded.analyzed_at",
             )
             .and_then(|mut stmt| {
@@ -846,6 +952,9 @@ impl CacheDb {
                     analysis.intro_end_secs,
                     analysis.outro_start_secs,
                     analysis.loudness_rms_db,
+                    analysis.camelot_key,
+                    analysis.model_version.map(i64::from),
+                    canonical_key.trim(),
                     analysis.analyzed_at,
                 ])
             })
@@ -876,6 +985,395 @@ impl CacheDb {
             tracing::warn!(
                 "[sonata:cache] track-analysis-delete failed track_id={track_id} error={error}"
             );
+        }
+    }
+
+    /// Loads persisted `MotifAnalysis` for `track_id`, respecting cache enablement.
+    pub fn get_motif_analysis(&self, track_id: &str) -> Option<crate::automix::MotifAnalysis> {
+        if !self.enabled.load(Ordering::Relaxed) || track_id.is_empty() {
+            return None;
+        }
+        let guard = self.lock_conn();
+        let (model_version, emb_json, mood_json, genre_json): (i64, String, String, String) = guard
+            .prepare_cached(
+                "SELECT model_version, embedding_json, mood_scores_json, genre_scores_json
+                 FROM motif_analysis WHERE track_id = ?1",
+            )
+            .ok()?
+            .query_row(params![track_id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .ok()?;
+        drop(guard);
+
+        let embedding = serde_json::from_str::<Vec<f32>>(&emb_json).ok()?;
+        let mood_vec = serde_json::from_str::<Vec<f32>>(&mood_json).ok()?;
+        let genre_scores = serde_json::from_str::<Vec<f32>>(&genre_json).ok()?;
+        if mood_vec.len() != 4 {
+            return None;
+        }
+        let mut mood_scores = [0.0f32; 4];
+        mood_scores.copy_from_slice(&mood_vec);
+        Some(crate::automix::MotifAnalysis {
+            model_version: model_version.max(0) as u32,
+            embedding,
+            mood_scores,
+            genre_scores,
+        })
+    }
+
+    /// Persists a `MotifAnalysis` record for `track_id`, respecting cache enablement.
+    pub fn set_motif_analysis(&self, track_id: &str, analysis: &crate::automix::MotifAnalysis) {
+        self.set_motif_analysis_with_key(track_id, "", analysis);
+    }
+
+    /// Persists a `MotifAnalysis` record keyed by `track_id` and normalized `canonical_key`.
+    pub fn set_motif_analysis_with_key(
+        &self,
+        track_id: &str,
+        canonical_key: &str,
+        analysis: &crate::automix::MotifAnalysis,
+    ) {
+        if !self.enabled.load(Ordering::Relaxed) || track_id.is_empty() {
+            return;
+        }
+        let (Ok(emb_json), Ok(mood_json), Ok(genre_json)) = (
+            serde_json::to_string(&analysis.embedding),
+            serde_json::to_string(&analysis.mood_scores.as_slice()),
+            serde_json::to_string(&analysis.genre_scores),
+        ) else {
+            return;
+        };
+        let now = now_secs() as i64;
+        let guard = self.lock_conn();
+        if let Err(error) = guard
+            .prepare_cached(
+                "INSERT INTO motif_analysis (
+                     track_id, model_version, embedding_json, mood_scores_json, genre_scores_json,
+                     canonical_key, analyzed_at
+                 )
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(track_id) DO UPDATE SET
+                     model_version = excluded.model_version,
+                     embedding_json = excluded.embedding_json,
+                     mood_scores_json = excluded.mood_scores_json,
+                     genre_scores_json = excluded.genre_scores_json,
+                     canonical_key = CASE WHEN excluded.canonical_key != '' THEN excluded.canonical_key ELSE motif_analysis.canonical_key END,
+                     analyzed_at = excluded.analyzed_at",
+            )
+            .and_then(|mut stmt| {
+                stmt.execute(params![
+                    track_id,
+                    i64::from(analysis.model_version),
+                    emb_json,
+                    mood_json,
+                    genre_json,
+                    canonical_key.trim(),
+                    now,
+                ])
+            })
+        {
+            tracing::warn!(
+                "[sonata:cache] motif-analysis-write failed track_id={track_id} error={error}"
+            );
+        } else if self
+            .write_ops
+            .fetch_add(1, Ordering::Relaxed)
+            .is_multiple_of(PRUNE_WRITE_INTERVAL)
+        {
+            prune_motif_analysis_to(&guard, MAX_CACHED_ANALYSES);
+        }
+    }
+
+    /// Batch-loads cached `MotifAnalysis` records for the provided track IDs (chunked `IN`).
+    pub fn get_motif_analyses_for_ids(
+        &self,
+        track_ids: &[String],
+    ) -> std::collections::HashMap<String, crate::automix::MotifAnalysis> {
+        self.query_motif_map_by_column("track_id", track_ids)
+    }
+
+    /// Batch-loads cached `MotifAnalysis` records keyed by normalized `canonical_key`.
+    pub fn get_motif_analyses_by_canonical_keys(
+        &self,
+        keys: &[String],
+    ) -> std::collections::HashMap<String, crate::automix::MotifAnalysis> {
+        self.query_motif_map_by_column("canonical_key", keys)
+    }
+
+    fn query_motif_map_by_column(
+        &self,
+        column: &str,
+        values: &[String],
+    ) -> std::collections::HashMap<String, crate::automix::MotifAnalysis> {
+        let mut out = std::collections::HashMap::new();
+        if !self.enabled.load(Ordering::Relaxed) || values.is_empty() {
+            return out;
+        }
+        let clean: Vec<&str> = values
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if clean.is_empty() {
+            return out;
+        }
+        let guard = self.lock_conn();
+        for chunk in clean.chunks(IN_QUERY_CHUNK_SIZE) {
+            let placeholders = std::iter::repeat_n("?", chunk.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "SELECT {column}, model_version, embedding_json, mood_scores_json, genre_scores_json
+                 FROM motif_analysis WHERE {column} IN ({placeholders})"
+            );
+            let Ok(mut stmt) = guard.prepare(&sql) else {
+                continue;
+            };
+            let params_iter = rusqlite::params_from_iter(chunk.iter().copied());
+            let Ok(rows) = stmt.query_map(params_iter, |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            }) else {
+                continue;
+            };
+            for row in rows.flatten() {
+                let (key, model_version, emb_json, mood_json, genre_json) = row;
+                let (Ok(embedding), Ok(mood_vec), Ok(genre_scores)) = (
+                    serde_json::from_str::<Vec<f32>>(&emb_json),
+                    serde_json::from_str::<Vec<f32>>(&mood_json),
+                    serde_json::from_str::<Vec<f32>>(&genre_json),
+                ) else {
+                    continue;
+                };
+                if mood_vec.len() != 4 {
+                    continue;
+                }
+                let mut mood_scores = [0.0f32; 4];
+                mood_scores.copy_from_slice(&mood_vec);
+                out.insert(
+                    key,
+                    crate::automix::MotifAnalysis {
+                        model_version: model_version.max(0) as u32,
+                        embedding,
+                        mood_scores,
+                        genre_scores,
+                    },
+                );
+            }
+        }
+        out
+    }
+
+    /// Batch-loads cached `TrackAnalysis` records for the provided track IDs (chunked `IN`).
+    pub fn get_track_analyses_for_ids(
+        &self,
+        ids: &[String],
+    ) -> std::collections::HashMap<String, crate::automix::TrackAnalysis> {
+        self.query_track_analysis_map_by_column("track_id", ids)
+    }
+
+    /// Batch-loads cached `TrackAnalysis` records keyed by normalized `canonical_key`.
+    pub fn get_track_analyses_by_canonical_keys(
+        &self,
+        keys: &[String],
+    ) -> std::collections::HashMap<String, crate::automix::TrackAnalysis> {
+        self.query_track_analysis_map_by_column("canonical_key", keys)
+    }
+
+    fn query_track_analysis_map_by_column(
+        &self,
+        column: &str,
+        values: &[String],
+    ) -> std::collections::HashMap<String, crate::automix::TrackAnalysis> {
+        let mut out = std::collections::HashMap::new();
+        if !self.enabled.load(Ordering::Relaxed) || values.is_empty() {
+            return out;
+        }
+        let clean: Vec<&str> = values
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if clean.is_empty() {
+            return out;
+        }
+        let guard = self.lock_conn();
+        for chunk in clean.chunks(IN_QUERY_CHUNK_SIZE) {
+            let placeholders = std::iter::repeat_n("?", chunk.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "SELECT {column}, track_id, analysis_version, duration_secs, bpm, beats_json,
+                        downbeats_json, vocal_activity_json, intro_end_secs, outro_start_secs,
+                        loudness_rms_db, camelot_key, model_version, analyzed_at
+                 FROM track_analysis WHERE {column} IN ({placeholders})"
+            );
+            let Ok(mut stmt) = guard.prepare(&sql) else {
+                continue;
+            };
+            let params_iter = rusqlite::params_from_iter(chunk.iter().copied());
+            let Ok(rows) = stmt.query_map(params_iter, |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, f64>(3)?,
+                    row.get::<_, Option<f64>>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, String>(7)?,
+                    row.get::<_, Option<f64>>(8)?,
+                    row.get::<_, Option<f64>>(9)?,
+                    row.get::<_, f64>(10)?,
+                    row.get::<_, Option<String>>(11)?,
+                    row.get::<_, Option<i64>>(12)?,
+                    row.get::<_, i64>(13)?,
+                ))
+            }) else {
+                continue;
+            };
+            for row in rows.flatten() {
+                let (
+                    map_key,
+                    track_id,
+                    analysis_version,
+                    duration_secs,
+                    bpm,
+                    beats_json,
+                    downbeats_json,
+                    vocal_json,
+                    intro_end_secs,
+                    outro_start_secs,
+                    loudness_rms_db,
+                    camelot_key,
+                    model_version,
+                    analyzed_at,
+                ) = row;
+                let (Ok(beats), Ok(downbeats), Ok(vocal_activity)) = (
+                    serde_json::from_str::<Vec<f64>>(&beats_json),
+                    serde_json::from_str::<Vec<f64>>(&downbeats_json),
+                    serde_json::from_str::<Vec<f32>>(&vocal_json),
+                ) else {
+                    continue;
+                };
+                out.insert(
+                    map_key,
+                    crate::automix::TrackAnalysis {
+                        track_id,
+                        analysis_version: analysis_version.max(0) as u32,
+                        duration_secs,
+                        bpm,
+                        beats,
+                        downbeats,
+                        vocal_activity,
+                        intro_end_secs,
+                        outro_start_secs,
+                        loudness_rms_db,
+                        camelot_key,
+                        model_version: model_version.and_then(|v| u32::try_from(v).ok()),
+                        analyzed_at,
+                    },
+                );
+            }
+        }
+        out
+    }
+
+    /// Returns cached analysis counts as `(motif_count, cadence_count, verse_count)`.
+    pub fn count_model_analyses(&self) -> (u64, u64, u64) {
+        if !self.enabled.load(Ordering::Relaxed) {
+            return (0, 0, 0);
+        }
+        let guard = self.lock_conn();
+        let count_of = |sql: &str| -> u64 {
+            guard
+                .prepare_cached(sql)
+                .and_then(|mut s| s.query_row([], |r| r.get::<_, i64>(0)))
+                .unwrap_or(0)
+                .max(0) as u64
+        };
+        (
+            count_of("SELECT COUNT(*) FROM motif_analysis"),
+            count_of("SELECT COUNT(*) FROM track_analysis"),
+            count_of("SELECT COUNT(*) FROM verse_lyric_alignment"),
+        )
+    }
+
+    /// Loads cached Verse lyric alignment for `(track_id, lyrics_hash, model_version)`.
+    pub fn get_verse_alignment(
+        &self,
+        track_id: &str,
+        lyrics_hash: &str,
+        model_version: u32,
+    ) -> Option<Vec<crate::lyrics::LyricLine>> {
+        if !self.enabled.load(Ordering::Relaxed) || track_id.is_empty() || lyrics_hash.is_empty() {
+            return None;
+        }
+        let guard = self.lock_conn();
+        let lines_json: String = guard
+            .prepare_cached(
+                "SELECT lines_json FROM verse_lyric_alignment
+                 WHERE track_id = ?1 AND lyrics_hash = ?2 AND model_version = ?3",
+            )
+            .ok()?
+            .query_row(
+                params![track_id, lyrics_hash, i64::from(model_version)],
+                |row| row.get(0),
+            )
+            .ok()?;
+        drop(guard);
+        serde_json::from_str::<Vec<crate::lyrics::LyricLine>>(&lines_json).ok()
+    }
+
+    /// Persists Verse lyric alignment keyed by `(track_id, lyrics_hash, model_version)`.
+    pub fn set_verse_alignment(
+        &self,
+        track_id: &str,
+        lyrics_hash: &str,
+        model_version: u32,
+        lines: &[crate::lyrics::LyricLine],
+    ) {
+        if !self.enabled.load(Ordering::Relaxed) || track_id.is_empty() || lyrics_hash.is_empty() {
+            return;
+        }
+        let Ok(lines_json) = serde_json::to_string(lines) else {
+            return;
+        };
+        let now = now_secs() as i64;
+        let guard = self.lock_conn();
+        if let Err(error) = guard
+            .prepare_cached(
+                "INSERT INTO verse_lyric_alignment (track_id, lyrics_hash, model_version, lines_json, aligned_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(track_id, lyrics_hash, model_version) DO UPDATE SET
+                     lines_json = excluded.lines_json,
+                     aligned_at = excluded.aligned_at",
+            )
+            .and_then(|mut stmt| {
+                stmt.execute(params![
+                    track_id,
+                    lyrics_hash,
+                    i64::from(model_version),
+                    lines_json,
+                    now,
+                ])
+            })
+        {
+            tracing::warn!(
+                "[sonata:cache] verse-alignment-write failed track_id={track_id} error={error}"
+            );
+        } else if self
+            .write_ops
+            .fetch_add(1, Ordering::Relaxed)
+            .is_multiple_of(PRUNE_WRITE_INTERVAL)
+        {
+            prune_verse_alignment_to(&guard, MAX_CACHED_ANALYSES);
         }
     }
 }
@@ -943,6 +1441,54 @@ fn prune_track_analysis_to(conn: &Connection, limit: i64) {
         .and_then(|mut stmt| stmt.execute(params![limit]))
     {
         tracing::warn!("[sonata:cache] track-analysis-prune failed error={error}");
+    }
+}
+
+fn ensure_table_column(conn: &Connection, table: &str, column: &str, col_type: &str) {
+    let exists = conn
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .and_then(|mut stmt| {
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let name: String = row.get(1)?;
+                if name == column {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+        .unwrap_or(false);
+    if !exists {
+        let sql = format!("ALTER TABLE {table} ADD COLUMN {column} {col_type}");
+        if let Err(error) = conn.execute(&sql, []) {
+            tracing::warn!(
+                "[sonata:cache] {table} column migration failed column={column} error={error}"
+            );
+        }
+    }
+}
+
+fn prune_motif_analysis_to(conn: &Connection, limit: i64) {
+    if let Err(error) = conn
+        .prepare_cached(
+            "DELETE FROM motif_analysis WHERE track_id IN
+             (SELECT track_id FROM motif_analysis ORDER BY analyzed_at DESC, rowid DESC LIMIT -1 OFFSET ?1)",
+        )
+        .and_then(|mut stmt| stmt.execute(params![limit]))
+    {
+        tracing::warn!("[sonata:cache] motif-analysis-prune failed error={error}");
+    }
+}
+
+fn prune_verse_alignment_to(conn: &Connection, limit: i64) {
+    if let Err(error) = conn
+        .prepare_cached(
+            "DELETE FROM verse_lyric_alignment WHERE rowid IN
+             (SELECT rowid FROM verse_lyric_alignment ORDER BY aligned_at DESC, rowid DESC LIMIT -1 OFFSET ?1)",
+        )
+        .and_then(|mut stmt| stmt.execute(params![limit]))
+    {
+        tracing::warn!("[sonata:cache] verse-alignment-prune failed error={error}");
     }
 }
 
@@ -1283,6 +1829,8 @@ mod tests {
             intro_end_secs: Some(12.0),
             outro_start_secs: Some(196.0),
             loudness_rms_db: -11.25,
+            camelot_key: Some("8A".into()),
+            model_version: Some(1),
             analyzed_at: 1_700_000_123,
         };
         db.set_track_analysis(&sample);
@@ -1486,6 +2034,8 @@ mod tests {
             intro_end_secs: None,
             outro_start_secs: None,
             loudness_rms_db: -10.0,
+            camelot_key: None,
+            model_version: None,
             analyzed_at: 100,
         };
         let mut new_analysis = old_analysis.clone();
@@ -1555,6 +2105,69 @@ mod tests {
                 Some("https://example.test/saavncdn-probe.jpg")
             );
         }
+
+        cleanup_test_db(&tmp);
+    }
+
+    #[test]
+    fn v5_to_v6_migration_preserves_track_analysis_and_roundtrips_motif_and_verse() {
+        use crate::automix::MotifAnalysis;
+        use crate::lyrics::{LyricLine, LyricVoice, LyricWord};
+
+        let tmp = unique_test_db_path("migrate_v5_v6");
+        {
+            let conn = Connection::open(&tmp).expect("create raw v5 sqlite");
+            conn.execute_batch(
+                "CREATE TABLE stream_cache (cache_key TEXT PRIMARY KEY, url TEXT NOT NULL, badge TEXT NOT NULL, expires_at INTEGER NOT NULL);
+                 CREATE TABLE playlist_cache (playlist_key TEXT PRIMARY KEY, name TEXT NOT NULL, tracks_json TEXT NOT NULL, updated_at INTEGER NOT NULL);
+                 CREATE TABLE library_cache (library_key TEXT PRIMARY KEY, playlists_json TEXT NOT NULL, updated_at INTEGER NOT NULL);
+                 CREATE TABLE track_enrichment (track_id TEXT PRIMARY KEY, cover_url TEXT, cover_source TEXT NOT NULL DEFAULT 'none', synced_lyrics TEXT, plain_lyrics TEXT, lyrics_status TEXT NOT NULL DEFAULT 'NONE', average_bitrate INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE lyrics_offsets (track_id TEXT PRIMARY KEY, offset_ms INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+                 CREATE TABLE track_analysis (track_id TEXT PRIMARY KEY, analysis_version INTEGER NOT NULL, duration_secs REAL NOT NULL, bpm REAL, beats_json TEXT NOT NULL, downbeats_json TEXT NOT NULL, vocal_activity_json TEXT NOT NULL, intro_end_secs REAL, outro_start_secs REAL, loudness_rms_db REAL NOT NULL, analyzed_at INTEGER NOT NULL);
+                 PRAGMA user_version = 5;",
+            )
+            .expect("init v5 schema");
+            conn.execute(
+                "INSERT INTO track_analysis (track_id, analysis_version, duration_secs, bpm, beats_json, downbeats_json, vocal_activity_json, loudness_rms_db, analyzed_at)
+                 VALUES ('legacy-1', 1, 180.0, 120.0, '[1.0]', '[1.0]', '[0.2]', -10.0, 1700000000)",
+                [],
+            )
+            .expect("insert v5 analysis row");
+        }
+
+        let db = CacheDb::open_at(&tmp).expect("upgrade v5 -> v6");
+        let existing = db
+            .get_track_analysis("legacy-1")
+            .expect("legacy row preserved");
+        assert_eq!(existing.bpm, Some(120.0));
+        assert_eq!(existing.camelot_key, None);
+        assert_eq!(existing.model_version, None);
+
+        let motif = MotifAnalysis {
+            model_version: 2,
+            embedding: vec![0.25; 64],
+            mood_scores: [0.8, 0.6, 0.2, 0.1],
+            genre_scores: vec![0.05; 20],
+        };
+        db.set_motif_analysis("m-1", &motif);
+        assert_eq!(db.get_motif_analysis("m-1"), Some(motif.clone()));
+        let map = db.get_motif_analyses_for_ids(&["m-1".into(), "missing".into()]);
+        assert_eq!(map.len(), 1);
+        assert_eq!(map.get("m-1"), Some(&motif));
+
+        let lines = vec![LyricLine {
+            time_secs: 1.2,
+            text: "hello".into(),
+            words: vec![LyricWord {
+                start_secs: 1.2,
+                end_secs: Some(1.6),
+                text: "hello".into(),
+            }],
+            voice: LyricVoice::Lead,
+        }];
+        db.set_verse_alignment("v-1", "abc123", 1, &lines);
+        assert_eq!(db.get_verse_alignment("v-1", "abc123", 1), Some(lines));
+        assert!(db.get_verse_alignment("v-1", "different", 1).is_none());
 
         cleanup_test_db(&tmp);
     }

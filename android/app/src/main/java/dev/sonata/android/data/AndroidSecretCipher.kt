@@ -3,6 +3,7 @@ package dev.sonata.android.data
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.util.Log
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
 import java.security.SecureRandom
@@ -73,32 +74,75 @@ object AndroidKeyStoreSecretCipher : SecretCipher {
         }
     }
 
-    override fun encrypt(plaintext: String): String {
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-        val iv = cipher.iv
-        require(iv.size == IV_LENGTH_BYTES) { "Unexpected AES-GCM IV length: ${iv.size}" }
-        val ciphertext = cipher.doFinal(plaintext.toByteArray(StandardCharsets.UTF_8))
-        val combined = ByteArray(iv.size + ciphertext.size)
-        System.arraycopy(iv, 0, combined, 0, iv.size)
-        System.arraycopy(ciphertext, 0, combined, iv.size, ciphertext.size)
-        return ENCRYPTED_PREFIX + Base64.getEncoder().encodeToString(combined)
+    private const val TAG = "SonataSecretCipher"
+
+    sealed interface DecryptResult {
+        data class Ok(val value: String) : DecryptResult
+        data object Empty : DecryptResult
+        data class Failed(val reason: String?) : DecryptResult
     }
 
-    override fun decrypt(stored: String): String? {
-        if (stored.isEmpty()) return null
-        if (!isEncrypted(stored)) {
-            return stored
+    override fun encrypt(plaintext: String): String {
+        var lastError: Throwable? = null
+        repeat(2) { attempt ->
+            try {
+                val cipher = Cipher.getInstance(TRANSFORMATION)
+                cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+                val iv = cipher.iv
+                require(iv.size == IV_LENGTH_BYTES) { "Unexpected AES-GCM IV length: ${iv.size}" }
+                val ciphertext = cipher.doFinal(plaintext.toByteArray(StandardCharsets.UTF_8))
+                val combined = ByteArray(iv.size + ciphertext.size)
+                System.arraycopy(iv, 0, combined, 0, iv.size)
+                System.arraycopy(ciphertext, 0, combined, iv.size, ciphertext.size)
+                return ENCRYPTED_PREFIX + Base64.getEncoder().encodeToString(combined)
+            } catch (t: Throwable) {
+                lastError = t
+                if (attempt == 0) {
+                    runCatching { Thread.sleep(15L) }
+                }
+            }
         }
-        return runCatching {
-            val encoded = stored.removePrefix(ENCRYPTED_PREFIX)
-            val combined = Base64.getDecoder().decode(encoded)
-            if (combined.size <= IV_LENGTH_BYTES) return null
-            val iv = combined.copyOfRange(0, IV_LENGTH_BYTES)
-            val ciphertext = combined.copyOfRange(IV_LENGTH_BYTES, combined.size)
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
-            String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8)
-        }.getOrNull()
+        val error = lastError ?: IllegalStateException("KeyStore encryption failed")
+        Log.w(TAG, "Secret encryption failed after retry: ${error.javaClass.simpleName}: ${error.message}")
+        throw error
+    }
+
+    fun encryptSafe(plaintext: String): String? =
+        runCatching { encrypt(plaintext) }.getOrNull()
+
+    fun decryptDetailed(stored: String): DecryptResult {
+        if (stored.isEmpty()) return DecryptResult.Empty
+        if (!isEncrypted(stored)) {
+            return DecryptResult.Ok(stored)
+        }
+        var lastError: Throwable? = null
+        repeat(2) { attempt ->
+            try {
+                val encoded = stored.removePrefix(ENCRYPTED_PREFIX)
+                val combined = Base64.getDecoder().decode(encoded)
+                if (combined.size <= IV_LENGTH_BYTES) {
+                    return DecryptResult.Failed("Truncated ciphertext")
+                }
+                val iv = combined.copyOfRange(0, IV_LENGTH_BYTES)
+                val ciphertext = combined.copyOfRange(IV_LENGTH_BYTES, combined.size)
+                val cipher = Cipher.getInstance(TRANSFORMATION)
+                cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+                return DecryptResult.Ok(String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8))
+            } catch (t: Throwable) {
+                lastError = t
+                if (attempt == 0) {
+                    runCatching { Thread.sleep(15L) }
+                }
+            }
+        }
+        val msg = lastError?.let { "${it.javaClass.simpleName}: ${it.message}" }
+        Log.w(TAG, "Secret decryption failed after retry: $msg")
+        return DecryptResult.Failed(msg)
+    }
+
+    override fun decrypt(stored: String): String? = when (val result = decryptDetailed(stored)) {
+        is DecryptResult.Ok -> result.value
+        DecryptResult.Empty,
+        is DecryptResult.Failed -> null
     }
 }

@@ -354,12 +354,16 @@ impl Default for ScrobbleClient {
 impl ScrobbleClient {
     /// Creates a scrobble client with default Last.fm and ListenBrainz API endpoints.
     pub fn new() -> Self {
-        let http = Client::builder()
+        let http = crate::providers::http_client_builder()
             .timeout(DEFAULT_HTTP_TIMEOUT)
             .connect_timeout(Duration::from_secs(5))
             .user_agent(crate::SONATA_USER_AGENT)
             .build()
-            .unwrap_or_else(|_| Client::new());
+            .unwrap_or_else(|_| {
+                crate::providers::http_client_builder()
+                    .build()
+                    .expect("scrobble http client")
+            });
         Self {
             http,
             lastfm_url: DEFAULT_LASTFM_API_URL.to_string(),

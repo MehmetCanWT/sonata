@@ -378,7 +378,7 @@ internal fun Material3HomeScreen(
                     }
                 }
 
-                // 6. Expressive Carousels & BitChord-aligned 4-row Track Pagers
+                // 6. Expressive Carousels & 4-row Track Pagers
                 shelves.forEachIndexed { sIdx, shelf ->
                     val galleryCards = shelf.cards.filter { card ->
                         card.kind != AndroidHomeCardKind.MOOD &&
@@ -465,7 +465,7 @@ internal fun Material3HomeScreen(
                                             M3GalleryCard(
                                                 title = card.title,
                                                 subtitle = localizeHomeSubtitle(card.subtitle, card.kind, strings),
-                                                artworkUrl = card.thumbnailUrl,
+                                                artworkUrl = card.effectiveArtworkAt(CARD_ART_PX),
                                                 isCircle = card.kind == AndroidHomeCardKind.ARTIST,
                                                 onClick = { onOpenCard(dispatchCard, shelf.tracks) },
                                                 onLongClick = { bounds ->
@@ -518,7 +518,7 @@ private fun M3QuickResumeTile(
     val haptics = LocalHapticFeedback.current
     val bounds = rememberLayoutBoundsHolder()
     val shape = RoundedCornerShape(16.dp)
-    val artReq = rememberArtworkRequest(track.thumbnailUrl.artworkAt(ROW_ART_PX), ROW_ART_PX, ROW_ART_PX)
+    val artReq = rememberArtworkRequest(track.effectiveArtworkAt(ROW_ART_PX), ROW_ART_PX, ROW_ART_PX)
 
     Row(
         modifier = modifier
@@ -933,7 +933,7 @@ internal fun Material3ExploreScreen(
                                             M3GalleryCard(
                                                 title = card.title,
                                                 subtitle = localizeHomeSubtitle(card.subtitle, card.kind, strings),
-                                                artworkUrl = card.thumbnailUrl,
+                                                artworkUrl = card.effectiveArtworkAt(CARD_ART_PX),
                                                 isCircle = card.kind == AndroidHomeCardKind.ARTIST,
                                                 onClick = { onOpenCard(dispatchCard, shelf.tracks) },
                                                 onLongClick = { bounds -> onCardLongClick(card, bounds) },

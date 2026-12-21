@@ -48,9 +48,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.sonata.android.data.AppLanguage
 import dev.sonata.android.data.WidgetTheme
 import dev.sonata.android.ui.i18n.SonataStrings
 import dev.sonata.android.ui.i18n.resolveAppSonataStrings
+import dev.sonata.android.ui.i18n.resolveSonataStrings
 import dev.sonata.android.ui.theme.BasicDarkColorScheme
 import dev.sonata.android.ui.theme.BasicLightColorScheme
 import kotlinx.coroutines.Dispatchers
@@ -92,7 +94,7 @@ class SonataWidgetConfigActivity : ComponentActivity() {
         setContent {
             val isSystemDark = isSystemInDarkTheme()
             val context = LocalContext.current
-            val strings = remember { resolveAppSonataStrings(context) }
+            var strings by remember { mutableStateOf(resolveSonataStrings(AppLanguage.SYSTEM)) }
             val scope = rememberCoroutineScope()
 
             var config by remember { mutableStateOf(WidgetInstanceConfig(theme = defaultTheme, style = defaultStyle)) }
@@ -100,12 +102,14 @@ class SonataWidgetConfigActivity : ComponentActivity() {
             var loadedArtwork by remember { mutableStateOf<Bitmap?>(null) }
 
             LaunchedEffect(appWidgetId) {
-                val (loadedCfg, loadedSnap, art) = withContext(Dispatchers.IO) {
+                val (loadedStrings, loadedCfg, loadedSnap, art) = withContext(Dispatchers.IO) {
+                    val str = resolveAppSonataStrings(context)
                     val cfg = SonataWidgetStateStore.readWidgetConfig(context, appWidgetId, defaultTheme, defaultStyle)
                     val snap = SonataWidgetUpdater.displaySnapshot(context)
                     val bmp = WidgetArtworkAndSurfaceRenderer.loadArtworkBitmap(context, snap.artworkUrl)
-                    Triple(cfg, snap, bmp)
+                    WidgetConfigLoadedState(str, cfg, snap, bmp)
                 }
+                strings = loadedStrings
                 config = loadedCfg
                 snapshot = loadedSnap
                 loadedArtwork = art
@@ -145,6 +149,13 @@ class SonataWidgetConfigActivity : ComponentActivity() {
         }
     }
 }
+
+private data class WidgetConfigLoadedState(
+    val strings: SonataStrings,
+    val config: WidgetInstanceConfig,
+    val snapshot: WidgetPlaybackSnapshot,
+    val artwork: Bitmap?,
+)
 
 @Composable
 private fun WidgetConfigContent(

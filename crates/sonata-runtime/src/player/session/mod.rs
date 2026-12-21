@@ -146,6 +146,8 @@ pub struct PlaybackSessionConfig {
     pub initial_gapless: bool,
     pub initial_crossfade_secs: u8,
     pub initial_automix_enabled: bool,
+    pub initial_motif_enabled: bool,
+    pub initial_verse_enabled: bool,
     pub automix_service: Option<AutomixService>,
     pub initial_eq_enabled: bool,
     pub initial_eq_bands_db: [f32; EQ_BAND_COUNT],
@@ -171,6 +173,8 @@ impl PlaybackSessionConfig {
             initial_gapless: true,
             initial_crossfade_secs: 0,
             initial_automix_enabled: false,
+            initial_motif_enabled: true,
+            initial_verse_enabled: true,
             automix_service: None,
             initial_eq_enabled: false,
             initial_eq_bands_db: [0.0; EQ_BAND_COUNT],
@@ -562,6 +566,10 @@ pub enum SessionCommand {
     SetCrossfade(u8),
     /// Enables or disables beat-aligned ONNX Automix transitions.
     SetAutomix(bool),
+    /// Enables or disables Sonata Motif v2 audio embeddings and taste profiling.
+    SetMotif(bool),
+    /// Enables or disables Sonata Verse v1 lyric alignment.
+    SetVerse(bool),
     /// Configures the 10-band parametric equalizer (`31 Hz` .. `16 kHz`).
     SetEqualizer {
         enabled: bool,
@@ -939,6 +947,8 @@ struct SessionActor {
     gapless_enabled: bool,
     crossfade_secs: u8,
     automix_enabled: bool,
+    motif_enabled: bool,
+    verse_enabled: bool,
     automix_service: Option<AutomixService>,
     eq_enabled: bool,
     eq_bands_db: [f32; EQ_BAND_COUNT],
@@ -999,6 +1009,8 @@ impl SessionActor {
         let gapless_enabled = config.initial_gapless;
         let crossfade_secs = clamp_crossfade_secs(config.initial_crossfade_secs);
         let automix_enabled = config.initial_automix_enabled;
+        let motif_enabled = config.initial_motif_enabled;
+        let verse_enabled = config.initial_verse_enabled;
         let automix_service = config.automix_service.clone();
         let eq_enabled = config.initial_eq_enabled;
         let eq_bands_db = sanitize_eq_bands(config.initial_eq_bands_db);
@@ -1038,6 +1050,8 @@ impl SessionActor {
             gapless_enabled,
             crossfade_secs,
             automix_enabled,
+            motif_enabled,
+            verse_enabled,
             automix_service,
             eq_enabled,
             eq_bands_db,
@@ -1603,6 +1617,12 @@ impl SessionActor {
             }
             SessionCommand::SetAutomix(enabled) => {
                 self.set_automix(enabled).await;
+            }
+            SessionCommand::SetMotif(enabled) => {
+                self.motif_enabled = enabled;
+            }
+            SessionCommand::SetVerse(enabled) => {
+                self.verse_enabled = enabled;
             }
             SessionCommand::SetEqualizer { enabled, bands_db } => {
                 let sanitized = sanitize_eq_bands(bands_db);

@@ -71,10 +71,13 @@ import dev.sonata.android.playback.QueueCallbacks
 import dev.sonata.android.playback.RecoveryBudget
 import dev.sonata.android.playback.RestoredPlaybackSession
 import dev.sonata.android.playback.ScrobbleAndStatsTracker
+import dev.sonata.android.playback.SonataAudioSourceResolver
 import dev.sonata.android.playback.StreamSwapPlayer
 import dev.sonata.android.playback.StreamSwapResult
 import dev.sonata.android.playback.sanitizeRepeatMode
+import dev.sonata.android.playback.verifiedFileFor
 import dev.sonata.android.ui.i18n.SonataStrings
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -85,6 +88,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -104,6 +108,7 @@ import uniffi.sonata_android.AndroidLyricsProviderResult
 import uniffi.sonata_android.AndroidLyricsSyncKind
 import uniffi.sonata_android.AndroidResolvedStream
 import uniffi.sonata_android.AndroidServerProfile
+import uniffi.sonata_android.AndroidSonataModelKind
 import uniffi.sonata_android.AndroidTrack
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -187,8 +192,75 @@ internal class PlaybackQueueController(
     private fun onDispatchScrobbleNowPlaying(track: AndroidTrack) = connectTelemetryPort.dispatchScrobbleNowPlaying(track)
     private fun onDispatchScrobbleSubmit(track: AndroidTrack, ts: ULong) =
         connectTelemetryPort.dispatchScrobbleSubmit(track, ts)
-    private fun onDispatchRecordListeningStat(track: AndroidTrack, src: String, secs: ULong, at: ULong?) =
-        connectTelemetryPort.dispatchRecordListeningStat(track, src, secs, at)
+    internal var onDispatchPlayOutcome: ((AndroidTrack, String, ULong, ULong?, Boolean) -> Unit)? = null
+    internal var onAnalysisSaved: ((AndroidSonataModelKind) -> Unit)? = null
+    private var motifAnalysisJob: Job? = null
+    private var verseAlignJob: Job? = null
+
+    private fun onDispatchRecordListeningStat(
+        track: AndroidTrack,
+        src: String,
+        secs: ULong,
+        at: ULong?,
+        manualSelect: Boolean = false,
+    ) {
+        val outcomeHandler = onDispatchPlayOutcome
+        if (outcomeHandler != null) {
+            outcomeHandler(track, src, secs, at, manualSelect)
+        } else {
+            connectTelemetryPort.dispatchRecordListeningStat(track, src, secs, at)
+        }
+    }
+
+    private fun dispatchFinalizedOutcome(fin: ScrobbleAndStatsTracker.FinalizedPlayOutcome) {
+        onDispatchRecordListeningStat(
+            track = fin.track,
+            src = fin.sourceTag,
+            secs = fin.playedSecs.toULong(),
+            at = fin.startedAtUnixSecs.toULong(),
+            manualSelect = fin.manualSelect,
+        )
+    }
+
+    internal fun triggerBackgroundMotifAnalysisForActiveTrack() {
+        val active = _playbackState.value.activeTrack ?: return
+        triggerBackgroundMotifAnalysis(active, playbackGeneration.current)
+    }
+
+    private fun triggerBackgroundMotifAnalysis(track: AndroidTrack, generation: Long) {
+        if (!preferences.state.value.motifEnabled || track.id.isBlank()) return
+        motifAnalysisJob?.cancel()
+        motifAnalysisJob = scope.launch(ioDispatcher) {
+            delay(2_500L)
+            if (!isActive || !isGenerationActive(generation, track.id)) return@launch
+            if (!preferences.state.value.motifEnabled) return@launch
+            val automix = automixProvider() ?: return@launch
+            val activeStream = currentOutgoingResolvedStream?.takeIf { it.first == track.id }?.second
+            val cachedStream = getCachedStream(track.id)
+            SonataAudioSourceResolver.resolve(
+                context = application,
+                trackId = track.id,
+                offlineDownloadUri = downloadManager.localUriFor(track.id),
+                localContentUri = resolveLocalContentUri(track.id),
+                activeStream = activeStream,
+                cachedStream = cachedStream,
+                servers = serversProvider(),
+            )?.use { source ->
+                dev.sonata.android.playback.AndroidAutomixEngine(
+                    gateway = automix,
+                    onAnalysisSaved = onAnalysisSaved,
+                ).analyzeTrackMotifIfNeeded(
+                    context = application,
+                    track = track,
+                    localUri = source.uri,
+                    localPath = source.path,
+                    streamUrl = source.path.takeIf { it.startsWith("http", ignoreCase = true) },
+                    headers = source.headers,
+                    motifEnabled = true,
+                )
+            }
+        }
+    }
     private fun videoModeEnabledProvider(): Boolean = slices.videoState.value.videoModeEnabled
     private fun videoCandidateNullProvider(): Boolean = slices.videoState.value.musicVideoCandidate == null
     private fun onClearVideoState() = videoModePort.clearVideoState()
@@ -1283,10 +1355,111 @@ internal class PlaybackQueueController(
             state.copy(
                 lyrics = target.lines,
                 activeLyricsProviderId = target.providerId,
+                lyricsAlignedByVerse = false,
                 lyricsUnavailable = target.lines.isEmpty(),
             )
         }
         schedulePersistPlaybackSession()
+        alignCurrentLyricsWithVerseIfNeeded()
+    }
+
+    fun alignCurrentLyricsWithVerseIfNeeded() {
+        val track = _playbackState.value.activeTrack ?: return
+        val lines = _lyricsState.value.lyrics
+        if (lines.isEmpty() || !lines.all { it.timeSecs < 0.0 }) return
+        if (!preferences.state.value.verseEnabled) return
+        val generation = playbackGeneration.current
+        verseAlignJob?.cancel()
+        verseAlignJob = scope.launch(ioDispatcher) {
+            alignLyricsWithVerseIfNeeded(track = track, generation = generation, activeLines = lines)
+        }
+    }
+
+    private suspend fun alignLyricsWithVerseIfNeeded(
+        track: AndroidTrack,
+        generation: Long,
+        activeLines: List<AndroidLyricLine>,
+    ) {
+        if (!preferences.state.value.verseEnabled) return
+        val plainLines = activeLines.map { it.text }.filter { it.isNotBlank() }
+        val isPlainOnly = activeLines.isNotEmpty() && activeLines.all { it.timeSecs < 0.0 }
+        if (!isPlainOnly || plainLines.isEmpty()) return
+        val automix = automixProvider() ?: return
+        val cachedAligned = runSuspendCatching {
+            automix.getCachedVerseAlignment(track.id, plainLines)
+        }.getOrNull()
+        val aligned = if (!cachedAligned.isNullOrEmpty()) {
+            cachedAligned
+        } else {
+            val models = runSuspendCatching {
+                automix.sonataModelsStatus(verifyHashes = false)
+            }.getOrNull()
+            val verseFile = models?.verifiedFileFor(AndroidSonataModelKind.VERSE) ?: return
+            val activeStream = currentOutgoingResolvedStream?.takeIf { it.first == track.id }?.second
+            val cachedStream = getCachedStream(track.id)
+            val resolvedMaxSecs = (track.durationSecs?.toDouble() ?: 300.0).coerceIn(30.0, 600.0)
+            val source = SonataAudioSourceResolver.resolve(
+                context = application,
+                trackId = track.id,
+                offlineDownloadUri = downloadManager.localUriFor(track.id),
+                localContentUri = resolveLocalContentUri(track.id),
+                activeStream = activeStream,
+                cachedStream = cachedStream,
+                servers = serversProvider(),
+            ) ?: return
+            source.use { src ->
+                val pcm16k = dev.sonata.android.playback.MediaCodecAutomixPcmDecoder()
+                    .decodeMono16kFullTrack(
+                        context = application,
+                        mediaUri = src.uri,
+                        mediaPath = src.path,
+                        maxSecs = resolvedMaxSecs,
+                        headers = src.headers,
+                    )
+                if (pcm16k == null || pcm16k.isEmpty() || !currentCoroutineContext().isActive || !isGenerationActive(generation, track.id)) {
+                    return@use null
+                }
+                val mel16k = runSuspendCatching {
+                    val bytes = java.nio.ByteBuffer.allocate(pcm16k.size * 4)
+                        .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                        .apply { asFloatBuffer().put(pcm16k) }
+                        .array()
+                    automix.computeVerseMel16k(bytes)
+                }.getOrNull()
+                if (mel16k == null || mel16k.frames == 0u || !currentCoroutineContext().isActive || !isGenerationActive(generation, track.id)) {
+                    return@use null
+                }
+                val inferred = runSuspendCatching {
+                    dev.sonata.android.playback.SonataOnnxModelOwner.shared
+                        .runVerseChunked(verseFile, mel16k)
+                }.getOrNull()
+                if (inferred == null || inferred.outFrames <= 0 || !currentCoroutineContext().isActive || !isGenerationActive(generation, track.id)) {
+                    return@use null
+                }
+                runSuspendCatching {
+                    automix.alignAndCacheVerseLyrics(
+                        trackId = track.id,
+                        plainLines = plainLines,
+                        logProbs = inferred.logProbs,
+                        frames = inferred.outFrames.toUInt(),
+                        offsetSecs = 0.0,
+                    )
+                }.onSuccess { result ->
+                    if (result.isNotEmpty()) {
+                        onAnalysisSaved?.invoke(AndroidSonataModelKind.VERSE)
+                    }
+                }.getOrNull()
+            }
+        }
+        if (!aligned.isNullOrEmpty() && currentCoroutineContext().isActive && isGenerationActive(generation, track.id)) {
+            _lyricsState.update { state ->
+                if (state.trackId == track.id && state.lyrics.all { it.timeSecs < 0.0 }) {
+                    state.copy(lyrics = aligned, lyricsAlignedByVerse = true)
+                } else {
+                    state
+                }
+            }
+        }
     }
 
     override fun fetchLyricsInBackground(track: AndroidTrack) {
@@ -1318,6 +1491,7 @@ internal class PlaybackQueueController(
                         lyricsLoading = true,
                         isLoadingLyricsProviders = true,
                         lyricsUnavailable = false,
+                        lyricsAlignedByVerse = false,
                         lyricsProviders = if (sameTrack) it.lyricsProviders else emptyList(),
                         activeLyricsProviderId = if (sameTrack) it.activeLyricsProviderId else null,
                     )
@@ -1340,6 +1514,7 @@ internal class PlaybackQueueController(
                         trackId = track.id,
                         lyricsLoading = false,
                         lyricsUnavailable = activeLines.isEmpty(),
+                        lyricsAlignedByVerse = false,
                         lyricsProviders = providers,
                         activeLyricsProviderId = selected?.providerId,
                         isLoadingLyricsProviders = false,
@@ -1347,6 +1522,15 @@ internal class PlaybackQueueController(
                 }
                 pendingRestoredResumePosition = null
                 schedulePersistPlaybackSession()
+
+                // Run Sonata Verse v1 forced alignment ONLY for plain/untimed lyrics when enabled;
+                // never overwrite trusted LRC/TTML timestamps. User lyric offset is applied
+                // at display time after alignment.
+                alignLyricsWithVerseIfNeeded(
+                    track = track,
+                    generation = generation,
+                    activeLines = activeLines,
+                )
             }
         }
     }
@@ -1919,6 +2103,7 @@ internal class PlaybackQueueController(
                     }
                     if (lyricsFetchedForTrackId != activeId || durationShifted) {
                         fetchLyricsInBackground(trackWithDuration)
+                        triggerBackgroundMotifAnalysis(trackWithDuration, playbackGeneration.current)
                     }
                     val transitionsEnabled = effectiveTransitionConfig(preferences.state.value).first
                     if (readyDurationMs > 0L && transitionsEnabled && (crossfadeStagedTargetKey == null || durationShifted)) {
@@ -2041,18 +2226,15 @@ internal class PlaybackQueueController(
                             }
                             // Only finalize stats early when the track crosses 80% completion;
                             // partial listens and early skips are finalized with exact played seconds on track switch.
-                            val durSecs = triggeredTrack?.durationSecs?.toLong()?.takeIf { it > 0L }
                             val activeTrackRef = _playbackState.value.activeTrack
+                            val durSecs = activeTrackRef?.durationSecs?.toLong()?.takeIf { it > 0L }
+                                ?: triggeredTrack?.durationSecs?.toLong()?.takeIf { it > 0L }
+                                ?: (ctrl.duration / 1_000L).takeIf { it > 0L }
                             if (activeTrackRef != null && durSecs != null) {
-                                val posSecs = (positionMs) / 1_000L
+                                val posSecs = positionMs / 1_000L
                                 if (posSecs * 100L >= durSecs * 80L) {
                                     scrobbleAndStatsTracker.finalizeActiveOutcome()?.let { fin ->
-                                        onDispatchRecordListeningStat(
-                                            fin.track,
-                                            fin.sourceTag,
-                                            fin.playedSecs.toULong(),
-                                            fin.startedAtUnixSecs.toULong(),
-                                        )
+                                        dispatchFinalizedOutcome(fin)
                                     }
                                 }
                             }
@@ -2526,12 +2708,7 @@ internal class PlaybackQueueController(
             startedAtUnixSecs = System.currentTimeMillis() / 1000L,
             manualSelect = true,
         )?.let { prev ->
-            onDispatchRecordListeningStat(
-                prev.track,
-                prev.sourceTag,
-                prev.playedSecs.toULong(),
-                prev.startedAtUnixSecs.toULong(),
-            )
+            dispatchFinalizedOutcome(prev)
         }
 
         if (isRemoteConnectActive()) {
@@ -3064,7 +3241,7 @@ internal class PlaybackQueueController(
             out.add(track.id)
             if (artist.isNotEmpty()) seenArtists.add(artist)
         }
-        // Apple Music Infinity-style sliding vibe window: anchor on current + most recent tracks.
+        // Sonata sliding autoplay seed window: anchor on current + most recent tracks.
         if (queue.isNotEmpty()) {
             val anchor = currentIndex.coerceIn(0, queue.lastIndex)
             tryAdd(queue[anchor], requireDistinctArtist = false)
@@ -3273,6 +3450,7 @@ internal class PlaybackQueueController(
             lastHandledEndedGeneration = endedGeneration
         }
         if (sleepAtEndOfTrack) {
+            scrobbleAndStatsTracker.finalizeActiveOutcome()?.let { dispatchFinalizedOutcome(it) }
             sleepAtEndOfTrack = false
             _sleepTimerRemainingMinutes.value = null
             cancelCrossfadeJobsAndAudio()
@@ -3286,11 +3464,22 @@ internal class PlaybackQueueController(
         val personalOnly = preferences.state.value.personalOnlyMode
         val state = _playbackState.value
         if (state.repeatMode == Player.REPEAT_MODE_ONE) {
+            scrobbleAndStatsTracker.finalizeActiveOutcome()?.let { dispatchFinalizedOutcome(it) }
             if (personalOnly && state.activeTrack != null && !isPersonalTrackId(state.activeTrack.id)) {
                 audioCoordinator.clearEndedTransitionSuppression()
                 playbackClock.onSeek(0L)
                 _playbackState.update { it.copy(isPlaying = false) }
                 return
+            }
+            val repeatTrack = state.activeTrack
+            if (repeatTrack != null) {
+                scrobbleAndStatsTracker.onTrackStarted(
+                    generation = playbackGeneration.current,
+                    track = repeatTrack,
+                    sourceTag = ScrobbleAndStatsTracker.inferSourceTag(repeatTrack.id),
+                    startedAtUnixSecs = System.currentTimeMillis() / 1000L,
+                    manualSelect = false,
+                )
             }
             audioCoordinator.clearEndedTransitionSuppression()
             seekTo(0L)
@@ -3319,6 +3508,7 @@ internal class PlaybackQueueController(
         ) {
             triggerEndlessContinuation(state, endedGeneration, stopWhenEmpty = true)
         } else {
+            scrobbleAndStatsTracker.finalizeActiveOutcome()?.let { dispatchFinalizedOutcome(it) }
             cancelCrossfadeJobsAndAudio()
             audioCoordinator.clearEndedTransitionSuppression()
             playbackClock.onSeek(0L)
@@ -3425,7 +3615,15 @@ internal class PlaybackQueueController(
         }
 
         val cachedTargetUrlHash = getCachedStream(nextTrack.id)?.url?.hashCode() ?: 0
-        val readyKey = "$generation:${nextTrack.id}:${currentSettings.automixEnabled}:$cachedTargetUrlHash:ready"
+        val outgoingStreamUrlHash = currentOutgoingResolvedStream?.takeIf { it.first == activeTrack.id }?.second?.url?.hashCode() ?: 0
+        val outgoingDurationRounded = (
+            playbackClock.durationMs
+                .takeIf { it > 0L }
+                ?.let { it.toDouble() / 1_000.0 }
+                ?: activeTrack.durationSecs?.toDouble()
+                ?: 0.0
+            ).roundToInt()
+        val readyKey = "$generation:${nextTrack.id}:${currentSettings.automixEnabled}:$cachedTargetUrlHash:$outgoingStreamUrlHash:$outgoingDurationRounded:ready"
         val alreadyStaged = audioCoordinator.currentStagedCrossfadeNext()
         if (crossfadeStagedTargetKey == readyKey &&
             alreadyStaged?.trackId == nextTrack.id &&
@@ -3436,7 +3634,7 @@ internal class PlaybackQueueController(
         if (alreadyStaged != null && alreadyStaged.trackId != nextTrack.id) {
             audioCoordinator.stageCrossfadeNext(null, null, false)
         }
-        val resolvingKey = "$generation:${nextTrack.id}:${currentSettings.automixEnabled}:$cachedTargetUrlHash:resolving"
+        val resolvingKey = "$generation:${nextTrack.id}:${currentSettings.automixEnabled}:$cachedTargetUrlHash:$outgoingStreamUrlHash:$outgoingDurationRounded:resolving"
         if (crossfadeStagedTargetKey == resolvingKey && crossfadeStageJob?.isActive == true) {
             return
         }
@@ -3492,7 +3690,7 @@ internal class PlaybackQueueController(
             val media = mediaProvider() ?: return@launch
             val resolved = resolveOrAwaitTrackStream(media, targetTrack)
             if (resolved != null && isActive && playbackGeneration.isCurrent(generation)) {
-                val resolvedReadyKey = "$generation:${targetTrack.id}:${settingsSnapshot.automixEnabled}:${resolved.url.hashCode()}:ready"
+                val resolvedReadyKey = "$generation:${targetTrack.id}:${settingsSnapshot.automixEnabled}:${resolved.url.hashCode()}:$outgoingStreamUrlHash:$outgoingDurationRounded:ready"
                 val item = buildMediaItem(targetTrack, resolved)
                 stageResolvedCrossfadeTarget(
                     generation, resolvedReadyKey, activeTrack, targetTrack, item,
@@ -3530,13 +3728,8 @@ internal class PlaybackQueueController(
             return
         }
         val automix = automixProvider() ?: return
-        val outgoingLocalUri = downloadManager.localUriFor(outgoingTrack.id) ?: resolveLocalContentUri(outgoingTrack.id)
-        val outgoingStream = if (outgoingLocalUri == null) {
-            currentOutgoingResolvedStream?.takeIf { it.first == outgoingTrack.id }?.second
-                ?: getCachedStream(outgoingTrack.id)
-        } else {
-            null
-        }
+        val outgoingActiveStream = currentOutgoingResolvedStream?.takeIf { it.first == outgoingTrack.id }?.second
+        val outgoingCachedStream = getCachedStream(outgoingTrack.id)
         val outgoingDurationSecs = playbackClock.durationMs
             .takeIf { it > 0L }
             ?.let { it.toDouble() / 1_000.0 }
@@ -3548,30 +3741,57 @@ internal class PlaybackQueueController(
         } else {
             0
         }
-
-        val plan = AndroidAutomixEngine(automix).planTransition(
+        val serversSnapshot = serversProvider()
+        val outgoingSource = SonataAudioSourceResolver.resolve(
             context = application,
-            automixEnabled = true,
-            configuredCrossfadeSecs = configuredCrossfade,
-            videoMode = videoMode,
-            audioExclusive = false,
-            repeatMode = uiSnapshot.repeatMode,
-            shuffle = uiSnapshot.shuffleEnabled,
-            currentIndex = outgoingIndex.takeIf { it >= 0 },
-            nextIndex = incomingIndex,
-            currentTrack = outgoingTrack,
-            nextTrack = incomingTrack,
-            outgoingDurationSecs = outgoingDurationSecs,
-            incomingDurationSecs = incomingDurationSecs,
-            outgoingLocalUri = outgoingLocalUri?.let(Uri::parse),
-            incomingLocalUri = incomingLocalUri?.let(Uri::parse),
-            outgoingLocalPath = outgoingLocalUri,
-            incomingLocalPath = incomingLocalUri,
-            outgoingStreamUrl = outgoingStream?.url,
-            incomingStreamUrl = incomingStream?.url,
-            outgoingHeaders = outgoingStream?.headers?.associate { it.name to it.value }.orEmpty(),
-            incomingHeaders = incomingStream?.headers?.associate { it.name to it.value }.orEmpty(),
+            trackId = outgoingTrack.id,
+            offlineDownloadUri = downloadManager.localUriFor(outgoingTrack.id),
+            localContentUri = resolveLocalContentUri(outgoingTrack.id),
+            activeStream = outgoingActiveStream,
+            cachedStream = outgoingCachedStream,
+            servers = serversSnapshot,
         )
+        val incomingSource = SonataAudioSourceResolver.resolve(
+            context = application,
+            trackId = incomingTrack.id,
+            offlineDownloadUri = incomingLocalUri,
+            localContentUri = null,
+            activeStream = incomingStream,
+            cachedStream = getCachedStream(incomingTrack.id),
+            servers = serversSnapshot,
+        )
+        val plan = try {
+            AndroidAutomixEngine(
+                gateway = automix,
+                onAnalysisSaved = onAnalysisSaved,
+            ).planTransition(
+                context = application,
+                automixEnabled = true,
+                configuredCrossfadeSecs = configuredCrossfade,
+                videoMode = videoMode,
+                audioExclusive = false,
+                repeatMode = uiSnapshot.repeatMode,
+                shuffle = uiSnapshot.shuffleEnabled,
+                currentIndex = outgoingIndex.takeIf { it >= 0 },
+                nextIndex = incomingIndex,
+                currentTrack = outgoingTrack,
+                nextTrack = incomingTrack,
+                outgoingDurationSecs = outgoingDurationSecs,
+                incomingDurationSecs = incomingDurationSecs,
+                outgoingLocalUri = outgoingSource?.uri,
+                incomingLocalUri = incomingSource?.uri,
+                outgoingLocalPath = outgoingSource?.path,
+                incomingLocalPath = incomingSource?.path,
+                outgoingStreamUrl = outgoingSource?.path?.takeIf { it.startsWith("http", ignoreCase = true) },
+                incomingStreamUrl = incomingSource?.path?.takeIf { it.startsWith("http", ignoreCase = true) },
+                outgoingHeaders = outgoingSource?.headers.orEmpty(),
+                incomingHeaders = incomingSource?.headers.orEmpty(),
+                motifEnabled = settingsSnapshot.motifEnabled,
+            )
+        } finally {
+            outgoingSource?.close()
+            incomingSource?.close()
+        }
         if (!playbackGeneration.isCurrent(generation)) return
         if (plan.kind == AndroidAutomixEngine.KIND_BYPASS && plan.reason == AndroidAutomixEngine.REASON_AWAITING_DURATION) {
             crossfadeStagedTargetKey = null
@@ -3709,12 +3929,7 @@ internal class PlaybackQueueController(
                 startedAtUnixSecs = System.currentTimeMillis() / 1000L,
                 manualSelect = false,
             )?.let { prev ->
-                onDispatchRecordListeningStat(
-                    prev.track,
-                    prev.sourceTag,
-                    prev.playedSecs.toULong(),
-                    prev.startedAtUnixSecs.toULong(),
-                )
+                dispatchFinalizedOutcome(prev)
             }
 
             val localMediaUri = resolveLocalContentUri(committedTrack.id)
@@ -3783,6 +3998,7 @@ internal class PlaybackQueueController(
             ) {
                 fetchLyricsInBackground(committedTrack, generation)
             }
+            triggerBackgroundMotifAnalysis(committedTrack, generation)
             if (!personalOnly) {
                 resolveCanvasForTrack(committedTrack, generation)
                 onProbeMusicVideoForTrack(committedTrack, generation)
@@ -3820,20 +4036,28 @@ internal class PlaybackQueueController(
     }
 
     fun toggleRepeatMode() {
-        val next = when (_playbackState.value.repeatMode) {
-            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
-            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
-            else -> Player.REPEAT_MODE_OFF
+        val currentRepeat = _playbackState.value.repeatMode
+        val currentAutoplay = preferences.state.value.autoplayEnabled
+        val (nextRepeat, nextAutoplay) = when {
+            currentRepeat == Player.REPEAT_MODE_OFF && !currentAutoplay ->
+                Player.REPEAT_MODE_ALL to false
+            currentRepeat == Player.REPEAT_MODE_ALL ->
+                Player.REPEAT_MODE_OFF to true
+            currentRepeat == Player.REPEAT_MODE_OFF && currentAutoplay ->
+                Player.REPEAT_MODE_ONE to false
+            else ->
+                Player.REPEAT_MODE_OFF to false
         }
-        runCatching { controller?.repeatMode = next }
-        _playbackState.update { it.copy(repeatMode = next) }
-        preferences.update { it.copy(repeatMode = next) }
+        runCatching { controller?.repeatMode = nextRepeat }
+        _playbackState.update { it.copy(repeatMode = nextRepeat) }
+        preferences.update { it.copy(repeatMode = nextRepeat, autoplayEnabled = nextAutoplay) }
         stageCrossfadeNextIfEligible()
         val s = stringsProvider()
         statusEmitter(
-            when (next) {
-                Player.REPEAT_MODE_ALL -> s.repeatAll
-                Player.REPEAT_MODE_ONE -> s.repeatOne
+            when {
+                nextRepeat == Player.REPEAT_MODE_ALL -> s.repeatAll
+                nextRepeat == Player.REPEAT_MODE_ONE -> s.repeatOne
+                nextAutoplay -> s.autoplay
                 else -> s.repeatOff
             },
         )
@@ -3997,6 +4221,7 @@ internal class PlaybackQueueController(
                     }
                 }
                 if (isActive) {
+                    scrobbleAndStatsTracker.finalizeActiveOutcome()?.let { dispatchFinalizedOutcome(it) }
                     if (isRemoteConnectActive()) {
                         withContext(ioDispatcher) { onRemotePause() }
                         _playbackState.update { it.copy(isPlaying = false) }
@@ -4028,6 +4253,11 @@ internal class PlaybackQueueController(
     }
 
     fun onCleared() {
+        scrobbleAndStatsTracker.finalizeActiveOutcome()?.let { dispatchFinalizedOutcome(it) }
+        motifAnalysisJob?.cancel()
+        motifAnalysisJob = null
+        verseAlignJob?.cancel()
+        verseAlignJob = null
         val activeCtrl = controller
         val activeId = _playbackState.value.activeTrack?.id
         val finalPos = if (activeCtrl != null && activeId != null && activeCtrl.currentMediaItem?.mediaId == activeId) {

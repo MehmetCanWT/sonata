@@ -23,10 +23,13 @@ import org.json.JSONObject
 import uniffi.sonata_android.AndroidHomeCard
 import uniffi.sonata_android.AndroidHomeCardKind
 import uniffi.sonata_android.AndroidTrack
+import java.io.IOException
+import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 /**
@@ -36,7 +39,7 @@ import kotlin.math.abs
  */
 object SonataThumbnailInterceptor : Interceptor {
 
-    private const val MAX_MEMO_ENTRIES = 512
+    private const val MAX_MEMO_ENTRIES = 4096
     private const val DEEZER_EMPTY_MD5 = "d41d8cd98f00b204e9800998ecf8427e"
     private const val ITUNES_SYNTHETIC_SCHEME = "sonata-itunes://"
 
@@ -46,30 +49,46 @@ object SonataThumbnailInterceptor : Interceptor {
         val album: String,
         val durationSecs: Long?,
         val isAlbumCard: Boolean = false,
+        val trackId: String = "",
     )
 
     private val failedFallbacks = ConcurrentHashMap<String, String>()
     private val normalizedUrlCache = ConcurrentHashMap<String, String>()
     private val trackHints = ConcurrentHashMap<String, TrackArtHint>()
+    private val syntheticHints = ConcurrentHashMap<String, TrackArtHint>()
     @Volatile
     var catalogArtworkEnabled = false
 
     private val appleCovers = ConcurrentHashMap<String, String>()
-    private val appleRequests = Semaphore(3)
-    private val negativeItunesLookups = ConcurrentHashMap<String, Boolean>()
+    private val appleRequests = Semaphore(4)
+    private val negativeLookups = ConcurrentHashMap<String, Long>()
     private val verifiedHealthyDzcdn = ConcurrentHashMap<String, Boolean>()
-    private val inFlightItunes = ConcurrentHashMap<String, CompletableDeferred<String?>>()
+    private val inFlightFallbacks = ConcurrentHashMap<String, CompletableDeferred<String?>>()
+    private const val NEGATIVE_TTL_MS = 90_000L
+
+    @Volatile
+    internal var rustFallbackResolver: (suspend (TrackArtHint) -> String?)? = null
 
     private val itunesHttp: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(3, TimeUnit.SECONDS)
-            .readTimeout(3, TimeUnit.SECONDS)
-            .callTimeout(4, TimeUnit.SECONDS)
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .callTimeout(7, TimeUnit.SECONDS)
             .build()
     }
 
     private val LH3_SIZE_REGEX = Regex("=w(\\d+)-h(\\d+)[^&\\s]*|=s(\\d+)[^&\\s]*")
-    private val PAREN_MODIFIER_REGEX = Regex("\\s*[(\\[](?:feat\\.?|ft\\.?|featuring|slowed|ultra slowed|super slowed|sped up|nightcore|remix|edit|live|acoustic|instrumental|explicit|deluxe|remaster(?:ed)?|version)[^)\\]]*[)\\]]", RegexOption.IGNORE_CASE)
+    private val PAREN_MODIFIER_REGEX = Regex(
+        "\\s*[(\\[](?:" +
+            "feat\\.?|ft\\.?|featuring|slowed|ultra slowed|super slowed|sped up|nightcore|" +
+            "remix|edit|live|acoustic|instrumental|explicit|deluxe|remaster(?:ed)?|version|" +
+            "(?:19|20)\\d{2}\\s+remaster(?:ed)?|" +
+            "\\d+(?:st|nd|rd|th)\\s+anniversary(?:\\s+[^)\\]]*)?|" +
+            "special\\s+edition|expanded\\s+edition|bonus\\s+track(?:s|\\s+edition|\\s+version)?|" +
+            "anniversary\\s+edition|collector'?s?\\s+edition|limited\\s+edition|mono|stereo" +
+            ")[^)\\]]*[)\\]]",
+        RegexOption.IGNORE_CASE,
+    )
     private val NON_WORD_REGEX = Regex("[^\\p{L}\\p{N}\\s]+")
     private val WHITESPACE_REGEX = Regex("\\s+")
 
@@ -116,7 +135,7 @@ object SonataThumbnailInterceptor : Interceptor {
         }
         val hint = buildTrackHint(track) ?: return null
         val synth = buildSyntheticUrl(artist = hint.artist, title = hint.title, isAlbum = false)
-        putBounded(trackHints, synth, hint)
+        putBounded(syntheticHints, synth, hint)
         return synth
     }
 
@@ -136,14 +155,31 @@ object SonataThumbnailInterceptor : Interceptor {
             title = hint.title,
             isAlbum = hint.isAlbumCard,
         )
-        putBounded(trackHints, synth, hint)
+        putBounded(syntheticHints, synth, hint)
         return synth
+    }
+
+    private fun canonicalHintKey(url: String): String {
+        val base = url.substringBefore('?')
+        return when {
+            base.contains("googleusercontent.com") || base.contains("ggpht.com") ->
+                base.substringBefore("=w").substringBefore("=s")
+            base.contains("i.ytimg.com/vi") || base.contains("img.youtube.com/vi") ->
+                base.substringBeforeLast('/')
+            base.contains("mzstatic.com/image/thumb/") ->
+                base.substringBeforeLast('/')
+            else -> base
+        }
     }
 
     private fun registerUrlHint(rawUrl: String, hint: TrackArtHint) {
         putBounded(trackHints, rawUrl, hint)
+        putBounded(trackHints, canonicalHintKey(rawUrl), hint)
         normalizeCoverUrl(rawUrl)?.let { norm ->
-            if (norm != rawUrl) putBounded(trackHints, norm, hint)
+            if (norm != rawUrl) {
+                putBounded(trackHints, norm, hint)
+                putBounded(trackHints, canonicalHintKey(norm), hint)
+            }
         }
     }
 
@@ -157,6 +193,7 @@ object SonataThumbnailInterceptor : Interceptor {
             album = track.album.trim(),
             durationSecs = track.durationSecs?.toLong(),
             isAlbumCard = false,
+            trackId = track.id,
         )
     }
 
@@ -180,6 +217,7 @@ object SonataThumbnailInterceptor : Interceptor {
             album = if (isAlbum) title else "",
             durationSecs = null,
             isAlbumCard = isAlbum,
+            trackId = card.track?.id ?: card.id,
         )
     }
 
@@ -235,14 +273,7 @@ object SonataThumbnailInterceptor : Interceptor {
         val normalized = if (httpsUrl.contains("googleusercontent.com") || httpsUrl.contains("ggpht.com")) {
             val match = LH3_SIZE_REGEX.find(httpsUrl)
             if (match != null) {
-                val width = match.groupValues[1].toIntOrNull()
-                    ?: match.groupValues[3].toIntOrNull()
-                    ?: 0
-                if (width in 1 until 480) {
-                    httpsUrl.replaceRange(match.range, "=w544-h544-l90-rj")
-                } else {
-                    httpsUrl
-                }
+                httpsUrl
             } else {
                 "$httpsUrl=w544-h544-l90-rj"
             }
@@ -271,16 +302,12 @@ object SonataThumbnailInterceptor : Interceptor {
         val originalData = chain.request.data as? String ?: return chain.proceed()
         val normalized = normalizeCoverUrl(originalData) ?: return chain.proceed()
 
-        val preferred = preferredArtwork(originalData)
-        if (preferred != null && preferred != originalData) {
-            val apple = chain.withRequest(chain.request.newBuilder().data(preferred).build()).proceed()
-            if (apple is SuccessResult) return apple
-        }
         val memoized = failedFallbacks[normalized]
         val initialUrl = memoized ?: normalized
         val isSyntheticItunes = initialUrl.startsWith(ITUNES_SYNTHETIC_SCHEME, ignoreCase = true)
         val isKnownPlaceholderUrl = isSyntheticItunes ||
-            initialUrl.contains(DEEZER_EMPTY_MD5, ignoreCase = true)
+            initialUrl.contains(DEEZER_EMPTY_MD5, ignoreCase = true) ||
+            initialUrl.contains("/images/cover//", ignoreCase = true)
 
         var initialResult: ImageResult? = null
         if (!isKnownPlaceholderUrl) {
@@ -339,15 +366,55 @@ object SonataThumbnailInterceptor : Interceptor {
             }
         }
 
+        // 2. Multi-API fallback (Rust core / Deezer -> iTunes -> MusicBrainz/CAA) only on missing/failed cover
+        val hint = findHint(originalData) ?: findHint(normalized)
+        if (hint != null) {
+            val fallbackUrl = resolveFallbackCoverCached(hint)
+            if (fallbackUrl != null && fallbackUrl != initialUrl) {
+                val fallbackReq = chain.request.newBuilder().data(fallbackUrl).build()
+                val nextResult = chain.withRequest(fallbackReq).proceed()
+                if (nextResult is SuccessResult) {
+                    putBounded(failedFallbacks, normalized, fallbackUrl)
+                    return nextResult
+                }
+            }
+        }
+
         return initialResult ?: if (isKnownPlaceholderUrl) {
             ErrorResult(
                 image = null,
                 request = chain.request,
-                throwable = IllegalStateException("Artwork placeholder or unresolved iTunes cover: $initialUrl"),
+                throwable = IllegalStateException("Artwork placeholder or unresolved fallback cover: $initialUrl"),
             )
         } else {
             chain.proceed()
         }
+    }
+
+    internal fun findHint(url: String): TrackArtHint? =
+        syntheticHints[url]
+            ?: trackHints[url]
+            ?: trackHints[canonicalHintKey(url)]
+            ?: decodeSyntheticHint(url)
+
+    private fun decodeSyntheticHint(url: String): TrackArtHint? {
+        if (!url.startsWith(ITUNES_SYNTHETIC_SCHEME, ignoreCase = true)) return null
+        val path = url.substring(ITUNES_SYNTHETIC_SCHEME.length).substringBefore('?').substringBefore('#')
+        val segments = path.split('/', limit = 3)
+        if (segments.size < 3) return null
+        val kind = segments[0].lowercase(Locale.ROOT)
+        if (kind != "album" && kind != "track") return null
+        val artist = runCatching { URLDecoder.decode(segments[1], "UTF-8") }.getOrNull()?.trim().orEmpty()
+        val title = runCatching { URLDecoder.decode(segments[2], "UTF-8") }.getOrNull()?.trim().orEmpty()
+        if (artist.isEmpty() || title.isEmpty()) return null
+        val isAlbum = kind == "album"
+        return TrackArtHint(
+            title = title,
+            artist = artist,
+            album = if (isAlbum) title else "",
+            durationSecs = null,
+            isAlbumCard = isAlbum,
+        )
     }
 
     private fun isDeezerPlaceholderBitmap(bitmap: Bitmap): Boolean = runCatching {
@@ -393,61 +460,189 @@ object SonataThumbnailInterceptor : Interceptor {
         // 2. iTunes / Apple Music cover fallback for dead/missing Deezer or catalog covers
     internal suspend fun preferredArtwork(url: String): String? {
         if (!catalogArtworkEnabled) return null
-        val hint = trackHints[url] ?: normalizeCoverUrl(url)?.let { trackHints[it] } ?: return null
-        return resolveItunesCoverCached(hint)
+        val hint = findHint(url) ?: normalizeCoverUrl(url)?.let { findHint(it) } ?: return null
+        return resolveFallbackCoverCached(hint)
     }
 
-    private suspend fun resolveItunesCoverCached(hint: TrackArtHint): String? {
+    private suspend fun resolveFallbackCoverCached(hint: TrackArtHint): String? {
         val cacheKey = buildString {
             append(if (hint.isAlbumCard) "a|" else "s|")
-            append(hint.artist.lowercase(Locale.ROOT))
+            append(normWords(hint.artist))
             append('|')
-            append(hint.title.lowercase(Locale.ROOT))
+            append(normWords(hint.title))
             append('|')
             append(hint.durationSecs ?: 0L)
             if (!hint.isAlbumCard && hint.album.isNotBlank()) {
                 append('|')
-                append(stripModifiers(hint.album).lowercase(Locale.ROOT))
+                append(normWords(stripModifiers(hint.album)))
             }
         }
         appleCovers[cacheKey]?.let { return it }
-        if (negativeItunesLookups.containsKey(cacheKey)) return null
+        val negUntil = negativeLookups[cacheKey]
+        if (negUntil != null && System.currentTimeMillis() < negUntil) return null
 
-        val existing = inFlightItunes[cacheKey]
+        val existing = inFlightFallbacks[cacheKey]
         if (existing != null) return existing.await()
 
         val created = CompletableDeferred<String?>()
-        val prev = inFlightItunes.putIfAbsent(cacheKey, created)
+        val prev = inFlightFallbacks.putIfAbsent(cacheKey, created)
         if (prev != null) return prev.await()
 
         return try {
+            val sawTransient = AtomicBoolean(false)
             val resolved = appleRequests.withPermit {
-                if (!catalogArtworkEnabled) null else withContext(Dispatchers.IO) { queryItunesCover(hint) }
+                val rustUrl = rustFallbackResolver?.let { resolver ->
+                    try {
+                        resolver(hint)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (err: Exception) {
+                        if (err is IOException) sawTransient.set(true)
+                        null
+                    }
+                }
+                rustUrl?.takeIf { it.isNotBlank() && !it.contains(DEEZER_EMPTY_MD5, ignoreCase = true) }
+                    ?: withContext(Dispatchers.IO) {
+                        val onTransient = { sawTransient.set(true) }
+                        queryDeezerCover(hint, onTransient) ?: queryItunesCover(hint, onTransient)
+                    }
             }
-            if (resolved != null) putBounded(appleCovers, cacheKey, resolved)
-            if (resolved == null) {
-                putBounded(negativeItunesLookups, cacheKey, true)
+            if (resolved != null) {
+                putBounded(appleCovers, cacheKey, resolved)
+                negativeLookups.remove(cacheKey)
+            } else if (!sawTransient.get()) {
+                putBounded(negativeLookups, cacheKey, System.currentTimeMillis() + NEGATIVE_TTL_MS)
             }
             created.complete(resolved)
             resolved
         } catch (cancelled: CancellationException) {
             created.complete(null)
             throw cancelled
-        } catch (t: Exception) {
+        } catch (_: Exception) {
             created.complete(null)
             null
         } finally {
-            inFlightItunes.remove(cacheKey, created)
+            inFlightFallbacks.remove(cacheKey, created)
         }
     }
 
-    private fun queryItunesCover(hint: TrackArtHint): String? {
+    private fun extractDeezerTrackId(trackId: String): String? {
+        if (!trackId.startsWith("deezer:track:", ignoreCase = true)) return null
+        val rawId = trackId.substring("deezer:track:".length).trim()
+        return rawId.takeIf { it.isNotEmpty() && it.all { ch -> ch.isDigit() } }
+    }
+
+    private fun extractDeezerCoverUrl(artObj: JSONObject): String? {
+        val rawCover = artObj.optString("cover_xl").ifBlank { artObj.optString("cover_big") }.trim()
+        return if (rawCover.startsWith("https://") &&
+            !rawCover.contains(DEEZER_EMPTY_MD5, ignoreCase = true)
+        ) {
+            rawCover.replace("e-cdns-images.dzcdn.net", "cdn-images.dzcdn.net")
+        } else {
+            null
+        }
+    }
+
+    private fun queryDeezerCover(hint: TrackArtHint, onTransientError: () -> Unit): String? {
+        val rawId = extractDeezerTrackId(hint.trackId)
+        if (rawId != null) {
+            val directCover = try {
+                val req = Request.Builder().url("https://api.deezer.com/track/$rawId").get().build()
+                val body = itunesHttp.newCall(req).execute().use { res ->
+                    if (res.code == 429 || res.code >= 500) {
+                        onTransientError()
+                        return@use null
+                    }
+                    if (!res.isSuccessful) return@use null
+                    res.body.string()
+                }
+                if (body != null) {
+                    val root = JSONObject(body)
+                    val errorObj = root.optJSONObject("error")
+                    if (errorObj != null) {
+                        if (errorObj.optInt("code", -1) == 4) onTransientError()
+                        null
+                    } else {
+                        root.optJSONObject("album")?.let(::extractDeezerCoverUrl)
+                    }
+                } else {
+                    null
+                }
+            } catch (_: IOException) {
+                onTransientError()
+                null
+            } catch (_: Exception) {
+                null
+            }
+            if (directCover != null) return directCover
+        }
+
+        val primaryArtist = hint.artist.split(',', '&', ';', limit = 2).firstOrNull()?.trim().orEmpty()
+        val searchArtist = primaryArtist.ifEmpty { hint.artist.trim() }
+        val cleanTitle = stripModifiers(hint.title)
+        val term = "$searchArtist $cleanTitle".trim()
+        if (term.isBlank()) return null
+
+        val endpoint = if (hint.isAlbumCard) {
+            "https://api.deezer.com/search/album"
+        } else {
+            "https://api.deezer.com/search/track"
+        }
+        val url = endpoint.toHttpUrl().newBuilder()
+            .addQueryParameter("q", term)
+            .addQueryParameter("limit", "8")
+            .build()
+        val req = Request.Builder().url(url).get().build()
+        val body = try {
+            itunesHttp.newCall(req).execute().use { res ->
+                if (res.code == 429 || res.code >= 500) {
+                    onTransientError()
+                    return null
+                }
+                if (!res.isSuccessful) return null
+                res.body.string()
+            }
+        } catch (_: IOException) {
+            onTransientError()
+            return null
+        }
+        val root = JSONObject(body)
+        val errorObj = root.optJSONObject("error")
+        if (errorObj != null) {
+            if (errorObj.optInt("code", -1) == 4) onTransientError()
+            return null
+        }
+        val data = root.optJSONArray("data") ?: return null
+        val srcArtist = normWords(hint.artist)
+        val srcPrimaryArtist = normWords(searchArtist)
+        val srcTitle = normWords(cleanTitle)
+        for (i in 0 until data.length()) {
+            val item = data.optJSONObject(i) ?: continue
+            val candArtist = normWords(item.optJSONObject("artist")?.optString("name").orEmpty())
+            val candTitle = normWords(stripModifiers(item.optString("title")))
+            val artistOk = candArtist == srcArtist || candArtist == srcPrimaryArtist ||
+                candArtist.contains(srcPrimaryArtist) || srcPrimaryArtist.contains(candArtist)
+            val titleOk = candTitle == srcTitle ||
+                (srcTitle.isNotEmpty() && (candTitle.contains(srcTitle) || srcTitle.contains(candTitle)))
+            if (!artistOk || !titleOk) continue
+            if (!hint.isAlbumCard && hint.durationSecs != null && hint.durationSecs > 0L) {
+                val candDur = item.optLong("duration", 0L)
+                if (candDur > 0L && abs(candDur - hint.durationSecs) > 10L) continue
+            }
+            val artObj = if (hint.isAlbumCard) item else item.optJSONObject("album") ?: continue
+            extractDeezerCoverUrl(artObj)?.let { return it }
+        }
+        return null
+    }
+
+    private fun queryItunesCover(hint: TrackArtHint, onTransientError: () -> Unit): String? {
         if (hint.isAlbumCard) {
             return queryItunesEntity(
                 artist = hint.artist,
                 queryTitle = hint.title,
                 durationSecs = null,
                 entity = "album",
+                onTransientError = onTransientError,
             )
         }
         val songMatch = queryItunesEntity(
@@ -455,6 +650,7 @@ object SonataThumbnailInterceptor : Interceptor {
             queryTitle = hint.title,
             durationSecs = hint.durationSecs,
             entity = "song",
+            onTransientError = onTransientError,
         )
         if (songMatch != null) return songMatch
         if (hint.album.isNotBlank()) {
@@ -463,6 +659,7 @@ object SonataThumbnailInterceptor : Interceptor {
                 queryTitle = hint.album,
                 durationSecs = null,
                 entity = "album",
+                onTransientError = onTransientError,
             )
         }
         return null
@@ -473,6 +670,7 @@ object SonataThumbnailInterceptor : Interceptor {
         queryTitle: String,
         durationSecs: Long?,
         entity: String,
+        onTransientError: () -> Unit,
     ): String? {
         val cleanTitle = stripModifiers(queryTitle)
         val primaryArtist = artist.split(',', '&', limit = 2).firstOrNull()?.trim().orEmpty()
@@ -487,9 +685,18 @@ object SonataThumbnailInterceptor : Interceptor {
             .build()
 
         val req = Request.Builder().url(url).get().build()
-        val body = itunesHttp.newCall(req).execute().use { res ->
-            if (!res.isSuccessful) return null
-            res.body?.string() ?: return null
+        val body = try {
+            itunesHttp.newCall(req).execute().use { res ->
+                if (res.code == 429 || res.code >= 500) {
+                    onTransientError()
+                    return null
+                }
+                if (!res.isSuccessful) return null
+                res.body.string()
+            }
+        } catch (_: IOException) {
+            onTransientError()
+            return null
         }
 
         val results = JSONObject(body).optJSONArray("results") ?: return null
@@ -521,7 +728,8 @@ object SonataThumbnailInterceptor : Interceptor {
 
             if (!matchesAppleCandidate(srcArtist, srcPrimaryArtist, srcTitle, candArtist,
                     if (isAlbumLookup) candAlbum else candBaseTitle,
-                    durationSecs, item.optLong("trackTimeMillis", 0L))) continue
+                    durationSecs, item.optLong("trackTimeMillis", 0L),
+                    item.optString("artistName"))) continue
 
             var score = 0
             if (candArtist == srcArtist || candArtist == srcPrimaryArtist) score += 20
@@ -563,11 +771,19 @@ object SonataThumbnailInterceptor : Interceptor {
         candidateTitle: String,
         durationSecs: Long?,
         candidateMs: Long,
+        candidateArtistRaw: String = candidateArtist,
     ): Boolean {
-        if (title.isBlank() || title != candidateTitle || candidateArtist.isBlank()) return false
-        if (candidateArtist != artist && candidateArtist != primaryArtist) return false
+        if (title.isBlank() || candidateArtist.isBlank()) return false
+        if (title != candidateTitle) return false
+        val splitArtists = Regex("\\s*(?:,|&|/|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bfeaturing\\b|\\bwith\\b|\\bx\\b)\\s*", RegexOption.IGNORE_CASE)
+        val candParts = candidateArtistRaw.split(splitArtists).map(::normWords).filter { it.isNotBlank() }
+        val srcParts = listOf(artist, primaryArtist).filter { it.isNotBlank() }
+        val artistOk = candidateArtist == artist ||
+            candidateArtist == primaryArtist ||
+            candParts.any { it in srcParts }
+        if (!artistOk) return false
         return durationSecs == null || durationSecs <= 0L || candidateMs <= 0L ||
-            abs(durationSecs * 1000L - candidateMs) <= 5_000L
+            abs(durationSecs * 1000L - candidateMs) <= 8_000L
     }
 
     private fun upscaleItunesArtwork(url: String): String {
@@ -575,13 +791,16 @@ object SonataThumbnailInterceptor : Interceptor {
         return https.replace("100x100bb", "1200x1200bb")
     }
 
-    private fun stripModifiers(title: String): String =
+    internal fun stripModifiers(title: String): String =
         PAREN_MODIFIER_REGEX.replace(title, " ")
             .replace(WHITESPACE_REGEX, " ")
             .trim()
 
     private fun normWords(text: String): String =
-        NON_WORD_REGEX.replace(text.lowercase(Locale.ROOT), " ")
+        NON_WORD_REGEX.replace(
+            text.lowercase(Locale.ROOT).replace('ё', 'е'),
+            " ",
+        )
             .replace(WHITESPACE_REGEX, " ")
             .trim()
 

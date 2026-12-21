@@ -2,7 +2,7 @@
 """Unified SHA-256-verified publisher for the Sonata ONNX model family.
 
 Families:
-  - motif   (Sonata Motif)   -> GH: sonata-motif-v{1,2}   | HF: mehmetcanwt/sonata-motif
+  - motif   (Sonata Motif)   -> GH: sonata-motif-v2       | HF: mehmetcanwt/sonata-motif
   - cadence (Sonata Cadence) -> GH: sonata-cadence-v1     | HF: mehmetcanwt/sonata-cadence
   - verse   (Sonata Verse)   -> GH: sonata-verse-v1       | HF: mehmetcanwt/sonata-verse
 
@@ -85,7 +85,7 @@ FAMILY_SPECS: dict[str, dict[str, Any]] = {
         "tagline": "On-device audio embedding, mood, and 20-genre mix intelligence for Sonata.",
         "short_role": "Smart Mix, similarity search, mood & 20-genre tagging",
         "outputs_summary": "`embedding [1,64]`, `mood_scores [1,4]`, `genre_scores [1,20]` (v2)",
-        "dsp_ref": "`crates/sonata-core/src/automix/dsp.rs` (`compute_beat_this_mel`)",
+        "dsp_ref": "`crates/sonata-core/src/automix/dsp.rs` (`compute_sonata_mel_128`)",
         "overview_md": (
             "Sonata Motif listens directly to audio (zero metadata or play-history dependency) to produce "
             "compact **64-D L2-normalized music embeddings**, **4 continuous mood scores**, and "
@@ -135,33 +135,6 @@ print("top_genre_idx:", int(np.argmax(genre_scores[0])))""",
             "- Default clip: `30s` (`1500` frames); dynamic `frames` axis supported",
         ],
         "versions": {
-            "v1": {
-                "dir": ARTIFACTS_ROOT / "motif_v1",
-                "tag": "sonata-motif-v1",
-                "title": "Sonata Motif v1 (ONNX)",
-                "source_manifest": "sonata_motif_v1_manifest.json",
-                "parity_file": "sonata_motif_v1_parity.json",
-                "history_file": "train_history.json",
-                "default_rec": "fp16",
-                "summary": "Lightweight baseline audio embedding & 4-mood distillation checkpoint trained on MTG-Jamendo.",
-                "highlights": [
-                    "Compact **EfficientAT `mn05_as`** backbone (`1.43M` params) distilled from `laion/clap-htsat-unfused`.",
-                    "Trained on **3,500** tracks and validated on **450** held-out tracks from `rkstgr/mtg-jamendo`.",
-                    "Strong baseline mood ranking (`mean_rho = 0.9116`) and embedding alignment (`val_cos = 0.8238`).",
-                    "`fp16` variant (`2.12 MiB`) runs in **19.7 ms** per 30s clip on 2 CPU threads — **9× faster** than dynamic Conv INT8 (`177.5 ms`).",
-                    "Superseded by **Sonata Motif v2** for production mixes (larger dataset, dual teacher, 20-genre head).",
-                ],
-                "variant_note": (
-                    "**Pick `fp16` for almost all deployments:** it keeps FP32 input/output tensors, runs **~9× faster** on CPU "
-                    "`onnxruntime` (`19.7 ms` vs `177.5 ms` for `ConvInteger` dynamic `q8`), and stays tiny at `2.12 MiB`. "
-                    "Use `q8` (`1.25 MiB`) only when strict storage minimization outweighs latency."
-                ),
-                "onnx_files": [
-                    ("fp16", "sonata_motif_v1_fp16.onnx"),
-                    ("q8", "sonata_motif_v1_q8.onnx"),
-                    ("fp32", "sonata_motif_v1_fp32.onnx"),
-                ],
-            },
             "v2": {
                 "dir": ARTIFACTS_ROOT / "motif_v2",
                 "tag": "sonata-motif-v2",
@@ -202,6 +175,10 @@ print("top_genre_idx:", int(np.argmax(genre_scores[0])))""",
             "onnxruntime",
             "music-information-retrieval",
             "automix",
+            "beat-tracking",
+            "downbeat-tracking",
+            "tempo-estimation",
+            "loudness-lufs",
             "vocal-activity-detection",
             "key-detection",
             "camelot-wheel",
@@ -215,36 +192,39 @@ print("top_genre_idx:", int(np.argmax(genre_scores[0])))""",
         ],
         "manifest_filename": "sonata-cadence-manifest.json",
         "schema": "sonata-cadence-v1",
-        "tagline": "On-device Automix model predicting 50 fps vocal activity, section energy, and 24-key Camelot harmony.",
-        "short_role": "Automix transitions, vocal clash avoidance & harmonic mixing",
-        "outputs_summary": "`vocal_activity [1,T]`, `section_energy [1,T]`, `camelot_probs [1,24]`",
-        "dsp_ref": "`crates/sonata-core/src/automix/dsp.rs` (`compute_beat_this_mel`)",
+        "tagline": "On-device Automix model predicting 50 fps beats, downbeats, global tempo, LUFS loudness, vocal activity, section energy, and 24-key Camelot harmony.",
+        "short_role": "Automix transitions, beat/BPM tracking, LUFS loudness, vocal clash avoidance & harmonic mixing",
+        "outputs_summary": "`vocal_activity [1,T]`, `section_energy [1,T]`, `camelot_probs [1,24]`, `beat_logits [1,T]`, `downbeat_logits [1,T]`, `tempo_probs [1,181]`, `loudness_lufs [1,T]` (v2)",
+        "dsp_ref": "`crates/sonata-core/src/automix/dsp.rs` (`compute_sonata_mel_128`)",
         "overview_md": (
-            "Sonata Cadence replaces heavy source separation and standalone key estimators during Automix planning. "
-            "In a single CPU pass over Sonata's `50 fps` Mel spectrogram, it emits frame-level **vocal activity** "
-            "(to avoid overlapping singing voices), **section energy curves** (for build/drop-aware crossfades), and "
-            "**24-class Camelot wheel probabilities** (`1A..12A`, `1B..12B`) for harmonic transitions."
+            "Sonata Cadence replaces heavy source separation, standalone beat trackers, loudness meters, and key estimators during Automix planning. "
+            "In a single CPU pass over Sonata's `50 fps` Mel spectrogram, v2 emits frame-level **beat and downbeat logits**, **global tempo probabilities (40–220 BPM)**, "
+            "**ITU-R BS.1770-4 causal K-weighted LUFS loudness**, **vocal activity**, **section energy contours**, and "
+            "**24-class Camelot wheel probabilities** (`1A..12A`, `1B..12B`) for seamless Spotify-style transitions."
         ),
         "capabilities": [
-            "**50 fps vocal activity detection:** Distilled from `HDEMUCS_HIGH_MUSDB_PLUS` vocal stems to prevent vocal clashes in transitions.",
-            "**Section energy tracking:** Smooth normalized energy contour in `[0, 1]` guides fade-in/fade-out timing.",
-            "**24-key Camelot harmonic classification:** Distilled from `MusicalKeyCNN` (MIT) into `1A..12A` (minor) and `1B..12B` (major) probabilities.",
-            "**Compact TCN architecture:** `FreqConv2D + Dilated DW-TCN (192ch)` runs cleanly on dynamic-length clips with exact `sonata-core` Mel parity.",
+            "**50 fps beat & downbeat tracking (v2):** Distilled from `CPJKU beat_this (final0)` with shift-tolerant BCE + soft distillation (`beat F1 0.863`, `downbeat F1 0.620`).",
+            "**Global BPM distribution (v2):** 181-class tempo head covering `40–220 BPM` (`84.4%` octave-folded ±2% accuracy).",
+            "**Perceptual loudness metering (v2):** Dedicated un-normalized raw-Mel calibration branch predicting causal `ITU-R BS.1770-4` 1-second K-weighted LUFS (`0.86 LU` MAE).",
+            "**50 fps vocal activity detection:** Distilled from `HDEMUCS_HIGH_MUSDB_PLUS` vocal stems to prevent vocal clashes in transitions (`F1 0.852`, `r 0.891` in v2).",
+            "**Section energy tracking:** Smooth perceptual energy contour in `[0, 1]` guides fade-in/fade-out timing (`MAE 0.031` in v2).",
+            "**24-key Camelot harmonic classification:** Distilled from `MusicalKeyCNN` (MIT) into `1A..12A` (minor) and `1B..12B` (major) probabilities (`86.9%` top-1 / `91.3%` MIREX in v2).",
+            "**Two-scale TCN + Transformer architecture (v2):** `RawLoudness + Mel/Flux FreqConv2D + Two-Scale DW-TCN + 3x Transformer (192ch)` runs in `71.2 ms` per 30s clip on 2 CPU threads (`4.36 MiB` FP16).",
         ],
         "limitations": [
-            "**Non-commercial music data:** Trained on Creative Commons music tracks from MTG-Jamendo; distributed strictly for open-source, non-commercial use.",
-            "**Teacher distillation bounds:** Frame-level vocal labels inherit separation artifacts from `HDEMUCS_HIGH_MUSDB_PLUS`, and key labels inherit `MusicalKeyCNN` errors (e.g., ambiguous/modal or pitch-shifted tracks).",
-            "**Clip window & dynamics:** Optimized on 30-second windows (`1500` frames); tracks with mid-song key changes should be evaluated per section.",
-            "**Atonal / heavily distorted audio:** Percussive-only, noise, or extreme distortion tracks may yield flat Camelot distributions.",
+            "**Non-commercial music data:** Trained on Creative Commons music tracks from MTG-Jamendo and FMA Medium; distributed strictly for open-source, non-commercial use.",
+            "**Teacher distillation bounds:** Predictions inherit errors from `beat_this (final0)`, `HDEMUCS_HIGH_MUSDB_PLUS`, and `MusicalKeyCNN` (e.g., rubato/unmetered tracks, ambiguous/modal keys, or separation bleed).",
+            "**Clip window & dynamics:** Trained on 30-second intro/center/outro windows (`1500` frames); tracks with mid-song key or tempo changes should be evaluated per section.",
+            "**Atonal / heavily distorted audio:** Percussive-only, noise, or extreme distortion tracks may yield flat Camelot distributions or lower beat confidence.",
         ],
         "quickstart_py": """from huggingface_hub import hf_hub_download
 import numpy as np
 import onnxruntime as ort
 
-# Check sonata-cadence-manifest.json for the recommended variant
+# Recommended FP16 checkpoint (4.57 MB / 4.36 MiB, FP32 I/O, ~71 ms on 2 CPU threads)
 model_path = hf_hub_download(
     repo_id="mehmetcanwt/sonata-cadence",
-    filename="v1/sonata_cadence_v1_fp16.onnx",
+    filename="v2/sonata_cadence_v2_fp16.onnx",
 )
 
 opts = ort.SessionOptions()
@@ -253,16 +233,25 @@ sess = ort.InferenceSession(model_path, opts, providers=["CPUExecutionProvider"]
 
 # Replace with Sonata's 22050 Hz 128-bin Slaney Mel: ln(1 + 1000 * mel)
 mel = np.zeros((1, 1500, 128), dtype=np.float32)  # [batch, frames, n_mels]
-vocal_activity, section_energy, camelot_probs = sess.run(None, {"mel": mel})
+(
+    vocal_activity,
+    section_energy,
+    camelot_probs,
+    beat_logits,
+    downbeat_logits,
+    tempo_probs,
+    loudness_lufs,
+) = sess.run(None, {"mel": mel})
 
-print("vocal_activity:", vocal_activity.shape, "section_energy:", section_energy.shape)
-print("top_camelot_idx:", int(np.argmax(camelot_probs[0])), "prob:", float(np.max(camelot_probs[0])))""",
+print("vocal:", vocal_activity.shape, "energy:", section_energy.shape, "lufs:", loudness_lufs.shape)
+print("beat_logits:", beat_logits.shape, "downbeat_logits:", downbeat_logits.shape)
+print("top_bpm:", 40 + int(np.argmax(tempo_probs[0])), "top_camelot_idx:", int(np.argmax(camelot_probs[0])))""",
         "preprocess_md": [
             "- Sample rate: `22050 Hz` mono",
             "- STFT: `n_fft = 1024`, `hop_length = 441` (`50 fps`), periodic Hann window, zero center pad, magnitude spectrum",
             "- Mel: `128` bins, Slaney scale, `30.0 Hz` – `11000.0 Hz`",
             "- Compression: `ln(1 + 1000 * mel)` (exact `crates/sonata-core/src/automix/dsp.rs` parity)",
-            "- Outputs: `vocal_activity [1, T]`, `section_energy [1, T]`, `camelot_probs [1, 24]` (`1A..12A`, `1B..12B`)",
+            "- Outputs (v2): `vocal_activity [1, T]`, `section_energy [1, T]`, `camelot_probs [1, 24]`, `beat_logits [1, T]`, `downbeat_logits [1, T]`, `tempo_probs [1, 181]`, `loudness_lufs [1, T]`",
         ],
         "versions": {
             "v1": {
@@ -279,6 +268,7 @@ print("top_camelot_idx:", int(np.argmax(camelot_probs[0])), "prob:", float(np.ma
                     "Dual teacher distillation: **`torchaudio HDEMUCS_HIGH_MUSDB_PLUS`** (vocals/energy) + **`MusicalKeyCNN` (MIT, 24 Camelot keys)**.",
                     "Consumes the exact `22050 Hz` 128-bin Slaney Mel frontend already implemented in `sonata-core` — zero extra DSP code.",
                     "Outputs normalized `vocal_activity`, `section_energy`, and `camelot_probs` in a single forward pass.",
+                    "Superseded by **Sonata Cadence v2** (adds beats, downbeats, global BPM, causal BS.1770 LUFS, 2.5× more data, and higher accuracy across every head).",
                 ],
                 "variant_note": (
                     "**Prefer the manifest-recommended variant (`fp16` when ≤ 5 MiB):** on CPU `onnxruntime`, `fp16` avoids slow "
@@ -290,6 +280,33 @@ print("top_camelot_idx:", int(np.argmax(camelot_probs[0])), "prob:", float(np.ma
                     ("q8", "sonata_cadence_v1_q8.onnx"),
                     ("q8_matmul", "sonata_cadence_v1_q8_matmul.onnx"),
                     ("fp32", "sonata_cadence_v1_fp32.onnx"),
+                ],
+            },
+            "v2": {
+                "dir": ARTIFACTS_ROOT / "cadence_v2",
+                "tag": "sonata-cadence-v2",
+                "title": "Sonata Cadence v2 (ONNX)",
+                "source_manifest": "sonata_cadence_v2_manifest.json",
+                "parity_file": "sonata_cadence_v2_parity.json",
+                "history_file": "train_history_cadence_v2.json",
+                "default_rec": "fp16",
+                "summary": "Production multi-task Automix model adding 50 fps beats, downbeats, global tempo (40–220 BPM), and ITU-R BS.1770-4 LUFS loudness with major accuracy gains on vocals, energy, and harmony.",
+                "highlights": [
+                    "Upgraded to **`RawLoudness + Mel/Flux FreqConv2D + Two-Scale DW-TCN + 3x Transformer (192ch)`** (`2.367M` params, dynamic `frames` axis verified across `T = 333, 400, 1500, 2251`).",
+                    "Trained on **9,996 tracks / 1,000 validation tracks** combining **MTG-Jamendo** and balanced **FMA Medium** with intro/center/outro window sampling.",
+                    "4-teacher distillation: **`CPJKU beat_this (final0)`** + **`HDEMUCS_HIGH_MUSDB_PLUS`** + **`MusicalKeyCNN (MIT)`** + **causal `ITU-R BS.1770-4` K-weighting**.",
+                    "Massive gains over v1: vocal F1 **`0.633 → 0.852`**, vocal r **`0.767 → 0.891`**, energy MAE **`0.117 → 0.031`**, key top-1 **`0.791 → 0.869`** / MIREX **`0.857 → 0.913`**, plus **beat F1 `0.863`**, **downbeat F1 `0.620`**, **BPM acc `0.844`**, and **LUFS MAE `0.86 LU`**.",
+                    "Recommended **`fp16` (`4.57 MiB`)** runs in **`71.2 ms` / 30s clip** on 2 CPU threads with near-lossless FP32 parity (`vocal MAE 0.00006`, `beat logit MAE 0.00191`, `LUFS MAE 0.00569`).",
+                ],
+                "variant_note": (
+                    "**Pick `fp16` (`4.57 MiB`, recommended):** half the size of `fp32` (`9.06 MiB`), nearly identical latency (`71.2 ms` vs `68.5 ms`), "
+                    "and virtually lossless parity across all 7 outputs — far more accurate than `q8_matmul` (`5.79 MiB`) and **6.8× faster** than dynamic Conv `q8` (`484.0 ms`)."
+                ),
+                "onnx_files": [
+                    ("fp16", "sonata_cadence_v2_fp16.onnx"),
+                    ("q8_matmul", "sonata_cadence_v2_q8_matmul.onnx"),
+                    ("q8", "sonata_cadence_v2_q8.onnx"),
+                    ("fp32", "sonata_cadence_v2_fp32.onnx"),
                 ],
             },
         },
@@ -614,10 +631,24 @@ def format_parity_cell(family: str, ver: str, m: dict[str, Any]) -> str:
             parts.append(f"genre MAE {vb['genre_mae_vs_fp32']:.4f}")
         if isinstance(vb.get("vocal_mae_vs_fp32"), (int, float)):
             parts.append(f"vocal MAE {vb['vocal_mae_vs_fp32']:.4f}")
+        if isinstance(vb.get("vocal_activity_mae_vs_fp32"), (int, float)):
+            parts.append(f"vocal MAE {vb['vocal_activity_mae_vs_fp32']:.5f}")
         if isinstance(vb.get("energy_mae_vs_fp32"), (int, float)):
             parts.append(f"energy MAE {vb['energy_mae_vs_fp32']:.4f}")
+        if isinstance(vb.get("section_energy_mae_vs_fp32"), (int, float)):
+            parts.append(f"energy MAE {vb['section_energy_mae_vs_fp32']:.5f}")
         if isinstance(vb.get("key_mae_vs_fp32"), (int, float)):
             parts.append(f"key MAE {vb['key_mae_vs_fp32']:.4f}")
+        if isinstance(vb.get("camelot_probs_mae_vs_fp32"), (int, float)):
+            parts.append(f"key MAE {vb['camelot_probs_mae_vs_fp32']:.5f}")
+        if isinstance(vb.get("beat_logits_mae_vs_fp32"), (int, float)):
+            parts.append(f"beat MAE {vb['beat_logits_mae_vs_fp32']:.4f}")
+        if isinstance(vb.get("downbeat_logits_mae_vs_fp32"), (int, float)):
+            parts.append(f"db MAE {vb['downbeat_logits_mae_vs_fp32']:.4f}")
+        if isinstance(vb.get("tempo_probs_mae_vs_fp32"), (int, float)):
+            parts.append(f"tempo MAE {vb['tempo_probs_mae_vs_fp32']:.5f}")
+        if isinstance(vb.get("loudness_lufs_mae_vs_fp32"), (int, float)):
+            parts.append(f"LUFS MAE {vb['loudness_lufs_mae_vs_fp32']:.4f}")
         if isinstance(vb.get("logprob_mae_vs_fp32"), (int, float)):
             parts.append(f"log-prob MAE {vb['logprob_mae_vs_fp32']:.4f}")
         if parts:
@@ -817,15 +848,27 @@ def render_eval_tables(family: str, ver: str, models_in_ver: list[dict[str, Any]
     elif family == "cadence":
         spec_rows = [
             ("Epoch", "epoch", "{}"),
+            ("Checkpoint Source", "src", "{}"),
             ("Val Loss", "loss", "{:.4f}"),
+            ("Beat F1 (±70 ms)", "beat_f1", "{:.4f}"),
+            ("Downbeat F1 (±70 ms)", "db_f1", "{:.4f}"),
+            ("BPM Acc (Oct-Folded ±2%)", "bpm_acc_oct", "{:.4f}"),
+            ("BPM Head Acc", "bpm_acc_head", "{:.4f}"),
+            ("BPM Beat-IBI Acc", "bpm_acc_ibi", "{:.4f}"),
             ("Vocal Pearson r", "vocal_pearson_r", "{:.4f}"),
             ("Vocal F1 @ 0.25", "vocal_f1_025", "{:.4f}"),
             ("Vocal MAE", "vocal_mae", "{:.4f}"),
             ("Energy MAE", "energy_mae", "{:.4f}"),
+            ("Loudness LUFS MAE (LU)", "lufs_mae", "{:.4f}"),
             ("Key Top-1 Acc", "key_top1", "{:.4f}"),
             ("Key MIREX Weighted", "key_mirex_weighted", "{:.4f}"),
+            ("Composite Score", "composite", "{:.4f}"),
         ]
-        rows = [(lbl, fmt.format(bv[k])) for lbl, k, fmt in spec_rows if isinstance(bv.get(k), (int, float))]
+        rows = [
+            (lbl, fmt.format(bv[k]))
+            for lbl, k, fmt in spec_rows
+            if isinstance(bv.get(k), (int, float, str)) and bv.get(k) != ""
+        ]
         if rows:
             lines += [
                 "| Metric | Validation Score |",
@@ -1070,6 +1113,11 @@ def render_hf_readme(family: str, all_models: list[dict[str, Any]]) -> str:
         lines += [
             "",
             "> **Note on `v1` outputs:** `Sonata Motif v1` exposes two outputs only (`embedding [1, 64]` and `mood_scores [1, 4]`); the 20-class `genre_scores [1, 20]` head was introduced in `v2`.",
+        ]
+    elif family == "cadence" and "v1" in by_version:
+        lines += [
+            "",
+            "> **Note on `v1` outputs:** `Sonata Cadence v1` exposes three outputs only (`vocal_activity [1, T]`, `section_energy [1, T]`, and `camelot_probs [1, 24]`); `beat_logits`, `downbeat_logits`, `tempo_probs`, and `loudness_lufs` were introduced in `v2`.",
         ]
     lines += [
         "",

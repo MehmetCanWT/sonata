@@ -5,8 +5,6 @@ import android.webkit.WebView
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.asExecutor
 import java.net.URI
 import java.security.MessageDigest
 import java.util.Locale
@@ -49,11 +47,8 @@ internal object ExtensionWebSession {
         return cookies
     }
 
-    // WebView owns cookie values and expiry. Disk writes can outlive the dialog.
-    private val writer = Dispatchers.IO.limitedParallelism(1).asExecutor()
-
     fun persist(cookies: CookieManager) {
-        writer.execute { runCatching { cookies.flush() } }
+        AuthWebViewSupport.persistCookiesAsync(cookies)
     }
 
     fun persistView(view: WebView) {

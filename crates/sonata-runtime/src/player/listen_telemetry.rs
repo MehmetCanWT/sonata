@@ -200,6 +200,34 @@ fn spawn_record_finalized_listen_for_catalog<F>(
     record_finalized_listen_stats(finalized, stats_db, refresh_window, client_name, on_summary);
 }
 
+fn local_tz_offset_secs() -> i64 {
+    static OFFSET: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *OFFSET.get_or_init(|| {
+        #[cfg(unix)]
+        {
+            if let Ok(out) = std::process::Command::new("date").arg("+%z").output() {
+                if out.status.success() {
+                    let s = String::from_utf8_lossy(&out.stdout);
+                    let t = s.trim();
+                    if t.len() == 5 && (t.starts_with('+') || t.starts_with('-')) {
+                        let sign = if t.starts_with('-') { -1i64 } else { 1i64 };
+                        if let (Ok(hh), Ok(mm)) = (t[1..3].parse::<i64>(), t[3..5].parse::<i64>()) {
+                            return sign * (hh * 3600 + mm * 60);
+                        }
+                    }
+                }
+            }
+        }
+        0
+    })
+}
+
+fn local_hour_from_unix(unix_secs: u64) -> Option<u8> {
+    let shifted = (unix_secs as i64).saturating_add(local_tz_offset_secs());
+    let secs_in_day = shifted.rem_euclid(86_400);
+    Some((secs_in_day / 3600) as u8)
+}
+
 fn record_finalized_listen_stats<F>(
     finalized: FinalizedListen,
     stats_db: Option<StatsDb>,
@@ -217,8 +245,11 @@ fn record_finalized_listen_stats<F>(
     let played_secs = finalized.played_secs;
     let started_at = finalized.started_at_unix;
     let source_tag = track_source_tag(&track).to_string();
+    let outcome = PlayOutcome::classify(duration_secs, played_secs);
+    let local_hour = local_hour_from_unix(started_at);
+    let thumb = track.thumbnail_url.clone();
     tokio::task::spawn_blocking(move || {
-        if let Err(err) = db.record_play(
+        if let Err(err) = db.record_play_with_outcome_and_thumb(
             &track.id,
             &track.title,
             &track.artist,
@@ -227,6 +258,10 @@ fn record_finalized_listen_stats<F>(
             duration_secs,
             played_secs,
             started_at,
+            outcome,
+            local_hour,
+            true,
+            thumb.as_deref(),
         ) {
             tracing::debug!(client = client_name, error = %err, "failed to record listening stat");
             return;
@@ -480,6 +515,7 @@ impl ListenTelemetryController {
     pub fn discord_config_from(config: &AppConfig) -> DiscordConfig {
         DiscordConfig {
             enabled: config.discord_rpc_enabled,
+            language: config.language,
             ..DiscordConfig::default()
         }
     }

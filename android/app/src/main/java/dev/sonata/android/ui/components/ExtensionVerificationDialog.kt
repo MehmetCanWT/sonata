@@ -96,7 +96,7 @@ fun ExtensionVerificationDialog(
     val lifecycleState by lifecycle.currentStateFlow.collectAsState()
     var browserOpened by remember(authUrl) { mutableStateOf(false) }
     var browserLeftApp by remember(authUrl) { mutableStateOf(false) }
-    val strings = dev.sonata.android.ui.i18n.resolveAppSonataStrings(androidx.compose.ui.platform.LocalContext.current)
+    val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
     var silent by remember(authUrl, userInitiated) { mutableStateOf(trySilently && !userInitiated) }
     var awaitingUserBanner by remember(authUrl, userInitiated) { mutableStateOf(false) }
     var progress by remember(authUrl) { mutableIntStateOf(0) }
@@ -105,6 +105,7 @@ fun ExtensionVerificationDialog(
     var showManualFallback by remember { mutableStateOf(false) }
     var manualGrantInput by remember { mutableStateOf("") }
     var activeWebView by remember { mutableStateOf<ExtensionAuthWebView?>(null) }
+    val webViewDestroyed = remember(authUrl) { AtomicBoolean(false) }
     val capturedOnce = remember(authUrl) { AtomicBoolean(false) }
 
     var pageOffline by remember(authUrl) { mutableStateOf(false) }
@@ -153,18 +154,19 @@ fun ExtensionVerificationDialog(
     LaunchedEffect(activeWebView, authUrl, silent) {
         val wv = activeWebView ?: return@LaunchedEffect
         val pollMs = if (silent) 200L else 350L
-        while (isActive && !capturedOnce.get()) {
+        while (isActive && !capturedOnce.get() && !webViewDestroyed.get()) {
             delay(pollMs)
-            if (capturedOnce.get()) break
+            if (capturedOnce.get() || webViewDestroyed.get() || wv !== activeWebView) break
             if (!sameExtensionAuthOrigin(wv.url.orEmpty(), authUrl)) continue
             runCatching {
                 wv.evaluateJavascript(GRANT_DOM_PROBE_JS) { raw ->
+                    if (webViewDestroyed.get() || wv !== activeWebView) return@evaluateJavascript
                     val cleaned = raw
                         ?.trim()
                         ?.removeSurrounding("\"")
                         ?.replace("\\\"", "\"")
                         .orEmpty()
-                    if (wv === activeWebView && sameExtensionAuthOrigin(wv.url.orEmpty(), authUrl) && isExtensionGrantCallbackUrl(cleaned)) {
+                    if (sameExtensionAuthOrigin(wv.url.orEmpty(), authUrl) && isExtensionGrantCallbackUrl(cleaned)) {
                         ExtensionWebSession.persistView(wv)
                         if (capturedOnce.compareAndSet(false, true)) {
                             captureGrant(cleaned)
@@ -188,19 +190,16 @@ fun ExtensionVerificationDialog(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                         )
                         setBackgroundColor(AndroidColor.parseColor("#0A0B10"))
+                        webViewDestroyed.set(false)
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
-                        @Suppress("DEPRECATION")
-                        settings.databaseEnabled = true
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
                         settings.javaScriptCanOpenWindowsAutomatically = false
-                        settings.userAgentString = settings.userAgentString
-                            .replace("; wv)", ")")
-                            .replace(" wv)", ")")
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                progress = newProgress
-                            }
-                        }
+                        settings.userAgentString = AuthWebViewSupport.sanitizeBrowserUserAgent(settings.userAgentString.orEmpty())
+                        webChromeClient = AuthWebViewSupport.createQuietWebChromeClient(
+                            onProgress = { progress = it },
+                        )
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(
                                 view: WebView?,
@@ -252,6 +251,7 @@ fun ExtensionVerificationDialog(
                                 detail: android.webkit.RenderProcessGoneDetail?,
                             ): Boolean {
                                 if (activeWebView === view) activeWebView = null
+                                AuthWebViewSupport.destroyWebViewSafely(view, webViewDestroyed)
                                 if (silent) {
                                     silent = false
                                     awaitingUserBanner = true
@@ -265,11 +265,10 @@ fun ExtensionVerificationDialog(
                 },
                 onRelease = { webView ->
                     if (activeWebView === webView) activeWebView = null
-                    ExtensionWebSession.persistView(webView)
-                    runCatching {
-                        webView.stopLoading()
-                        webView.destroy()
+                    if (!webViewDestroyed.get()) {
+                        ExtensionWebSession.persistView(webView)
                     }
+                    AuthWebViewSupport.destroyWebViewSafely(webView, webViewDestroyed)
                 },
             )
         }

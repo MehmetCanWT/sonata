@@ -48,15 +48,13 @@ class SonataCoilBitmapLoader(
         scope.launch {
             try {
                 val original = uri.toString()
-                val preferred = SonataThumbnailInterceptor.preferredArtwork(original)
                 val request = ImageRequest.Builder(context)
-                    .data(preferred ?: original)
+                    .data(original)
                     .size(limit)
                     .allowHardware(false)
                     .build()
                 val loader = SingletonImageLoader.get(context)
                 val result = loader.execute(request) as? SuccessResult
-                    ?: preferred?.let { loader.execute(request.newBuilder().data(original).build()) as? SuccessResult }
                     ?: throw IOException("Could not load session cover")
                 val copy = sessionCopy(result.image.toBitmap(), limit)
                 future.set(copy)

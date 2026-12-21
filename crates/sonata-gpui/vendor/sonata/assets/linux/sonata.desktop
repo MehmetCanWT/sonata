@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Sonata
+GenericName=Music Player
+Comment=Open-source cross-platform lossless music player
+Icon=sonata-desktop
+Exec=sonata-desktop %U
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=music;player;audio;flac;lossless;youtube;deezer;tidal;qobuz;jellyfin;subsonic;
+MimeType=x-scheme-handler/sonata;x-scheme-handler/deezer;x-scheme-handler/tidal;audio/mpeg;audio/flac;audio/mp4;audio/aac;audio/ogg;audio/opus;audio/x-wav;audio/x-aiff;audio/webm;audio/x-matroska;audio/x-wavpack;audio/x-ape;audio/x-mpegurl;application/vnd.apple.mpegurl;
+StartupWMClass=sonata-desktop
+StartupNotify=true

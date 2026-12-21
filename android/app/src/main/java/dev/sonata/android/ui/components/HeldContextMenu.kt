@@ -1,5 +1,5 @@
 /*
- * iOS-inspired Held Long-Press Context Menu for Sonata Android.
+ * Held Long-Press Context Menu for Sonata Android.
  *
  * Displays a lifted preview card (track row pill, numbered album track pill,
  * square album/playlist card, or tall Top Picks card) paired with a localized,
@@ -106,7 +106,7 @@ sealed interface HeldContextTarget {
 }
 
 /**
- * Full-screen iOS-style held context menu rendered as a sibling overlay outside
+ * Full-screen held context menu rendered as a sibling overlay outside
  * [appBackdrop] / [artistBackdrop] to avoid RenderNode cycles.
  */
 @Composable

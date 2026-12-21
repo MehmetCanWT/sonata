@@ -1262,6 +1262,7 @@ private fun ThemedNowPlayingStage(
                 onLongPressLine = { idx -> onEnterLyricShareSelection(idx) },
                 controlsVisible = lyricsControlsVisible,
                 onControlsVisibilityChange = onLyricsControlsVisibilityChange,
+                lyricsAlignedByVerse = lyricsState.lyricsAlignedByVerse,
                 modifier = Modifier.fillMaxSize(),
             )
         }

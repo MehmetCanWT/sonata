@@ -1,12 +1,13 @@
-//! Portable Automix audio analysis, model management, and transition planning engine.
+//! Portable Automix audio analysis, model verification, and transition planning engine.
 //!
 //! 1. **Analysis Contract** (`mod.rs`): Defines `AUTOMIX_ANALYSIS_VERSION`, `TrackAnalysis`,
-//!    `BeatThisOutput`, `AutomixInferenceError`, the platform-neutral `AutomixInferenceBackend`
-//!    trait, and the `analyze_track_pcm` orchestrator.
-//! 2. **Pure-Rust DSP** (`dsp`): Computes Beat This log-Mel spectrograms, UMX-HQ stereo STFT
-//!    magnitudes, beat/downbeat decoding, vocal-activity envelopes, intro/outro bounds, and RMS dB.
-//! 3. **Model Lifecycle** (`models`): Manages `automix-models-v1` manifest fetching, `0o600`
-//!    staged downloads with streaming `sha2::Sha256` verification, inspection, and deletion.
+//!    `AutomixInferenceError`, the platform-neutral `AutomixInferenceBackend` trait (`run_cadence`),
+//!    and the `analyze_track_pcm` orchestrator.
+//! 2. **Pure-Rust DSP** (`dsp`): Computes Sonata 128-bin (`22050 Hz`) and Verse 80-bin (`16000 Hz`)
+//!    Slaney log-Mel spectrograms, spectral-flux beats/downbeats, vocal envelopes, intro/outro
+//!    bounds, Camelot harmony scoring, and RMS dB.
+//! 3. **Model Verification** (`models`, `sonata_models`): Hosts the 3-model Sonata catalog
+//!    (`Motif v2`, `Cadence v1`, `Verse v1`), SHA-256 verification, atomic staging, and legacy cleanup.
 //! 4. **Transition Planning** (`planner`): Evaluates `CrossfadePolicy` bypasses, plain fallback,
 //!    vocal-clash-aware downbeat cue selection, bar-aligned overlap, LoopMix fallback, and clamped tempo ratios.
 //! 5. **LoopMix & Tempo Ramps** (`loopmix`, `stretch`): Plans click-free instrumental
@@ -16,6 +17,7 @@ pub mod dsp;
 pub mod loopmix;
 pub mod models;
 pub mod planner;
+pub mod sonata_models;
 pub mod stretch;
 
 use crate::redaction::sensitive_text;
@@ -25,18 +27,23 @@ use thiserror::Error;
 
 pub use loopmix::{plan_instrumental_loopmix, LoopMixBarCount, LoopMixPlan};
 pub use models::{
-    automix_model_download_url, delete_automix_models, download_automix_models,
-    inspect_models_status, parse_sha256sums, verify_file_sha256, verify_installed_models,
-    AutomixModelKind, AutomixModelManifestEntry, AutomixModelSpec, AutomixModelsManifest,
-    AutomixModelsStatus, AUTOMIX_MODELS_MANIFEST_FILENAME, AUTOMIX_MODELS_MANIFEST_URL,
-    AUTOMIX_MODELS_RELEASE_BASE_URL, AUTOMIX_MODELS_RELEASE_MISSING_CODE,
-    AUTOMIX_MODELS_RELEASE_TAG, AUTOMIX_MODEL_SPECS, BEAT_THIS_MODEL_FILENAME,
-    UMXHQ_VOCALS_MODEL_FILENAME,
+    compute_file_sha256_hex, ensure_regular_non_symlink, is_safe_single_filename, parse_sha256sums,
+    verify_and_commit_staged_model, verify_file_sha256,
 };
 pub use planner::{
     compute_octave_folded_tempo_ratio, TransitionKind, TransitionPlan, TransitionPlanner,
     TransitionPlannerInput, DEFAULT_AUTOMIX_OVERLAP_SECS, MAX_AUTOMIX_OVERLAP_SECS,
     MAX_TEMPO_RATIO, MIN_AUTOMIX_OVERLAP_SECS, MIN_TEMPO_RATIO, VOCAL_CLASH_THRESHOLD,
+};
+pub use sonata_models::{
+    cleanup_legacy_models, ensure_sonata_models_from_dir, inspect_sonata_models_status,
+    verify_or_install_sonata_model_bytes, CadenceOutput, MotifAnalysis, SonataModelEntryStatus,
+    SonataModelKind, SonataModelSpec, SonataModelsStatus, CADENCE_HF_URL, CADENCE_MODEL_FILENAME,
+    CADENCE_MODEL_SHA256, CADENCE_MODEL_SIZE_BYTES, CADENCE_MODEL_VERSION, CADENCE_RELEASE_TAG,
+    CAMELOT_LABELS, MOTIF_GENRE_LABELS, MOTIF_HF_URL, MOTIF_MODEL_FILENAME, MOTIF_MODEL_SHA256,
+    MOTIF_MODEL_SIZE_BYTES, MOTIF_MODEL_VERSION, MOTIF_MOOD_LABELS, MOTIF_RELEASE_TAG,
+    SONATA_MODEL_SPECS, VERSE_BLANK_ID, VERSE_HF_URL, VERSE_MODEL_FILENAME, VERSE_MODEL_SHA256,
+    VERSE_MODEL_SIZE_BYTES, VERSE_MODEL_VERSION, VERSE_OUTPUT_FPS, VERSE_RELEASE_TAG, VERSE_VOCAB,
 };
 pub use stretch::compute_tempo_ramp_ratio;
 
@@ -58,14 +65,11 @@ pub struct TrackAnalysis {
     pub intro_end_secs: Option<f64>,
     pub outro_start_secs: Option<f64>,
     pub loudness_rms_db: f64,
+    #[serde(default)]
+    pub camelot_key: Option<String>,
+    #[serde(default)]
+    pub model_version: Option<u32>,
     pub analyzed_at: i64,
-}
-
-/// Raw frame-level logits returned by `AutomixInferenceBackend::run_beat_this`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct BeatThisOutput {
-    pub beat_logits: Vec<f32>,
-    pub downbeat_logits: Vec<f32>,
 }
 
 /// Typed errors returned during Automix PCM analysis and ONNX inference.
@@ -111,30 +115,123 @@ impl AutomixInferenceError {
 
 /// Platform-neutral inference trait implemented by Linux/desktop and Android runtime adapters.
 pub trait AutomixInferenceBackend: Send + Sync {
-    /// Returns `true` when both ONNX models are loaded and ready for inference.
+    /// Returns `true` when Sonata Cadence v1 is loaded and ready for inference.
     fn is_available(&self) -> bool;
 
-    /// Runs `beat_this_final0_q8.onnx` on a `[1, frames, n_mels]` row-major log-Mel spectrogram.
-    fn run_beat_this(
+    /// Runs Sonata Cadence v1 (`sonata_cadence_v1_fp16.onnx`) on a `[1, frames, 128]` Mel tensor.
+    fn run_cadence(
         &self,
         mel: &[f32],
         frames: usize,
         n_mels: usize,
-    ) -> Result<BeatThisOutput, AutomixInferenceError>;
-
-    /// Runs `vocals_umxhq_int8.onnx` on a `[1, frames, channels, freq_bins]` row-major STFT
-    /// magnitude tensor and returns `[1, frames, channels, freq_bins]` vocal magnitudes.
-    fn run_umxhq_vocals(
-        &self,
-        mag: &[f32],
-        frames: usize,
-        channels: usize,
-        freq_bins: usize,
-    ) -> Result<Vec<f32>, AutomixInferenceError>;
+    ) -> Result<CadenceOutput, AutomixInferenceError>;
 }
 
-/// Runs the full Automix DSP + ONNX analysis pipeline on interleaved `f32` PCM samples.
-pub fn analyze_track_pcm(
+/// Runs the Sonata Cadence v1 analysis pipeline from a precomputed `[mel_frames, 128]`
+/// Slaney log-Mel spectrogram and its corresponding 22.05 kHz mono PCM samples.
+pub fn analyze_track_mel_with_cadence(
+    track_id: &str,
+    mono_22k: &[f32],
+    mel: &[f32],
+    mel_frames: usize,
+    duration_secs: f64,
+    loudness_rms_db: f64,
+    backend: &dyn AutomixInferenceBackend,
+) -> Result<TrackAnalysis, AutomixInferenceError> {
+    if track_id.trim().is_empty() {
+        return Err(AutomixInferenceError::invalid_input(
+            "track_id must not be empty",
+        ));
+    }
+    if mono_22k.is_empty() {
+        return Err(AutomixInferenceError::invalid_input(
+            "mono_22k PCM slice must not be empty",
+        ));
+    }
+    let expected_mel_len = mel_frames.saturating_mul(dsp::SONATA_MEL_N_MELS);
+    if mel_frames == 0 || mel.len() != expected_mel_len {
+        return Err(AutomixInferenceError::invalid_input(
+            "mel slice does not match [mel_frames, 128]",
+        ));
+    }
+    if !backend.is_available() {
+        return Err(AutomixInferenceError::unavailable(
+            "ONNX models are not loaded",
+        ));
+    }
+
+    let cadence = backend.run_cadence(mel, mel_frames, dsp::SONATA_MEL_N_MELS)?;
+    if cadence.vocal_activity.is_empty() || cadence.section_energy.is_empty() {
+        return Err(AutomixInferenceError::invalid_output(
+            "cadence",
+            "vocal_activity and section_energy must not be empty",
+        ));
+    }
+    let decoded = if !cadence.beat_logits.is_empty() && !cadence.downbeat_logits.is_empty() {
+        let neural = dsp::decode_cadence_v2_beats(
+            &cadence.beat_logits,
+            &cadence.downbeat_logits,
+            &cadence.tempo_probs,
+            dsp::SONATA_MEL_FPS,
+        );
+        if neural.beats.len() >= 2 {
+            neural
+        } else {
+            dsp::estimate_beats_from_mel_and_energy(
+                mel,
+                mel_frames,
+                dsp::SONATA_MEL_N_MELS,
+                &cadence.section_energy,
+                dsp::SONATA_MEL_FPS,
+            )
+        }
+    } else {
+        dsp::estimate_beats_from_mel_and_energy(
+            mel,
+            mel_frames,
+            dsp::SONATA_MEL_N_MELS,
+            &cadence.section_energy,
+            dsp::SONATA_MEL_FPS,
+        )
+    };
+    let effective_loudness_db =
+        dsp::mean_finite_lufs(&cadence.loudness_lufs).unwrap_or(loudness_rms_db);
+    let vocal_activity = dsp::downsample_cadence_vocal_activity(
+        &cadence.vocal_activity,
+        dsp::SONATA_MEL_FPS,
+        dsp::VOCAL_ACTIVITY_HOP_SECS,
+    );
+    let (intro_end_secs, outro_start_secs) = dsp::detect_intro_outro_bounds(
+        mono_22k,
+        dsp::SONATA_MEL_SAMPLE_RATE,
+        &vocal_activity,
+        dsp::VOCAL_ACTIVITY_HOP_SECS,
+        duration_secs,
+    );
+    let analyzed_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+
+    Ok(TrackAnalysis {
+        track_id: track_id.to_string(),
+        analysis_version: AUTOMIX_ANALYSIS_VERSION,
+        duration_secs,
+        bpm: decoded.bpm,
+        beats: decoded.beats,
+        downbeats: decoded.downbeats,
+        vocal_activity,
+        intro_end_secs,
+        outro_start_secs,
+        loudness_rms_db: effective_loudness_db,
+        camelot_key: Some(cadence.top_camelot_key().to_owned()),
+        model_version: Some(cadence.model_version),
+        analyzed_at,
+    })
+}
+
+/// Runs the Sonata Cadence v1 Automix analysis pipeline on interleaved `f32` PCM samples.
+pub fn analyze_track_pcm_with_cadence(
     track_id: &str,
     interleaved_pcm: &[f32],
     sample_rate: u32,
@@ -166,98 +263,39 @@ pub fn analyze_track_pcm(
     let total_frames = interleaved_pcm.len() / ch;
     let duration_secs = (total_frames as f64) / f64::from(sample_rate);
     let loudness_rms_db = dsp::compute_rms_db(interleaved_pcm);
-
     let mono_22k = dsp::downmix_and_resample_mono(
         interleaved_pcm,
         sample_rate,
         channels,
-        dsp::BEAT_THIS_SAMPLE_RATE,
+        dsp::SONATA_MEL_SAMPLE_RATE,
     );
-    let (mel, mel_frames) = dsp::compute_beat_this_mel(&mono_22k);
+    let (mel, mel_frames) = dsp::compute_sonata_mel_128(&mono_22k);
     if mel_frames == 0 {
         return Err(AutomixInferenceError::invalid_input(
-            "audio too short to produce Beat This spectrogram frames",
+            "audio too short to produce Cadence spectrogram frames",
         ));
     }
 
-    let beat_output = backend.run_beat_this(&mel, mel_frames, dsp::BEAT_THIS_N_MELS)?;
-    if beat_output.beat_logits.len() != mel_frames
-        || beat_output.downbeat_logits.len() != mel_frames
-    {
-        return Err(AutomixInferenceError::invalid_output(
-            "beat_this",
-            format!(
-                "expected {mel_frames} frames, got beat={} downbeat={}",
-                beat_output.beat_logits.len(),
-                beat_output.downbeat_logits.len()
-            ),
-        ));
-    }
-    let decoded = dsp::decode_beat_this_activations(
-        &beat_output.beat_logits,
-        &beat_output.downbeat_logits,
-        dsp::BEAT_THIS_FPS,
-    );
-
-    let stereo_44k = dsp::convert_and_resample_stereo(
-        interleaved_pcm,
-        sample_rate,
-        channels,
-        dsp::UMXHQ_SAMPLE_RATE,
-    );
-    let (mix_mag, stft_frames) = dsp::compute_umxhq_stft_mag(&stereo_44k);
-    if stft_frames == 0 {
-        return Err(AutomixInferenceError::invalid_input(
-            "audio too short to produce UMX-HQ STFT frames",
-        ));
-    }
-    let expected_mag_len = stft_frames * 2 * dsp::UMXHQ_FREQ_BINS;
-    let vocals_mag = backend.run_umxhq_vocals(&mix_mag, stft_frames, 2, dsp::UMXHQ_FREQ_BINS)?;
-    if vocals_mag.len() != expected_mag_len {
-        return Err(AutomixInferenceError::invalid_output(
-            "umxhq_vocals",
-            format!(
-                "expected {expected_mag_len} elements, got {}",
-                vocals_mag.len()
-            ),
-        ));
-    }
-
-    let vocal_activity = dsp::compute_vocal_activity_envelope(
-        &mix_mag,
-        &vocals_mag,
-        stft_frames,
-        dsp::UMXHQ_SAMPLE_RATE,
-        dsp::UMXHQ_HOP_LENGTH,
-        dsp::VOCAL_ACTIVITY_HOP_SECS,
-    );
-
-    let (intro_end_secs, outro_start_secs) = dsp::detect_intro_outro_bounds(
+    analyze_track_mel_with_cadence(
+        track_id,
         &mono_22k,
-        dsp::BEAT_THIS_SAMPLE_RATE,
-        &vocal_activity,
-        dsp::VOCAL_ACTIVITY_HOP_SECS,
+        &mel,
+        mel_frames,
         duration_secs,
-    );
-
-    let analyzed_at = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-
-    Ok(TrackAnalysis {
-        track_id: track_id.to_string(),
-        analysis_version: AUTOMIX_ANALYSIS_VERSION,
-        duration_secs,
-        bpm: decoded.bpm,
-        beats: decoded.beats,
-        downbeats: decoded.downbeats,
-        vocal_activity,
-        intro_end_secs,
-        outro_start_secs,
         loudness_rms_db,
-        analyzed_at,
-    })
+        backend,
+    )
+}
+
+/// Runs the Sonata Cadence v1 Automix DSP + ONNX analysis pipeline on interleaved `f32` PCM.
+pub fn analyze_track_pcm(
+    track_id: &str,
+    interleaved_pcm: &[f32],
+    sample_rate: u32,
+    channels: u16,
+    backend: &dyn AutomixInferenceBackend,
+) -> Result<TrackAnalysis, AutomixInferenceError> {
+    analyze_track_pcm_with_cadence(track_id, interleaved_pcm, sample_rate, channels, backend)
 }
 
 /// Shifts window-relative `TrackAnalysis` timestamps into full-track coordinates.
@@ -273,9 +311,7 @@ pub fn rebase_window_analysis(
         for db in &mut analysis.downbeats {
             *db += window_start_secs;
         }
-        if let Some(intro) = analysis.intro_end_secs.as_mut() {
-            *intro += window_start_secs;
-        }
+        analysis.intro_end_secs = None;
         if let Some(outro) = analysis.outro_start_secs.as_mut() {
             *outro += window_start_secs;
         }
@@ -304,6 +340,12 @@ pub fn merge_track_analyses(
     merged.analyzed_at = incoming.analyzed_at;
     if merged.bpm.is_none() {
         merged.bpm = incoming.bpm;
+    }
+    if merged.camelot_key.is_none() {
+        merged.camelot_key = incoming.camelot_key;
+    }
+    if incoming.model_version.is_some() {
+        merged.model_version = incoming.model_version;
     }
 
     if is_outro {
@@ -387,92 +429,72 @@ mod tests {
     use super::*;
     use std::f64::consts::PI;
 
-    struct MockAutomixBackend {
+    struct MockCadenceBackend {
         available: bool,
     }
 
-    impl AutomixInferenceBackend for MockAutomixBackend {
+    impl AutomixInferenceBackend for MockCadenceBackend {
         fn is_available(&self) -> bool {
             self.available
         }
 
-        fn run_beat_this(
+        fn run_cadence(
             &self,
-            mel: &[f32],
+            _mel: &[f32],
             frames: usize,
             n_mels: usize,
-        ) -> Result<BeatThisOutput, AutomixInferenceError> {
-            assert_eq!(n_mels, dsp::BEAT_THIS_N_MELS);
-            assert_eq!(mel.len(), frames * n_mels);
-            let mut beat_logits = vec![-6.0f32; frames];
-            let mut downbeat_logits = vec![-6.0f32; frames];
-            // 120 BPM at 50 fps -> beat every 25 frames, downbeat every 100 frames.
-            for idx in (25..frames).step_by(25) {
-                beat_logits[idx] = 6.0;
-                if (idx - 25) % 100 == 0 {
-                    downbeat_logits[idx] = 6.0;
-                }
+        ) -> Result<CadenceOutput, AutomixInferenceError> {
+            assert_eq!(n_mels, dsp::SONATA_MEL_N_MELS);
+            let mut vocal_activity = vec![0.05f32; frames];
+            // Seconds 3..7 active vocals at 50 fps.
+            for slot in vocal_activity
+                .iter_mut()
+                .take(frames.min(350))
+                .skip(150.min(frames))
+            {
+                *slot = 0.85;
             }
-            Ok(BeatThisOutput {
-                beat_logits,
-                downbeat_logits,
+            let mut camelot_probs = [0.0f32; 24];
+            camelot_probs[7] = 0.88; // 8A
+            Ok(CadenceOutput {
+                model_version: CADENCE_MODEL_VERSION,
+                vocal_activity,
+                section_energy: vec![0.6; frames],
+                camelot_probs,
+                beat_logits: Vec::new(),
+                downbeat_logits: Vec::new(),
+                tempo_probs: Vec::new(),
+                loudness_lufs: Vec::new(),
             })
-        }
-
-        fn run_umxhq_vocals(
-            &self,
-            mag: &[f32],
-            frames: usize,
-            channels: usize,
-            freq_bins: usize,
-        ) -> Result<Vec<f32>, AutomixInferenceError> {
-            assert_eq!(channels, 2);
-            assert_eq!(freq_bins, dsp::UMXHQ_FREQ_BINS);
-            assert_eq!(mag.len(), frames * channels * freq_bins);
-
-            // Simulate vocals active in seconds 3..7 (out of 10s), instrumental elsewhere.
-            let mut out = vec![0.0f32; mag.len()];
-            let frames_per_sec =
-                (f64::from(dsp::UMXHQ_SAMPLE_RATE) / (dsp::UMXHQ_HOP_LENGTH as f64)) as usize;
-            let active_start = 3 * frames_per_sec;
-            let active_end = 7 * frames_per_sec;
-            for f in 0..frames {
-                let scale = if (active_start..active_end).contains(&f) {
-                    0.85
-                } else {
-                    0.05
-                };
-                let start = f * channels * freq_bins;
-                let end = start + channels * freq_bins;
-                for (dst, &src) in out[start..end].iter_mut().zip(mag[start..end].iter()) {
-                    *dst = src * scale;
-                }
-            }
-            Ok(out)
         }
     }
 
     #[test]
-    fn analyze_track_pcm_orchestrates_dsp_and_mock_backend() {
-        let sample_rate = 44_100u32;
-        let duration_secs = 10usize;
-        let total_frames = (sample_rate as usize) * duration_secs;
-        let mut stereo = Vec::with_capacity(total_frames * 2);
-        // 1 kHz stereo tone inside 150..4500 Hz vocal band.
-        for i in 0..total_frames {
-            let s = 0.5 * ((2.0 * PI * 1_000.0 * (i as f64) / f64::from(sample_rate)).sin() as f32);
-            stereo.push(s);
-            stereo.push(s);
+    fn analyze_track_pcm_orchestrates_cadence_and_populates_camelot_key() {
+        let sr = 22_050u32;
+        let len = sr as usize * 10;
+        let mut mono = vec![0.0f32; len];
+        for (i, sample) in mono.iter_mut().enumerate() {
+            let beat_pos = i % (sr as usize / 2);
+            if beat_pos < 400 {
+                *sample = 0.8 * ((2.0 * PI * 100.0 * (i as f64) / f64::from(sr)).sin() as f32);
+            }
         }
+        let analysis = analyze_track_pcm(
+            "cad-1",
+            &mono,
+            sr,
+            1,
+            &MockCadenceBackend { available: true },
+        )
+        .expect("analyze_track_pcm succeeds");
 
-        let backend = MockAutomixBackend { available: true };
-        let analysis = analyze_track_pcm("test-track-1", &stereo, sample_rate, 2, &backend)
-            .expect("analyze_track_pcm succeeds");
-
-        assert_eq!(analysis.track_id, "test-track-1");
+        assert_eq!(analysis.track_id, "cad-1");
         assert_eq!(analysis.analysis_version, AUTOMIX_ANALYSIS_VERSION);
         assert!((analysis.duration_secs - 10.0).abs() < 1e-6);
-        assert!((analysis.bpm.unwrap() - 120.0).abs() < 1e-3);
+        assert_eq!(analysis.camelot_key.as_deref(), Some("8A"));
+        assert_eq!(analysis.model_version, Some(CADENCE_MODEL_VERSION));
+        assert!(analysis.bpm.is_some());
         assert!(!analysis.beats.is_empty());
         assert!(!analysis.downbeats.is_empty());
         assert!(analysis.vocal_activity.len() >= 10);
@@ -481,18 +503,17 @@ mod tests {
         assert!(analysis.vocal_activity[8] < 0.2);
         assert_eq!(analysis.intro_end_secs, Some(3.0));
         assert_eq!(analysis.outro_start_secs, Some(7.0));
-        assert!(analysis.loudness_rms_db > -15.0 && analysis.loudness_rms_db < -5.0);
     }
 
     #[test]
     fn analyze_track_pcm_rejects_unavailable_backend_and_bad_pcm() {
-        let offline = MockAutomixBackend { available: false };
+        let offline = MockCadenceBackend { available: false };
         let pcm = vec![0.1f32; 4096];
         let err = analyze_track_pcm("test-track-1", &pcm, 44_100, 2, &offline)
             .expect_err("unavailable backend must fail");
         assert!(matches!(err, AutomixInferenceError::Unavailable { .. }));
 
-        let online = MockAutomixBackend { available: true };
+        let online = MockCadenceBackend { available: true };
         let unaligned = vec![0.1f32; 3];
         let err_bad = analyze_track_pcm("test-track-1", &unaligned, 44_100, 2, &online)
             .expect_err("unaligned PCM must fail");
@@ -519,6 +540,8 @@ mod tests {
             intro_end_secs: Some(15.0),
             outro_start_secs: None,
             loudness_rms_db: -12.0,
+            camelot_key: Some("8A".to_string()),
+            model_version: Some(CADENCE_MODEL_VERSION),
             analyzed_at: 100,
         };
         let mut outro_vocals = vec![0.0; 180];
@@ -536,6 +559,8 @@ mod tests {
             intro_end_secs: None,
             outro_start_secs: Some(170.0),
             loudness_rms_db: -12.0,
+            camelot_key: Some("8A".to_string()),
+            model_version: Some(CADENCE_MODEL_VERSION),
             analyzed_at: 200,
         };
 
@@ -545,5 +570,32 @@ mod tests {
         assert!((merged.vocal_activity[145] - 0.92).abs() < 1e-6);
         assert_eq!(merged.outro_start_secs, Some(170.0));
         assert_eq!(merged.intro_end_secs, Some(15.0));
+        assert_eq!(merged.camelot_key.as_deref(), Some("8A"));
+        assert_eq!(merged.model_version, Some(CADENCE_MODEL_VERSION));
+    }
+
+    #[test]
+    fn rebase_window_analysis_clears_intro_end_for_outro_window() {
+        let raw = TrackAnalysis {
+            track_id: "outro-1".to_string(),
+            analysis_version: AUTOMIX_ANALYSIS_VERSION,
+            duration_secs: 45.0,
+            bpm: Some(120.0),
+            beats: vec![1.0, 1.5],
+            downbeats: vec![1.0],
+            vocal_activity: vec![0.4, 0.5],
+            intro_end_secs: Some(4.0),
+            outro_start_secs: Some(38.0),
+            loudness_rms_db: -12.0,
+            camelot_key: Some("8A".to_string()),
+            model_version: Some(CADENCE_MODEL_VERSION),
+            analyzed_at: 100,
+        };
+        let rebased = rebase_window_analysis(raw, 135.0, 180.0);
+        assert_eq!(rebased.duration_secs, 180.0);
+        assert_eq!(rebased.intro_end_secs, None);
+        assert_eq!(rebased.outro_start_secs, Some(173.0));
+        assert_eq!(rebased.beats, vec![136.0, 136.5]);
+        assert_eq!(rebased.downbeats, vec![136.0]);
     }
 }

@@ -844,15 +844,19 @@ internal class DualDeckCrossfadeController(
         activeOverlapOutgoingPaused = false
         // Keep Media3 ExoPlayer off speech-oriented Sonic WSOLA during music mixes so overlapping
         // bass/percussion plays cleanly without warble, metallic flutter, or AudioTrack timestamp glitches.
+        // DSP beat-looping is also not executed on Android, so report `beat_aligned_crossfade` honestly
+        // instead of `loop_mix` while preserving real beat-aligned cue/overlap timestamps and BPMs.
         activeOverlapTempoRatio = 1.0f
-        activeOverlapKind = staged.kind.ifBlank {
-            if (staged.beatAligned) "beat_aligned_crossfade" else "crossfade"
+        activeOverlapKind = when (staged.kind) {
+            AndroidAutomixEngine.KIND_LOOP_MIX -> AndroidAutomixEngine.KIND_BEAT_ALIGNED_CROSSFADE
+            "" -> if (staged.beatAligned) AndroidAutomixEngine.KIND_BEAT_ALIGNED_CROSSFADE else "crossfade"
+            else -> staged.kind
         }
         activeOverlapOutgoingTitle = staged.outgoingTitle
         activeOverlapIncomingTitle = staged.incomingTitle
         activeOverlapOutBpm = staged.outBpm
         activeOverlapInBpm = staged.inBpm
-        activeOverlapLoopBars = staged.loopBars
+        activeOverlapLoopBars = if (activeOverlapKind == AndroidAutomixEngine.KIND_LOOP_MIX) staged.loopBars else null
 
         coordinator.updateMixingState(
             MixingVisualState(

@@ -51,6 +51,7 @@ internal class VideoAndRadioController(
     private val playbackActionsPort: PlaybackActionsPort,
     private val streamCachePort: StreamCachePort,
     private val audioCoordinator: AudioPipelineCoordinator = AudioPipelineCoordinator.shared,
+    private val personalMixesProvider: () -> List<uniffi.sonata_android.AndroidPersonalMix> = { emptyList() },
 ) : VideoModePort {
     private val scope get() = env.scope
     private val ioDispatcher get() = env.ioDispatcher
@@ -821,6 +822,18 @@ internal class VideoAndRadioController(
         scope.launch(ioDispatcher) {
             val s = stringsProvider()
             statusEmitter(s.startingPersonalMix)
+            val dislikedIds = dislikedTrackIdsProvider()
+            val mixEngineTracks = personalMixesProvider()
+                .firstOrNull { it.isPersonalized && it.tracks.isNotEmpty() && (it.id == "on_repeat" || it.id == "daily_1") }
+                ?.tracks?.map { it.track }
+                ?: personalMixesProvider().firstOrNull { it.isPersonalized && it.tracks.isNotEmpty() }?.tracks?.map { it.track }
+            if (!mixEngineTracks.isNullOrEmpty()) {
+                val filtered = mixEngineTracks.filterNot { it.id in dislikedIds }
+                if (filtered.isNotEmpty()) {
+                    onPlayTrack(filtered.first(), filtered)
+                    return@launch
+                }
+            }
             if (preferences.state.value.personalOnlyMode) {
                 val pool = collectPersonalRadioPool().shuffled()
                 if (pool.isNotEmpty()) onPlayTrack(pool.first(), pool)
@@ -845,7 +858,6 @@ internal class VideoAndRadioController(
                         card.id == "deezer:flow" ||
                         card.id.startsWith("deezer:mix:")
                 }
-            val dislikedIds = dislikedTrackIdsProvider()
             if (supermixCard != null) {
                 val mixTracks = runSuspendCatching { engine.fetchCollectionTracks(supermixCard.id) }
                     .getOrDefault(emptyList())
@@ -888,6 +900,15 @@ internal class VideoAndRadioController(
         scope.launch(ioDispatcher) {
             val s = stringsProvider()
             statusEmitter(s.startingDiscoveryMix)
+            val dislikedIds = dislikedTrackIdsProvider()
+            val discoveryMixTracks = personalMixesProvider()
+                .firstOrNull { it.id == "discovery" && it.tracks.isNotEmpty() }
+                ?.tracks?.map { it.track }
+                ?.filterNot { it.id in dislikedIds }
+            if (!discoveryMixTracks.isNullOrEmpty()) {
+                onPlayTrack(discoveryMixTracks.first(), discoveryMixTracks)
+                return@launch
+            }
             val lastPlayed = lastPlayedProvider()
             if (preferences.state.value.personalOnlyMode) {
                 val historyIds = lastPlayed.mapTo(HashSet()) { it.id }
@@ -907,7 +928,6 @@ internal class VideoAndRadioController(
                     val t = card.title.lowercase()
                     "discover" in t || "keşif" in t || "открыт" in t
                 }
-            val dislikedIds = dislikedTrackIdsProvider()
             if (discoverCard != null) {
                 val mixTracks = runSuspendCatching { engine.fetchCollectionTracks(discoverCard.id) }
                     .getOrDefault(emptyList())

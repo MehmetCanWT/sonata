@@ -452,7 +452,7 @@ internal fun CrimsonHomeScreen(
                     }
                 }
 
-                // 7. Remaining Personalized Shelves (BitChord-aligned LIST / VIDEO / CAROUSEL layout)
+                // 7. Remaining Personalized Shelves (LIST / VIDEO / CAROUSEL layout)
                 shelves.forEachIndexed { sIdx, shelf ->
                     val galleryCards = shelf.cards.filter { card ->
                         card.kind != AndroidHomeCardKind.MOOD &&
@@ -543,7 +543,7 @@ internal fun CrimsonHomeScreen(
                                                 title = card.title,
                                                 subtitle = localizeHomeSubtitle(card.subtitle, card.kind, strings),
                                                 artistPortrait = ranked && card.kind == AndroidHomeCardKind.ARTIST,
-                                                artworkUrl = card.thumbnailUrl,
+                                                artworkUrl = card.effectiveArtworkAt(CARD_ART_PX),
                                                 onClick = { onOpenCard(dispatchCard, shelf.tracks) },
                                                 onLongClick = { bounds ->
                                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1118,7 +1118,7 @@ internal fun CrimsonExploreScreen(
                                                     title = card.title,
                                                     subtitle = localizeHomeSubtitle(card.subtitle, card.kind, strings),
                                                     artistPortrait = card.kind == AndroidHomeCardKind.ARTIST,
-                                                    artworkUrl = card.thumbnailUrl,
+                                                    artworkUrl = card.effectiveArtworkAt(CARD_ART_PX),
                                                     onClick = { onOpenCard(dispatchCard, shelf.tracks) },
                                                     onLongClick = { bounds -> onCardLongClick(card, bounds) },
                                                     modifier = Modifier.width(cardWidth),

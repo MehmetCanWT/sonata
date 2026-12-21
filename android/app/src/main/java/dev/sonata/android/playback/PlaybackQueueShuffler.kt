@@ -43,7 +43,7 @@ object PlaybackQueueShuffler {
     }
 
     /**
-     * Apple Music-style smart shuffle: Fisher-Yates permutation followed by an O(n) artist
+     * Sonata smart shuffle: Fisher-Yates permutation followed by an O(n) artist
      * de-clustering pass and boundary guard so [leadOutTrack] is neither immediately repeated
      * nor followed by the same artist when another choice exists.
      */

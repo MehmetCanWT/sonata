@@ -663,10 +663,7 @@ async fn main() -> Result<()> {
             );
             let needs_fast_tick = app.fx.is_running()
                 || app.is_lyrics_scrolling()
-                || (playing
-                    && !app.anim_art_frames.is_empty()
-                    && app.config.motion_covers
-                    && !app.config.reduce_motion)
+                || app.has_active_animated_artwork()
                 || (playing
                     && has_synced_lyrics
                     && app.lyrics_changed_at.elapsed() < std::time::Duration::from_millis(320));
@@ -682,7 +679,8 @@ async fn main() -> Result<()> {
                 }
                 _ = fast_tick.tick(), if needs_fast_tick => {
                     let playback_dirty = if playing { app.tick_playback() } else { false };
-                    if playback_dirty || app.fx.is_running() || app.is_lyrics_scrolling() {
+                    let art_dirty = if !playing { app.tick_animated_artwork() } else { false };
+                    if playback_dirty || art_dirty || app.fx.is_running() || app.is_lyrics_scrolling() {
                         if !draw_frame(&mut term_guard, &mut app) {
                             break;
                         }

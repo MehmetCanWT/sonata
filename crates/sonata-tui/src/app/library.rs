@@ -254,19 +254,28 @@ impl App {
         let Some(session) = self.tidal_device_auth.clone() else {
             return;
         };
+        let expired_msg = sonata_runtime::i18n::strings(self.config.language)
+            .provider_tidal_expired
+            .to_string();
         let catalog = Arc::clone(&self.catalog);
         let tx = self.tx.clone();
         tokio::spawn(async move {
             let res = catalog
                 .poll_tidal_device_auth(&session.device_code)
                 .await
-                .map(|outcome| {
-                    matches!(
-                        outcome,
-                        sonata_core::providers::tidal::TidalDeviceAuthPollOutcome::Authorized(_)
-                    )
-                })
-                .map_err(|e| sonata_core::redaction::sensitive_text(&e.to_string()));
+                .map_err(|e| sonata_core::redaction::sensitive_text(&e.to_string()))
+                .and_then(|outcome| match outcome {
+                    sonata_core::providers::tidal::TidalDeviceAuthPollOutcome::Authorized(_) => {
+                        Ok(true)
+                    }
+                    sonata_core::providers::tidal::TidalDeviceAuthPollOutcome::Pending
+                    | sonata_core::providers::tidal::TidalDeviceAuthPollOutcome::SlowDown => {
+                        Ok(false)
+                    }
+                    sonata_core::providers::tidal::TidalDeviceAuthPollOutcome::Expired => {
+                        Err(expired_msg)
+                    }
+                });
             let _ = tx.send(AppEvent::TidalDeviceAuthPolled(res));
         });
     }

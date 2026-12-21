@@ -28,7 +28,28 @@ internal class WebViewJsCipherSolver(context: Context) : AndroidJsCipherSolver {
     @Volatile private var disposed: Boolean = false
     @Volatile private var failedHash: String? = null
     @Volatile private var failedUntilElapsedMs: Long = 0L
+    private var activeEvals: Int = 0
     private val pendingPageReadyCallbacks = mutableListOf<(Boolean) -> Unit>()
+
+    private fun beginEvalOnMain(wv: WebView) {
+        activeEvals += 1
+        if (activeEvals == 1) {
+            runCatching {
+                wv.onResume()
+                wv.resumeTimers()
+            }
+        }
+    }
+
+    private fun endEvalOnMain(wv: WebView) {
+        activeEvals = (activeEvals - 1).coerceAtLeast(0)
+        if (activeEvals == 0 && !disposed && webView === wv) {
+            runCatching {
+                wv.onPause()
+                wv.pauseTimers()
+            }
+        }
+    }
 
     private fun drainPageReadyCallbacks(ready: Boolean) {
         val callbacks = pendingPageReadyCallbacks.toList()
@@ -114,8 +135,10 @@ internal class WebViewJsCipherSolver(context: Context) : AndroidJsCipherSolver {
                         if (disposed) {
                             future.complete(false)
                         } else {
+                            beginEvalOnMain(wv)
                             val wrapped = "try{$hookedScript;typeof globalThis._yt_solve==='function'?'ok':'missing'}catch(e){'err:'+(e&&e.message?e.message:String(e))}"
                             wv.evaluateJavascript(wrapped) { result ->
+                                endEvalOnMain(wv)
                                 val status = runCatching {
                                     if (result != null && result.startsWith("\"")) {
                                         JSONTokener(result).nextValue() as? String
@@ -179,8 +202,10 @@ internal class WebViewJsCipherSolver(context: Context) : AndroidJsCipherSolver {
                     future.complete(null)
                     return@post
                 }
+                beginEvalOnMain(wv)
                 val js = "globalThis._yt_solve(${JSONObject.quote(sig)}, ${JSONObject.quote(n)})"
                 wv.evaluateJavascript(js) { rawResult ->
+                    endEvalOnMain(wv)
                     try {
                         val jsonStr = if (rawResult != null && rawResult.startsWith("\"")) {
                             JSONTokener(rawResult).nextValue() as? String
@@ -214,10 +239,21 @@ internal class WebViewJsCipherSolver(context: Context) : AndroidJsCipherSolver {
         failedUntilElapsedMs = 0L
         mainHandler.post {
             basePageReady = false
+            activeEvals = 0
             drainPageReadyCallbacks(false)
-            runCatching { webView?.destroy() }
+            val wv = webView
             webView = null
             loadedHash = null
+            if (wv != null) {
+                runCatching {
+                    wv.webViewClient = WebViewClient()
+                    wv.stopLoading()
+                    wv.onPause()
+                    wv.pauseTimers()
+                    wv.loadUrl("about:blank")
+                    wv.destroy()
+                }
+            }
         }
     }
 

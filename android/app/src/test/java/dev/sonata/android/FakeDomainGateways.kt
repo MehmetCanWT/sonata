@@ -10,15 +10,13 @@ import dev.sonata.android.data.ServersGateway
 import dev.sonata.android.data.SonataEngineGateway
 import dev.sonata.android.data.emptyExtensionsSnapshot
 import dev.sonata.android.data.emptyInstalledExtension
+import dev.sonata.android.data.pureKotlinCanonicalTrackKey
 import kotlinx.coroutines.CancellationException
 import uniffi.sonata_android.AndroidAccountProfile
 import uniffi.sonata_android.AndroidActiveProviderState
 import uniffi.sonata_android.AndroidArtistPage
 import uniffi.sonata_android.AndroidAudioQualityTier
-import uniffi.sonata_android.AndroidAutomixModelsStatus
-import uniffi.sonata_android.AndroidBeatThisMel
 import uniffi.sonata_android.AndroidCatalogProvider
-import uniffi.sonata_android.AndroidDecodedBeats
 import uniffi.sonata_android.AndroidDeduplicateResult
 import uniffi.sonata_android.AndroidExploreFeed
 import uniffi.sonata_android.AndroidExtensionActionResult
@@ -61,9 +59,14 @@ import uniffi.sonata_android.AndroidTidalDeviceAuthSession
 import uniffi.sonata_android.AndroidTidalPkceAuthStart
 import uniffi.sonata_android.AndroidTrack
 import uniffi.sonata_android.AndroidTrackAnalysis
+import uniffi.sonata_android.AndroidModelAnalysisCounts
+import uniffi.sonata_android.AndroidSonataMel
+import uniffi.sonata_android.AndroidSonataModelEntryStatus
+import uniffi.sonata_android.AndroidSonataModelKind
+import uniffi.sonata_android.AndroidSonataModelsStatus
 import uniffi.sonata_android.AndroidTransitionPlan
-import uniffi.sonata_android.AndroidUmxhqStft
 import uniffi.sonata_android.AndroidUpdateInfo
+import uniffi.sonata_android.AndroidUserTasteProfile
 import uniffi.sonata_android.AndroidWebDavListing
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -652,33 +655,48 @@ internal class FakePersonalStatsGateway : PersonalStatsGateway {
 }
 
 internal class FakeAutomixGateway : AutomixGateway {
-    var modelsStatus = AndroidAutomixModelsStatus(
-        ready = false,
-        downloading = false,
+    var modelsStatus = AndroidSonataModelsStatus(
         modelsDir = "/tmp/sonata-test-models",
-        totalBytes = 0u,
-        presentFiles = emptyList(),
-        lastError = null,
+        allVerified = false,
+        totalBytes = 0uL,
+        models = emptyList(),
+    )
+    var modelAnalysisCounts = AndroidModelAnalysisCounts(
+        motifCount = 0uL,
+        cadenceCount = 0uL,
+        verseCount = 0uL,
     )
     val cachedAnalyses = mutableMapOf<String, AndroidTrackAnalysis>()
     val savedAnalyses = LinkedHashMap<String, AndroidTrackAnalysis>()
     val planCalls = mutableListOf<RecordedAutomixPlanCall>()
 
-    var automixStatusHandler: (suspend () -> AndroidAutomixModelsStatus)? = null
+    var sonataModelsStatusHandler: (suspend (Boolean) -> AndroidSonataModelsStatus)? = null
     var getCachedTrackAnalysisHandler: (suspend (String) -> AndroidTrackAnalysis?)? = null
-    var beatThisMelHandler: ((ByteArray) -> AndroidBeatThisMel)? = null
-    var decodeBeatsHandler: ((List<Float>, List<Float>) -> AndroidDecodedBeats)? = null
-    var umxhqStftHandler: ((ByteArray) -> AndroidUmxhqStft)? = null
-    var vocalEnvelopeHandler: ((ByteArray, ByteArray, UInt, UInt, UInt, Double) -> List<Float>)? = null
+    var sonataMelHandler: ((ByteArray) -> AndroidSonataMel)? = null
+    var decodeCadenceHandler: (() -> uniffi.sonata_android.AndroidCadenceDecoded)? = null
     var introOutroRmsHandler: ((ByteArray, List<Float>, Double) -> AndroidIntroOutroAndRms)? = null
     var planTransitionHandler: (suspend (RecordedAutomixPlanCall) -> AndroidTransitionPlan)? = null
+    val savedMotifs = LinkedHashMap<String, uniffi.sonata_android.AndroidMotifAnalysis>()
+    val savedMotifCanonicalKeys = LinkedHashMap<String, String>()
+    val savedAnalysisCanonicalKeys = LinkedHashMap<String, String>()
+    val syncedLikedTracksBatches = mutableListOf<List<AndroidTrack>>()
+    val tasteProfilesByScope = mutableMapOf<String, AndroidUserTasteProfile>()
 
-    override suspend fun automixModelsStatus(): AndroidAutomixModelsStatus =
-        automixStatusHandler?.invoke() ?: modelsStatus
+    override fun canonicalTrackKey(title: String, artist: String): String =
+        pureKotlinCanonicalTrackKey(title, artist)
 
-    override suspend fun downloadAutomixModels(): AndroidAutomixModelsStatus = modelsStatus
+    override suspend fun syncLikedTracksBatch(tracks: List<AndroidTrack>): UInt {
+        syncedLikedTracksBatches.add(tracks)
+        return tracks.size.toUInt()
+    }
 
-    override suspend fun deleteAutomixModels(): AndroidAutomixModelsStatus = modelsStatus
+    override suspend fun getUserTasteProfile(scope: String): AndroidUserTasteProfile? =
+        tasteProfilesByScope[scope]
+
+    override suspend fun sonataModelsStatus(verifyHashes: Boolean): AndroidSonataModelsStatus =
+        sonataModelsStatusHandler?.invoke(verifyHashes) ?: modelsStatus
+
+    override suspend fun getModelAnalysisCounts(): AndroidModelAnalysisCounts = modelAnalysisCounts
 
     override suspend fun getCachedTrackAnalysis(trackId: String): AndroidTrackAnalysis? =
         getCachedTrackAnalysisHandler?.invoke(trackId) ?: cachedAnalyses[trackId] ?: savedAnalyses[trackId]
@@ -687,28 +705,13 @@ internal class FakeAutomixGateway : AutomixGateway {
         savedAnalyses[analysis.trackId] = analysis
     }
 
-    override suspend fun computeBeatThisMel(monoPcm22050Le: ByteArray): AndroidBeatThisMel =
-        beatThisMelHandler?.invoke(monoPcm22050Le) ?: AndroidBeatThisMel(0u, 128u, ByteArray(0))
+    override suspend fun saveTrackAnalysisWithKey(analysis: AndroidTrackAnalysis, canonicalKey: String) {
+        savedAnalyses[analysis.trackId] = analysis
+        savedAnalysisCanonicalKeys[analysis.trackId] = canonicalKey
+    }
 
-    override suspend fun decodeBeatThisActivations(
-        beatLogits: List<Float>,
-        downbeatLogits: List<Float>,
-    ): AndroidDecodedBeats =
-        decodeBeatsHandler?.invoke(beatLogits, downbeatLogits)
-            ?: AndroidDecodedBeats(null, emptyList(), emptyList())
-
-    override suspend fun computeUmxhqStftMag(stereoPcm44100Le: ByteArray): AndroidUmxhqStft =
-        umxhqStftHandler?.invoke(stereoPcm44100Le) ?: AndroidUmxhqStft(0u, 2u, 2049u, ByteArray(0))
-
-    override suspend fun computeVocalActivityEnvelope(
-        mixMagLe: ByteArray,
-        vocalsMagLe: ByteArray,
-        frames: UInt,
-        channels: UInt,
-        freqBins: UInt,
-        hopSecs: Double,
-    ): List<Float> = vocalEnvelopeHandler?.invoke(mixMagLe, vocalsMagLe, frames, channels, freqBins, hopSecs)
-        ?: emptyList()
+    override suspend fun computeSonataMel(monoPcm22050Le: ByteArray): AndroidSonataMel =
+        sonataMelHandler?.invoke(monoPcm22050Le) ?: AndroidSonataMel(0u, 128u, ByteArray(0))
 
     override suspend fun computeIntroOutroAndRms(
         monoPcm22050Le: ByteArray,
@@ -764,8 +767,46 @@ internal class FakeAutomixGateway : AutomixGateway {
             loopMixBars = null,
             loopStartSecs = null,
             loopEndSecs = null,
+            outCamelotKey = null,
+            inCamelotKey = null,
+            harmonicCompatible = null,
             reason = "stub fallback",
         )
+    }
+
+    override suspend fun decodeCadenceOutputs(
+        monoPcm22050Le: ByteArray,
+        melDataLe: ByteArray,
+        melFrames: UInt,
+        vocalActivity50fps: List<Float>,
+        sectionEnergy50fps: List<Float>,
+        camelotProbs: List<Float>,
+        durationSecs: Double,
+        beatLogits50fps: List<Float>,
+        downbeatLogits50fps: List<Float>,
+        tempoProbs: List<Float>,
+        loudnessLufs50fps: List<Float>,
+    ): uniffi.sonata_android.AndroidCadenceDecoded =
+        decodeCadenceHandler?.invoke() ?: error("decodeCadenceHandler not set")
+
+    override suspend fun getCachedMotifAnalysis(
+        trackId: String,
+    ): uniffi.sonata_android.AndroidMotifAnalysis? = savedMotifs[trackId]
+
+    override suspend fun saveMotifAnalysis(
+        trackId: String,
+        analysis: uniffi.sonata_android.AndroidMotifAnalysis,
+    ) {
+        savedMotifs[trackId] = analysis
+    }
+
+    override suspend fun saveMotifAnalysisWithKey(
+        trackId: String,
+        canonicalKey: String,
+        analysis: uniffi.sonata_android.AndroidMotifAnalysis,
+    ) {
+        savedMotifs[trackId] = analysis
+        savedMotifCanonicalKeys[trackId] = canonicalKey
     }
 }
 

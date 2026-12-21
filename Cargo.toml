@@ -4,13 +4,15 @@ members = [
     "crates/sonata-core",
     "crates/sonata-runtime",
     "crates/sonata-tui",
-    "crates/sonata-desktop",
     "crates/sonata-android",
 ]
-default-members = ["crates/sonata-tui", "crates/sonata-desktop"]
+exclude = [
+    "crates/sonata-gpui",
+]
+default-members = ["crates/sonata-tui"]
 
 [workspace.package]
-version = "1.2.1"
+version = "1.2.3"
 edition = "2021"
 license = "GPL-3.0-only"
 repository = "https://github.com/MehmetCanWT/sonata"
@@ -26,7 +28,6 @@ getrandom = "0.4.4"
 hmac = "0.12"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 libc = "0.2"
-ksni = "0.3.9"
 mpris-server = { version = "0.11.0", features = ["tokio"] }
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic"] }
 ratatui = "0.30"
@@ -39,10 +40,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.10"
 sha2 = "0.10"
-souvlaki = "0.9"
 tachyonfx = { version = "0.25.3", default-features = false, features = ["std"] }
-tauri = { version = "2", features = ["protocol-asset"] }
-tauri-build = { version = "2", features = [] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net", "fs"] }
 tokio-util = { version = "0.7", features = ["rt"] }
@@ -52,6 +50,7 @@ tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uniffi = { version = "0.29", features = ["tokio"] }
 urlencoding = "2"
+webpki-root-certs = "1"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 [workspace.lints.rust]
@@ -64,13 +63,24 @@ undocumented_unsafe_blocks = "deny"
 
 [profile.release]
 lto = "thin"
-codegen-units = 1
+codegen-units = 8
 strip = true
 opt-level = 3
 
 [profile.dev]
 debug = "line-tables-only"
+split-debuginfo = "unpacked"
 incremental = true
+
+[profile.dev.package."*"]
+debug = false
 
 [profile.dev.package.image]
 opt-level = 3
+
+[profile.android-dev]
+inherits = "release"
+lto = false
+codegen-units = 16
+opt-level = 2
+strip = "debuginfo"

@@ -1164,7 +1164,7 @@ pub async fn fetch_byte_range(url: &str, range: &ByteRange) -> Option<Vec<u8>> {
 fn safe_public_motion_client() -> &'static Client {
     static CLIENT: OnceLock<Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        Client::builder()
+        crate::providers::http_client_builder()
             .redirect(reqwest::redirect::Policy::custom(|attempt| {
                 if attempt.previous().len() >= 5
                     || !is_safe_public_https_url(attempt.url().as_str())
@@ -1177,7 +1177,11 @@ fn safe_public_motion_client() -> &'static Client {
             .timeout(Duration::from_secs(8))
             .connect_timeout(Duration::from_secs(5))
             .build()
-            .unwrap_or_else(|_| Client::new())
+            .unwrap_or_else(|_| {
+                crate::providers::http_client_builder()
+                    .build()
+                    .expect("motion http client")
+            })
     })
 }
 

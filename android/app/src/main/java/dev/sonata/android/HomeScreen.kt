@@ -618,7 +618,7 @@ internal fun HomeTabContent(
         entries
     }
     val remainingShelves = remember(visibleShelves, recentsShelf, libraryState.lastPlayedTracks.isNotEmpty()) {
-        // BitChord parity: preserve relative order of personalized shelves after charts without duplicating explicit Recents.
+        // Preserve relative order of personalized shelves after charts without duplicating explicit Recents.
         val rawRemaining = visibleShelves.filter { shelf ->
             shelf !== recentsShelf && (
                 shelf.cards.any { it.kind != AndroidHomeCardKind.MOOD } ||
@@ -1094,7 +1094,7 @@ internal fun HomeTabContent(
                     }
                     }
 
-                    // Shelf 2: Unified Recents 4-rows-per-column snap pager (BitChord RecentShelf parity)
+                    // Shelf 2: Unified Recents 4-rows-per-column snap pager
                     if (!settings.hideRecents && lastPlayedColumns.isNotEmpty()) {
                         item(key = "last_played_square_strip", contentType = "last_played_strip") {
                             val tokens = LocalLunariaColors.current
@@ -1252,7 +1252,7 @@ internal fun HomeTabContent(
                         }
                     }
 
-                    // Personal Playlists shown on Home only in Personal Only Mode (otherwise owned by Library, matching BitChord)
+                    // Personal Playlists shown on Home only in Personal Only Mode (otherwise owned by Library)
                     if (serversState.personalOnlyMode && visibleHomePlaylists.isNotEmpty()) {
                         item(key = "personal_playlists_shelf", contentType = "personal_playlists_shelf") {
                             Column(Modifier.padding(bottom = 26.dp)) {

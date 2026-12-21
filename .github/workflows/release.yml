@@ -179,7 +179,7 @@ jobs:
             awk -v v="${NEW_DV}" '
               /^\[\[package\]\]$/ { in_pkg=1; is_ws=0; print; next }
               /^\[/ { in_pkg=0; is_ws=0 }
-              in_pkg && /^name = "(sonata-android|sonata-core|sonata-desktop|sonata-runtime|sonata-tui)"$/ { is_ws=1 }
+              in_pkg && /^name = "(sonata-android|sonata-core|sonata-runtime|sonata-tui)"$/ { is_ws=1 }
               in_pkg && is_ws && /^version = "/ { sub(/"[^"]*"/, "\"" v "\""); is_ws=0 }
               { print }
             ' Cargo.lock > Cargo.lock.tmp && mv Cargo.lock.tmp Cargo.lock
@@ -195,10 +195,10 @@ jobs:
                 && mv packaging/flatpak/dev.sonata.Desktop.metainfo.xml.tmp packaging/flatpak/dev.sonata.Desktop.metainfo.xml
             fi
 
-            for jf in crates/sonata-desktop/tauri.conf.json desktop-ui/package.json website/package.json; do
+            for jf in website/package.json; do
               jq --arg v "${NEW_DV}" '.version = $v' "${jf}" > "${jf}.tmp" && mv "${jf}.tmp" "${jf}"
             done
-            for lf in desktop-ui/package-lock.json website/package-lock.json; do
+            for lf in website/package-lock.json; do
               if [[ -f "${lf}" ]]; then
                 jq --arg v "${NEW_DV}" '.version = $v | if .packages[""] then .packages[""].version = $v else . end' "${lf}" > "${lf}.tmp" && mv "${lf}.tmp" "${lf}"
               fi
@@ -428,29 +428,27 @@ jobs:
           sudo apt-get update -o Acquire::Retries=3
           sudo apt-get install -y -o Acquire::Retries=3 \
             appstream \
-            libayatana-appindicator3-dev \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libx11-dev \
+            libvulkan-dev \
+            libasound2-dev \
+            libpulse-dev \
+            libfontconfig1-dev \
+            libfreetype-dev \
             libdbus-1-dev \
-            libglib2.0-dev \
-            libgtk-3-dev \
+            libssl-dev \
+            libsqlite3-dev \
             librsvg2-bin \
-            librsvg2-dev \
-            libwebkit2gtk-4.1-dev \
             pkg-config \
             file \
             rpm \
             zsync
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "22"
-          cache: "npm"
-          cache-dependency-path: desktop-ui/package-lock.json
-
-      - name: Build desktop-ui frontend
-        working-directory: desktop-ui
-        run: |
-          npm ci
-          npm run build
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -487,7 +485,9 @@ jobs:
           chmod +x "${TOOL}"
 
       - name: Build release binaries
-        run: cargo build --release --locked -p sonata-desktop -p sonata-tui
+        run: |
+          cargo build --release --locked -p sonata-tui
+          cargo build --manifest-path crates/sonata-gpui/Cargo.toml --release -p sonata --bin sonata
 
       - name: Show sccache stats
         if: always()
@@ -505,9 +505,13 @@ jobs:
                    Sonata.AppDir/usr/share/icons/hicolor/scalable/apps \
                    dist
 
-          cp target/release/sonata-desktop Sonata.AppDir/usr/bin/sonata-desktop
+          cp crates/sonata-gpui/target/release/sonata Sonata.AppDir/usr/bin/sonata-desktop
           cp target/release/sonata Sonata.AppDir/usr/bin/sonata
           chmod +x Sonata.AppDir/usr/bin/sonata-desktop Sonata.AppDir/usr/bin/sonata
+          if [[ -d crates/sonata-gpui/assets/models ]]; then
+            mkdir -p Sonata.AppDir/usr/bin/models
+            cp crates/sonata-gpui/assets/models/*.onnx Sonata.AppDir/usr/bin/models/ || true
+          fi
 
           cat <<'EOF' > Sonata.AppDir/AppRun
           #!/usr/bin/env bash
@@ -583,8 +587,12 @@ jobs:
                    "${DEB_ROOT}/usr/bin" \
                    "${DEB_ROOT}/usr/share/applications" \
                    "${DEB_ROOT}/usr/share/icons/hicolor/scalable/apps"
-          install -Dm755 target/release/sonata-desktop "${DEB_ROOT}/usr/bin/sonata-desktop"
+          install -Dm755 crates/sonata-gpui/target/release/sonata "${DEB_ROOT}/usr/bin/sonata-desktop"
           install -Dm755 target/release/sonata "${DEB_ROOT}/usr/bin/sonata"
+          if [[ -d crates/sonata-gpui/assets/models ]]; then
+            mkdir -p "${DEB_ROOT}/usr/bin/models"
+            install -m644 crates/sonata-gpui/assets/models/*.onnx "${DEB_ROOT}/usr/bin/models/" || true
+          fi
           install -Dm644 assets/sonata-desktop.desktop "${DEB_ROOT}/usr/share/applications/sonata-desktop.desktop"
           install -Dm644 assets/sonata-desktop.svg "${DEB_ROOT}/usr/share/icons/hicolor/scalable/apps/sonata-desktop.svg"
           cat <<EOF > "${DEB_ROOT}/DEBIAN/control"
@@ -594,9 +602,9 @@ jobs:
           Priority: optional
           Architecture: amd64
           Maintainer: MehmetCanWT
-          Depends: mpv, ffmpeg, libwebkit2gtk-4.1-0, libgtk-3-0, libayatana-appindicator3-1 | libappindicator3-1, libasound2t64 | libasound2, libdbus-1-3
+          Depends: mpv, ffmpeg, libasound2t64 | libasound2, libdbus-1-3, libvulkan1, libxkbcommon0, libfontconfig1, libfreetype6
           Recommends: yt-dlp, nodejs, xdg-utils
-          Description: Cross-platform Tauri desktop & terminal music player for YouTube Music and Spotify
+          Description: Cross-platform GPUI desktop & terminal music player for YouTube Music and Spotify
           EOF
           dpkg-deb --root-owner-group --build "${DEB_ROOT}" "dist/sonata-v${DV}-amd64.deb"
 
@@ -607,24 +615,29 @@ jobs:
           Name:           sonata
           Version:        ${DV}
           Release:        1
-          Summary:        Cross-platform Tauri desktop & terminal music player for YouTube Music and Spotify
+          Summary:        Cross-platform GPUI desktop & terminal music player for YouTube Music and Spotify
           License:        GPL-3.0-only
           URL:            https://github.com/MehmetCanWT/sonata
-          Requires:       mpv, webkit2gtk4.1, gtk3, alsa-lib, dbus-libs
+          Requires:       mpv, alsa-lib, dbus-libs, vulkan-loader, libxkbcommon, fontconfig, freetype
           Recommends:     ffmpeg-free, yt-dlp, nodejs, xdg-utils
 
           %description
-          Cross-platform Rust/Tauri desktop and terminal music player for YouTube Music and Spotify.
+          Cross-platform Rust/GPUI desktop and terminal music player for YouTube Music and Spotify.
 
           %install
-          install -Dm755 ${PWD}/target/release/sonata-desktop %{buildroot}/usr/bin/sonata-desktop
+          install -Dm755 ${PWD}/crates/sonata-gpui/target/release/sonata %{buildroot}/usr/bin/sonata-desktop
           install -Dm755 ${PWD}/target/release/sonata %{buildroot}/usr/bin/sonata
+          if [ -d ${PWD}/crates/sonata-gpui/assets/models ]; then
+            mkdir -p %{buildroot}/usr/bin/models
+            install -m644 ${PWD}/crates/sonata-gpui/assets/models/*.onnx %{buildroot}/usr/bin/models/ || true
+          fi
           install -Dm644 ${PWD}/assets/sonata-desktop.desktop %{buildroot}/usr/share/applications/sonata-desktop.desktop
           install -Dm644 ${PWD}/assets/sonata-desktop.svg %{buildroot}/usr/share/icons/hicolor/scalable/apps/sonata-desktop.svg
 
           %files
           /usr/bin/sonata-desktop
           /usr/bin/sonata
+          /usr/bin/models
           /usr/share/applications/sonata-desktop.desktop
           /usr/share/icons/hicolor/scalable/apps/sonata-desktop.svg
           EOF
@@ -634,9 +647,14 @@ jobs:
           # Package Arch / generic Linux tarball
           TAR_ROOT="sonata-v${DV}-linux-x86_64"
           mkdir -p "${TAR_ROOT}"
-          cp target/release/sonata target/release/sonata-desktop assets/sonata-desktop.desktop assets/sonata-desktop.svg PKGBUILD PKGBUILD.desktop LICENSE README.md "${TAR_ROOT}/"
+          cp target/release/sonata assets/sonata-desktop.desktop assets/sonata-desktop.svg PKGBUILD PKGBUILD.desktop LICENSE README.md "${TAR_ROOT}/"
+          cp crates/sonata-gpui/target/release/sonata "${TAR_ROOT}/sonata-desktop"
+          if [[ -d crates/sonata-gpui/assets/models ]]; then
+            mkdir -p "${TAR_ROOT}/models"
+            cp crates/sonata-gpui/assets/models/*.onnx "${TAR_ROOT}/models/" || true
+          fi
           tar -czf "dist/${TAR_ROOT}.tar.gz" "${TAR_ROOT}"
-          file target/release/sonata-desktop | grep -qi "ELF 64-bit"
+          file "${TAR_ROOT}/sonata-desktop" | grep -qi "ELF 64-bit"
           file target/release/sonata | grep -qi "ELF 64-bit"
           dpkg-deb --info "dist/sonata-v${DV}-amd64.deb" >/dev/null
           rpm -qp "dist/sonata-v${DV}-1.x86_64.rpm" >/dev/null
@@ -651,7 +669,7 @@ jobs:
           if-no-files-found: error
 
   desktop-cross:
-    name: Build Tauri Desktop (${{ matrix.label }}, v${{ needs.check.outputs.dv }})
+    name: Build GPUI Desktop (${{ matrix.label }}, v${{ needs.check.outputs.dv }})
     needs: check
     if: needs.check.outputs.build_desktop == 'true'
     strategy:
@@ -682,50 +700,53 @@ jobs:
           shared-key: "desktop-${{ matrix.target }}"
           cache-targets: false
           cache-on-failure: true
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "22"
-          cache: "npm"
-          cache-dependency-path: desktop-ui/package-lock.json
-      - name: Install desktop-ui dependencies and build
-        working-directory: desktop-ui
-        run: |
-          npm ci
-          npm run build
-      - name: Build Tauri bundle
+      - name: Build GPUI Desktop binary
         env:
           DV: ${{ needs.check.outputs.dv }}
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p dist
-          TAURI_CLI="${GITHUB_WORKSPACE}/desktop-ui/node_modules/.bin/tauri"
+          cargo build --manifest-path crates/sonata-gpui/Cargo.toml --release -p sonata --bin sonata
           if [[ "${{ matrix.target }}" == "x86_64-pc-windows-msvc" ]]; then
-            (cd crates/sonata-desktop && "${TAURI_CLI}" build --bundles nsis,msi)
-            if [[ -s "target/release/sonata-desktop.exe" ]]; then
-              cp "target/release/sonata-desktop.exe" "dist/${APP_NAME}-v${DV}-windows-x64.exe"
-            fi
-            SETUP_EXE="$(find target/release/bundle/nsis -maxdepth 2 -type f -name '*.exe' | head -n 1 || true)"
-            if [[ -n "${SETUP_EXE}" && -s "${SETUP_EXE}" ]]; then
-              cp "${SETUP_EXE}" "dist/${APP_NAME}-v${DV}-windows-x64-setup.exe"
-            fi
-            MSI_PKG="$(find target/release/bundle/msi -maxdepth 2 -type f -name '*.msi' | head -n 1 || true)"
-            if [[ -n "${MSI_PKG}" && -s "${MSI_PKG}" ]]; then
-              cp "${MSI_PKG}" "dist/${APP_NAME}-v${DV}-windows-x64.msi"
-            fi
+            cp "crates/sonata-gpui/target/release/sonata.exe" "dist/${APP_NAME}-v${DV}-windows-x64.exe"
             test -s "dist/${APP_NAME}-v${DV}-windows-x64.exe"
-            test -s "dist/${APP_NAME}-v${DV}-windows-x64-setup.exe"
-            test -s "dist/${APP_NAME}-v${DV}-windows-x64.msi"
           else
-            (cd crates/sonata-desktop && "${TAURI_CLI}" build --bundles app)
-            APP_DIR="target/release/bundle/macos/Sonata.app"
-            test -d "${APP_DIR}"
-            tar -C target/release/bundle/macos -czf "dist/${APP_NAME}-v${DV}-macos-arm64.app.tar.gz" "Sonata.app"
+            APP_DIR="Sonata.app"
+            rm -rf "${APP_DIR}"
+            mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
+            cp "crates/sonata-gpui/target/release/sonata" "${APP_DIR}/Contents/MacOS/sonata-desktop"
+            chmod +x "${APP_DIR}/Contents/MacOS/sonata-desktop"
+            if [[ -d crates/sonata-gpui/assets/models ]]; then
+              mkdir -p "${APP_DIR}/Contents/MacOS/models"
+              cp crates/sonata-gpui/assets/models/*.onnx "${APP_DIR}/Contents/MacOS/models/" || true
+            fi
+            ICNS_FILE="$(find crates/sonata-gpui -name 'icon.icns' -print -quit || true)"
+            if [[ -n "${ICNS_FILE}" ]]; then
+              cp "${ICNS_FILE}" "${APP_DIR}/Contents/Resources/icon.icns"
+            fi
+            cat <<EOF > "${APP_DIR}/Contents/Info.plist"
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleExecutable</key><string>sonata-desktop</string>
+            <key>CFBundleIdentifier</key><string>dev.sonata.Desktop</string>
+            <key>CFBundleName</key><string>Sonata</string>
+            <key>CFBundleVersion</key><string>${DV}</string>
+            <key>CFBundleShortVersionString</key><string>${DV}</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleIconFile</key><string>icon</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+            tar -czf "dist/${APP_NAME}-v${DV}-macos-arm64.app.tar.gz" "${APP_DIR}"
             DMG_STAGE="$(mktemp -d)"
             cp -R "${APP_DIR}" "${DMG_STAGE}/Sonata.app"
             ln -s /Applications "${DMG_STAGE}/Applications"
             hdiutil create -volname "${APP_NAME} ${DV}" -srcfolder "${DMG_STAGE}" -ov -format UDZO "dist/${APP_NAME}-v${DV}-macos-arm64.dmg"
-            rm -rf "${DMG_STAGE}"
+            rm -rf "${DMG_STAGE}" "${APP_DIR}"
             test -s "dist/${APP_NAME}-v${DV}-macos-arm64.app.tar.gz"
             test -s "dist/${APP_NAME}-v${DV}-macos-arm64.dmg"
             cargo build --release --locked -p sonata-tui
@@ -1136,9 +1157,9 @@ jobs:
               if [[ "${NOTES_TARGET}" == "android" ]]; then
                 printf '> **Android + Wear OS Release**: Signed `arm64-v8a` APKs — `Sonata-v%s-GMS-arm64.apk` (Google Cast & Wear OS Data Layer) and `Sonata-v%s-FOSS-arm64.apk` (100%% FOSS, side-by-side installable), plus `SHA256SUMS.txt`.\n\n' "${ver}" "${ver}"
               elif [[ "${NOTES_TARGET}" == "desktop" ]]; then
-                printf '> **Desktop & TUI Release**: Linux AppImage / `.deb` / `.rpm` / `.tar.gz`, Windows `.exe` / `.msi`, macOS `.dmg` / `.tar.gz`, and `SHA256SUMS.txt`.\n\n'
+                printf '> **Desktop & TUI Release**: Linux AppImage / `.deb` / `.rpm` / `.tar.gz`, Windows `.exe`, macOS `.dmg` / `.tar.gz`, and `SHA256SUMS.txt`.\n\n'
               else
-                printf '> **Unified Release Assets**: Signed Android + Wear OS `arm64-v8a` APKs (`Sonata-v%s-GMS-arm64.apk` with Google Cast & Wear OS Data Layer, `Sonata-v%s-FOSS-arm64.apk` 100%% FOSS), Desktop & TUI installers (Linux AppImage / `.deb` / `.rpm` / `.tar.gz`, Windows `.exe` / `.msi`, macOS `.dmg`), and `SHA256SUMS.txt`.\n\n' "${ver}" "${ver}"
+                printf '> **Unified Release Assets**: Signed Android + Wear OS `arm64-v8a` APKs (`Sonata-v%s-GMS-arm64.apk` with Google Cast & Wear OS Data Layer, `Sonata-v%s-FOSS-arm64.apk` 100%% FOSS), Desktop & TUI installers (Linux AppImage / `.deb` / `.rpm` / `.tar.gz`, Windows `.exe`, macOS `.dmg`), and `SHA256SUMS.txt`.\n\n' "${ver}" "${ver}"
               fi
 
               if [[ -s "${raw_file}" && "${trimmed}" == "1" ]]; then
@@ -1178,8 +1199,6 @@ jobs:
                 "dist/${APP_NAME}-v${DV}-x86_64.AppImage" \
                 "dist/${APP_NAME}-v${DV}-x86_64.AppImage.zsync" \
                 "dist/${APP_NAME}-v${DV}-windows-x64.exe" \
-                "dist/${APP_NAME}-v${DV}-windows-x64-setup.exe" \
-                "dist/${APP_NAME}-v${DV}-windows-x64.msi" \
                 "dist/${APP_NAME}-v${DV}-macos-arm64.dmg" \
                 "dist/${APP_NAME}-v${DV}-macos-arm64.app.tar.gz" \
                 "dist/sonata-v${DV}-amd64.deb" \

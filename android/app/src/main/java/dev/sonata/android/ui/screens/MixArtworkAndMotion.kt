@@ -1,5 +1,5 @@
 /*
- * Localized permanent Mix cover art + seamless Apple Music-style looping Motion Art player
+ * Localized permanent Mix cover art + seamless looping Motion Art player
  * for Sonata's 8 personalized mixes (Basic, Crimson Reliquary, and Material 3 themes).
  *
  * Performance & safety:
@@ -139,7 +139,7 @@ internal fun buildMixCoverRequest(
 
 /**
  * Renders the permanent localized cover asynchronously via Coil and, when [playMotion] is enabled,
- * seamlessly cross-fades into the bundled Apple Music-style looping Motion Art video (`res/raw`).
+ * seamlessly cross-fades into the bundled looping Motion Art video (`res/raw`).
  *
  * Audio track is disabled and volume is muted so playback never requests audio focus or ducks music.
  */

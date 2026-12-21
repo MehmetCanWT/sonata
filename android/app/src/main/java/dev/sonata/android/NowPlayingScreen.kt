@@ -1055,6 +1055,24 @@ internal fun MixingStatusPill(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        if (mixingState.kind == dev.sonata.android.playback.AndroidAutomixEngine.KIND_BEAT_ALIGNED_CROSSFADE ||
+            mixingState.kind == dev.sonata.android.playback.AndroidAutomixEngine.KIND_LOOP_MIX
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.16f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = strings.mixingCadenceBadge,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    color = Color.White.copy(alpha = 0.92f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
         if (!loopText.isNullOrBlank()) {
             Box(
                 modifier = Modifier
@@ -1360,6 +1378,7 @@ internal fun NowPlayingLandscapeLayout(
                                 offsetMs = lyricsExtras.settings.lyricsOffsetMs + lyricsExtras.trackLyricOffsetMs,
                                 sourceLabel = lyricsState.activeProvider?.providerName ?: lyricsExtras.activeLyricsSource,
                                 activeProviderKey = lyricsState.activeLyricsProviderId.orEmpty(),
+                                lyricsAlignedByVerse = lyricsState.lyricsAlignedByVerse,
                                 onToggleTranslation = lyricsExtras.onToggleLyricsTranslation,
                                 onToggleRomanization = lyricsExtras.onToggleLyricsRomanization,
                                 onStepOffsetMs = lyricsExtras.onStepLyricOffsetMs,
@@ -1721,6 +1740,7 @@ internal fun NowPlayingPortraitLayout(
                                     offsetMs = lyricsExtras.settings.lyricsOffsetMs + lyricsExtras.trackLyricOffsetMs,
                                     sourceLabel = lyricsState.activeProvider?.providerName ?: lyricsExtras.activeLyricsSource,
                                     activeProviderKey = lyricsState.activeLyricsProviderId.orEmpty(),
+                                    lyricsAlignedByVerse = lyricsState.lyricsAlignedByVerse,
                                     onToggleTranslation = lyricsExtras.onToggleLyricsTranslation,
                                     onToggleRomanization = lyricsExtras.onToggleLyricsRomanization,
                                     onStepOffsetMs = lyricsExtras.onStepLyricOffsetMs,

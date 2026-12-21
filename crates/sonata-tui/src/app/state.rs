@@ -14,7 +14,7 @@ use sonata_core::auth::ExtractedCookies;
 use sonata_core::connect::{
     ConnectAudioDevice, ConnectAudioPipeline, ConnectAudioSettings, ConnectStateSnapshot,
 };
-use sonata_core::lyrics::{LyricsProviderResult, LyricsState};
+use sonata_core::lyrics::{LyricLine, LyricsProviderResult, LyricsState};
 use sonata_core::player::{PlaybackState, RepeatMode};
 use sonata_core::playlists::{is_personal_track_id, PersonalPlaylist};
 use sonata_core::providers::local::LocalScanResult;
@@ -23,7 +23,7 @@ use sonata_core::providers::servers::{
 };
 use sonata_core::providers::{Playlist, ProviderSource, Track};
 use sonata_core::scrobble::ScrobbleConfig;
-use sonata_core::stats::{StatsDb, StatsSummary, StatsWindow};
+use sonata_core::stats::{StatsDb, StatsSummary, StatsWindow, TasteProfileSummary};
 use sonata_core::updater::UpdateCheckResult;
 use sonata_runtime::config::{
     sanitize_audio_device, sanitize_crossfade_secs, sanitize_eq_bands, NormalizationMode,
@@ -679,6 +679,16 @@ pub(crate) enum AppEvent {
         lyrics: LyricsState,
         providers: Vec<LyricsProviderResult>,
     },
+    VerseLyricsAligned {
+        play_seq: u64,
+        track_id: String,
+        lyrics_hash: String,
+        lines: Option<Vec<LyricLine>>,
+    },
+    MotifAnalysisFinished {
+        play_seq: u64,
+        track_id: String,
+    },
     LyricsTranslated {
         play_seq: u64,
         track_id: String,
@@ -817,8 +827,8 @@ pub(crate) enum AppEvent {
         window: StatsWindow,
         summary: StatsSummary,
     },
+    TasteProfileLoaded(Option<TasteProfileSummary>),
     ScrobbleError(Option<String>),
-    AutomixModelsDownloadFinished(Result<sonata_core::automix::AutomixModelsStatus, String>),
     HyprlandWindowReady(Option<String>),
     DownloadsStoreOpened {
         store: sonata_runtime::downloads::DownloadStore,
@@ -1212,6 +1222,7 @@ impl App {
             let s = sonata_runtime::i18n::strings(self.config.language);
             self.status_line = s.streaming_restored.to_string();
             self.start_background_init();
+            self.start_motion_cover_for_current_track();
         }
         self.rebuild_sidebar();
     }
@@ -1267,30 +1278,6 @@ impl App {
                 self.scan_local_music();
             }
         }
-    }
-
-    pub(crate) fn toggle_motion_covers(&mut self) {
-        self.config.motion_covers = !self.config.motion_covers;
-        self.save_config_async();
-        if !self.config.motion_covers {
-            self.anim_art_frames.clear();
-            self.kitty_motion_uploaded_frames.clear();
-            self.motion_cover_path = None;
-            self.clear_kitty_images();
-        } else {
-            self.media_loader.clear_motion_cover_negative_cache();
-            self.start_motion_cover_for_current_track();
-        }
-        let i18n = sonata_runtime::i18n::strings(self.config.language);
-        self.status_line = format!(
-            "{}: {}",
-            i18n.motion_covers,
-            if self.config.motion_covers {
-                i18n.enabled
-            } else {
-                i18n.disabled
-            }
-        );
     }
 
     pub(crate) fn toggle_transparent_bg(&mut self) {

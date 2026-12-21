@@ -213,6 +213,8 @@ mod tests {
             intro_end_secs: Some(4.0),
             outro_start_secs: None,
             loudness_rms_db: -11.0,
+            camelot_key: None,
+            model_version: None,
             analyzed_at: 1_700_000_000,
         }
     }

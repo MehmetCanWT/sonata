@@ -53,6 +53,8 @@ data class SettingsPlaybackSlice(
     val crossfadeEnabled: Boolean,
     val crossfadeSeconds: Int,
     val automixEnabled: Boolean,
+    val motifEnabled: Boolean = true,
+    val verseEnabled: Boolean = true,
     val normalizationMode: NormalizationMode,
     val skipSilenceEnabled: Boolean,
     val usbBitPerfectEnabled: Boolean,
@@ -198,6 +200,8 @@ data class SettingsReactions(
     val deviceAutoEqAction: DeviceAutoEqReaction,
     val pingAnonymousUsageStats: Boolean,
     val effectiveLanguageChanged: Boolean,
+    val motifTurnedOn: Boolean = false,
+    val verseTurnedOn: Boolean = false,
 )
 
 fun computeSettingsReactions(
@@ -336,5 +340,7 @@ fun computeSettingsReactions(
             !prevEcosystem.anonymousUsageStatsEnabled &&
             curEcosystem.anonymousUsageStatsEnabled,
         effectiveLanguageChanged = prevEffectiveLang != null && prevEffectiveLang != effectiveLang,
+        motifTurnedOn = prevPlayback != null && !prevPlayback.motifEnabled && curPlayback.motifEnabled,
+        verseTurnedOn = prevPlayback != null && !prevPlayback.verseEnabled && curPlayback.verseEnabled,
     )
 }

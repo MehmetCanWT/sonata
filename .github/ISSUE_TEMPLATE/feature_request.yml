@@ -10,7 +10,7 @@ body:
       options:
         - All Platforms
         - Android
-        - Desktop (Tauri — Linux / macOS / Windows)
+        - Desktop (GPUI — Linux / macOS / Windows)
         - TUI (Terminal)
     validations:
       required: true

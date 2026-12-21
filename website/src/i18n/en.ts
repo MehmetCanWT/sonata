@@ -59,9 +59,9 @@ export const en: SiteStrings = {
       {
         id: "desktop",
         label: "Desktop & Terminal",
-        caption: "Tauri v2 matte obsidian desktop GUI (Linux, macOS, Windows) paired with a Ratatui terminal client supporting Kitty & Sixel art.",
+        caption: "GPU-accelerated GPUI desktop GUI (Linux, macOS, Windows) paired with a Ratatui terminal client supporting Kitty & Sixel art.",
         alt: "Sonata Desktop GUI and Ratatui Terminal TUI",
-        tags: ["Tauri v2", "Ratatui TUI", "Kitty / Ghostty / Sixel", "MPRIS2 & Waybar"],
+        tags: ["GPUI", "Ratatui TUI", "Kitty / Ghostty / Sixel", "MPRIS2 & Waybar"],
       },
     ],
     desktopLeftLabel: "Desktop GUI (sonata-desktop)",
@@ -95,7 +95,7 @@ export const en: SiteStrings = {
       },
       {
         title: "Single Portable Rust Core",
-        detail: "One sonata-core crate powers Android (UniFFI + Media3), Desktop (Tauri v2 + React), and Terminal (Ratatui + mpv IPC) with zero duplicated business logic.",
+        detail: "One sonata-core crate powers Android (UniFFI + Media3), Desktop (Rust + GPUI), and Terminal (Ratatui + mpv IPC) with zero duplicated business logic.",
         tag: "Rust + UniFFI",
       },
       {

@@ -4,15 +4,14 @@ This document is a durable map of Sonata's ownership boundaries and high-change 
 
 ## 1. Workspace Ownership
 
-Sonata is a five-crate Cargo workspace plus a native Android application and a webview frontend.
+Sonata is a four-crate root Cargo workspace paired with a standalone GPUI desktop workspace and a native Android application.
 
 | Component | Ownership |
 |---|---|
 | [`crates/sonata-core`](../crates/sonata-core) | Portable business logic: paths, authentication, providers, lyrics, metadata and media discovery, cache, playback coordination, playlists, scrobbling, statistics, Sonata Connect protocol types, redaction, and update models. It owns no UI, subprocess, or platform runtime integration. |
 | [`crates/sonata-runtime`](../crates/sonata-runtime) | Shared Desktop/TUI adapters: `mpv` playback, stream resolution, browser cookie extraction, configuration, downloads, telemetry, i18n, Discord, Sonata Connect hosting, image processing, and motion decoding. Platform-specific behavior stays behind this layer. |
 | [`crates/sonata-tui`](../crates/sonata-tui) | Ratatui terminal shell. `app/` adapts shared runtime state; `ui/` renders terminal views and input behavior. TUI-only artwork, lyrics presentation, and modal state remain local. |
-| [`crates/sonata-desktop`](../crates/sonata-desktop) | Tauri v2 host, backend commands, desktop settings, tray, and operating-system media controls. It exposes typed IPC to [`desktop-ui`](../desktop-ui). |
-| [`desktop-ui`](../desktop-ui) | React and TypeScript webview frontend. It owns presentation state, typed command clients, and `en`/`tr`/`ru` UI catalogs, not provider or playback business logic. |
+| [`crates/sonata-gpui`](../crates/sonata-gpui) | Standalone cross-platform GPU-accelerated GPUI desktop workspace (installed as `sonata-desktop`), with native windowing, system tray, MPRIS2, embedded ONNX models, and Fluent `i18n`. |
 | [`crates/sonata-android`](../crates/sonata-android) | Cancellable async UniFFI bridge over `sonata-core`. It converts portable Rust types into Kotlin-facing records and must never depend on `sonata-runtime`. |
 | [`android`](../android) | Native Jetpack Compose and Media3 client. ViewModel controllers own Android state orchestration; `PlaybackOrchestrator` owns generation-isolated playback; data modules own platform storage, local media, downloads, Canvas, and preferences. |
 | [`android/baselineprofile`](../android/baselineprofile) | Release-only Baseline Profile generator and Macrobenchmark suite. It measures startup, Home scrolling, and Search navigation on an isolated API 35 managed emulator. |
@@ -23,10 +22,9 @@ The allowed direction is:
 
 ```text
 sonata-tui ---------> sonata-runtime -----> sonata-core
-sonata-desktop -----> sonata-runtime -----> sonata-core
+sonata-gpui ------------------------------> sonata-core
 sonata-android ----------------------------> sonata-core
 android app --------> sonata-android through generated UniFFI bindings
-desktop-ui ---------> sonata-desktop through typed Tauri IPC
 ```
 
 Forbidden dependencies and platform leaks are enforced by [`scripts/check_boundaries.sh`](../scripts/check_boundaries.sh). The authoritative rules remain in [`AGENTS.md`](../AGENTS.md).
@@ -82,7 +80,7 @@ Run the gates in [`AGENTS.md`](../AGENTS.md) for the changed scope. The baseline
 cargo fmt --all -- --check
 cargo check --workspace --all-targets --message-format=short
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo test --offline -p sonata-core -p sonata-runtime -p sonata-desktop -p sonata-tui -p sonata-android
+cargo test --workspace
 ```
 
 Android JVM changes require JDK 21:
@@ -99,13 +97,12 @@ cd android
 ./gradlew :baselineprofile:compileFossNonMinifiedReleaseKotlin :baselineprofile:compileFossBenchmarkReleaseKotlin :baselineprofile:compileGmsNonMinifiedReleaseKotlin :baselineprofile:compileGmsBenchmarkReleaseKotlin --console=plain
 ```
 
-Desktop frontend changes require:
+GPUI desktop changes require:
 
 ```sh
-cd desktop-ui
-npm run typecheck
-npm run build
-npm test
+cd crates/sonata-gpui
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --no-fail-fast
 ```
 
 CI definitions in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) are the current automation source. A successful Rust check does not prove Android, Desktop runtime, packaging, emulator, or physical-device behavior.

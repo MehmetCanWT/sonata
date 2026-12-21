@@ -4,11 +4,10 @@ runtime-version: '47'
 sdk: org.gnome.Sdk
 sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
-  - org.freedesktop.Sdk.Extension.node22
 command: sonata-desktop
 
 finish-args:
-  # Display & GPU rendering (Tauri WebKitGTK Wayland + X11 fallback + DRI)
+  # Display & GPU rendering (native GPUI Wayland + X11 fallback + Vulkan/DRI)
   - --share=ipc
   - --socket=wayland
   - --socket=fallback-x11
@@ -112,18 +111,15 @@ modules:
   - name: sonata
     buildsystem: simple
     build-options:
-      append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/node22/bin
+      append-path: /usr/lib/sdk/rust-stable/bin
       env:
         CARGO_HOME: /run/build/sonata/cargo
-        npm_config_cache: /run/build/sonata/flatpak-node/npm-cache
-        npm_config_offline: "true"
     build-commands:
-      - npm --prefix desktop-ui ci --offline
-      - npm --prefix desktop-ui run build
-      - cargo --offline build --release --locked -p sonata-desktop -p sonata-tui
-      - install -Dm755 /usr/lib/sdk/node22/bin/node /app/bin/node
-      - install -Dm755 target/release/sonata-desktop /app/bin/sonata-desktop
+      - cargo --offline build --release --locked -p sonata-tui
+      - cargo --offline build --manifest-path crates/sonata-gpui/Cargo.toml --release -p sonata --bin sonata
+      - install -Dm755 crates/sonata-gpui/target/release/sonata /app/bin/sonata-desktop
       - install -Dm755 target/release/sonata /app/bin/sonata
+      - sh -c 'if [ -d crates/sonata-gpui/assets/models ]; then install -d /app/bin/models && install -m644 crates/sonata-gpui/assets/models/*.onnx /app/bin/models/; fi'
       - install -Dm644 assets/sonata-desktop.desktop /app/share/applications/dev.sonata.Desktop.desktop
       - sed -i 's/^Icon=sonata-desktop$/Icon=dev.sonata.Desktop/' /app/share/applications/dev.sonata.Desktop.desktop
       - install -Dm644 assets/sonata-icon.png /app/share/icons/hicolor/512x512/apps/dev.sonata.Desktop.png
@@ -135,5 +131,4 @@ modules:
         path: ../..
       # For offline Flathub submissions:
       # 1. Generate cargo-sources.json with ./scripts/generate-flatpak-cargo-sources.sh
-      # 2. Generate node-sources.json with flatpak-node-generator npm desktop-ui/package-lock.json -o packaging/flatpak/node-sources.json
-      # 3. Replace the local type: dir source above with the tagged release archive + cargo-sources.json + node-sources.json.
+      # 2. Replace the local type: dir source above with the tagged release archive + cargo-sources.json.

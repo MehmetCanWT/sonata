@@ -156,13 +156,14 @@ install_system_deps() {
 
     if command -v pacman >/dev/null 2>&1; then
         run_as_root pacman -S --needed --noconfirm \
-            base-devel pkgconf openssl sqlite ca-certificates curl ffmpeg git mpv nodejs npm yt-dlp \
-            webkit2gtk-4.1 gtk3 librsvg dbus
+            base-devel pkgconf openssl sqlite ca-certificates curl ffmpeg git mpv yt-dlp \
+            wayland libxkbcommon libxcb libx11 vulkan-icd-loader alsa-lib libpulse fontconfig freetype2 dbus
     elif command -v apt-get >/dev/null 2>&1; then
         run_as_root apt-get update
         run_as_root apt-get install -y \
-            build-essential pkg-config ca-certificates curl ffmpeg git mpv nodejs npm python3 \
-            libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev \
+            build-essential pkg-config ca-certificates curl ffmpeg git mpv python3 \
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-dev \
+            libvulkan-dev libasound2-dev libpulse-dev libfontconfig1-dev libfreetype-dev \
             libdbus-1-dev libssl-dev libsqlite3-dev
         if ! run_as_root apt-get install -y yt-dlp; then
             echo "apt-get yt-dlp unavailable; installing standalone yt-dlp binary..." >&2
@@ -170,21 +171,24 @@ install_system_deps() {
         fi
     elif command -v dnf >/dev/null 2>&1; then
         if ! run_as_root dnf install -y \
-            gcc gcc-c++ make pkgconf-pkg-config ca-certificates curl ffmpeg-free git mpv nodejs npm yt-dlp \
-            webkit2gtk4.1-devel gtk3-devel libappindicator-gtk3-devel librsvg2-devel \
+            gcc gcc-c++ make pkgconf-pkg-config ca-certificates curl ffmpeg-free git mpv yt-dlp \
+            wayland-devel libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel libX11-devel \
+            vulkan-loader-devel alsa-lib-devel pulseaudio-libs-devel fontconfig-devel freetype-devel \
             dbus-devel openssl-devel sqlite-devel; then
             run_as_root dnf install -y \
-                gcc gcc-c++ make pkgconf-pkg-config ca-certificates curl ffmpeg git mpv nodejs npm yt-dlp \
-                webkit2gtk4.1-devel gtk3-devel libappindicator-gtk3-devel librsvg2-devel \
+                gcc gcc-c++ make pkgconf-pkg-config ca-certificates curl ffmpeg git mpv yt-dlp \
+                wayland-devel libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel libX11-devel \
+                vulkan-loader-devel alsa-lib-devel pulseaudio-libs-devel fontconfig-devel freetype-devel \
                 dbus-devel openssl-devel sqlite-devel
         fi
     elif command -v zypper >/dev/null 2>&1; then
         run_as_root zypper --non-interactive install -y \
-            gcc gcc-c++ make pkg-config ca-certificates curl ffmpeg git mpv nodejs npm yt-dlp \
-            'pkgconfig(webkit2gtk-4.1)' 'pkgconfig(gtk+-3.0)' 'pkgconfig(ayatana-appindicator3-0.1)' \
-            'pkgconfig(librsvg-2.0)' dbus-1-devel libopenssl-devel sqlite3-devel
+            gcc gcc-c++ make pkg-config ca-certificates curl ffmpeg git mpv yt-dlp \
+            wayland-devel libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel libX11-devel \
+            vulkan-devel alsa-devel libpulse-devel fontconfig-devel freetype2-devel \
+            dbus-1-devel libopenssl-devel sqlite3-devel
     else
-        echo "Unsupported package manager. Install mpv, yt-dlp, ffmpeg, nodejs, npm, WebKitGTK 4.1, GTK3, librsvg, D-Bus dev libraries, git, curl, and a C compiler first." >&2
+        echo "Unsupported package manager. Install mpv, yt-dlp, ffmpeg, Wayland/X11/Vulkan/ALSA/PulseAudio/fontconfig/FreeType/D-Bus dev libraries, git, curl, and a C compiler first." >&2
         exit 1
     fi
 }
@@ -192,19 +196,27 @@ install_system_deps() {
 install_sonata_desktop() {
     export PATH="${install_root}/bin:${HOME}/.cargo/bin:${PATH}"
     jobs="$(calc_build_jobs)"
-    echo "Building sonata-desktop with ${jobs} parallel jobs..."
+    echo "Building Sonata GPUI Desktop with ${jobs} parallel jobs..."
 
     tmp_dir="$(mktemp -d)"
     git clone --depth=1 "${repo_url}" "${tmp_dir}/sonata"
     (
-        cd "${tmp_dir}/sonata"
-        npm --prefix desktop-ui ci
-        npm --prefix desktop-ui run build
-        cargo build --locked --release -j "${jobs}" -p sonata-desktop
+        cd "${tmp_dir}/sonata/crates/sonata-gpui"
+        cargo build --release -j "${jobs}" -p sonata --bin sonata
     )
 
-    install -Dm755 "${tmp_dir}/sonata/target/release/sonata-desktop" "${install_root}/bin/sonata-desktop"
+    install -Dm755 "${tmp_dir}/sonata/crates/sonata-gpui/target/release/sonata" "${install_root}/bin/sonata-desktop"
+    if [ -d "${tmp_dir}/sonata/crates/sonata-gpui/assets/models" ]; then
+        mkdir -p "${install_root}/bin/models"
+        install -m644 "${tmp_dir}/sonata/crates/sonata-gpui/assets/models/"*.onnx "${install_root}/bin/models/"
+    fi
     install -Dm644 "${tmp_dir}/sonata/assets/sonata-desktop.svg" "${install_root}/share/icons/hicolor/scalable/apps/sonata-desktop.svg"
+    for size in 16 22 24 32 48 64 128 256 512; do
+        icon_src="${tmp_dir}/sonata/crates/sonata-gpui/vendor/sonata/assets/linux/icons/hicolor/${size}x${size}/apps/sonata.png"
+        if [ -f "${icon_src}" ]; then
+            install -Dm644 "${icon_src}" "${install_root}/share/icons/hicolor/${size}x${size}/apps/sonata-desktop.png"
+        fi
+    done
     install -Dm644 "${tmp_dir}/sonata/assets/sonata-desktop.desktop" "${install_root}/share/applications/sonata-desktop.desktop"
 
     if command -v update-desktop-database >/dev/null 2>&1; then
@@ -217,7 +229,7 @@ install_sonata_desktop() {
 
 validate_repo_url
 install_system_deps
-verify_runtime_tools mpv ffmpeg yt-dlp npm
+verify_runtime_tools mpv ffmpeg yt-dlp
 ensure_rust
 install_sonata_desktop
 ensure_profile_path

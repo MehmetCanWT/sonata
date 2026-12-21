@@ -65,7 +65,7 @@ check_absent_text_rg \
 tree_core="$(cargo tree -p sonata-core -e normal,build,no-proc-macro)"
 check_absent_text_rg \
   "$tree_core" \
-  '\b(sonata-runtime|sonata-tui|sonata-desktop|sonata-android|ratatui|crossterm|tauri|uniffi) v' \
+  '\b(sonata-runtime|sonata-tui|sonata-android|ratatui|crossterm|uniffi) v' \
   "sonata-core pulled a forbidden UI or runtime dependency"
 
 echo "[5/8] Checking sonata-android for synchronous Runtime::block_on calls..."
@@ -99,11 +99,9 @@ for pkg in meta["packages"]:
 forbidden_core = {
     "sonata-runtime",
     "sonata-tui",
-    "sonata-desktop",
     "sonata-android",
     "ratatui",
     "crossterm",
-    "tauri",
     "uniffi",
 }
 core_bad = all_deps["sonata-core"] & forbidden_core
@@ -120,7 +118,9 @@ android_bad = all_deps["sonata-android"] & forbidden_android
 if android_bad:
     sys.exit(f"sonata-android has forbidden dependencies: {sorted(android_bad)}")
 
-for linux_client in ("sonata-tui", "sonata-desktop"):
+for linux_client in ("sonata-tui",):
+    if linux_client not in normal_deps:
+        continue
     deps = normal_deps[linux_client]
     if "sonata-core" not in deps or "sonata-runtime" not in deps:
         sys.exit(
@@ -139,9 +139,6 @@ print(
 PY
 
 echo "[7/8] Checking deleted duplicate protocols stay removed..."
-if [[ -e crates/sonata-desktop/src/backend/ytm_extra.rs ]]; then
-  fail "crates/sonata-desktop/src/backend/ytm_extra.rs must stay consolidated in sonata-core"
-fi
 if [[ -e android/app/src/main/java/dev/sonata/android/data/JioSaavnSource.kt ]]; then
   fail "JioSaavnSource.kt must stay consolidated in sonata-core + UniFFI"
 fi

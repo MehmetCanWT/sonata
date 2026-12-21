@@ -58,7 +58,7 @@ pub struct CatalogAdapters {
     pub deezer: Arc<dyn CatalogProviderAdapter>,
 }
 
-/// Unified multi-provider catalog facade shared by `sonata-desktop`, `sonata-tui`, and `sonata-android`.
+/// Unified multi-provider catalog facade shared by `sonata-gpui`, `sonata-tui`, and `sonata-android`.
 #[derive(Clone)]
 pub struct CatalogSession {
     http: Client,
@@ -132,7 +132,7 @@ impl CatalogSession {
         adapters: CatalogAdapters,
     ) -> Self {
         let lang = language.trim().to_string();
-        let http = Client::new();
+        let http = crate::providers::build_http_client();
         let active_initial = ActiveProviderStore::load(&paths);
         let ytm =
             YtMusicClient::new(http.clone(), ExtractedCookies::default()).with_language(&lang);

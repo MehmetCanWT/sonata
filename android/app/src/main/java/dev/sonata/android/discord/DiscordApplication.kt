@@ -1,5 +1,7 @@
 package dev.sonata.android.discord
 
+import dev.sonata.android.ui.components.AuthWebViewSupport
+
 /**
  * Shared Discord application constants, activity types, and identifier helpers
  * for Sonata's mobile Discord Rich Presence integration.
@@ -11,12 +13,33 @@ object DiscordApplication {
     const val DEFAULT_APP_ID = "1520387624861438002"
     const val DEFAULT_APP_NAME = "Sonata"
     const val DEFAULT_BUTTON_LABEL = "Listen on Sonata"
+    const val GET_SONATA_BUTTON_LABEL = "Get Sonata"
     const val PROJECT_URL = "https://github.com/MehmetCanWT/sonata"
+    const val MAX_BUTTON_LABEL_LEN = 32
+    const val MAX_BUTTON_URL_LEN = 512
     const val GATEWAY_URL = "wss://gateway.discord.gg/?v=10&encoding=json"
     const val API_BASE_URL = "https://discord.com/api/v9"
     const val CURRENT_USER_URL = "$API_BASE_URL/users/@me"
-    const val GATEWAY_USER_AGENT =
-        "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    const val OAUTH_REDIRECT_URI = "sonata-auth://discord/callback"
+    const val GATEWAY_USER_AGENT = AuthWebViewSupport.DISCORD_ANDROID_USER_AGENT
+    const val CLIENT_BUILD_NUMBER = AuthWebViewSupport.DISCORD_CLIENT_BUILD_NUMBER
+
+    /**
+     * Extracts the Chromium version string paired with [userAgent].
+     */
+    fun extractChromeVersion(userAgent: String = GATEWAY_USER_AGENT): String =
+        AuthWebViewSupport.extractChromeVersion(userAgent)
+
+    /**
+     * Builds a base64-encoded Discord `X-Super-Properties` header value matching [userAgent] and [locale].
+     */
+    fun buildSuperPropertiesBase64(
+        locale: String = "en-US",
+        userAgent: String = GATEWAY_USER_AGENT,
+    ): String = AuthWebViewSupport.buildDiscordSuperProperties(
+        userAgent = userAgent,
+        locale = locale,
+    )
 
     private const val MIN_SNOWFLAKE_LEN = 15
     private const val MAX_SNOWFLAKE_LEN = 22
@@ -44,8 +67,16 @@ object DiscordApplication {
         "$API_BASE_URL/applications/$DEFAULT_APP_ID/external-assets"
 
     /**
-     * Normalizes a Discord user token by trimming whitespace, unwrapping JSON/string quotes,
-     * and rejecting empty, placeholder, bot/bearer-prefixed, or whitespace-containing values.
+     * Formats an OAuth2 access token as `Bearer <token>` for Gateway IDENTIFY and REST calls.
+     */
+    fun bearerToken(rawToken: String): String {
+        val trimmed = rawToken.trim()
+        return if (trimmed.startsWith("Bearer ", ignoreCase = true)) trimmed else "Bearer $trimmed"
+    }
+
+    /**
+     * Normalizes a Discord user or OAuth2 access token by trimming whitespace, unwrapping quotes,
+     * and rejecting empty, placeholder, or whitespace-containing values.
      */
     fun sanitizeToken(raw: String?): String? {
         if (raw.isNullOrBlank()) return null
@@ -84,6 +115,64 @@ object DiscordApplication {
                 "mp:${trimmed.removePrefix("http://media.discordapp.net/")}"
             else -> "mp:$trimmed"
         }
+    }
+
+    /**
+     * Resolves the mandatory "Listen on <Platform>" button label and HTTPS URL for [trackId].
+     */
+    fun resolvePlatformButton(
+        trackId: String,
+        title: String = "",
+        artist: String = "",
+    ): Pair<String, String> {
+        val cleanId = trackId.trim()
+        val ytId = Regex("""^[A-Za-z0-9_-]{11}$""")
+        return when {
+            cleanId.startsWith("deezer:track:") -> {
+                val raw = cleanId.removePrefix("deezer:track:")
+                "Listen on Deezer" to "https://www.deezer.com/track/$raw"
+            }
+            cleanId.startsWith("tidal:track:") -> {
+                val raw = cleanId.removePrefix("tidal:track:")
+                "Listen on Tidal" to "https://listen.tidal.com/track/$raw"
+            }
+            cleanId.startsWith("qobuz:track:") -> {
+                val raw = cleanId.removePrefix("qobuz:track:")
+                "Listen on Qobuz" to "https://play.qobuz.com/track/$raw"
+            }
+            ytId.matches(cleanId) ->
+                "Listen on YouTube Music" to "https://music.youtube.com/watch?v=$cleanId"
+            else -> {
+                val query = listOf(artist.trim(), title.trim())
+                    .filter { it.isNotEmpty() }
+                    .joinToString(" ")
+                val url = if (query.isEmpty()) {
+                    "https://music.youtube.com"
+                } else {
+                    val encoded = java.net.URLEncoder.encode(query, "UTF-8").replace("+", "%20")
+                    val candidate = "https://music.youtube.com/search?q=$encoded"
+                    if (candidate.length <= MAX_BUTTON_URL_LEN) candidate else "https://music.youtube.com"
+                }
+                "Listen on YouTube Music" to url
+            }
+        }
+    }
+
+    /**
+     * Returns a non-reversible 8-hex-char SHA-256 fingerprint for safe diagnostic logging.
+     */
+    fun tokenFingerprint(token: String?): String {
+        val cleaned = token?.trim().orEmpty()
+        if (cleaned.isEmpty()) return "empty"
+        return runCatching {
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(cleaned.toByteArray(Charsets.UTF_8))
+            buildString(8) {
+                for (i in 0 until 4) {
+                    append(String.format(java.util.Locale.ROOT, "%02x", digest[i]))
+                }
+            }
+        }.getOrDefault("err")
     }
 
     /**

@@ -1573,7 +1573,7 @@ fun BottomFadeScrim(
 
 /**
  * Smooth eased vertical top scrim behind floating top controls.
- * Avoids a second full-screen Haze offscreen capture on every scroll frame.
+ * Avoids a second full-screen blur offscreen capture on every scroll frame.
  */
 @Composable
 fun TopFadeBlur(

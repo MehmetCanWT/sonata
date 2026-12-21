@@ -225,22 +225,25 @@ internal fun NowPlayingActionRowBlock(
                         modifier = Modifier.size(18.dp),
                     )
                 }
+                val autoplayEnabled = extras.settings.autoplayEnabled
+                val repeatIsAutoplay = repeatMode == Player.REPEAT_MODE_OFF && autoplayEnabled
                 IconButton(
                     onClick = onToggleRepeat,
                     modifier = Modifier.size(36.dp),
                 ) {
                     Icon(
-                        imageVector = if (repeatMode == Player.REPEAT_MODE_ONE) {
-                            SonataIcons.RepeatOne
-                        } else {
-                            SonataIcons.Repeat
+                        imageVector = when {
+                            repeatMode == Player.REPEAT_MODE_ONE -> SonataIcons.RepeatOne
+                            repeatIsAutoplay -> SonataIcons.RepeatAutoplay
+                            else -> SonataIcons.Repeat
                         },
-                        contentDescription = when (repeatMode) {
-                            Player.REPEAT_MODE_ALL -> LocalSonataStrings.current.repeatAll
-                            Player.REPEAT_MODE_ONE -> LocalSonataStrings.current.repeatOne
+                        contentDescription = when {
+                            repeatMode == Player.REPEAT_MODE_ALL -> LocalSonataStrings.current.repeatAll
+                            repeatMode == Player.REPEAT_MODE_ONE -> LocalSonataStrings.current.repeatOne
+                            repeatIsAutoplay -> LocalSonataStrings.current.autoplay
                             else -> LocalSonataStrings.current.repeatOff
                         },
-                        tint = if (repeatMode != Player.REPEAT_MODE_OFF) {
+                        tint = if (repeatMode != Player.REPEAT_MODE_OFF || repeatIsAutoplay) {
                             themeAccent
                         } else {
                             Color.White.copy(alpha = 0.76f)
@@ -248,7 +251,6 @@ internal fun NowPlayingActionRowBlock(
                         modifier = Modifier.size(18.dp),
                     )
                 }
-                val autoplayEnabled = extras.settings.autoplayEnabled
                 IconButton(
                     onClick = extras.onToggleAutoplay,
                     modifier = Modifier.size(36.dp),

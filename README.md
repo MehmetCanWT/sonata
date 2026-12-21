@@ -12,7 +12,7 @@
 
 <br/>
 
-<a href="https://github.com/MehmetCanWT/sonata/releases/latest" target="_blank" rel="noopener noreferrer"><img src="https://cdn.jsdelivr.net/gh/JMcrafter26/badges@main/src/assets/supported/android/cozy.svg" alt="Download for Android" height="52"/></a>
+<a href="https://github.com/MehmetCanWT/sonata/releases/latest" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/badge/Download_for-Android-3DDC84?style=for-the-badge&logo=android&logoColor=white&labelColor=0d1117" alt="Download for Android" height="52"/></a>
 
 <br/>
 
@@ -84,7 +84,7 @@
 | **Lossless & Offline** | Verified seekable `.flac` downloads (down to Data Saver), toggleable **Auto-Upgrade to FLAC**, **Smart Offline Sync** (`1h–24h`), and internal/SD storage support. |
 | **Audiophile DSP** | **10-band 64-bit RBJ** Graphic & Parametric Studio EQ, EqualizerAPO **AutoEQ `.txt`** import, **BS2B** crossfeed, ReplayGain / EBU R128, beat-aligned dual-deck **Automix** (`0–12s`), Exclusive Mode & **Live Audio Pipeline**. |
 | **Visuals & Lyrics** | 3 Android themes, full-bleed & animated **Canvas** covers, 15 duotone mood sleeves, share cards & lyric video export, 60 FPS word-synced/karaoke lyrics (`lrc.red`, BetterLyrics, LyricsPlus, LRCLIB, NetEase, KuGou, QQ, YTM, Genius) with live translation & romanization. |
-| **Cross-Platform & Sync** | **Android** (`GMS` & `FOSS`, Phone/Tablet, Android Auto, Wear OS, 3 widgets, `60/90/120 Hz`), **Tauri v2 Desktop** (MPRIS2 / `souvlaki`, Tray), **Ratatui TUI** (Kitty/Ghostty/WezTerm/Sixel, `tachyonfx`), LAN **Sonata Connect**, Discord RPC, Last.fm & ListenBrainz, `en`/`tr`/`ru` i18n. |
+| **Cross-Platform & Sync** | **Android** (`GMS` & `FOSS`, Phone/Tablet, Android Auto, Wear OS, 3 widgets, `60/90/120 Hz`), **GPUI Desktop** (MPRIS2 / native media controls, Tray), **Ratatui TUI** (Kitty/Ghostty/WezTerm/Sixel, `tachyonfx`), LAN **Sonata Connect**, Discord RPC, Last.fm & ListenBrainz, `en`/`tr`/`ru` i18n. |
 
 <details>
 <summary><strong>View Architecture &amp; Pipeline Diagrams (Native Sources · <code>.sflx</code> Runtime · Lossless Downloads)</strong></summary>
@@ -148,15 +148,16 @@
 | `crates/sonata-core` | Portable Rust core — native providers (YTM, Deezer, Tidal, Qobuz, Local/Self-Hosted), sandboxed `.sflx` runtime (`boa_engine`), Hi-Fi cipher, multi-provider lyrics, SQLite WAL cache, motion art & updater |
 | `crates/sonata-runtime` | Shared Desktop/TUI runtime — `mpv` IPC, `PlaybackSession`, MPRIS2 / `souvlaki`, browser cookie extraction, `yt-dlp` recovery, `ffmpeg` motion art, Hyprland IPC |
 | `crates/sonata-android` + `android/` | Async UniFFI bridge (`libsonata_android.so`) + Jetpack Compose / Media3 ExoPlayer app (3 design systems, `GMS`/`FOSS`, Studio EQ, Automix, Android Auto, Wear OS, Sonata Connect, 3 widgets, Baseline Profile) |
-| `crates/sonata-desktop` + `desktop-ui/` | Cross-platform Tauri v2 desktop app (React 19 + TypeScript + Tailwind CSS v4 + shadcn/ui) |
+| `crates/sonata-gpui` | Standalone GPU-accelerated cross-platform GPUI desktop app (`sonata-desktop`) |
 | `crates/sonata-tui` | Ratatui terminal client with Kitty/Ghostty/WezTerm/iTerm2/Sixel/Halfblock art & `tachyonfx` 60 FPS lyrics |
 | `website/` + `website/worker/` | Landing page + open-source Cloudflare Worker & D1 deduplicated active user counter |
 
 ### Build & Verify
 
 ```sh
-# Desktop GUI & Terminal TUI
-cargo build --release --locked -p sonata-tui -p sonata-desktop
+# Desktop GUI (GPUI) & Terminal TUI
+cargo build --release --locked -p sonata-tui
+cargo build --manifest-path crates/sonata-gpui/Cargo.toml --release -p sonata --bin sonata
 
 # Android native library & release APKs (JDK 21, SDK 35, NDK 27.2.12479018, cargo-ndk)
 rustup target add aarch64-linux-android
@@ -167,7 +168,7 @@ cd android && ./gradlew :app:assembleGmsRelease :app:assembleFossRelease --conso
 ./scripts/check_boundaries.sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features --locked -- -W unreachable_pub -D warnings
-cargo test --offline -p sonata-core -p sonata-runtime -p sonata-desktop -p sonata-tui -p sonata-android
+cargo test --workspace
 cd android && ./gradlew testFossDebugUnitTest testGmsDebugUnitTest :app:lintFossDebug :app:lintGmsDebug --console=plain
 ```
 

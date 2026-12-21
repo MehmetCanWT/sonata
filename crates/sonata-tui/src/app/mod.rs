@@ -35,7 +35,7 @@ use sonata_core::providers::ytmusic::YtMusicClient;
 use sonata_core::providers::{build_http_client, CatalogProvider, Playlist, ProviderSource, Track};
 use sonata_core::redaction::sensitive_text;
 use sonata_core::scrobble::{ScrobbleClient, ScrobbleConfig};
-use sonata_core::stats::{StatsDb, StatsSummary, StatsWindow};
+use sonata_core::stats::{StatsDb, StatsSummary, StatsWindow, TasteProfileSummary};
 use sonata_core::updater::UpdateCheckResult;
 use sonata_runtime::auth::extract_browser_cookies;
 use sonata_runtime::automix::AutomixService;
@@ -158,6 +158,7 @@ pub(crate) struct App {
     pub spotify: SpotifyClient,
     pub resolver: LinuxStreamResolver,
     pub cache_db: Option<CacheDb>,
+    pub automix_service: AutomixService,
     pub session: PlaybackSessionHandle,
     pub pending_session_cmds: VecDeque<SessionCommand>,
     pub tx: mpsc::UnboundedSender<AppEvent>,
@@ -219,7 +220,10 @@ pub(crate) struct App {
     pub stats_db: Option<StatsDb>,
     pub stats_window: StatsWindow,
     pub stats_summary: StatsSummary,
+    pub taste_profile: Option<TasteProfileSummary>,
     pub stats_loading: bool,
+    pub(crate) motif_inflight_key: Option<(u64, String)>,
+    pub(crate) verse_inflight_key: Option<(u64, String, String)>,
     pub connect_handle: Option<ConnectHandle>,
     pub connect_cmd_rx: Option<mpsc::Receiver<ConnectCommand>>,
     pub connect_pair_rx: Option<watch::Receiver<Vec<PendingPairRequest>>>,
@@ -231,9 +235,6 @@ pub(crate) struct App {
     pub connect_error: Option<String>,
     pub pending_connect_seek: Option<(String, f64)>,
     pub last_connect_publish: Instant,
-    pub automix_service: AutomixService,
-    pub automix_downloading: bool,
-    pub automix_error: Option<String>,
     pub mixing_state: Option<MixingState>,
     pub last_session_persist_at: Option<std::time::Instant>,
     #[cfg(test)]
@@ -317,7 +318,7 @@ impl App {
     }
 
     fn new_with_paths(
-        config: AppConfig,
+        mut config: AppConfig,
         picker: Picker,
         tx: mpsc::UnboundedSender<AppEvent>,
         driver: Arc<dyn PlaybackAudioDriver>,
@@ -325,6 +326,7 @@ impl App {
         paths: CorePaths,
         enable_integrations: bool,
     ) -> (Self, mpsc::Receiver<SessionEvent>) {
+        config.motion_covers = true;
         let themes = Theme::load_for_tui(&paths.themes_dir());
         let base_theme = themes
             .iter()
@@ -425,6 +427,8 @@ impl App {
         session_cfg.initial_gapless = config.gapless_enabled;
         session_cfg.initial_crossfade_secs = sanitize_crossfade_secs(config.crossfade_secs);
         session_cfg.initial_automix_enabled = config.automix_enabled;
+        session_cfg.initial_motif_enabled = config.motif_enabled;
+        session_cfg.initial_verse_enabled = config.verse_enabled;
         session_cfg.set_automix_service(Some(automix_service.clone()));
         session_cfg.initial_eq_enabled = config.eq_enabled;
         session_cfg.initial_eq_bands_db = sanitize_eq_bands(config.eq_bands_db);
@@ -583,6 +587,7 @@ impl App {
             collection_download_tasks: std::collections::HashMap::new(),
             downloads_total_bytes: 0,
             discord_rpc,
+            automix_service,
             playback_speed: initial_speed,
             skip_silence: initial_skip_silence,
             video_mode: false,
@@ -629,7 +634,10 @@ impl App {
             stats_db: None,
             stats_window: StatsWindow::Week,
             stats_summary: StatsSummary::default(),
+            taste_profile: None,
             stats_loading: true,
+            motif_inflight_key: None,
+            verse_inflight_key: None,
             connect_handle: None,
             connect_cmd_rx: None,
             connect_pair_rx: None,
@@ -641,9 +649,6 @@ impl App {
             connect_error: None,
             pending_connect_seek: None,
             last_connect_publish: Instant::now(),
-            automix_service,
-            automix_downloading: false,
-            automix_error: None,
             mixing_state: None,
             last_session_persist_at: None,
             #[cfg(test)]
@@ -1054,17 +1059,62 @@ impl App {
                         }
                         self.lyrics = lyrics;
                     }
-                    self.translated_lyrics = None;
-                    self.romanized_lyrics = None;
-                    self.lyrics_cache_rev = self.lyrics_cache_rev.wrapping_add(1);
-                    self.lyrics_layout_cache = None;
-                    self.lyrics_scroll_init = false;
-                    self.lyrics_scroll_target = 0.0;
-                    self.lyrics_scroll_vel = 0.0;
-                    self.lyrics_prev_active = None;
-                    self.lyrics_cur_active = None;
-                    self.lyrics_manual_scroll_until = None;
-                    self.refresh_lyrics_transforms();
+                    self.reset_lyrics_display_and_refresh_transforms();
+                    self.maybe_align_current_lyrics_with_verse();
+                }
+            }
+            AppEvent::VerseLyricsAligned {
+                play_seq,
+                track_id,
+                lyrics_hash,
+                lines,
+            } => {
+                if self
+                    .verse_inflight_key
+                    .as_ref()
+                    .is_some_and(|(seq, tid, h)| {
+                        *seq == play_seq && tid == &track_id && h == &lyrics_hash
+                    })
+                {
+                    self.verse_inflight_key = None;
+                }
+                if play_seq != self.play_seq || !self.config.verse_enabled {
+                    return;
+                }
+                let Some(lines) = lines else {
+                    return;
+                };
+                if lines.is_empty()
+                    || !self
+                        .playback
+                        .current_track()
+                        .is_some_and(|t| t.id == track_id)
+                {
+                    return;
+                }
+                let current_hash = match &self.lyrics {
+                    LyricsState::Plain(plain)
+                        if sonata_core::lyrics::should_run_verse_alignment(&self.lyrics) =>
+                    {
+                        sonata_core::lyrics::align::hash_plain_lyrics(plain)
+                    }
+                    _ => return,
+                };
+                if current_hash != lyrics_hash {
+                    return;
+                }
+                self.lyrics = LyricsState::Synced(lines);
+                self.reset_lyrics_display_and_refresh_transforms();
+                self.listen_telemetry.invalidate_lyrics_export();
+                self.export_now_playing();
+            }
+            AppEvent::MotifAnalysisFinished { play_seq, track_id } => {
+                if self
+                    .motif_inflight_key
+                    .as_ref()
+                    .is_some_and(|(seq, tid)| *seq == play_seq && tid == &track_id)
+                {
+                    self.motif_inflight_key = None;
                 }
             }
             AppEvent::LyricsTranslated {
@@ -1353,34 +1403,17 @@ impl App {
                         self.catalog.active_provider().display_name(),
                         &title,
                     );
+                    self.sync_track_feedback_to_stats(&track, true);
                     self.trigger_auto_download_liked_track(track);
                 } else {
                     self.status_line =
                         sonata_runtime::i18n::fmt_removed_from_liked(self.config.language, &title);
+                    self.sync_track_feedback_to_stats(&track, false);
                     self.detach_liked_track_and_prune(track_id);
                 }
             }
             AppEvent::LikedPlaylistFetched(tracks) => {
                 self.sync_liked_music_auto_downloads(tracks, true);
-            }
-            AppEvent::AutomixModelsDownloadFinished(res) => {
-                self.automix_downloading = false;
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                match res {
-                    Ok(_) => {
-                        self.automix_error = None;
-                        self.status_line = s.automix_models_downloaded_notice.to_string();
-                    }
-                    Err(err) => {
-                        let localized = sonata_runtime::i18n::localize_automix_error(
-                            self.config.language,
-                            &err,
-                        );
-                        self.automix_error = Some(localized.clone());
-                        self.status_line =
-                            format!("{}: {localized}", s.automix_models_download_failed);
-                    }
-                }
             }
             AppEvent::PlaylistTrackAddedToSynced { playlist_id, track } => {
                 let norm_id =
@@ -1717,6 +1750,9 @@ impl App {
                     self.stats_loading = false;
                 }
             }
+            AppEvent::TasteProfileLoaded(profile) => {
+                self.taste_profile = profile;
+            }
             AppEvent::ScrobbleError(err) => {
                 self.scrobble_last_error = err;
             }
@@ -1835,7 +1871,12 @@ impl App {
                         self.status_line = s.provider_tidal_waiting.to_string();
                     }
                     Err(err) => {
-                        self.status_line = s.provider_tidal_poll_failed.replace("{err}", &err);
+                        if err == s.provider_tidal_expired {
+                            self.tidal_device_auth = None;
+                            self.status_line = err;
+                        } else {
+                            self.status_line = s.provider_tidal_poll_failed.replace("{err}", &err);
+                        }
                     }
                 }
             }
@@ -2068,6 +2109,24 @@ impl App {
                 || self.lyrics_scroll_vel.abs() > 0.08)
     }
 
+    pub(crate) fn has_active_animated_artwork(&self) -> bool {
+        !self.anim_art_frames.is_empty()
+    }
+
+    pub(crate) fn tick_animated_artwork(&mut self) -> bool {
+        if self.anim_art_frames.is_empty() {
+            return false;
+        }
+        let step_interval =
+            std::time::Duration::from_secs_f32(1.0 / self.anim_fps.clamp(8.0, 24.0));
+        if self.last_anim_step.elapsed() >= step_interval {
+            self.anim_art_idx = (self.anim_art_idx + 1) % self.anim_art_frames.len();
+            self.last_anim_step = Instant::now();
+            return true;
+        }
+        false
+    }
+
     pub(crate) fn tick_playback(&mut self) -> bool {
         if self.playback.paused
             || self.playback.loading_track
@@ -2102,15 +2161,7 @@ impl App {
                 }
             }
         }
-        let step_interval =
-            std::time::Duration::from_secs_f32(1.0 / self.anim_fps.clamp(8.0, 24.0));
-        if !self.anim_art_frames.is_empty()
-            && self.config.motion_covers
-            && !self.config.reduce_motion
-            && self.last_anim_step.elapsed() >= step_interval
-        {
-            self.anim_art_idx = (self.anim_art_idx + 1) % self.anim_art_frames.len();
-            self.last_anim_step = Instant::now();
+        if self.tick_animated_artwork() {
             visual_dirty = true;
         }
         visual_dirty
@@ -2175,9 +2226,36 @@ impl App {
         };
         self.stats_loading = true;
         let tx = self.tx.clone();
+        let scope = self.catalog.active_provider().as_key().to_string();
         tokio::task::spawn_blocking(move || {
             let summary = db.query_summary(window).unwrap_or_default();
+            let taste = load_taste_profile_summary(&db, &scope);
             let _ = tx.send(AppEvent::StatsLoaded { window, summary });
+            let _ = tx.send(AppEvent::TasteProfileLoaded(taste));
+        });
+    }
+
+    pub(crate) fn sync_track_feedback_to_stats(&self, track: &Track, liked: bool) {
+        let Some(db) = self.stats_db.clone() else {
+            return;
+        };
+        let track_id = track.id.clone();
+        let title = track.title.clone();
+        let artist = track.artist.clone();
+        let scope = self.catalog.active_provider().as_key().to_string();
+        let tx = self.tx.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Err(err) = db.set_track_feedback(&track_id, &title, &artist, liked, false) {
+                tracing::debug!(
+                    client = "tui",
+                    track_id = %track_id,
+                    error = %err,
+                    "failed to sync track feedback to stats.db"
+                );
+            } else {
+                let taste = load_taste_profile_summary(&db, &scope);
+                let _ = tx.send(AppEvent::TasteProfileLoaded(taste));
+            }
         });
     }
 
@@ -2513,6 +2591,18 @@ impl App {
             }
         }
     }
+}
+
+fn load_taste_profile_summary(db: &StatsDb, scope: &str) -> Option<TasteProfileSummary> {
+    let profile = db
+        .load_user_taste_profile(scope)
+        .ok()
+        .flatten()
+        .or_else(|| db.load_user_taste_profile("global").ok().flatten())?;
+    if profile.sample_count == 0 {
+        return None;
+    }
+    Some(sonata_core::stats::summarize_taste_profile(&profile))
 }
 
 pub(crate) fn validated_https_url(raw: &str) -> Option<String> {
@@ -3031,5 +3121,128 @@ mod tests {
             app.browser_label
         );
         assert_ne!(app.browser_label, s.guest_no_browser_login);
+    }
+
+    #[tokio::test]
+    async fn animated_artwork_always_enabled_and_advances_when_paused_or_reduce_motion() {
+        use std::time::{Duration, Instant};
+
+        let cfg = AppConfig {
+            motion_covers: false,
+            reduce_motion: true,
+            ..AppConfig::default()
+        };
+        let (mut app, _srx, _arx) = App::new_for_test(cfg);
+        assert!(app.config.motion_covers);
+        assert!(app.config.reduce_motion);
+
+        app.playback.paused = true;
+        assert!(!app.has_active_animated_artwork());
+        assert!(!app.tick_animated_artwork());
+
+        app.anim_art_frames = vec![(None, vec![1]), (None, vec![2]), (None, vec![3])];
+        app.anim_art_idx = 0;
+        app.anim_fps = 12.0;
+        app.last_anim_step = Instant::now() - Duration::from_secs(1);
+
+        assert!(app.has_active_animated_artwork());
+        assert!(app.tick_animated_artwork());
+        assert_eq!(app.anim_art_idx, 1);
+
+        // Immediately after stepping, interval has not elapsed yet.
+        assert!(!app.tick_animated_artwork());
+        assert_eq!(app.anim_art_idx, 1);
+
+        // Wrap-around still works while paused with reduce_motion enabled.
+        app.last_anim_step = Instant::now() - Duration::from_secs(1);
+        assert!(app.tick_animated_artwork());
+        assert_eq!(app.anim_art_idx, 2);
+        app.last_anim_step = Instant::now() - Duration::from_secs(1);
+        assert!(app.tick_animated_artwork());
+        assert_eq!(app.anim_art_idx, 0);
+    }
+
+    #[tokio::test]
+    async fn like_mutation_syncs_explicit_feedback_to_stats_db_and_ignores_errors() {
+        let (mut app, _srx, _arx) = App::new_for_test(AppConfig::default());
+        let db = sonata_core::stats::StatsDb::open_with_paths(&app.paths).expect("stats db");
+        app.stats_db = Some(db.clone());
+
+        let track = Track {
+            id: "ytm-feedback-1".to_string(),
+            title: "Midnight Signal".to_string(),
+            artist: "Sonata Synth".to_string(),
+            album: "Wave".to_string(),
+            album_id: None,
+            duration_secs: Some(195),
+            thumbnail_url: None,
+            source: ProviderSource::YouTubeMusic,
+            liked: false,
+            is_explicit: false,
+            set_video_id: None,
+            audio_badge: None,
+        };
+
+        // Failed remote mutation must not record feedback.
+        app.handle_app_event(AppEvent::LikeMutationFinished {
+            track: track.clone(),
+            track_id: track.id.clone(),
+            title: track.title.clone(),
+            target_liked: true,
+            vllm_restore: None,
+            error: Some("network error".to_string()),
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        assert!(db.list_liked_keys().expect("list liked").is_empty());
+
+        // Successful like records track_feedback in StatsDb.
+        app.handle_app_event(AppEvent::LikeMutationFinished {
+            track: track.clone(),
+            track_id: track.id.clone(),
+            title: track.title.clone(),
+            target_liked: true,
+            vllm_restore: None,
+            error: None,
+        });
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !db
+            .list_liked_keys()
+            .expect("list liked")
+            .iter()
+            .any(|k| k == "ytm-feedback-1")
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(db
+            .list_liked_keys()
+            .expect("list liked")
+            .iter()
+            .any(|k| k == "ytm-feedback-1"));
+
+        // Successful unlike clears liked flag in StatsDb.
+        app.handle_app_event(AppEvent::LikeMutationFinished {
+            track: track.clone(),
+            track_id: track.id.clone(),
+            title: track.title.clone(),
+            target_liked: false,
+            vllm_restore: None,
+            error: None,
+        });
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while db
+            .list_liked_keys()
+            .expect("list liked")
+            .iter()
+            .any(|k| k == "ytm-feedback-1")
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(!db
+            .list_liked_keys()
+            .expect("list liked")
+            .iter()
+            .any(|k| k == "ytm-feedback-1"));
     }
 }

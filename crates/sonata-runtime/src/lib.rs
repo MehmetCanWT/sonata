@@ -1,4 +1,4 @@
-//! Linux runtime adapters shared by `sonata-tui` and `sonata-desktop`.
+//! Linux runtime adapters shared by `sonata-tui` and GPUI Desktop (`sonata-gpui`).
 //!
 //! 1. **Config & Telemetry** (`config`, `telemetry`, `hyprland`): TOML/XDG application config,
 //!    cross-distro binary lookup, persistent file logging, and Hyprland compositor IPC.
@@ -24,6 +24,7 @@ pub mod extensions;
 pub mod hyprland;
 pub mod i18n;
 pub mod media;
+pub mod models;
 pub mod mpris;
 pub mod player;
 pub mod process;

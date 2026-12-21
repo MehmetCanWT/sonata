@@ -1,6 +1,6 @@
 # Sonata Cross-Platform Architecture & Porting Plan
 
-Sonata separates its portable Rust engine (`sonata-core`) from OS-specific runtime adapters (`sonata-runtime`) and platform UI shells (`sonata-desktop`, `sonata-tui`, and `android/`). This layout allows Android, Linux, macOS, and Windows clients to share one networking, provider, caching, lyrics, scrobbling, and playback-state core without duplicating business logic.
+Sonata separates its portable Rust engine (`sonata-core`) from OS-specific runtime adapters (`sonata-runtime`) and platform UI shells (`crates/sonata-gpui`, `sonata-tui`, and `android/`). This layout allows Android, Linux, macOS, and Windows clients to share one networking, provider, caching, lyrics, scrobbling, and playback-state core without duplicating business logic.
 
 ## 1. Why `sonata-core` Is Already OS-Portable
 
@@ -21,7 +21,7 @@ Enforced automatically by [`scripts/check_boundaries.sh`](../scripts/check_bound
 
 ## 2. Thin `sonata-runtime` Platform Shim Plan
 
-`crates/sonata-runtime` already isolates OS-specific integrations behind clean traits and focused modules (`PlaybackAudioDriver`, `PlaybackStreamSource`, `auth/browser.rs`, `config.rs`, `discord.rs`, `connect.rs`). Extending desktop/TUI support to macOS and Windows requires adding `#[cfg(target_os = ...)]` backend shims in `sonata-runtime` and window-chrome hooks in `sonata-desktop` while leaving `sonata-core` untouched.
+`crates/sonata-runtime` already isolates OS-specific integrations behind clean traits and focused modules (`PlaybackAudioDriver`, `PlaybackStreamSource`, `auth/browser.rs`, `config.rs`, `discord.rs`, `connect.rs`). Extending desktop/TUI support to macOS and Windows requires adding `#[cfg(target_os = ...)]` backend shims in `sonata-runtime` and platform integration hooks in `crates/sonata-gpui` while leaving `sonata-core` untouched.
 
 ### 2.1 Shared Trait Seams in `sonata-runtime`
 
@@ -30,7 +30,7 @@ Enforced automatically by [`scripts/check_boundaries.sh`](../scripts/check_bound
 | Audio playback | `MpvController` (`player/mpv.rs`) via Unix JSON-IPC socket | `PlaybackAudioDriver` trait (`player/session/mod.rs`) |
 | Stream fallback & JS cipher | `LinuxStreamResolver` (`process/ytdlp.rs`) & `CliJsCipherBridge` (`process/cipher.rs`) | `PlaybackStreamSource` trait + `ResolverProfile` |
 | Secret & cookie persistence | `0o600`/`0o700` files in `auth/cookies.rs` + `auth/browser.rs` | OS keychain / credential store shim + browser DB reader |
-| Media keys & OS integration | `mpris.rs` (`mpris-server` D-Bus on Linux, `souvlaki` on macOS/Windows) & `tray.rs` (Tauri `tray-icon`) | Platform media-session & tray adapters in `sonata-desktop/src/integrations/` |
+| Media keys & OS integration | `mpris-server` D-Bus on Linux, native media controls & tray in `crates/sonata-gpui` | Platform media-session & tray adapters in `crates/sonata-gpui` |
 | Discord Rich Presence | Unix domain sockets `$XDG_RUNTIME_DIR/discord-ipc-*` (`discord.rs`) | Transport enum: Unix socket (Linux/macOS) vs named pipe (Windows) |
 
 ### 2.2 macOS Shim Plan (`target_os = "macos"`)
@@ -42,8 +42,8 @@ Enforced automatically by [`scripts/check_boundaries.sh`](../scripts/check_bound
 2. **Credential Storage (Keychain) & Browser Cookies**:
    - Store YouTube Music `SAPISID` cookies, Spotify `sp_dc`, and Last.fm / ListenBrainz API secrets in macOS Keychain Services (`SecItemAdd`, `SecItemCopyMatching`, `SecItemUpdate`) under service `dev.sonata.Desktop`.
    - Extend `auth/browser.rs` to probe macOS browser profiles (`~/Library/Application Support/Google/Chrome`, `Firefox`, `Arc`, `BraveSoftware`, and `~/Library/Cookies/Cookies.binarycookies` when Full Disk Access is granted).
-3. **Tauri v2 Window & Sidecar Packaging (`NSWindow` / WebKit)**:
-   - Configure `crates/sonata-desktop/tauri.conf.json` for the native macOS WebKit webview, Tauri system tray, `souvlaki` `MPNowPlayingInfoCenter` media controls, and bundled `mpv`/`yt-dlp`/`ffmpeg` sidecars.
+3. **Native GPUI Window & Packaging (`NSWindow` / Metal)**:
+   - Build `crates/sonata-gpui` natively on macOS with Metal rendering, native menu bar / tray controls, and bundled `mpv`/`yt-dlp`/`ffmpeg` and ONNX model assets.
 4. **Packaging & Updates**:
    - Bundle `sonata-desktop` and `sonata` into `Sonata.app` (universal `aarch64-apple-darwin` + `x86_64-apple-darwin` `.dmg`), notarized via `codesign` + `notarytool`, with `sonata_core::updater` targeting the `.dmg` / `.tar.gz` GitHub Release assets.
 
@@ -51,14 +51,14 @@ Enforced automatically by [`scripts/check_boundaries.sh`](../scripts/check_bound
 
 1. **Audio Output (WASAPI) & Media Controls**:
    - Implement `WasapiAudioDriver` behind `PlaybackAudioDriver` using Windows Audio Session API (`IAudioClient` / `IAudioRenderClient` in shared or exclusive event-driven mode), or `mpv --ao=wasapi` over a Windows named pipe (`\\.\pipe\sonata-mpv-<pid>`) as an interim backend.
-   - Integrate `Windows.Media.SystemMediaTransportControls` (SMTC) in `sonata-desktop/src/integrations/` for the Windows volume flyout, lock screen, and hardware media keys.
+   - Integrate `Windows.Media.SystemMediaTransportControls` (SMTC) in `crates/sonata-gpui` for the Windows volume flyout, lock screen, and hardware media keys.
 2. **Credential Manager & Restricted File ACLs**:
    - Store session tokens and scrobbling secrets in Windows Credential Manager (`CredWriteW` / `CredReadW` / `CredDeleteW` via `windows` crate), or encrypt local fallback files via DPAPI (`CryptProtectData`) with explicit user-only NTFS DACLs (`LocalAlloc` + `SetNamedSecurityInfoW`) wherever Unix `0o600`/`0o700` modes do not apply.
    - Extend `auth/browser.rs` to locate Chromium/Edge/Firefox profiles under `%LOCALAPPDATA%` and `%APPDATA%` (handling Chromium App-Bound Encryption via DPAPI/COM elevation or WebView2 login fallback).
 3. **Window Material (Mica), Taskbar Identity (`AppUserModelID`), & IPC**:
    - On Windows 11 (`>= 22621`), call `DwmSetWindowAttribute` with `DWMWA_SYSTEMBACKDROP_TYPE` (`DWMSBT_MAINWINDOW` for Mica or `DWMSBT_TRANSIENTWINDOW` for Acrylic) and `DWMWA_USE_IMMERSIVE_DARK_MODE` to match `Sonata Glass` translucency.
-   - Call `SetCurrentProcessExplicitAppUserModelID("dev.sonata.Desktop")` at startup in `sonata-desktop/src/main.rs` so taskbar pinning, Start Menu shortcuts, SMTC attribution, and Windows toast notifications bind to a single identity.
-   - Use Tauri's native Windows tray (`tray-icon`) and `souvlaki` SMTC integration alongside `sonata-runtime/src/discord.rs` and `sonata-runtime/src/player/mpv.rs` Windows named-pipe transports (`\\?\pipe\discord-ipc-0`..`9` and `\\.\pipe\sonata-mpv-<pid>`).
+   - Set `AppUserModelID("dev.sonata.Desktop")` at startup on Windows so taskbar pinning, Start Menu shortcuts, SMTC attribution, and Windows toast notifications bind to a single identity.
+   - Pair native Windows tray and SMTC integration in `crates/sonata-gpui` with `sonata-runtime/src/discord.rs` and `sonata-runtime/src/player/mpv.rs` Windows named-pipe transports (`\\?\pipe\discord-ipc-0`..`9` and `\\.\pipe\sonata-mpv-<pid>`).
 4. **Packaging**:
    - Package `sonata-desktop.exe` and `sonata.exe` via WiX / MSIX installer or portable `.zip` on `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc`.
 

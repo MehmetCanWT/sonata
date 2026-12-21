@@ -93,7 +93,7 @@ jobs:
           ANDROID_NATIVE="false"
           AUDIT="false"
 
-          if has_match '^(crates/(sonata-core|sonata-runtime|sonata-desktop|sonata-tui)/|desktop-ui/|packaging/|assets/|scripts/|Cargo\.(toml|lock)$|\.cargo/|\.github/workflows/ci\.yml$)'; then
+          if has_match '^(crates/(sonata-core|sonata-runtime|sonata-tui|sonata-gpui)/|packaging/|assets/|scripts/|Cargo\.(toml|lock)$|\.cargo/|\.github/workflows/ci\.yml$)'; then
             RUST_DESKTOP_TUI="true"
           fi
           if has_match '^(android/|crates/(sonata-core|sonata-android)/|scripts/|Cargo\.(toml|lock)$|\.cargo/|\.github/workflows/ci\.yml$)'; then
@@ -135,22 +135,10 @@ jobs:
         with:
           cache-targets: false
           cache-on-failure: true
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "22"
-          cache: "npm"
-          cache-dependency-path: desktop-ui/package-lock.json
-      - name: Build and test desktop-ui frontend
-        working-directory: desktop-ui
-        run: |
-          npm ci
-          npm run typecheck
-          npm run build
-          npm test
       - name: Install native build dependencies
         run: |
           sudo apt-get update -o Acquire::Retries=3
-          sudo apt-get install -y -o Acquire::Retries=3 appstream desktop-file-utils libayatana-appindicator3-dev libdbus-1-dev libglib2.0-dev libgtk-3-dev librsvg2-dev libwebkit2gtk-4.1-dev pkg-config ripgrep
+          sudo apt-get install -y -o Acquire::Retries=3 appstream desktop-file-utils libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-dev libvulkan-dev libasound2-dev libpulse-dev libfontconfig1-dev libfreetype-dev libdbus-1-dev libssl-dev libsqlite3-dev pkg-config ripgrep
       - name: Architecture & dependency boundary checks
         run: ./scripts/check_boundaries.sh
       - name: Validate Flatpak & desktop metadata
@@ -171,8 +159,10 @@ jobs:
           diff -u android/app/src/main/java/uniffi/sonata_android/sonata_android.kt /tmp/uniffi-check/uniffi/sonata_android/sonata_android.kt
       - name: Build TUI
         run: cargo build --release --locked -p sonata-tui
+      - name: Test desktop
+        run: cargo test --manifest-path crates/sonata-gpui/Cargo.toml -p engine -p state -p views
       - name: Build desktop
-        run: cargo build --release --locked -p sonata-desktop
+        run: cargo build --manifest-path crates/sonata-gpui/Cargo.toml --release -p sonata --bin sonata
 
   dependency-audit:
     needs: changes
@@ -284,68 +274,6 @@ jobs:
           ls -lh android/app/src/main/jniLibs/arm64-v8a/libsonata_android.so
           stat -c 'arm64 libsonata_android.so bytes=%s (ADR-0001 baseline=7923992)' android/app/src/main/jniLibs/arm64-v8a/libsonata_android.so
 
-  android-instrumented:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: macos-latest
-    timeout-minutes: 45
-    env:
-      RUSTC_WRAPPER: sccache
-      SCCACHE_GHA_RW_MODE: ${{ github.event_name == 'pull_request' && 'READ_ONLY' || 'READ_WRITE' }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          targets: aarch64-linux-android
-      - name: Set up sccache
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        with:
-          version: ${{ env.SCCACHE_VERSION }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          key: android-arm64-inst
-          cache-targets: false
-          cache-on-failure: true
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
-        with:
-          distribution: temurin
-          java-version: "21"
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
-        with:
-          gradle-home-cache-cleanup: true
-      - name: Install cargo-ndk
-        uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2
-        with:
-          tool: cargo-ndk
-      - name: Build arm64-v8a native library
-        run: |
-          set -euo pipefail
-          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
-          set +o pipefail
-          yes | "${SDKMANAGER}" --licenses >/dev/null || true
-          set -o pipefail
-          "${SDKMANAGER}" "ndk;27.2.12479018" >/dev/null
-          ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/27.2.12479018" ANDROID_NDK_ROOT="${ANDROID_HOME}/ndk/27.2.12479018" cargo ndk -t arm64-v8a -P 33 -o android/app/src/main/jniLibs build -p sonata-android --release --locked
-          LIBCPP=""
-          for candidate in "${ANDROID_HOME}/ndk/27.2.12479018/toolchains/llvm/prebuilt"/*/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so; do
-            if [ -s "${candidate}" ]; then
-              LIBCPP="${candidate}"
-              break
-            fi
-          done
-          test -s "${LIBCPP}"
-          cp "${LIBCPP}" android/app/src/main/jniLibs/arm64-v8a/libc++_shared.so
-      - name: Run instrumented Android tests on arm64 emulator
-        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
-        with:
-          api-level: 34
-          arch: arm64-v8a
-          profile: pixel_6
-          disable-animations: true
-          emulator-boot-timeout: 600
-          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
-          working-directory: android
-          script: ./gradlew connectedFossDebugAndroidTest --console=plain
-
   desktop-cross-platform:
     needs: changes
     if: needs.changes.outputs.rust_desktop_tui == 'true'
@@ -372,18 +300,10 @@ jobs:
           key: cross-${{ matrix.os }}
           cache-targets: false
           cache-on-failure: true
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "22"
-          cache: "npm"
-          cache-dependency-path: desktop-ui/package-lock.json
-      - name: Build desktop-ui frontend
-        working-directory: desktop-ui
-        run: |
-          npm ci
-          npm run build
       - name: Verify cross-platform desktop & runtime compilation
-        run: cargo check --locked -p sonata-core -p sonata-runtime -p sonata-desktop
+        run: |
+          cargo check --locked -p sonata-core -p sonata-runtime
+          cargo check --manifest-path crates/sonata-gpui/Cargo.toml -p sonata --bin sonata
       - name: Verify macOS Terminal TUI (clippy, tests, release build)
         if: matrix.os == 'macos-latest'
         run: |

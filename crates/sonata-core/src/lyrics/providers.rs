@@ -32,7 +32,7 @@ use std::time::Duration;
 const KRC_CIPHER: [u8; 16] = *b"@Gaw^2tGQ61-\xce\xd2ni";
 const MAX_KRC_BYTES: u64 = 2 * 1024 * 1024;
 const SONATA_LYRICS_UA: &str = concat!("Sonata/", env!("CARGO_PKG_VERSION"), " (lyrics lookup)");
-const LRCRED_DURATION_TOLERANCE_SECS: f64 = 3.5;
+const LRCRED_DURATION_TOLERANCE_SECS: f64 = 7.0;
 const MAX_TTML_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_LYRICS_JSON_BYTES: usize = 2 * 1024 * 1024;
 const MAX_GENIUS_SEARCH_BYTES: usize = 1024 * 1024;
@@ -57,12 +57,24 @@ fn is_safe_ttml_url(raw: &str) -> bool {
 fn safe_ttml_client() -> &'static Client {
     static CLIENT: OnceLock<Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(6))
-            .connect_timeout(Duration::from_secs(4))
+        crate::providers::http_client_builder()
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 3 {
+                    attempt.stop()
+                } else if is_safe_ttml_url(attempt.url().as_str()) {
+                    attempt.follow()
+                } else {
+                    attempt.stop()
+                }
+            }))
+            .timeout(Duration::from_secs(4))
+            .connect_timeout(Duration::from_secs(3))
             .build()
-            .unwrap_or_else(|_| Client::new())
+            .unwrap_or_else(|_| {
+                crate::providers::http_client_builder()
+                    .build()
+                    .expect("ttml http client")
+            })
     })
 }
 
@@ -225,6 +237,71 @@ pub async fn fetch_lrcred_synced(
                 .await
                 .ok()?;
         matched_url = pick_lrcred_url_from_hits(payload.hits, clean_title, artist, duration_secs);
+    }
+
+    if matched_url.is_none() {
+        let mut params = vec![("track", clean_title)];
+        if !clean_artist.is_empty() && !clean_artist.eq_ignore_ascii_case("unknown artist") {
+            params.push(("artist", clean_artist));
+        }
+        let dur_str = duration_secs.filter(|&d| d > 0).map(|d| d.to_string());
+        if let Some(d) = dur_str.as_deref() {
+            params.push(("duration", d));
+        }
+        if let Ok(resp) = http
+            .get("https://lrc.red/api/v1")
+            .query(&params)
+            .header("User-Agent", SONATA_LYRICS_UA)
+            .timeout(Duration::from_millis(2800))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(val) = crate::providers::read_response_json_limited::<Value>(
+                    resp,
+                    MAX_LYRICS_JSON_BYTES,
+                    "lrc.red",
+                )
+                .await
+                {
+                    if let Some(results) = val.get("results").and_then(Value::as_array) {
+                        let target_dur = duration_secs.filter(|&d| d > 0).map(|d| d as f64);
+                        matched_url = results.iter().find_map(|item| {
+                            let url = item.get("lyricsUrl").and_then(Value::as_str)?;
+                            if !is_safe_ttml_url(url) {
+                                return None;
+                            }
+                            let t = item.get("track_name").and_then(Value::as_str)?;
+                            let a = item
+                                .get("artist_name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            let d = item
+                                .get("duration")
+                                .and_then(Value::as_f64)
+                                .filter(|&d| d > 0.0)
+                                .map(|d| d.round() as u64);
+                            let dur_ok = match (target_dur, d) {
+                                (Some(td), Some(cd)) => {
+                                    (td - cd as f64).abs() <= LRCRED_DURATION_TOLERANCE_SECS
+                                }
+                                _ => true,
+                            };
+                            (dur_ok
+                                && lyrics_candidate_matches(
+                                    clean_title,
+                                    clean_artist,
+                                    duration_secs,
+                                    t,
+                                    a,
+                                    d,
+                                ))
+                            .then(|| url.to_owned())
+                        });
+                    }
+                }
+            }
+        }
     }
 
     let best_url = matched_url?;
@@ -423,7 +500,7 @@ pub async fn fetch_betterlyrics_synced(
         .get("https://lyrics-api.boidu.dev/getLyrics")
         .query(&params)
         .header("User-Agent", SONATA_LYRICS_UA)
-        .timeout(Duration::from_millis(3500))
+        .timeout(Duration::from_millis(1800))
         .send()
         .await
         .ok()?;
@@ -539,7 +616,7 @@ async fn query_lyricsplus_mirror(
         .get(format!("{host}/v2/lyrics/get"))
         .query(&params)
         .header("User-Agent", SONATA_LYRICS_UA)
-        .timeout(Duration::from_millis(3500))
+        .timeout(Duration::from_millis(1800))
         .send()
         .await
         .ok()?;
@@ -1627,7 +1704,7 @@ fn is_allowed_genius_url(raw: &str) -> bool {
 fn genius_http_client() -> &'static Client {
     static CLIENT: OnceLock<Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        Client::builder()
+        crate::providers::http_client_builder()
             .redirect(reqwest::redirect::Policy::custom(|attempt| {
                 if attempt.previous().len() >= 5 || !is_allowed_genius_url(attempt.url().as_str()) {
                     attempt.stop()
@@ -1638,7 +1715,11 @@ fn genius_http_client() -> &'static Client {
             .timeout(Duration::from_secs(8))
             .connect_timeout(Duration::from_secs(5))
             .build()
-            .unwrap_or_else(|_| Client::new())
+            .unwrap_or_else(|_| {
+                crate::providers::http_client_builder()
+                    .build()
+                    .expect("genius http client")
+            })
     })
 }
 
@@ -1936,7 +2017,7 @@ pub async fn fetch_lrccx_synced(
         .get("https://api.lrc.cx/jsonapi")
         .query(&params)
         .header("User-Agent", SONATA_LYRICS_UA)
-        .timeout(Duration::from_millis(3800))
+        .timeout(Duration::from_millis(1800))
         .send()
         .await
         .ok()?;

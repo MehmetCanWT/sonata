@@ -1311,15 +1311,22 @@ internal fun CrimsonNowPlayingScreen(
                         modifier = Modifier.size(30.dp),
                     )
                 }
+                val repeatIsAutoplay = repeatMode == Player.REPEAT_MODE_OFF &&
+                    LocalNowPlayingExtras.current.settings.autoplayEnabled
                 IconButton(onClick = onRepeat) {
                     Icon(
-                        imageVector = if (repeatMode == Player.REPEAT_MODE_ONE) SonataIcons.RepeatOne else SonataIcons.Repeat,
-                        contentDescription = when (repeatMode) {
-                            Player.REPEAT_MODE_ALL -> strings.repeatAll
-                            Player.REPEAT_MODE_ONE -> strings.repeatOne
+                        imageVector = when {
+                            repeatMode == Player.REPEAT_MODE_ONE -> SonataIcons.RepeatOne
+                            repeatIsAutoplay -> SonataIcons.RepeatAutoplay
+                            else -> SonataIcons.Repeat
+                        },
+                        contentDescription = when {
+                            repeatMode == Player.REPEAT_MODE_ALL -> strings.repeatAll
+                            repeatMode == Player.REPEAT_MODE_ONE -> strings.repeatOne
+                            repeatIsAutoplay -> strings.autoplay
                             else -> strings.repeatOff
                         },
-                        tint = if (repeatMode != Player.REPEAT_MODE_OFF) crimsonAccent else Color.White.copy(alpha = 0.72f),
+                        tint = if (repeatMode != Player.REPEAT_MODE_OFF || repeatIsAutoplay) crimsonAccent else Color.White.copy(alpha = 0.72f),
                         modifier = Modifier.size(20.dp),
                     )
                 }

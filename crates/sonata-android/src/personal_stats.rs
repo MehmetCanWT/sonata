@@ -17,7 +17,7 @@ use sonata_core::mixes::{AcousticHint, MixBuildInput, MixEngine, DEFAULT_MIX_TRA
 use sonata_core::providers::local::parse_replaygain_tags;
 use sonata_core::providers::Track;
 use sonata_core::scrobble::{ScrobbleConfig, ScrobbleTrack};
-use sonata_core::stats::{PlayOutcome, StatsWindow};
+use sonata_core::stats::{canonical_track_key, PlayOutcome, StatsDb, StatsWindow};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -323,7 +323,7 @@ impl SonataAndroidEngine {
         let timestamp = played_at_unix.unwrap_or_else(Self::current_unix_secs);
         run_blocking("Play outcome record", move || {
             let db = Self::open_or_get_stats_db_blocking(&stats_db, &paths)?;
-            db.record_play_with_outcome(
+            db.record_play_with_outcome_and_thumb(
                 &core_track.id,
                 &core_track.title,
                 &core_track.artist,
@@ -335,6 +335,7 @@ impl SonataAndroidEngine {
                 outcome,
                 local_hour,
                 manual_select,
+                core_track.thumbnail_url.as_deref(),
             )?;
             Ok::<(), SonataAndroidError>(())
         })
@@ -343,27 +344,47 @@ impl SonataAndroidEngine {
 
     /// Generates offline-first Personalized User Mixes (On Repeat, Forgotten Favorites, Discovery,
     /// Time of Day, and Taste Cluster Mixes) from local `stats.db` + active candidate pool.
+    #[allow(clippy::too_many_arguments)]
     pub async fn get_personal_mixes(
         &self,
         candidates: Vec<AndroidTrack>,
         liked_track_ids: Vec<String>,
+        disliked_track_ids: Vec<String>,
         local_hour: Option<u8>,
         force_refresh: bool,
+        scope_key: String,
+        motif_enabled: bool,
     ) -> Result<Vec<AndroidPersonalMix>, SonataAndroidError> {
         let stats_db = Arc::clone(&self.stats_db);
         let paths = self.paths.clone();
+        let cache_db = self.cache_db.clone();
         let core_candidates: Vec<Track> = candidates.into_iter().map(Track::from).collect();
         let liked_set: HashSet<String> = liked_track_ids.into_iter().collect();
+        let mut disliked_set: HashSet<String> = disliked_track_ids.into_iter().collect();
         let mixes = run_blocking("Personal mixes generate", move || {
             let db = Self::open_or_get_stats_db_blocking(&stats_db, &paths)?;
-            let acoustic_by_track_id: HashMap<String, AcousticHint> = HashMap::new();
+            if let Ok(keys) = db.list_disliked_keys() {
+                disliked_set.extend(keys);
+            }
+            let hints = load_mix_model_hints(cache_db.as_ref(), &db, &core_candidates);
+            let cover_url_by_track_id = cache_db
+                .as_ref()
+                .map(|db| db.get_track_covers_map())
+                .unwrap_or_default();
             let input = MixBuildInput {
                 candidates: core_candidates,
                 liked_track_ids: liked_set,
-                acoustic_by_track_id,
+                disliked_track_ids: disliked_set,
+                acoustic_by_track_id: hints.acoustic_by_id,
+                acoustic_by_canonical_key: hints.acoustic_by_key,
+                motif_by_track_id: hints.motifs_by_id,
+                motif_by_canonical_key: hints.motifs_by_key,
+                cover_url_by_track_id,
                 local_hour,
                 now_unix: None,
                 track_limit: DEFAULT_MIX_TRACK_LIMIT,
+                scope_key,
+                motif_enabled,
             };
             MixEngine::new(&db)
                 .generate_all(&input, force_refresh)
@@ -374,26 +395,47 @@ impl SonataAndroidEngine {
     }
 
     /// Rotates the deterministic seed for a single personalized mix without touching playback.
+    #[allow(clippy::too_many_arguments)]
     pub async fn refresh_personal_mix(
         &self,
         mix_id: String,
         candidates: Vec<AndroidTrack>,
         liked_track_ids: Vec<String>,
+        disliked_track_ids: Vec<String>,
         local_hour: Option<u8>,
+        scope_key: String,
+        motif_enabled: bool,
     ) -> Result<Option<AndroidPersonalMix>, SonataAndroidError> {
         let stats_db = Arc::clone(&self.stats_db);
         let paths = self.paths.clone();
+        let cache_db = self.cache_db.clone();
         let core_candidates: Vec<Track> = candidates.into_iter().map(Track::from).collect();
         let liked_set: HashSet<String> = liked_track_ids.into_iter().collect();
+        let mut disliked_set: HashSet<String> = disliked_track_ids.into_iter().collect();
         let refreshed = run_blocking("Personal mix refresh", move || {
             let db = Self::open_or_get_stats_db_blocking(&stats_db, &paths)?;
+            if let Ok(keys) = db.list_disliked_keys() {
+                disliked_set.extend(keys);
+            }
+            let hints = load_mix_model_hints(cache_db.as_ref(), &db, &core_candidates);
+            let cover_url_by_track_id = cache_db
+                .as_ref()
+                .map(|db| db.get_track_covers_map())
+                .unwrap_or_default();
             let input = MixBuildInput {
                 candidates: core_candidates,
                 liked_track_ids: liked_set,
-                acoustic_by_track_id: HashMap::new(),
+                disliked_track_ids: disliked_set,
+                acoustic_by_track_id: hints.acoustic_by_id,
+                acoustic_by_canonical_key: hints.acoustic_by_key,
+                motif_by_track_id: hints.motifs_by_id,
+                motif_by_canonical_key: hints.motifs_by_key,
+                cover_url_by_track_id,
                 local_hour,
                 now_unix: None,
                 track_limit: DEFAULT_MIX_TRACK_LIMIT,
+                scope_key,
+                motif_enabled,
             };
             MixEngine::new(&db)
                 .refresh_one(&mix_id, &input)
@@ -498,5 +540,84 @@ impl SonataAndroidEngine {
         .await
         .ok()
         .flatten()
+    }
+}
+
+fn to_acoustic_hint(ana: &sonata_core::automix::TrackAnalysis) -> AcousticHint {
+    let vocal_ratio = if ana.vocal_activity.is_empty() {
+        0.5
+    } else {
+        ana.vocal_activity.iter().copied().sum::<f32>() / (ana.vocal_activity.len() as f32)
+    };
+    AcousticHint {
+        bpm: ana.bpm.unwrap_or(0.0) as f32,
+        loudness_rms_db: ana.loudness_rms_db as f32,
+        vocal_ratio,
+    }
+}
+
+#[derive(Default)]
+struct MixModelHints {
+    acoustic_by_id: HashMap<String, AcousticHint>,
+    acoustic_by_key: HashMap<String, AcousticHint>,
+    motifs_by_id: HashMap<String, sonata_core::automix::MotifAnalysis>,
+    motifs_by_key: HashMap<String, sonata_core::automix::MotifAnalysis>,
+}
+
+fn load_mix_model_hints(
+    cache_db: Option<&sonata_core::cache::CacheDb>,
+    stats_db: &StatsDb,
+    candidates: &[Track],
+) -> MixModelHints {
+    let Some(cache) = cache_db else {
+        return MixModelHints::default();
+    };
+    let mut ids: Vec<String> = Vec::with_capacity(candidates.len());
+    let mut canonical_set: HashSet<String> = HashSet::new();
+    for track in candidates {
+        ids.push(track.id.clone());
+        let key = canonical_track_key(&track.title, &track.artist);
+        if !key.is_empty() {
+            canonical_set.insert(key);
+        }
+    }
+    if let Ok(events) = stats_db.query_play_events_for_mixes(2_500) {
+        for ev in events {
+            if !ev.canonical_key.trim().is_empty() {
+                canonical_set.insert(ev.canonical_key);
+            } else {
+                let key = canonical_track_key(&ev.title, &ev.artist);
+                if !key.is_empty() {
+                    canonical_set.insert(key);
+                }
+            }
+            if !ev.track_id.trim().is_empty() {
+                ids.push(ev.track_id);
+            }
+        }
+    }
+    ids.sort();
+    ids.dedup();
+    let canonical_keys: Vec<String> = canonical_set.into_iter().collect();
+
+    let motifs_by_id = cache.get_motif_analyses_for_ids(&ids);
+    let motifs_by_key = cache.get_motif_analyses_by_canonical_keys(&canonical_keys);
+    let analyses_by_id = cache.get_track_analyses_for_ids(&ids);
+    let analyses_by_key = cache.get_track_analyses_by_canonical_keys(&canonical_keys);
+
+    let acoustic_by_id: HashMap<String, AcousticHint> = analyses_by_id
+        .into_iter()
+        .map(|(k, v)| (k, to_acoustic_hint(&v)))
+        .collect();
+    let acoustic_by_key: HashMap<String, AcousticHint> = analyses_by_key
+        .into_iter()
+        .map(|(k, v)| (k, to_acoustic_hint(&v)))
+        .collect();
+
+    MixModelHints {
+        acoustic_by_id,
+        acoustic_by_key,
+        motifs_by_id,
+        motifs_by_key,
     }
 }

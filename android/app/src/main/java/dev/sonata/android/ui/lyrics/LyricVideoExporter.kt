@@ -64,8 +64,8 @@ enum class LyricShareFormat {
 
 enum class LyricShareStyle {
     GRADIENT,
-    APPLE,
-    SPOTIFY,
+    AMBIENT,
+    CLASSIC,
 }
 
 data class LyricShareLineItem(
@@ -123,11 +123,11 @@ internal data class LyricShareCardPalette(
     val gradientBottom: Color,
     val glowPrimary: Color,
     val glowSecondary: Color,
-    val appleBgBase: Color,
-    val appleBlobA: Color,
-    val appleBlobB: Color,
-    val spotifyCardBg: Color,
-    val spotifyAccentSheen: Color,
+    val ambientBgBase: Color,
+    val ambientBlobA: Color,
+    val ambientBlobB: Color,
+    val classicCardBg: Color,
+    val classicAccentSheen: Color,
     val strokeColor: Color,
 )
 
@@ -139,12 +139,12 @@ internal fun buildLyricShareCardPalette(artPalette: ArtworkPalette): LyricShareC
     val anchorTop = Color(0xFF1A1B22)
     val anchorBot = Color(0xFF0B0B10)
 
-    val spotifyBase = clampSpotifyColor(artPrimary, artSecondary)
-    val spotifySheen = clampSpotifySheen(spotifyBase)
+    val classicBase = clampClassicColor(artPrimary, artSecondary)
+    val classicSheen = clampClassicSheen(classicBase)
 
-    val appleBase = darkenColor(artDeep, 0.52f)
-    val appleBlobA = boostSaturation(artPrimary, targetMinSat = 0.46f, targetLightness = 0.44f)
-    val appleBlobB = boostSaturation(artSecondary, targetMinSat = 0.40f, targetLightness = 0.36f)
+    val ambientBase = darkenColor(artDeep, 0.52f)
+    val ambientBlobA = boostSaturation(artPrimary, targetMinSat = 0.46f, targetLightness = 0.44f)
+    val ambientBlobB = boostSaturation(artSecondary, targetMinSat = 0.40f, targetLightness = 0.36f)
 
     return LyricShareCardPalette(
         gradientTop = lerpCardColor(artDeep, anchorTop, 0.40f),
@@ -152,16 +152,16 @@ internal fun buildLyricShareCardPalette(artPalette: ArtworkPalette): LyricShareC
         gradientBottom = lerpCardColor(artDeep, anchorBot, 0.56f),
         glowPrimary = lerpCardColor(artPrimary, Color(0xFFEAEAF0), 0.24f),
         glowSecondary = lerpCardColor(artSecondary, Color(0xFFD2D4DC), 0.30f),
-        appleBgBase = appleBase,
-        appleBlobA = appleBlobA,
-        appleBlobB = appleBlobB,
-        spotifyCardBg = spotifyBase,
-        spotifyAccentSheen = spotifySheen,
+        ambientBgBase = ambientBase,
+        ambientBlobA = ambientBlobA,
+        ambientBlobB = ambientBlobB,
+        classicCardBg = classicBase,
+        classicAccentSheen = classicSheen,
         strokeColor = Color.White.copy(alpha = 0.20f),
     )
 }
 
-private fun clampSpotifyColor(primary: Color, secondary: Color): Color {
+private fun clampClassicColor(primary: Color, secondary: Color): Color {
     val hsl = FloatArray(3)
     ColorUtils.colorToHSL(primary.toArgb(), hsl)
     if (hsl[1] < 0.16f) {
@@ -175,7 +175,7 @@ private fun clampSpotifyColor(primary: Color, secondary: Color): Color {
     return Color(ColorUtils.HSLToColor(hsl))
 }
 
-private fun clampSpotifySheen(base: Color): Color {
+private fun clampClassicSheen(base: Color): Color {
     val hsl = FloatArray(3)
     ColorUtils.colorToHSL(base.toArgb(), hsl)
     hsl[2] = (hsl[2] + 0.10f).coerceAtMost(0.56f)
@@ -347,8 +347,8 @@ internal fun drawLyricShareCardToCanvas(
                 alpha = 0.34f,
             )
         }
-        LyricShareStyle.APPLE -> {
-            canvas.drawColor(request.palette.appleBgBase.toArgb())
+        LyricShareStyle.AMBIENT -> {
+            canvas.drawColor(request.palette.ambientBgBase.toArgb())
             val driftA = sin(phase) * w * 0.06f
             val driftB = cos(phase) * h * 0.04f
             drawRadialGlow(
@@ -356,7 +356,7 @@ internal fun drawLyricShareCardToCanvas(
                 cx = w * 0.24f + driftA,
                 cy = h * 0.24f + driftB,
                 radius = w * 0.85f,
-                color = request.palette.appleBlobA,
+                color = request.palette.ambientBlobA,
                 alpha = 0.68f,
             )
             drawRadialGlow(
@@ -364,7 +364,7 @@ internal fun drawLyricShareCardToCanvas(
                 cx = w * 0.80f - driftA,
                 cy = h * 0.64f - driftB,
                 radius = w * 0.80f,
-                color = request.palette.appleBlobB,
+                color = request.palette.ambientBlobB,
                 alpha = 0.58f,
             )
             // Subtle dark scrim so white lyric typography remains effortless to read
@@ -376,7 +376,7 @@ internal fun drawLyricShareCardToCanvas(
                 Paint().apply { color = Color.Black.copy(alpha = 0.24f).toArgb() },
             )
         }
-        LyricShareStyle.SPOTIFY -> {
+        LyricShareStyle.CLASSIC -> {
             val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = LinearGradient(
                     0f,
@@ -384,8 +384,8 @@ internal fun drawLyricShareCardToCanvas(
                     w,
                     h,
                     intArrayOf(
-                        request.palette.spotifyAccentSheen.toArgb(),
-                        request.palette.spotifyCardBg.toArgb(),
+                        request.palette.classicAccentSheen.toArgb(),
+                        request.palette.classicCardBg.toArgb(),
                     ),
                     null,
                     Shader.TileMode.CLAMP,
@@ -412,12 +412,12 @@ internal fun drawLyricShareCardToCanvas(
     val footerHeight = w * 0.135f
     val bottomMargin = if (request.isStoryFormat) h * 0.085f else h * 0.072f
     val footerTop = h - bottomMargin - footerHeight
-    val lyricTop = topMargin + (if (request.style == LyricShareStyle.APPLE) w * 0.065f else 0f)
+    val lyricTop = topMargin + (if (request.style == LyricShareStyle.AMBIENT) w * 0.065f else 0f)
     val lyricMaxHeight = (footerTop - lyricTop - w * 0.065f).coerceAtLeast(h * 0.30f)
     val textWidth = (w - padX * 2f).roundToInt().coerceAtLeast(200)
 
-    // Subtle open quote glyph for Apple style
-    if (request.style == LyricShareStyle.APPLE) {
+    // Subtle open quote glyph for Ambient style
+    if (request.style == LyricShareStyle.AMBIENT) {
         val quotePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.White.copy(alpha = 0.32f).toArgb()
             textSize = w * 0.095f
@@ -473,8 +473,8 @@ internal fun drawLyricShareCardToCanvas(
         }
         val inactiveAlpha = when (request.style) {
             LyricShareStyle.GRADIENT -> 0.42f
-            LyricShareStyle.APPLE -> 0.38f
-            LyricShareStyle.SPOTIFY -> 0.48f
+            LyricShareStyle.AMBIENT -> 0.38f
+            LyricShareStyle.CLASSIC -> 0.48f
         }
         val lineAlpha = if (isAnimatedVideo) {
             inactiveAlpha + (1f - inactiveAlpha) * emphasis
@@ -567,8 +567,8 @@ private fun drawBottomTrackBadge(
     val coverRect = RectF(padX, coverTop, padX + coverSize, coverTop + coverSize)
     val coverCorner = coverSize * 0.16f
 
-    // Subtle divider hairline for Gradient & Apple styles
-    if (style != LyricShareStyle.SPOTIFY) {
+    // Subtle divider hairline for Gradient & Ambient styles
+    if (style != LyricShareStyle.CLASSIC) {
         val dividerY = footerTop - cardWidth * 0.028f
         canvas.drawLine(
             padX,

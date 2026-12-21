@@ -9,17 +9,17 @@ Thank you for your interest in contributing to **Sonata**!
   - Shared portable engine logic belongs in `crates/sonata-core` (no UI dependencies, no subprocesses, no Linux-only crates).
   - Shared Desktop/TUI runtime adapters (`mpv`, `yt-dlp`, `ffmpeg`, CLI JS cipher, browser cookies, platform config, `i18n`, telemetry) belong in `crates/sonata-runtime`.
   - Terminal client lives in `crates/sonata-tui` (`sonata`).
-  - The cross-platform Tauri v2 desktop host lives in `crates/sonata-desktop` (`sonata-desktop`), with its React frontend in `desktop-ui/`.
+  - The standalone GPU-accelerated GPUI desktop client lives in `crates/sonata-gpui` (installed as `sonata-desktop`).
   - UniFFI Android bridge lives in `crates/sonata-android`, and the Kotlin/Jetpack Compose client lives in `android/`.
 - **Module headers**: Every Rust source file (`*.rs`) must begin with a `//!` overview and numbered component breakdown (see [codebase-analysis.md](codebase-analysis.md)).
-- **Theme & localization parity**: Keep Android **`Basic`** (default), **`Crimson Reliquary`**, and **`Material 3`** structurally distinct across `System`, `Light`, and true-black `Dark` modes. Keep `en`/`tr`/`ru` strings synchronized across `desktop-ui/src/i18n/`, `crates/sonata-runtime/src/i18n/`, and `android/app/src/main/java/dev/sonata/android/ui/i18n/SonataStrings.kt`.
+- **Theme & localization parity**: Keep Android **`Basic`** (default), **`Crimson Reliquary`**, and **`Material 3`** structurally distinct across `System`, `Light`, and true-black `Dark` modes. Keep `en`/`tr`/`ru` strings synchronized across `crates/sonata-gpui/vendor/sonata/assets/i18n/`, `crates/sonata-runtime/src/i18n/`, and `android/app/src/main/java/dev/sonata/android/ui/i18n/SonataStrings.kt`.
 - **Security**: Create cookie/auth files with `0o600` permissions, private cache/runtime directories with `0o700`, keep secrets out of settings backups, and scrub URLs/tokens through `sonata_core::redaction` before logging.
 
 ## Development Setup
 
 ### Rust Workspace (Desktop, TUI & Core)
 
-Install the Rust stable toolchain (`rustfmt` and `clippy` components), `mpv`, `yt-dlp`, `ffmpeg`, Node.js, and a C compiler. Desktop platform packages differ by operating system. Linux development additionally needs the Tauri/WebKit, graphics, audio, and D-Bus libraries used by the selected distribution; macOS and Windows builds require their standard Tauri v2 prerequisites.
+Install the Rust stable toolchain (`rustfmt` and `clippy` components), `mpv`, `yt-dlp`, `ffmpeg`, and a C compiler. Desktop platform packages differ by operating system. Linux development additionally needs Wayland, X11, Vulkan, ALSA/PulseAudio, fontconfig, FreeType, and D-Bus libraries used by GPUI.
 
 ```sh
 git clone https://github.com/MehmetCanWT/sonata.git
@@ -75,7 +75,7 @@ All pull requests must pass boundary checks, formatting, workspace checks, Clipp
 cargo fmt --all -- --check
 cargo check --workspace --all-targets --message-format=short
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo test --offline -p sonata-core -p sonata-runtime -p sonata-desktop -p sonata-tui -p sonata-android
+cargo test --workspace
 cargo build --locked -p sonata-android --lib && cargo run --locked -p sonata-android --features bindgen-cli --bin uniffi-bindgen -- generate --no-format --library target/debug/libsonata_android.so --language kotlin --out-dir /tmp/uniffi-check && diff -u android/app/src/main/java/uniffi/sonata_android/sonata_android.kt /tmp/uniffi-check/uniffi/sonata_android/sonata_android.kt
 cd android && ./gradlew testFossDebugUnitTest testGmsDebugUnitTest --console=plain
 ./gradlew :baselineprofile:compileFossNonMinifiedReleaseKotlin :baselineprofile:compileFossBenchmarkReleaseKotlin :baselineprofile:compileGmsNonMinifiedReleaseKotlin :baselineprofile:compileGmsBenchmarkReleaseKotlin --console=plain

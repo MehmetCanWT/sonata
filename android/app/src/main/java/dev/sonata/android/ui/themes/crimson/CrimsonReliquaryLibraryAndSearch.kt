@@ -82,6 +82,7 @@ import dev.sonata.android.ui.ROW_ART_PX
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.SonataSectionDivider
 import dev.sonata.android.ui.artworkAt
+import dev.sonata.android.ui.effectiveArtworkAt
 import dev.sonata.android.ui.components.normalizeCollectionId
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.i18n.sourcesStrings
@@ -349,7 +350,7 @@ internal fun CrimsonLibraryScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     items(visibleSavedAlbums, key = { "calb_${it.id}" }) { album ->
-                        val artUrl = remember(album.thumbnailUrl) { album.thumbnailUrl.artworkAt(CARD_ART_PX) }
+                        val artUrl = remember(album.id, album.thumbnailUrl) { album.effectiveArtworkAt(CARD_ART_PX) }
                         val artReq = rememberArtworkRequest(artUrl, 280, 280)
                         Column(
                             modifier = Modifier
@@ -774,7 +775,7 @@ internal fun CrimsonSearchScreen(
                             CrimsonGalleryCard(
                                 title = tr.title,
                                 subtitle = tr.artist,
-                                artworkUrl = tr.thumbnailUrl,
+                                artworkUrl = tr.effectiveArtworkAt(CARD_ART_PX),
                                 onClick = { onPlayTrack(tr, recentTracks) },
                                 onLongClick = { bounds -> onTrackLongClick(tr, bounds) },
                                 modifier = Modifier.weight(1f),

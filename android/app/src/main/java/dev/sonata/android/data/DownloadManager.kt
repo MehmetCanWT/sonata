@@ -11,6 +11,7 @@ import android.os.StatFs
 import android.os.SystemClock
 import android.provider.MediaStore
 import androidx.compose.runtime.Immutable
+import dev.sonata.android.ui.i18n.EnglishSonataStrings
 import dev.sonata.android.ui.i18n.SonataStrings
 import dev.sonata.android.ui.i18n.resolveAppSonataStrings
 import kotlinx.coroutines.CancellationException
@@ -160,8 +161,20 @@ class SonataDownloadManager(private val context: Context) {
 
     private fun ensureLoaded() {
         if (recordsLoaded) return
+        // Read SharedPreferences and parse JSON outside indexLock to prevent main-thread contention.
+        val loaded = loadPersistedRecords()
+        val totalBytes = loaded.sumOf { it.totalSizeBytes }
+        val (syncedIds, needsSeedPersist) = parsePersistedSyncedCollections(loaded)
         synchronized(indexLock) {
-            ensureLoadedLocked()
+            if (recordsLoaded) return
+            _downloads.value = loaded
+            _totalBytes.value = totalBytes
+            if (needsSeedPersist && syncedIds.isNotEmpty()) {
+                persistSyncedCollectionsLocked(syncedIds)
+            } else {
+                _syncedCollectionIds.value = syncedIds
+            }
+            recordsLoaded = true
         }
     }
 
@@ -279,7 +292,7 @@ class SonataDownloadManager(private val context: Context) {
             runCatching { detectAudioContainer(uri) == "audio/mp4" }.getOrDefault(false)
 
     fun localUriFor(videoId: String): String? {
-        ensureLoaded()
+        if (!recordsLoaded) ensureLoaded()
         val record = _downloads.value.firstOrNull { it.videoId == videoId } ?: return null
         if (!uriExists(record.localUri)) {
             pruneMissingRecord(videoId)
@@ -736,7 +749,8 @@ class SonataDownloadManager(private val context: Context) {
             finalVideoFile = targetVideoFile
             partVideoFile = tempVideoFile
 
-            publishProgress(0f, currentStrings().downloadStageDownloadingVideo)
+            val videoStage = currentStrings().downloadStageDownloadingVideo
+            publishProgress(0f, videoStage)
 
             if (tempVideoFile.exists()) tempVideoFile.delete()
             val videoTotal = parsedVideoUri.getQueryParameter("clen")?.toLongOrNull()
@@ -751,7 +765,7 @@ class SonataDownloadManager(private val context: Context) {
                     cancelFlag = cancelFlag,
                     onProgress = { p, _ ->
                         val scaled = if (!audioUrl.isNullOrBlank()) p * 0.85f else p
-                        publishProgress(scaled, currentStrings().downloadStageDownloadingVideo)
+                        publishProgress(scaled, videoStage)
                     },
                 )
             }
@@ -784,7 +798,7 @@ class SonataDownloadManager(private val context: Context) {
                         wifiOnly = wifiOnly,
                         cancelFlag = cancelFlag,
                         onProgress = { p, _ ->
-                            publishProgress(0.85f + p * 0.15f, currentStrings().downloadStageDownloadingVideo)
+                            publishProgress(0.85f + p * 0.15f, videoStage)
                         },
                     )
                 }
@@ -1036,6 +1050,9 @@ class SonataDownloadManager(private val context: Context) {
         val isSmbStream = streamUrl.startsWith("${SmbClient.STREAM_SCHEME}://", ignoreCase = true)
         val isLocalFile = !isSmbStream && !streamUrl.startsWith("http", ignoreCase = true)
         val buffer = ByteArray(IO_BUFFER_BYTES)
+        val strings = currentStrings()
+        val downloadingStage = strings.downloadStageDownloading
+        val savingStage = strings.downloadStageSaving
         if (isSmbStream) {
             val (serverId, relPath) = SmbClient.parseStreamUri(parsedUri)
                 ?: throw IOException("Invalid SMB stream URI: $streamUrl")
@@ -1051,7 +1068,7 @@ class SonataDownloadManager(private val context: Context) {
                     output.write(buffer, 0, read)
                     written += read
                     val fraction = if (total != null) written.toFloat() / total.toFloat() else 0f
-                    onProgress(fraction, currentStrings().downloadStageDownloading)
+                    onProgress(fraction, downloadingStage)
                 }
                 if (total != null && written < total) {
                     throw IOException("Incomplete SMB read: $written of $total bytes")
@@ -1072,7 +1089,7 @@ class SonataDownloadManager(private val context: Context) {
                     if (read <= 0) break
                     output.write(buffer, 0, read)
                     written += read
-                    onProgress(written.toFloat() / total.toFloat(), currentStrings().downloadStageSaving)
+                    onProgress(written.toFloat() / total.toFloat(), savingStage)
                 }
             }
             output.flush()
@@ -1134,7 +1151,7 @@ class SonataDownloadManager(private val context: Context) {
                     } else {
                         0f
                     }
-                    onProgress(fraction, currentStrings().downloadStageDownloading)
+                    onProgress(fraction, downloadingStage)
                 }
             }
             output.flush()
@@ -1156,6 +1173,7 @@ class SonataDownloadManager(private val context: Context) {
         cancelFlag: AtomicBoolean,
         onProgress: (Float, String) -> Unit,
     ): Long {
+        val downloadingStage = currentStrings().downloadStageDownloading
         var position = 0L
         while (position < knownTotal) {
             checkCancelled(cancelFlag)
@@ -1211,7 +1229,7 @@ class SonataDownloadManager(private val context: Context) {
                             if (position > MAX_DOWNLOAD_AUDIO_BYTES) {
                                 throw IOException("Download exceeds maximum allowed size ($MAX_DOWNLOAD_AUDIO_BYTES bytes)")
                             }
-                            onProgress(position.toFloat() / knownTotal.toFloat(), currentStrings().downloadStageDownloading)
+                            onProgress(position.toFloat() / knownTotal.toFloat(), downloadingStage)
                         }
                     }
                     if (bytesInChunk <= 0L) {
@@ -1568,18 +1586,15 @@ class SonataDownloadManager(private val context: Context) {
         _syncedCollectionIds.value = normalized
     }
 
-    private fun loadPersistedSyncedCollectionsLocked(records: List<DownloadedTrackRecord>): Set<String> {
+    private fun parsePersistedSyncedCollections(records: List<DownloadedTrackRecord>): Pair<Set<String>, Boolean> {
         val raw = prefs.getString(KEY_SYNCED_COLLECTIONS_JSON, null)
         if (raw == null) {
             val seeded = records.flatMapTo(LinkedHashSet()) { rec ->
                 rec.syncedCollectionIds.map(::normalizeCollectionOwnershipId).filter { it.isNotEmpty() }
             }
-            if (seeded.isNotEmpty()) {
-                persistSyncedCollectionsLocked(seeded)
-            }
-            return seeded
+            return seeded to seeded.isNotEmpty()
         }
-        return runCatching {
+        val parsed = runCatching {
             val array = JSONArray(raw)
             buildSet {
                 for (i in 0 until array.length()) {
@@ -1588,10 +1603,20 @@ class SonataDownloadManager(private val context: Context) {
                 }
             }
         }.getOrDefault(emptySet())
+        return parsed to false
+    }
+
+    private fun loadPersistedSyncedCollectionsLocked(records: List<DownloadedTrackRecord>): Set<String> {
+        val (ids, needsSeedPersist) = parsePersistedSyncedCollections(records)
+        if (needsSeedPersist && ids.isNotEmpty()) {
+            persistSyncedCollectionsLocked(ids)
+        }
+        return ids
     }
 
     private fun loadPersistedRecords(): List<DownloadedTrackRecord> {
         val raw = prefs.getString(KEY_RECORDS_JSON, null) ?: return emptyList()
+        val fallbackStrings = currentStrings()
         return runCatching {
             val array = JSONArray(raw)
             buildList(array.length()) {
@@ -1615,7 +1640,6 @@ class SonataDownloadManager(private val context: Context) {
                             }
                         }
                     }.orEmpty()
-                    val fallbackStrings = currentStrings()
                     val legacyCollectionId = obj.optString("collectionId")
                         .takeIf { it.isNotBlank() }
                         ?.let(::normalizeCollectionOwnershipId)
@@ -1764,9 +1788,10 @@ class SonataDownloadManager(private val context: Context) {
             val stat = StatFs(targetDir.absolutePath)
             stat.availableBytes to stat.totalBytes
         }.getOrDefault(0L to 0L)
+        // Keep canonical English labels so UI callers matching "External" localize cleanly in all languages.
         val label = when (location) {
-            DownloadStorageLocation.INTERNAL -> "Internal · Private App Storage"
-            DownloadStorageLocation.EXTERNAL -> "External · Music/Sonata"
+            DownloadStorageLocation.INTERNAL -> EnglishSonataStrings.storageInternalLabel
+            DownloadStorageLocation.EXTERNAL -> EnglishSonataStrings.storageExternalLabel
         }
         return DownloadStorageStats(
             trackCount = records.size,

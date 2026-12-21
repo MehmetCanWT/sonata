@@ -474,23 +474,25 @@ pub(crate) fn format_deezer_artist_radio_id(raw_id: &str) -> String {
     format!("{DEEZER_ARTIST_RADIO_PREFIX}{}", raw_id.trim())
 }
 
+const DEEZER_EMPTY_MD5: &str = "d41d8cd98f00b204e9800998ecf8427e";
+
 pub(crate) fn deezer_cover_url(md5: &str, size: u32) -> Option<String> {
     let clean = md5.split(',').next().unwrap_or(md5).trim();
-    if clean.is_empty() || clean == "0" {
+    if clean.is_empty() || clean == "0" || clean.eq_ignore_ascii_case(DEEZER_EMPTY_MD5) {
         return None;
     }
     Some(format!(
-        "https://e-cdns-images.dzcdn.net/images/cover/{clean}/{size}x{size}-000000-80-0-0.jpg"
+        "https://cdn-images.dzcdn.net/images/cover/{clean}/{size}x{size}-000000-80-0-0.jpg"
     ))
 }
 
 pub(crate) fn deezer_artist_image_url(md5: &str, size: u32) -> Option<String> {
     let clean = md5.split(',').next().unwrap_or(md5).trim();
-    if clean.is_empty() || clean == "0" {
+    if clean.is_empty() || clean == "0" || clean.eq_ignore_ascii_case(DEEZER_EMPTY_MD5) {
         return None;
     }
     Some(format!(
-        "https://e-cdns-images.dzcdn.net/images/artist/{clean}/{size}x{size}-000000-80-0-0.jpg"
+        "https://cdn-images.dzcdn.net/images/artist/{clean}/{size}x{size}-000000-80-0-0.jpg"
     ))
 }
 
@@ -500,17 +502,17 @@ pub(crate) fn deezer_playlist_pic_url(
     size: u32,
 ) -> Option<String> {
     let trimmed = md5.trim();
-    if trimmed.is_empty() || trimmed == "0" {
+    if trimmed.is_empty() || trimmed == "0" || trimmed.eq_ignore_ascii_case(DEEZER_EMPTY_MD5) {
         return None;
     }
     if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
-        return Some(trimmed.to_string());
+        return (!trimmed.contains(DEEZER_EMPTY_MD5)).then(|| trimmed.to_string());
     }
     // Deezer auto-collage playlists sometimes store comma-separated cover hashes; pick the first valid hash.
     let first_hash = trimmed
         .split(',')
         .map(str::trim)
-        .find(|s| !s.is_empty() && *s != "0")?;
+        .find(|s| !s.is_empty() && *s != "0" && !s.eq_ignore_ascii_case(DEEZER_EMPTY_MD5))?;
     let kind = match pic_type.map(str::trim).unwrap_or("playlist") {
         "cover" => "cover",
         "artist" => "artist",
@@ -519,7 +521,7 @@ pub(crate) fn deezer_playlist_pic_url(
         _ => "playlist",
     };
     Some(format!(
-        "https://e-cdns-images.dzcdn.net/images/{kind}/{first_hash}/{size}x{size}-000000-80-0-0.jpg"
+        "https://cdn-images.dzcdn.net/images/{kind}/{first_hash}/{size}x{size}-000000-80-0-0.jpg"
     ))
 }
 
@@ -535,7 +537,9 @@ pub(crate) fn extract_deezer_public_image(val: &Value) -> Option<String> {
         "picture",
     ] {
         if let Some(url) = val.get(key).and_then(Value::as_str).map(str::trim) {
-            if url.starts_with("https://") || url.starts_with("http://") {
+            if (url.starts_with("https://") || url.starts_with("http://"))
+                && !url.contains(DEEZER_EMPTY_MD5)
+            {
                 return Some(url.to_string());
             }
         }

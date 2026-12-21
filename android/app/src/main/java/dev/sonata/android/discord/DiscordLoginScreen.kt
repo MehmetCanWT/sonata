@@ -12,11 +12,9 @@ import android.webkit.JavascriptInterface
 import android.webkit.JsResult
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
-import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
-import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
@@ -27,6 +25,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -65,6 +64,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.sonata.android.SquirclePillShape
+import dev.sonata.android.ui.components.AuthWebViewSupport
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.i18n.SonataStrings
 import kotlinx.coroutines.Dispatchers
@@ -86,8 +86,8 @@ internal const val DISCORD_LOGIN_URL = "https://discord.com/login"
 internal const val DISCORD_TOKEN_ALERT_PREFIX = "SONATA_DISCORD_TOKEN:"
 internal const val DISCORD_TOKEN_POLL_ATTEMPTS = 60
 internal const val DISCORD_TOKEN_POLL_INTERVAL_MS = 500L
-private const val DISCORD_DESKTOP_USER_AGENT =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+private const val ERR_ABORTED = -3
+private const val ERR_UNSUPPORTED_SCHEME = -10
 
 internal val DISCORD_COOKIE_ORIGINS = listOf(
     "https://discord.com",
@@ -95,6 +95,21 @@ internal val DISCORD_COOKIE_ORIGINS = listOf(
     "https://canary.discord.com",
     "https://discordapp.com",
 )
+
+private val DISCORD_COOKIE_ORIGIN_PAIRS = listOf(
+    "https://discord.com" to ".discord.com",
+    "https://ptb.discord.com" to ".discord.com",
+    "https://canary.discord.com" to ".discord.com",
+    "https://discordapp.com" to ".discordapp.com",
+)
+
+/**
+ * Clears Discord WebView cookies and storage across both the isolated `"discord"` Chromium
+ * profile (when supported) and the legacy default cookie store.
+ */
+fun clearDiscordWebViewSession() {
+    AuthWebViewSupport.clearProviderCookies("discord", DISCORD_COOKIE_ORIGIN_PAIRS)
+}
 
 internal sealed interface DiscordTokenValidationResult {
     data class Valid(val userId: String, val username: String?) : DiscordTokenValidationResult
@@ -112,29 +127,9 @@ internal fun extractCookieNames(cookieHeader: String?): List<String> {
         .distinct()
 }
 
-private fun clearDiscordSessionStorage(cm: CookieManager) {
-    DISCORD_COOKIE_ORIGINS.forEach { origin ->
-        val host = runCatching { URI(origin).host }.getOrNull().orEmpty()
-        val domainAttr = if (host.endsWith("discord.com")) {
-            ".discord.com"
-        } else if (host.endsWith("discordapp.com")) {
-            ".discordapp.com"
-        } else {
-            host
-        }
-        extractCookieNames(cm.getCookie(origin)).forEach { name ->
-            cm.setCookie(origin, "$name=; Max-Age=0; Path=/")
-            if (domainAttr.isNotBlank()) {
-                cm.setCookie(origin, "$name=; Max-Age=0; Path=/; Domain=$domainAttr")
-            }
-        }
-        runCatching { WebStorage.getInstance().deleteOrigin(origin) }
-    }
+private fun clearDiscordSessionStorage() {
+    clearDiscordWebViewSession()
 }
-
-private val WEBVIEW_MARKER_REGEX = Regex(""";\s*wv\b""")
-private val WEBVIEW_VERSION_REGEX = Regex("""\s*Version/\d+(?:\.\d+)*""")
-private val MULTI_SPACE_REGEX = Regex("""\s{2,}""")
 
 /**
  * Idempotent hook installed on Discord pages to observe the session token written to
@@ -173,41 +168,88 @@ private const val DISCORD_TOKEN_HOOK_JS =
             return origSetItem.apply(this, arguments);
           };
         }
-        if (window.XMLHttpRequest && XMLHttpRequest.prototype && XMLHttpRequest.prototype.setRequestHeader) {
-          var origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
-          XMLHttpRequest.prototype.setRequestHeader = function(name, value) {
-            try {
-              if (typeof name === 'string' && name.toLowerCase() === 'authorization' && typeof value === 'string') {
-                capture(value);
-              }
-            } catch (e) {}
-            return origSetHeader.apply(this, arguments);
-          };
+        if (window.XMLHttpRequest && XMLHttpRequest.prototype) {
+          if (XMLHttpRequest.prototype.open) {
+            var origOpen = XMLHttpRequest.prototype.open;
+            XMLHttpRequest.prototype.open = function(method, url) {
+              try {
+                this.__sonataUrl = typeof url === 'string' ? url : String(url || '');
+              } catch (e) {}
+              return origOpen.apply(this, arguments);
+            };
+          }
+          if (XMLHttpRequest.prototype.setRequestHeader) {
+            var origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
+            XMLHttpRequest.prototype.setRequestHeader = function(name, value) {
+              try {
+                if (typeof name === 'string' && name.toLowerCase() === 'authorization' && typeof value === 'string') {
+                  capture(value);
+                }
+              } catch (e) {}
+              return origSetHeader.apply(this, arguments);
+            };
+          }
+          if (XMLHttpRequest.prototype.send) {
+            var origSend = XMLHttpRequest.prototype.send;
+            XMLHttpRequest.prototype.send = function() {
+              try {
+                var xhr = this;
+                xhr.addEventListener('load', function() {
+                  try {
+                    var reqUrl = String(xhr.__sonataUrl || '');
+                    if (/\/api\/v\d+\/auth\//i.test(reqUrl) && typeof xhr.responseText === 'string') {
+                      var data = JSON.parse(xhr.responseText);
+                      if (data && typeof data.token === 'string') capture(data.token);
+                    }
+                  } catch (e) {}
+                });
+              } catch (e) {}
+              return origSend.apply(this, arguments);
+            };
+          }
         }
         if (typeof window.fetch === 'function') {
           var origFetch = window.fetch;
-          window.fetch = function(input, init) {
-            try {
-              var headers = init && init.headers;
-              if (headers) {
-                if (typeof headers.get === 'function') {
-                  capture(headers.get('authorization') || headers.get('Authorization'));
-                } else if (Array.isArray(headers)) {
-                  for (var i = 0; i < headers.length; i++) {
-                    if (headers[i] && String(headers[i][0]).toLowerCase() === 'authorization') {
-                      capture(String(headers[i][1]));
-                    }
-                  }
-                } else if (typeof headers === 'object') {
-                  for (var key in headers) {
-                    if (Object.prototype.hasOwnProperty.call(headers, key) && key.toLowerCase() === 'authorization') {
-                      capture(String(headers[key]));
-                    }
-                  }
+          var inspectHeaders = function(headers) {
+            if (!headers) return;
+            if (typeof headers.get === 'function') {
+              capture(headers.get('authorization') || headers.get('Authorization'));
+            } else if (Array.isArray(headers)) {
+              for (var i = 0; i < headers.length; i++) {
+                if (headers[i] && String(headers[i][0]).toLowerCase() === 'authorization') {
+                  capture(String(headers[i][1]));
                 }
               }
+            } else if (typeof headers === 'object') {
+              for (var key in headers) {
+                if (Object.prototype.hasOwnProperty.call(headers, key) && key.toLowerCase() === 'authorization') {
+                  capture(String(headers[key]));
+                }
+              }
+            }
+          };
+          window.fetch = function(input, init) {
+            var reqUrl = '';
+            try {
+              reqUrl = typeof input === 'string' ? input : (input && input.url ? String(input.url) : '');
+              if (input && input.headers) inspectHeaders(input.headers);
+              if (init && init.headers) inspectHeaders(init.headers);
             } catch (e) {}
-            return origFetch.apply(this, arguments);
+            var promise = origFetch.apply(this, arguments);
+            try {
+              if (/\/api\/v\d+\/auth\//i.test(reqUrl) && promise && typeof promise.then === 'function') {
+                promise.then(function(res) {
+                  try {
+                    if (res && typeof res.clone === 'function') {
+                      res.clone().json().then(function(data) {
+                        if (data && typeof data.token === 'string') capture(data.token);
+                      }).catch(function() {});
+                    }
+                  } catch (e) {}
+                }).catch(function() {});
+              }
+            } catch (e) {}
+            return promise;
           };
         }
         if (window.WebSocket && WebSocket.prototype && WebSocket.prototype.send) {
@@ -254,18 +296,31 @@ private const val DISCORD_TOKEN_READ_JS =
               for (var id in cache) {
                 if (!Object.prototype.hasOwnProperty.call(cache, id)) continue;
                 var exp = cache[id] && cache[id].exports;
-                var candidate = exp && (exp.default || exp.Z || exp.ZP || exp);
-                if (candidate && typeof candidate.getToken === 'function') {
-                  var tok = candidate.getToken();
-                  if (typeof tok === 'string' && tok.length >= 20) {
-                    foundTok = tok;
+                if (!exp) continue;
+                if (typeof exp.getToken === 'function') {
+                  var directTok = exp.getToken();
+                  if (typeof directTok === 'string' && directTok.length >= 20) {
+                    foundTok = directTok;
                     break;
                   }
+                }
+                if (typeof exp === 'object') {
+                  var expKeys = Object.keys(exp);
+                  for (var k = 0; k < expKeys.length; k++) {
+                    var val = exp[expKeys[k]];
+                    if (val && typeof val.getToken === 'function') {
+                      var tok = val.getToken();
+                      if (typeof tok === 'string' && tok.length >= 20) {
+                        foundTok = tok;
+                        break;
+                      }
+                    }
+                  }
+                  if (foundTok) break;
                 }
               }
             } catch (inner) {}
           }]);
-          window.webpackChunkdiscord_app.pop();
           if (foundTok) return foundTok;
         }
       } catch (e) {}
@@ -289,16 +344,8 @@ private const val DISCORD_TOKEN_READ_JS =
  * Strips Android WebView markers (`; wv` and `Version/x.y`) from [userAgent] so
  * Discord's web sign-in flow allows modern 2FA and passkey prompts.
  */
-internal fun sanitizeDiscordUserAgent(userAgent: String): String {
-    if (userAgent.isBlank()) return ""
-    return userAgent
-        .replace(WEBVIEW_MARKER_REGEX, "")
-        .replace(WEBVIEW_VERSION_REGEX, "")
-        .replace("(; ", "(")
-        .replace("; )", ")")
-        .replace(MULTI_SPACE_REGEX, " ")
-        .trim()
-}
+internal fun sanitizeDiscordUserAgent(userAgent: String): String =
+    AuthWebViewSupport.sanitizeBrowserUserAgent(userAgent)
 
 /**
  * Returns true only for HTTPS origins on `discord.com` or its subdomains.
@@ -346,7 +393,13 @@ internal fun isAllowedDiscordNavigationUrl(url: String?): Boolean {
         host == "recaptcha.net" ||
         host.endsWith(".recaptcha.net") ||
         host == "gstatic.com" ||
-        host.endsWith(".gstatic.com")
+        host.endsWith(".gstatic.com") ||
+        host == "google.com" ||
+        host.endsWith(".google.com") ||
+        host == "arkoselabs.com" ||
+        host.endsWith(".arkoselabs.com") ||
+        host == "funcaptcha.com" ||
+        host.endsWith(".funcaptcha.com")
 }
 
 /**
@@ -409,21 +462,26 @@ internal fun extractTokenFromJsEvalResult(rawResult: String?): String? {
 internal fun validateDiscordUserToken(
     httpClient: OkHttpClient,
     rawToken: String,
+    cookieHeader: String? = null,
+    locale: String = Locale.getDefault().toLanguageTag(),
 ): DiscordTokenValidationResult {
     val token = DiscordApplication.sanitizeToken(rawToken) ?: return DiscordTokenValidationResult.Unauthorized
-    val request = Request.Builder()
+    val normalizedLocale = locale.ifBlank { "en-US" }
+    val requestBuilder = Request.Builder()
         .url(DiscordApplication.CURRENT_USER_URL)
         .header("Authorization", token)
         .header("User-Agent", DiscordApplication.GATEWAY_USER_AGENT)
+        .header("X-Super-Properties", DiscordApplication.buildSuperPropertiesBase64(normalizedLocale))
         .header("Accept", "application/json")
-        .get()
-        .build()
+    // Never mix WebView Chrome cookies with the Discord-Android native client fingerprint.
+    val request = requestBuilder.get().build()
 
     return try {
         httpClient.newCall(request).execute().use { response ->
             when {
-                response.code == 401 || response.code == 403 -> DiscordTokenValidationResult.Unauthorized
-                !response.isSuccessful -> DiscordTokenValidationResult.TransientFailure
+                response.code == 401 -> DiscordTokenValidationResult.Unauthorized
+                response.code == 403 || response.code == 429 || !response.isSuccessful ->
+                    DiscordTokenValidationResult.TransientFailure
                 else -> {
                     val body = response.body?.string().orEmpty()
                     val obj = runCatching { JSONObject(body) }.getOrNull()
@@ -444,11 +502,13 @@ internal fun validateDiscordUserToken(
     }
 }
 
-private fun defaultValidationHttpClient(): OkHttpClient = OkHttpClient.Builder()
-    .connectTimeout(12, TimeUnit.SECONDS)
-    .readTimeout(12, TimeUnit.SECONDS)
-    .writeTimeout(12, TimeUnit.SECONDS)
-    .build()
+private val SHARED_VALIDATION_HTTP_CLIENT: OkHttpClient by lazy {
+    OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .writeTimeout(12, TimeUnit.SECONDS)
+        .build()
+}
 
 /**
  * Explicit user consent dialog explaining how Discord user-token Rich Presence works
@@ -526,6 +586,8 @@ fun DiscordLoginScreen(
     var loadProgress by remember { mutableIntStateOf(0) }
     var webViewAttempt by remember { mutableIntStateOf(0) }
     var activeWebView by remember { mutableStateOf<WebView?>(null) }
+    var activeCookieManager by remember { mutableStateOf<CookieManager?>(null) }
+    val webViewDestroyed = remember(webViewAttempt) { AtomicBoolean(false) }
     var manualTokenMode by remember { mutableStateOf(false) }
     var manualTokenInput by remember { mutableStateOf("") }
     var manualTokenError by remember { mutableStateOf<String?>(null) }
@@ -533,7 +595,7 @@ fun DiscordLoginScreen(
     val capturedOnce = remember { AtomicBoolean(false) }
     val rejectedTokens = remember { Collections.synchronizedSet(HashSet<String>()) }
     val inFlightTokens = remember { Collections.synchronizedSet(HashSet<String>()) }
-    val validationHttpClient = remember { defaultValidationHttpClient() }
+    val validationHttpClient = SHARED_VALIDATION_HTTP_CLIENT
     val coroutineScope = rememberCoroutineScope()
     var tokenPollJob by remember { mutableStateOf<Job?>(null) }
     val strings = LocalSonataStrings.current
@@ -559,33 +621,80 @@ fun DiscordLoginScreen(
         return
     }
 
-    fun submitCandidateToken(rawCandidate: String?) {
+    fun submitCandidateToken(rawCandidate: String?, source: String = "unknown") {
         val token = DiscordApplication.sanitizeToken(rawCandidate) ?: return
+        // Match BitChord: ignore short/intermediate pre-auth tokens that aren't 3-segment user tokens.
+        if (token.length < 50 || token.count { it == '.' } != 2) return
         if (capturedOnce.get() || rejectedTokens.contains(token) || !inFlightTokens.add(token)) {
             return
+        }
+        val fp = DiscordApplication.tokenFingerprint(token)
+        android.util.Log.i("SonataDiscordRpc", "Candidate token from=$source fp=$fp len=${token.length}")
+        // Match BitChord's DiscordLoginScreen flow: do NOT fire a fake Discord-Android REST
+        // /users/@me call right after the WebView logs in (avoids dual-client fingerprint flags);
+        // persist cookies and let the Gateway IDENTIFY verify the session directly.
+        if (source == "localStorage" || source == "jsAlert" || source == "jsBridge") {
+            if (capturedOnce.compareAndSet(false, true)) {
+                inFlightTokens.remove(token)
+                tokenPollJob?.cancel()
+                tokenPollJob = null
+                activeCookieManager?.let { cm -> AuthWebViewSupport.persistCookiesAsync(cm) }
+                onTokenCaptured(token)
+                return
+            }
         }
         coroutineScope.launch(Dispatchers.Main) {
             verifyingSession = true
             verificationFailed = false
+            val cm = activeCookieManager ?: runCatching { CookieManager.getInstance() }.getOrNull()
+            val locale = Locale.getDefault().toLanguageTag()
             val result = withContext(Dispatchers.IO) {
-                validateDiscordUserToken(validationHttpClient, token)
+                validateDiscordUserToken(
+                    httpClient = validationHttpClient,
+                    rawToken = token,
+                    cookieHeader = null,
+                    locale = locale,
+                )
             }
             inFlightTokens.remove(token)
+            val resultLabel = when (result) {
+                is DiscordTokenValidationResult.Valid -> "Valid"
+                DiscordTokenValidationResult.Unauthorized -> "Unauthorized"
+                DiscordTokenValidationResult.TransientFailure -> "TransientFailure"
+            }
+            android.util.Log.i("SonataDiscordRpc", "Validation fp=$fp result=$resultLabel")
             when (result) {
                 is DiscordTokenValidationResult.Valid -> {
                     if (capturedOnce.compareAndSet(false, true)) {
                         tokenPollJob?.cancel()
                         tokenPollJob = null
-                        withContext(Dispatchers.IO) {
-                            runCatching { CookieManager.getInstance().flush() }
+                        if (cm != null) {
+                            AuthWebViewSupport.persistCookiesAsync(cm)
                         }
                         onTokenCaptured(token)
                     }
                 }
                 DiscordTokenValidationResult.Unauthorized -> {
                     rejectedTokens.add(token)
+                    // Purge the dead/revoked token from WebView storage & cookies so login never loops on it.
                     if (!capturedOnce.get()) {
                         verifyingSession = false
+                        tokenPollJob?.cancel()
+                        tokenPollJob = null
+                        onAuthenticatedRoute = false
+                        val wv = activeWebView
+                        if (wv != null && !webViewDestroyed.get()) {
+                            runCatching {
+                                wv.evaluateJavascript(
+                                    "(function(){try{window.localStorage.removeItem('token');window.sessionStorage.clear();}catch(e){}})();",
+                                    null,
+                                )
+                            }
+                            runCatching { cm?.removeAllCookies { AuthWebViewSupport.persistCookiesAsync(cm) } }
+                            runCatching { android.webkit.WebStorage.getInstance().deleteOrigin("https://discord.com") }
+                            runCatching { android.webkit.WebStorage.getInstance().deleteOrigin("https://discordapp.com") }
+                            runCatching { wv.loadUrl(DISCORD_LOGIN_URL) }
+                        }
                     }
                 }
                 DiscordTokenValidationResult.TransientFailure -> {
@@ -599,23 +708,24 @@ fun DiscordLoginScreen(
     }
 
     fun probeWebViewForToken(webView: WebView?) {
-        if (webView == null || capturedOnce.get()) return
+        if (webView == null || capturedOnce.get() || webViewDestroyed.get()) return
         runCatching {
             webView.evaluateJavascript(DISCORD_TOKEN_READ_JS) { rawResult ->
+                if (webViewDestroyed.get() || capturedOnce.get()) return@evaluateJavascript
                 val candidate = extractTokenFromJsEvalResult(rawResult)
                 if (candidate != null) {
-                    submitCandidateToken(candidate)
+                    submitCandidateToken(candidate, source = "localStorage")
                 }
             }
         }
     }
 
     fun startTokenProbeLoop(webView: WebView?) {
-        if (webView == null || capturedOnce.get()) return
+        if (webView == null || capturedOnce.get() || webViewDestroyed.get()) return
         tokenPollJob?.cancel()
         tokenPollJob = coroutineScope.launch(Dispatchers.Main) {
             repeat(DISCORD_TOKEN_POLL_ATTEMPTS) {
-                if (!isActive || capturedOnce.get()) return@launch
+                if (!isActive || capturedOnce.get() || webViewDestroyed.get()) return@launch
                 probeWebViewForToken(webView)
                 delay(DISCORD_TOKEN_POLL_INTERVAL_MS)
             }
@@ -642,7 +752,8 @@ fun DiscordLoginScreen(
             .fillMaxSize()
             .background(Color(0xFF0A0B10))
             .statusBarsPadding()
-            .navigationBarsPadding(),
+            .navigationBarsPadding()
+            .imePadding(),
     ) {
         Row(
             modifier = Modifier
@@ -693,6 +804,18 @@ fun DiscordLoginScreen(
             if (!manualTokenMode) {
                 TextButton(
                     onClick = {
+                        manualTokenMode = true
+                        manualTokenError = null
+                    },
+                ) {
+                    Text(
+                        text = strings.discordTokenTab,
+                        color = Color(0xFF9AA8FF),
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                TextButton(
+                    onClick = {
                         tokenPollJob?.cancel()
                         tokenPollJob = null
                         capturedOnce.set(false)
@@ -701,11 +824,7 @@ fun DiscordLoginScreen(
                         verificationFailed = false
                         rejectedTokens.clear()
                         inFlightTokens.clear()
-                        val cm = runCatching { CookieManager.getInstance() }.getOrNull()
-                        if (cm != null) {
-                            clearDiscordSessionStorage(cm)
-                            runCatching { cm.flush() }
-                        }
+                        clearDiscordSessionStorage()
                         activeWebView?.apply {
                             clearCache(true)
                             clearHistory()
@@ -721,17 +840,19 @@ fun DiscordLoginScreen(
                     )
                 }
             }
-            TextButton(
-                onClick = {
-                    manualTokenMode = !manualTokenMode
-                    manualTokenError = null
-                },
-            ) {
-                Text(
-                    text = if (manualTokenMode) strings.discordWebTab else strings.discordTokenTab,
-                    color = Color(0xFF9AA8FF),
-                    fontWeight = FontWeight.SemiBold,
-                )
+            if (manualTokenMode) {
+                TextButton(
+                    onClick = {
+                        manualTokenMode = false
+                        manualTokenError = null
+                    },
+                ) {
+                    Text(
+                        text = strings.discordWebTab,
+                        color = Color(0xFF9AA8FF),
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             }
         }
 
@@ -864,6 +985,10 @@ fun DiscordLoginScreen(
                     verificationFailed = false
                     webViewAttempt += 1
                 },
+                onUseManualToken = {
+                    manualTokenMode = true
+                    manualTokenError = null
+                },
             )
         } else {
             key(webViewAttempt) {
@@ -877,8 +1002,8 @@ fun DiscordLoginScreen(
                         activeWebView = webView
 
                         runCatching {
-                            val cm = CookieManager.getInstance()
-                            cm.setAcceptCookie(true)
+                            val cm = AuthWebViewSupport.attachProviderSession(webView, "discord")
+                            activeCookieManager = cm
 
                             webView.apply {
                                 layoutParams = ViewGroup.LayoutParams(
@@ -886,24 +1011,23 @@ fun DiscordLoginScreen(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                 )
                                 setBackgroundColor(AndroidColor.parseColor("#0A0B10"))
-                                settings.javaScriptEnabled = true
-                                settings.domStorageEnabled = true
                                 settings.useWideViewPort = true
                                 settings.loadWithOverviewMode = true
                                 settings.javaScriptCanOpenWindowsAutomatically = false
-                                settings.allowFileAccess = false
-                                settings.allowContentAccess = false
-                                settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                                settings.userAgentString = DISCORD_DESKTOP_USER_AGENT
-                                cm.setAcceptThirdPartyCookies(this, true)
+                                val sanitizedUa = AuthWebViewSupport.sanitizeBrowserUserAgent(
+                                    settings.userAgentString.orEmpty(),
+                                )
+                                settings.userAgentString = sanitizedUa.ifBlank {
+                                    AuthWebViewSupport.DISCORD_WEB_USER_AGENT
+                                }
                                 addJavascriptInterface(
                                     object {
                                         @JavascriptInterface
                                         fun onToken(raw: String?) {
-                                            if (capturedOnce.get()) return
+                                            if (capturedOnce.get() || webViewDestroyed.get()) return
                                             post {
-                                                if (isAllowedDiscordOrigin(url)) {
-                                                    submitCandidateToken(raw)
+                                                if (!webViewDestroyed.get() && isAllowedDiscordOrigin(url) && isDiscordAuthenticatedUrl(url)) {
+                                                    submitCandidateToken(raw, source = "jsBridge")
                                                 }
                                             }
                                         }
@@ -911,31 +1035,25 @@ fun DiscordLoginScreen(
                                     "SonataDiscordBridge",
                                 )
 
-                                webChromeClient = object : WebChromeClient() {
-                                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                        loadProgress = newProgress.coerceIn(0, 100)
-                                    }
-
-                                    override fun onJsAlert(
-                                        view: WebView?,
-                                        url: String?,
-                                        message: String?,
-                                        result: JsResult?,
-                                    ): Boolean {
+                                webChromeClient = AuthWebViewSupport.createQuietWebChromeClient(
+                                    onProgress = { loadProgress = it },
+                                    onJsAlert = { _, alertUrl, message, result ->
                                         if (message?.startsWith(DISCORD_TOKEN_ALERT_PREFIX) == true) {
                                             result?.confirm()
-                                            if (!isAllowedDiscordOrigin(url)) {
-                                                return true
+                                            if (!isAllowedDiscordOrigin(alertUrl)) {
+                                                true
+                                            } else {
+                                                val token = extractTokenFromJsAlert(message)
+                                                if (token != null) {
+                                                    submitCandidateToken(token, source = "jsAlert")
+                                                }
+                                                true
                                             }
-                                            val token = extractTokenFromJsAlert(message)
-                                            if (token != null) {
-                                                submitCandidateToken(token)
-                                            }
-                                            return true
+                                        } else {
+                                            false
                                         }
-                                        return super.onJsAlert(view, url, message, result)
-                                    }
-                                }
+                                    },
+                                )
 
                                 webViewClient = object : WebViewClient() {
                                     override fun onPageStarted(
@@ -944,6 +1062,7 @@ fun DiscordLoginScreen(
                                         favicon: Bitmap?,
                                     ) {
                                         super.onPageStarted(view, url, favicon)
+                                        if (webViewDestroyed.get()) return
                                         loadErrorDetail = null
                                         if (isAllowedDiscordOrigin(url)) {
                                             runCatching { view?.evaluateJavascript(DISCORD_TOKEN_HOOK_JS, null) }
@@ -967,12 +1086,12 @@ fun DiscordLoginScreen(
                                         request: WebResourceRequest?,
                                     ): WebResourceResponse? {
                                         val reqUrl = request?.url?.toString()
-                                        if (!capturedOnce.get() && isAllowedDiscordApiUrl(reqUrl)) {
+                                        if (!capturedOnce.get() && !webViewDestroyed.get() && onAuthenticatedRoute && isAllowedDiscordApiUrl(reqUrl)) {
                                             val authHeader = request?.requestHeaders?.entries
                                                 ?.firstOrNull { it.key.equals("authorization", ignoreCase = true) }
                                                 ?.value
                                             if (!authHeader.isNullOrBlank()) {
-                                                submitCandidateToken(authHeader)
+                                                submitCandidateToken(authHeader, source = "interceptHeader")
                                             }
                                         }
                                         return null
@@ -984,8 +1103,10 @@ fun DiscordLoginScreen(
                                         isReload: Boolean,
                                     ) {
                                         super.doUpdateVisitedHistory(view, url, isReload)
+                                        if (webViewDestroyed.get()) return
                                         if (isAllowedDiscordOrigin(url)) {
                                             runCatching { view?.evaluateJavascript(DISCORD_TOKEN_HOOK_JS, null) }
+                                            probeWebViewForToken(view)
                                         }
                                         if (isDiscordAuthenticatedUrl(url)) {
                                             onAuthenticatedRoute = true
@@ -994,8 +1115,10 @@ fun DiscordLoginScreen(
                                     }
 
                                     override fun onPageCommitVisible(view: WebView?, url: String?) {
+                                        if (webViewDestroyed.get()) return
                                         if (isAllowedDiscordOrigin(url)) {
                                             runCatching { view?.evaluateJavascript(DISCORD_TOKEN_HOOK_JS, null) }
+                                            probeWebViewForToken(view)
                                         }
                                         if (isDiscordAuthenticatedUrl(url)) {
                                             onAuthenticatedRoute = true
@@ -1004,7 +1127,9 @@ fun DiscordLoginScreen(
                                     }
 
                                     override fun onPageFinished(view: WebView?, url: String?) {
+                                        if (webViewDestroyed.get()) return
                                         loadProgress = 100
+                                        AuthWebViewSupport.persistCookiesAsync(cm)
                                         if (isAllowedDiscordOrigin(url)) {
                                             runCatching { view?.evaluateJavascript(DISCORD_TOKEN_HOOK_JS, null) }
                                             probeWebViewForToken(view)
@@ -1021,12 +1146,15 @@ fun DiscordLoginScreen(
                                         error: WebResourceError?,
                                     ) {
                                         super.onReceivedError(view, request, error)
-                                        if (request?.isForMainFrame == true && loadErrorDetail == null) {
-                                            val desc = error?.description?.toString()?.trim().orEmpty()
-                                            val code = error?.errorCode ?: -1
-                                            Log.w("SonataDiscord", "WebView main-frame error code=$code desc=$desc")
-                                            loadErrorDetail = desc.ifEmpty { "ERR_WEBVIEW_$code" }
+                                        if (request?.isForMainFrame != true || loadErrorDetail != null) return
+                                        if (capturedOnce.get() || onAuthenticatedRoute || webViewDestroyed.get()) return
+                                        val code = error?.errorCode ?: ERROR_UNKNOWN
+                                        if (code == ERROR_UNKNOWN || code == ERR_ABORTED || code == ERR_UNSUPPORTED_SCHEME) {
+                                            return
                                         }
+                                        val desc = error?.description?.toString()?.trim().orEmpty()
+                                        Log.d("SonataDiscord", "WebView main-frame error code=$code desc=$desc")
+                                        loadErrorDetail = desc.ifEmpty { "ERR_WEBVIEW_$code" }
                                     }
 
                                     override fun onReceivedSslError(
@@ -1036,8 +1164,8 @@ fun DiscordLoginScreen(
                                     ) {
                                         handler?.cancel()
                                         val primary = error?.primaryError ?: -1
-                                        Log.w("SonataDiscord", "WebView SSL error code=$primary")
-                                        if (loadErrorDetail == null) {
+                                        Log.d("SonataDiscord", "WebView SSL error code=$primary")
+                                        if (loadErrorDetail == null && !capturedOnce.get() && !onAuthenticatedRoute) {
                                             loadErrorDetail = "SSL_ERROR_$primary"
                                         }
                                     }
@@ -1046,18 +1174,56 @@ fun DiscordLoginScreen(
                                         view: WebView?,
                                         detail: RenderProcessGoneDetail?,
                                     ): Boolean {
+                                        if (activeWebView === view) {
+                                            activeWebView = null
+                                            activeCookieManager = null
+                                        }
+                                        AuthWebViewSupport.destroyWebViewSafely(
+                                            view,
+                                            webViewDestroyed,
+                                            listOf("SonataDiscordBridge"),
+                                        )
                                         rendererGone = true
                                         return true
                                     }
                                 }
 
-                                // Preserve existing WebView cookies/storage so an already-signed-in
-                                // Discord session redirects straight into /channels/@me and auto-captures.
-                                loadUrl(DISCORD_LOGIN_URL)
+                                // Always clear Discord's isolated session before loading /login so a dead/revoked
+                                // token in localStorage or cookies can never be resurrected on re-login.
+                                val loadedOnce = AtomicBoolean(false)
+                                val loadLogin = {
+                                    if (loadedOnce.compareAndSet(false, true) && !webViewDestroyed.get()) {
+                                        post {
+                                            if (!webViewDestroyed.get()) {
+                                                loadUrl(DISCORD_LOGIN_URL)
+                                            }
+                                        }
+                                    }
+                                }
+                                runCatching {
+                                    val profileStore = androidx.webkit.ProfileStore.getInstance()
+                                    if (runCatching { androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.MULTI_PROFILE) }.getOrDefault(false)) {
+                                        profileStore.getProfile(AuthWebViewSupport.providerProfileName("discord"))?.webStorage?.deleteAllData()
+                                    }
+                                }
+                                runCatching { android.webkit.WebStorage.getInstance().deleteOrigin("https://discord.com") }
+                                runCatching { android.webkit.WebStorage.getInstance().deleteOrigin("https://discordapp.com") }
+                                runCatching {
+                                    cm.removeAllCookies {
+                                        AuthWebViewSupport.persistCookiesAsync(cm)
+                                        loadLogin()
+                                    }
+                                }.onFailure { loadLogin() }
+                                postDelayed({ loadLogin() }, 350L)
                             }
                         }.getOrElse {
-                            runCatching { webView.destroy() }
+                            AuthWebViewSupport.destroyWebViewSafely(
+                                webView,
+                                webViewDestroyed,
+                                listOf("SonataDiscordBridge"),
+                            )
                             activeWebView = null
+                            activeCookieManager = null
                             webViewUnavailable = true
                             View(context)
                         }
@@ -1067,11 +1233,13 @@ fun DiscordLoginScreen(
                         tokenPollJob = null
                         if (activeWebView === view) {
                             activeWebView = null
+                            activeCookieManager = null
                         }
-                        (view as? WebView)?.run {
-                            stopLoading()
-                            destroy()
-                        }
+                        AuthWebViewSupport.destroyWebViewSafely(
+                            view as? WebView,
+                            webViewDestroyed,
+                            listOf("SonataDiscordBridge"),
+                        )
                     },
                 )
             }
@@ -1085,6 +1253,7 @@ private fun DiscordWebViewFallbackBox(
     isRendererGone: Boolean,
     loadErrorDetail: String? = null,
     onRetry: () -> Unit,
+    onUseManualToken: () -> Unit,
 ) {
     val title = when {
         isRendererGone -> strings.discordWebViewRendererGoneTitle
@@ -1137,6 +1306,13 @@ private fun DiscordWebViewFallbackBox(
                 ),
             ) {
                 Text(strings.retry, fontWeight = FontWeight.Bold)
+            }
+            TextButton(onClick = onUseManualToken) {
+                Text(
+                    text = strings.discordManualTokenTitle,
+                    color = Color(0xFF9AA8FF),
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         }
     }

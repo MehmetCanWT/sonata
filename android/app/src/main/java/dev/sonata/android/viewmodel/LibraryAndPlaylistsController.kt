@@ -280,6 +280,7 @@ internal class LibraryAndPlaylistsController(
     internal var collectionJob: Job? = null
     internal var listeningHistoryJob: Job? = null
     internal var playlistMembershipJob: Job? = null
+    internal var onLikedTracksLoaded: ((List<AndroidTrack>) -> Unit)? = null
 
     override fun setAddToPlaylistStatus(msg: String?) {
         _libraryState.update { it.copy(addToPlaylistStatus = msg, addToPlaylistStatusIsError = false) }
@@ -1169,6 +1170,9 @@ internal class LibraryAndPlaylistsController(
         }
         if (preferences.state.value.autoDownloadLiked) {
             onSyncLikedAutoDownloads(reconciled.tracks, true)
+        }
+        if (reconciled.tracks.isNotEmpty()) {
+            onLikedTracksLoaded?.invoke(reconciled.tracks)
         }
         return reconciled.tracks
     }
