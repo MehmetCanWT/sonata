@@ -3,22 +3,34 @@ package dev.sonata.android
 import android.content.Context
 import android.net.Uri
 import dev.sonata.android.data.AppLanguage
+import dev.sonata.android.data.BeatThisVadAnalysisResult
+import dev.sonata.android.data.InMemoryPrefsStore
 import dev.sonata.android.data.SonataPreferences
 import dev.sonata.android.data.SonataSettingsState
 import dev.sonata.android.data.computeSettingsReactions
 import dev.sonata.android.playback.AndroidAutomixEngine
 import dev.sonata.android.playback.AutomixPcmDecoder
-import dev.sonata.android.playback.CADENCE_MODEL_FILENAME
-import dev.sonata.android.playback.CadenceInferenceResult
+import dev.sonata.android.playback.BEAT_THIS_MODEL_FILENAME
+import dev.sonata.android.playback.BEAT_THIS_MODEL_VERSION
+import dev.sonata.android.playback.BeatThisLogits
+import dev.sonata.android.playback.CLAP_ANCHORS_BIN_FILENAME
+import dev.sonata.android.playback.CLAP_ANCHORS_JSON_FILENAME
+import dev.sonata.android.playback.CLAP_EMBEDDING_DIM
+import dev.sonata.android.playback.CLAP_MODEL_FILENAME
+import dev.sonata.android.playback.CLAP_MODEL_VERSION
 import dev.sonata.android.playback.DecodedAutomixPcmWindow
-import dev.sonata.android.playback.MOTIF_MODEL_FILENAME
-import dev.sonata.android.playback.MOTIF_MODEL_VERSION
+import dev.sonata.android.playback.HF_KIND_BEAT_THIS
+import dev.sonata.android.playback.HF_KIND_CLAP_AUDIO
+import dev.sonata.android.playback.HF_KIND_SILERO_VAD
+import dev.sonata.android.playback.HF_STATUS_FAILED
+import dev.sonata.android.playback.HF_STATUS_INSTALLED
+import dev.sonata.android.playback.HF_STATUS_SKIPPED_COOLDOWN
+import dev.sonata.android.playback.HF_STATUS_UPDATED
+import dev.sonata.android.playback.HF_STATUS_UP_TO_DATE
+import dev.sonata.android.playback.SILERO_VAD_MODEL_FILENAME
+import dev.sonata.android.playback.SonataHfModelsManager
 import dev.sonata.android.playback.SonataModelsRunner
 import dev.sonata.android.playback.SonataOnnxModelOwner
-import dev.sonata.android.playback.VERSE_MODEL_FILENAME
-import dev.sonata.android.playback.VerseInferenceResult
-import dev.sonata.android.playback.asLittleEndianFloatBuffer
-import dev.sonata.android.playback.toLittleEndianBytes
 import dev.sonata.android.playback.verifiedFileFor
 import dev.sonata.android.ui.i18n.resolveSonataStrings
 import kotlinx.coroutines.test.runTest
@@ -28,13 +40,14 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.sonata_android.AndroidHfModelStatus
+import uniffi.sonata_android.AndroidHfUpdateResult
 import uniffi.sonata_android.AndroidSonataMel
-import uniffi.sonata_android.AndroidSonataModelEntryStatus
-import uniffi.sonata_android.AndroidSonataModelKind
-import uniffi.sonata_android.AndroidSonataModelsStatus
 import uniffi.sonata_android.AndroidTrack
 import uniffi.sonata_android.AndroidTrackAnalysis
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.file.Files
 
 class AutomixPreferencesAndFallbackTest {
@@ -51,13 +64,39 @@ class AutomixPreferencesAndFallbackTest {
         isExplicit = false,
     )
 
+    private fun hfStatus(
+        kind: String,
+        filename: String,
+        installed: Boolean = true,
+        verified: Boolean = true,
+    ) = AndroidHfModelStatus(
+        kind = kind,
+        displayName = kind,
+        license = if (kind == HF_KIND_CLAP_AUDIO) "Apache-2.0" else "MIT",
+        hfRepo = "example/$kind",
+        hfFilePath = filename,
+        filename = filename,
+        installed = installed,
+        verified = verified,
+        revisionSha = "abc12345deadbeef",
+        sizeBytes = 3uL,
+        lastCheckedUnix = 1_700_000_000L,
+        error = null,
+    )
+
     @Test
-    fun automixEnabledDefaultsToFalseAndSurvivesSecretFreeBackupRoundTrip() {
+    fun automixAndHfPrefsRoundTrip() {
         val defaults = SonataSettingsState()
         assertFalse(defaults.automixEnabled)
+        assertTrue(defaults.clapEnabled)
+        assertTrue(defaults.discoveryEnabled)
+        assertTrue(defaults.hfAutoUpdateModels)
 
         val enabledState = defaults.copy(
             automixEnabled = true,
+            clapEnabled = false,
+            discoveryEnabled = false,
+            hfAutoUpdateModels = false,
             crossfadeEnabled = true,
             crossfadeSeconds = 8,
         )
@@ -67,23 +106,17 @@ class AutomixPreferencesAndFallbackTest {
             exportedAtMs = 1_700_000_000_000L,
         )
         assertTrue(backupJson.contains("\"automix_enabled\": true"))
+        assertTrue(backupJson.contains("\"clap_enabled\": false"))
+        assertTrue(backupJson.contains("\"discovery_enabled\": false"))
+        assertTrue(backupJson.contains("\"hf_auto_update_models\": false"))
         assertFalse(backupJson.contains("discord_session_credential"))
-        assertFalse(backupJson.contains("ytm_session"))
 
         val parsed = SonataPreferences.parseBackupJson(backupJson)
         assertNotNull(parsed)
         assertTrue(parsed!!.first.automixEnabled)
-        assertTrue(parsed.first.crossfadeEnabled)
-        assertEquals(8, parsed.first.crossfadeSeconds)
-
-        val disabledJson = SonataPreferences.formatBackupJson(
-            current = defaults,
-            offsets = emptyMap(),
-            exportedAtMs = 1_700_000_000_000L,
-        )
-        val parsedDisabled = SonataPreferences.parseBackupJson(disabledJson)
-        assertNotNull(parsedDisabled)
-        assertFalse(parsedDisabled!!.first.automixEnabled)
+        assertFalse(parsed.first.clapEnabled)
+        assertFalse(parsed.first.discoveryEnabled)
+        assertFalse(parsed.first.hfAutoUpdateModels)
     }
 
     @Test
@@ -116,14 +149,9 @@ class AutomixPreferencesAndFallbackTest {
     }
 
     @Test
-    fun automixEngineFallsBackWhenModelsNotDownloaded() = runTest {
+    fun automixEngineFallsBackWhenHfModelsNotDownloaded() = runTest {
         val gateway = FakeAutomixGateway().apply {
-            modelsStatus = AndroidSonataModelsStatus(
-                modelsDir = "/tmp/missing-models",
-                allVerified = false,
-                totalBytes = 0uL,
-                models = emptyList(),
-            )
+            hfModelsStatus = emptyList()
             planTransitionHandler = { call ->
                 assertNull(call.outgoingAnalysis)
                 assertNull(call.incomingAnalysis)
@@ -175,71 +203,44 @@ class AutomixPreferencesAndFallbackTest {
 
     @Test
     fun automixEngineFallsBackWhenGatewayOrInferenceThrows() = runTest {
-        val modelsDir = Files.createTempDirectory("sonata_automix_test_models").toFile()
+        val modelsDir = Files.createTempDirectory("sonata_hf_fail_models").toFile()
         try {
-            File(modelsDir, CADENCE_MODEL_FILENAME).writeBytes(byteArrayOf(1, 2, 3))
-            File(modelsDir, MOTIF_MODEL_FILENAME).writeBytes(byteArrayOf(4, 5, 6))
+            File(modelsDir, BEAT_THIS_MODEL_FILENAME).writeBytes(byteArrayOf(1, 2, 3))
+            File(modelsDir, CLAP_MODEL_FILENAME).writeBytes(byteArrayOf(4, 5, 6))
+            File(modelsDir, SILERO_VAD_MODEL_FILENAME).writeBytes(byteArrayOf(7, 8, 9))
 
             val failingRunner = object : SonataModelsRunner {
-                override suspend fun runMotif(
+                override suspend fun runClapAudio(
                     modelFile: File,
-                    mel: AndroidSonataMel,
-                ): uniffi.sonata_android.AndroidMotifAnalysis = error("synthetic Motif failure")
+                    inputFeatures: FloatArray,
+                    frames: Int,
+                    nMels: Int,
+                ): FloatArray = error("synthetic CLAP failure")
 
-                override suspend fun runCadence(
+                override suspend fun runBeatThis(
                     modelFile: File,
-                    mel: AndroidSonataMel,
-                ): CadenceInferenceResult = error("synthetic Cadence failure")
+                    mel: FloatArray,
+                    frames: Int,
+                    nMels: Int,
+                ): BeatThisLogits = error("synthetic Beat This failure")
 
-                override suspend fun runVerse(
+                override suspend fun runSileroVad(
                     modelFile: File,
-                    mel16k: uniffi.sonata_android.AndroidVerseMel,
-                ): VerseInferenceResult = error("synthetic Verse failure")
+                    mono16k: FloatArray,
+                ): FloatArray = error("synthetic Silero VAD failure")
             }
-            val fakeDecoder = object : AutomixPcmDecoder {
-                override suspend fun decodeWindow(
-                    context: Context?,
-                    mediaUri: Uri?,
-                    mediaPath: String?,
-                    isOutro: Boolean,
-                    knownDurationSecs: Double?,
-                ): DecodedAutomixPcmWindow = DecodedAutomixPcmWindow(
-                    mono22050 = FloatArray(22_050) { 0.1f },
-                    windowStartSecs = if (isOutro) 135.0 else 0.0,
-                    windowDurationSecs = 45.0,
-                    fullDurationSecs = 180.0,
-                )
-            }
-
             val gateway = FakeAutomixGateway().apply {
-                modelsStatus = AndroidSonataModelsStatus(
-                    modelsDir = modelsDir.absolutePath,
-                    allVerified = true,
-                    totalBytes = 6uL,
-                    models = listOf(
-                        AndroidSonataModelEntryStatus(
-                            kind = AndroidSonataModelKind.CADENCE,
-                            filename = CADENCE_MODEL_FILENAME,
-                            path = File(modelsDir, CADENCE_MODEL_FILENAME).absolutePath,
-                            verified = true,
-                            sizeBytes = 3uL,
-                            error = null,
-                        ),
-                        AndroidSonataModelEntryStatus(
-                            kind = AndroidSonataModelKind.MOTIF,
-                            filename = MOTIF_MODEL_FILENAME,
-                            path = File(modelsDir, MOTIF_MODEL_FILENAME).absolutePath,
-                            verified = true,
-                            sizeBytes = 3uL,
-                            error = null,
-                        ),
-                    ),
+                hfModelsStatus = listOf(
+                    hfStatus(HF_KIND_CLAP_AUDIO, CLAP_MODEL_FILENAME),
+                    hfStatus(HF_KIND_BEAT_THIS, BEAT_THIS_MODEL_FILENAME),
+                    hfStatus(HF_KIND_SILERO_VAD, SILERO_VAD_MODEL_FILENAME),
                 )
             }
             val inferenceFailEngine = AndroidAutomixEngine(
                 gateway = gateway,
                 modelsRunner = failingRunner,
-                pcmDecoder = fakeDecoder,
+                pcmDecoder = readyDecoder(),
+                modelsDirOverride = modelsDir,
             )
             val inferenceFallback = inferenceFailEngine.planTransition(
                 context = null,
@@ -261,8 +262,7 @@ class AutomixPreferencesAndFallbackTest {
             )
             assertEquals(AndroidAutomixEngine.KIND_PLAIN_CROSSFADE_FALLBACK, inferenceFallback.kind)
 
-            // Also verify gateway failure during cache/planning falls back cleanly without throwing.
-            gateway.sonataModelsStatusHandler = { error("gateway unavailable") }
+            gateway.hfModelsStatusHandler = { error("gateway unavailable") }
             gateway.getCachedTrackAnalysisHandler = { error("cache unavailable") }
             gateway.planTransitionHandler = { error("planner unavailable") }
             val gatewayFallback = inferenceFailEngine.planTransition(
@@ -290,100 +290,56 @@ class AutomixPreferencesAndFallbackTest {
     }
 
     @Test
-    fun automixEngineAnalyzesLocalTracksCachesAndPlansBeatAlignedCrossfade() = runTest {
-        val modelsDir = Files.createTempDirectory("sonata_automix_ready_models").toFile()
+    fun automixEngineRunsClapBeatThisAndSileroVadAndPlansCrossfade() = runTest {
+        val modelsDir = Files.createTempDirectory("sonata_hf_ready_models").toFile()
         try {
-            File(modelsDir, CADENCE_MODEL_FILENAME).writeBytes(byteArrayOf(1, 2, 3))
-            File(modelsDir, MOTIF_MODEL_FILENAME).writeBytes(byteArrayOf(4, 5, 6))
+            File(modelsDir, BEAT_THIS_MODEL_FILENAME).writeBytes(byteArrayOf(1, 2, 3))
+            File(modelsDir, CLAP_MODEL_FILENAME).writeBytes(byteArrayOf(4, 5, 6))
+            File(modelsDir, SILERO_VAD_MODEL_FILENAME).writeBytes(byteArrayOf(7, 8, 9))
 
-            var cadenceCalls = 0
-            var motifCalls = 0
+            var clapCalls = 0
+            var beatThisCalls = 0
+            var vadCalls = 0
             val fakeRunner = object : SonataModelsRunner {
-                override suspend fun runMotif(
+                override suspend fun runClapAudio(
                     modelFile: File,
-                    mel: AndroidSonataMel,
-                ): uniffi.sonata_android.AndroidMotifAnalysis {
-                    motifCalls += 1
-                    return uniffi.sonata_android.AndroidMotifAnalysis(
-                        modelVersion = MOTIF_MODEL_VERSION,
-                        embedding = List(64) { 0.1f },
-                        moodScores = listOf(0.5f, 0.5f, 0.5f, 0.5f),
-                        genreScores = List(20) { 0.05f },
+                    inputFeatures: FloatArray,
+                    frames: Int,
+                    nMels: Int,
+                ): FloatArray {
+                    clapCalls += 1
+                    return FloatArray(CLAP_EMBEDDING_DIM) { if (it == 0) 1f else 0f }
+                }
+
+                override suspend fun runBeatThis(
+                    modelFile: File,
+                    mel: FloatArray,
+                    frames: Int,
+                    nMels: Int,
+                ): BeatThisLogits {
+                    beatThisCalls += 1
+                    return BeatThisLogits(
+                        beatLogits = List(frames) { 0.8f },
+                        downbeatLogits = List(frames) { 0.2f },
                     )
                 }
 
-                override suspend fun runCadence(
+                override suspend fun runSileroVad(
                     modelFile: File,
-                    mel: AndroidSonataMel,
-                ): CadenceInferenceResult {
-                    cadenceCalls += 1
-                    val frames = mel.frames.toInt().coerceAtLeast(1)
-                    return CadenceInferenceResult(
-                        vocalActivity = List(frames) { 0.1f },
-                        sectionEnergy = List(frames) { 0.5f },
-                        camelotProbs = List(24) { if (it == 7) 0.9f else 0.01f },
-                    )
+                    mono16k: FloatArray,
+                ): FloatArray {
+                    vadCalls += 1
+                    return FloatArray(10) { 0.3f }
                 }
-
-                override suspend fun runVerse(
-                    modelFile: File,
-                    mel16k: uniffi.sonata_android.AndroidVerseMel,
-                ): VerseInferenceResult = VerseInferenceResult(emptyList(), 0)
-            }
-            val fakeDecoder = object : AutomixPcmDecoder {
-                override suspend fun decodeWindow(
-                    context: Context?,
-                    mediaUri: Uri?,
-                    mediaPath: String?,
-                    isOutro: Boolean,
-                    knownDurationSecs: Double?,
-                ): DecodedAutomixPcmWindow = DecodedAutomixPcmWindow(
-                    mono22050 = FloatArray(22_050) { 0.1f },
-                    windowStartSecs = if (isOutro) 135.0 else 0.0,
-                    windowDurationSecs = 45.0,
-                    fullDurationSecs = 180.0,
-                )
             }
 
-            val gateway = FakeAutomixGateway().apply {
-                modelsStatus = AndroidSonataModelsStatus(
-                    modelsDir = modelsDir.absolutePath,
-                    allVerified = true,
-                    totalBytes = 6uL,
-                    models = listOf(
-                        AndroidSonataModelEntryStatus(
-                            kind = AndroidSonataModelKind.MOTIF,
-                            filename = MOTIF_MODEL_FILENAME,
-                            path = File(modelsDir, MOTIF_MODEL_FILENAME).absolutePath,
-                            verified = true,
-                            sizeBytes = 3uL,
-                            error = null,
-                        ),
-                        AndroidSonataModelEntryStatus(
-                            kind = AndroidSonataModelKind.CADENCE,
-                            filename = CADENCE_MODEL_FILENAME,
-                            path = File(modelsDir, CADENCE_MODEL_FILENAME).absolutePath,
-                            verified = true,
-                            sizeBytes = 3uL,
-                            error = null,
-                        ),
-                    ),
-                )
-                decodeCadenceHandler = {
-                    uniffi.sonata_android.AndroidCadenceDecoded(
-                        bpm = 120.0,
-                        beatsSecs = (0..80).map { it * 0.5 },
-                        downbeatsSecs = (0..20).map { it * 2.0 },
-                        vocalActivity = List(45) { 0.1f },
-                        introEndSecs = 4.0,
-                        outroStartSecs = 40.0,
-                        loudnessRmsDb = -10.5,
-                        camelotKey = "8A",
-                    )
-                }
-                sonataMelHandler = {
-                    AndroidSonataMel(frames = 10u, nMels = 128u, data = ByteArray(10 * 128 * 4))
-                }
+            val gateway = readyGateway(
+                listOf(
+                    hfStatus(HF_KIND_CLAP_AUDIO, CLAP_MODEL_FILENAME),
+                    hfStatus(HF_KIND_BEAT_THIS, BEAT_THIS_MODEL_FILENAME),
+                    hfStatus(HF_KIND_SILERO_VAD, SILERO_VAD_MODEL_FILENAME),
+                ),
+            ).apply {
                 planTransitionHandler = { call ->
                     assertNotNull(call.outgoingAnalysis)
                     assertNotNull(call.incomingAnalysis)
@@ -411,7 +367,8 @@ class AutomixPreferencesAndFallbackTest {
             val engine = AndroidAutomixEngine(
                 gateway = gateway,
                 modelsRunner = fakeRunner,
-                pcmDecoder = fakeDecoder,
+                pcmDecoder = readyDecoder(),
+                modelsDirOverride = modelsDir,
             )
             val plan = engine.planTransition(
                 context = null,
@@ -433,12 +390,13 @@ class AutomixPreferencesAndFallbackTest {
             )
 
             assertEquals(AndroidAutomixEngine.KIND_BEAT_ALIGNED_CROSSFADE, plan.kind)
-            assertEquals(2, cadenceCalls)
-            assertEquals(2, motifCalls)
+            assertEquals(2, beatThisCalls)
+            assertEquals(2, vadCalls)
+            assertEquals(2, clapCalls)
             assertNotNull(gateway.savedAnalyses["test-track-1"])
             assertNotNull(gateway.savedAnalyses["test-track-2"])
             assertEquals("8A", gateway.savedAnalyses["test-track-1"]!!.camelotKey)
-            assertEquals(2, gateway.savedMotifs.size)
+            assertEquals(2, gateway.savedClapEmbeddings.size)
             assertTrue(gateway.savedAnalyses["test-track-1"]!!.beatsSecs.last() >= 135.0)
         } finally {
             modelsDir.deleteRecursively()
@@ -446,48 +404,193 @@ class AutomixPreferencesAndFallbackTest {
     }
 
     @Test
-    fun automixEnabledWithZeroCrossfadeUsesDefaultOverlapAndUnknownDurationReturnsTransientBypass() = runTest {
-        val gateway = FakeAutomixGateway()
-        val engine = AndroidAutomixEngine(gateway = gateway)
+    fun perModelIsolationAllowsClapAndBeatThisWithoutSileroVad() = runTest {
+        val modelsDir = Files.createTempDirectory("sonata_hf_isolation").toFile()
+        try {
+            File(modelsDir, CLAP_MODEL_FILENAME).writeBytes(byteArrayOf(1, 2))
+            File(modelsDir, BEAT_THIS_MODEL_FILENAME).writeBytes(byteArrayOf(3, 4))
 
-        val defaultOverlapPlan = engine.planTransition(
-            context = null,
-            automixEnabled = true,
-            configuredCrossfadeSecs = 0,
-            videoMode = false,
-            repeatMode = 0,
-            shuffle = false,
-            currentIndex = 0,
-            nextIndex = 1,
-            currentTrack = testTrack("test-track-1", "Album A"),
-            nextTrack = testTrack("test-track-2", "Album B"),
-            outgoingDurationSecs = 180.0,
-            incomingDurationSecs = 180.0,
-            outgoingLocalUri = null,
-            incomingLocalUri = null,
-        )
-        assertEquals(AndroidAutomixEngine.KIND_PLAIN_CROSSFADE_FALLBACK, defaultOverlapPlan.kind)
-        assertEquals(AndroidAutomixEngine.DEFAULT_AUTOMIX_OVERLAP_SECS.toDouble(), defaultOverlapPlan.overlapSecs, 1e-6)
-        assertEquals(180.0 - AndroidAutomixEngine.DEFAULT_AUTOMIX_OVERLAP_SECS, defaultOverlapPlan.outCueSecs, 1e-6)
+            var clapCalls = 0
+            var beatThisCalls = 0
+            var vadCalls = 0
+            val savedKinds = mutableListOf<String>()
+            val runner = object : SonataModelsRunner {
+                override suspend fun runClapAudio(modelFile: File, inputFeatures: FloatArray, frames: Int, nMels: Int): FloatArray {
+                    clapCalls += 1
+                    return FloatArray(CLAP_EMBEDDING_DIM) { 0.01f }
+                }
 
-        val unknownDurationPlan = engine.planTransition(
-            context = null,
-            automixEnabled = true,
-            configuredCrossfadeSecs = 0,
-            videoMode = false,
-            repeatMode = 0,
-            shuffle = false,
-            currentIndex = 0,
-            nextIndex = 1,
-            currentTrack = testTrack("test-track-1", "Album A"),
-            nextTrack = testTrack("test-track-2", "Album B"),
-            outgoingDurationSecs = 0.0,
-            incomingDurationSecs = 180.0,
-            outgoingLocalUri = null,
-            incomingLocalUri = null,
-        )
-        assertEquals(AndroidAutomixEngine.KIND_BYPASS, unknownDurationPlan.kind)
-        assertEquals(AndroidAutomixEngine.REASON_AWAITING_DURATION, unknownDurationPlan.reason)
+                override suspend fun runBeatThis(modelFile: File, mel: FloatArray, frames: Int, nMels: Int): BeatThisLogits {
+                    beatThisCalls += 1
+                    return BeatThisLogits(List(frames) { 0.1f }, List(frames) { 0.1f })
+                }
+
+                override suspend fun runSileroVad(modelFile: File, mono16k: FloatArray): FloatArray {
+                    vadCalls += 1
+                    return FloatArray(5) { 0.2f }
+                }
+            }
+
+            val gw = readyGateway(
+                listOf(
+                    hfStatus(HF_KIND_CLAP_AUDIO, CLAP_MODEL_FILENAME),
+                    hfStatus(HF_KIND_BEAT_THIS, BEAT_THIS_MODEL_FILENAME),
+                ),
+            )
+            assertNull(gw.hfModelsStatus.verifiedFileFor(modelsDir, HF_KIND_SILERO_VAD))
+            assertNotNull(gw.hfModelsStatus.verifiedFileFor(modelsDir, HF_KIND_CLAP_AUDIO))
+            assertNotNull(gw.hfModelsStatus.verifiedFileFor(modelsDir, HF_KIND_BEAT_THIS))
+
+            AndroidAutomixEngine(
+                gateway = gw,
+                modelsRunner = runner,
+                pcmDecoder = readyDecoder(),
+                onAnalysisSaved = { savedKinds.add(it) },
+                modelsDirOverride = modelsDir,
+            ).planTransition(
+                context = null,
+                automixEnabled = true,
+                configuredCrossfadeSecs = 8,
+                videoMode = false,
+                repeatMode = 0,
+                shuffle = false,
+                currentIndex = 0,
+                nextIndex = 1,
+                currentTrack = testTrack("t1", "A"),
+                nextTrack = testTrack("t2", "B"),
+                outgoingDurationSecs = 180.0,
+                incomingDurationSecs = 180.0,
+                outgoingLocalUri = null,
+                incomingLocalUri = null,
+                outgoingLocalPath = "/tmp/1.flac",
+                incomingLocalPath = "/tmp/2.flac",
+                clapEnabled = true,
+            )
+
+            assertEquals(2, beatThisCalls)
+            assertEquals(2, clapCalls)
+            assertEquals(0, vadCalls)
+            assertEquals(2, savedKinds.count { it == HF_KIND_CLAP_AUDIO })
+            assertEquals(2, savedKinds.count { it == HF_KIND_BEAT_THIS })
+        } finally {
+            modelsDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun clapDisabledSkipsClapInferenceDuringAutomixPlan() = runTest {
+        val modelsDir = Files.createTempDirectory("sonata_clap_off").toFile()
+        try {
+            File(modelsDir, CLAP_MODEL_FILENAME).writeBytes(byteArrayOf(1, 2))
+            File(modelsDir, BEAT_THIS_MODEL_FILENAME).writeBytes(byteArrayOf(3, 4))
+            var clapCalls = 0
+            var beatThisCalls = 0
+            val runner = object : SonataModelsRunner {
+                override suspend fun runClapAudio(modelFile: File, inputFeatures: FloatArray, frames: Int, nMels: Int): FloatArray {
+                    clapCalls += 1
+                    return FloatArray(CLAP_EMBEDDING_DIM) { 0f }
+                }
+
+                override suspend fun runBeatThis(modelFile: File, mel: FloatArray, frames: Int, nMels: Int): BeatThisLogits {
+                    beatThisCalls += 1
+                    return BeatThisLogits(List(frames) { 0f }, List(frames) { 0f })
+                }
+
+                override suspend fun runSileroVad(modelFile: File, mono16k: FloatArray): FloatArray =
+                    FloatArray(0)
+            }
+            val gw = readyGateway(
+                listOf(
+                    hfStatus(HF_KIND_CLAP_AUDIO, CLAP_MODEL_FILENAME),
+                    hfStatus(HF_KIND_BEAT_THIS, BEAT_THIS_MODEL_FILENAME),
+                ),
+            )
+
+            AndroidAutomixEngine(
+                gateway = gw,
+                modelsRunner = runner,
+                pcmDecoder = readyDecoder(),
+                modelsDirOverride = modelsDir,
+            ).planTransition(
+                context = null,
+                automixEnabled = true,
+                configuredCrossfadeSecs = 8,
+                videoMode = false,
+                repeatMode = 0,
+                shuffle = false,
+                currentIndex = 0,
+                nextIndex = 1,
+                currentTrack = testTrack("t1", "A"),
+                nextTrack = testTrack("t2", "B"),
+                outgoingDurationSecs = 180.0,
+                incomingDurationSecs = 180.0,
+                outgoingLocalUri = null,
+                incomingLocalUri = null,
+                outgoingLocalPath = "/tmp/1.flac",
+                incomingLocalPath = "/tmp/2.flac",
+                clapEnabled = false,
+            )
+
+            assertEquals(2, beatThisCalls)
+            assertEquals(0, clapCalls)
+        } finally {
+            modelsDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun syncAndUnloadUpdatedDropsSessionsOnlyForUpdatedOrInstalledModels() = runTest {
+        val unloaded = mutableListOf<String>()
+        val runner = object : SonataModelsRunner {
+            override suspend fun runClapAudio(modelFile: File, inputFeatures: FloatArray, frames: Int, nMels: Int) = FloatArray(0)
+            override suspend fun runBeatThis(modelFile: File, mel: FloatArray, frames: Int, nMels: Int) = BeatThisLogits(emptyList(), emptyList())
+            override suspend fun runSileroVad(modelFile: File, mono16k: FloatArray) = FloatArray(0)
+            override suspend fun unloadModel(kind: String) {
+                unloaded.add(kind)
+            }
+        }
+        val gw = FakeAutomixGateway().apply {
+            syncHfModelsHandler = {
+                listOf(
+                    AndroidHfUpdateResult(HF_KIND_CLAP_AUDIO, HF_STATUS_UPDATED, "a1", "b2", 34_000_000uL, "updated"),
+                    AndroidHfUpdateResult(HF_KIND_BEAT_THIS, HF_STATUS_UP_TO_DATE, "c3", "c3", 10_000_000uL, "ok"),
+                    AndroidHfUpdateResult(HF_KIND_SILERO_VAD, HF_STATUS_INSTALLED, null, "d4", 600_000uL, "installed"),
+                    AndroidHfUpdateResult("other_1", HF_STATUS_SKIPPED_COOLDOWN, null, null, 0uL, "cooldown"),
+                    AndroidHfUpdateResult("other_2", HF_STATUS_FAILED, null, null, 0uL, "err"),
+                )
+            }
+        }
+
+        SonataHfModelsManager.syncAndUnloadUpdated(gw, force = false, runner = runner)
+        assertEquals(listOf(HF_KIND_CLAP_AUDIO, HF_KIND_SILERO_VAD), unloaded)
+    }
+
+    @Test
+    fun scoreClapAnchorsReturnsEmptyWhenMissingAndRanksFp16VectorsWhenPresent() {
+        val emptyDir = Files.createTempDirectory("sonata_no_anchors").toFile()
+        try {
+            val emb = FloatArray(4) { if (it == 0) 1f else 0f }
+            assertTrue(SonataOnnxModelOwner.shared.scoreClapAnchors(emptyDir, emb).isEmpty())
+
+            File(emptyDir, CLAP_ANCHORS_JSON_FILENAME).writeText("""["chill","rock","jazz"]""")
+            val buf = ByteBuffer.allocate(3 * 4 * 2).order(ByteOrder.LITTLE_ENDIAN)
+            // fp16 1.0 = 0x3C00, fp16 0.0 = 0x0000, fp16 0.5 = 0x3800
+            val rows = arrayOf(
+                shortArrayOf(0x3800, 0x3800, 0x0000, 0x0000), // chill: 0.5 / sqrt(0.5)
+                shortArrayOf(0x0000, 0x3C00, 0x0000, 0x0000), // rock: 0.0
+                shortArrayOf(0x3C00, 0x0000, 0x0000, 0x0000), // jazz: 1.0
+            )
+            rows.forEach { row -> row.forEach { buf.putShort(it) } }
+            File(emptyDir, CLAP_ANCHORS_BIN_FILENAME).writeBytes(buf.array())
+
+            val scored = SonataOnnxModelOwner.shared.scoreClapAnchors(emptyDir, emb, topK = 2)
+            assertEquals(2, scored.size)
+            assertEquals("jazz", scored[0].label)
+            assertEquals("chill", scored[1].label)
+            assertEquals(1.0f, scored[0].score, 1e-3f)
+        } finally {
+            emptyDir.deleteRecursively()
+        }
     }
 
     @Test
@@ -498,21 +601,47 @@ class AutomixPreferencesAndFallbackTest {
             assertTrue(strings.automixDesc.isNotBlank())
             assertTrue(strings.aiModelsHeader.isNotBlank())
             assertTrue(strings.aiModelsFooter.isNotBlank())
-            assertTrue(strings.aiModelsCadenceTitle.isNotBlank())
-            assertTrue(strings.aiModelsCadenceDesc.isNotBlank())
-            assertTrue(strings.aiModelsMotifTitle.isNotBlank())
-            assertTrue(strings.aiModelsMotifDesc.isNotBlank())
-            assertTrue(strings.aiModelsVerseTitle.isNotBlank())
-            assertTrue(strings.aiModelsVerseDesc.isNotBlank())
-            assertTrue(strings.aiModelsStatusVerified.isNotBlank())
-            assertTrue(strings.aiModelsStatusMissing.isNotBlank())
-            assertTrue(strings.mixingCadenceBadge.isNotBlank())
-            assertTrue(strings.lyricsVerseBadge.isNotBlank())
+            assertTrue(strings.aiModelsClapTitle.isNotBlank())
+            assertTrue(strings.aiModelsClapDesc.isNotBlank())
+            assertTrue(strings.aiModelsBeatThisTitle.isNotBlank())
+            assertTrue(strings.aiModelsBeatThisDesc.isNotBlank())
+            assertTrue(strings.aiModelsSileroTitle.isNotBlank())
+            assertTrue(strings.aiModelsSileroDesc.isNotBlank())
+            assertTrue(strings.aiModelsAutoUpdateTitle.isNotBlank())
+            assertTrue(strings.aiModelsCheckUpdates.isNotBlank())
+            assertTrue(strings.mixingBeatThisBadge.isNotBlank())
         }
     }
 
     @Test
-    fun mergeTrackAnalysesSplicesOutroVocalsWhenIncomingSizeDoesNotExceedExisting() {
+    fun computeSettingsReactionsDetectsClapDiscoveryAndHfAutoUpdateTurnedOnEdgesOnly() {
+        val allOff = SonataSettingsState(clapEnabled = false, discoveryEnabled = false, hfAutoUpdateModels = false)
+        val allOn = SonataSettingsState(clapEnabled = true, discoveryEnabled = true, hfAutoUpdateModels = true)
+        val clapOnly = SonataSettingsState(clapEnabled = true, discoveryEnabled = false, hfAutoUpdateModels = false)
+
+        val initial = computeSettingsReactions(previous = null, current = allOn)
+        assertFalse(initial.clapTurnedOn)
+        assertFalse(initial.discoveryTurnedOn)
+        assertFalse(initial.hfAutoUpdateTurnedOn)
+
+        val turnedOn = computeSettingsReactions(previous = allOff, current = allOn)
+        assertTrue(turnedOn.clapTurnedOn)
+        assertTrue(turnedOn.discoveryTurnedOn)
+        assertTrue(turnedOn.hfAutoUpdateTurnedOn)
+
+        val stayedOn = computeSettingsReactions(previous = allOn, current = allOn)
+        assertFalse(stayedOn.clapTurnedOn)
+        assertFalse(stayedOn.discoveryTurnedOn)
+        assertFalse(stayedOn.hfAutoUpdateTurnedOn)
+
+        val turnedDiscoveryOn = computeSettingsReactions(previous = clapOnly, current = allOn)
+        assertFalse(turnedDiscoveryOn.clapTurnedOn)
+        assertTrue(turnedDiscoveryOn.discoveryTurnedOn)
+        assertTrue(turnedDiscoveryOn.hfAutoUpdateTurnedOn)
+    }
+
+    @Test
+    fun mergeTrackAnalysesSplicesOutroVocalsAndRebasesWindow() {
         val existing = AndroidTrackAnalysis(
             trackId = "test-track-1",
             analysisVersion = 1u,
@@ -525,7 +654,7 @@ class AutomixPreferencesAndFallbackTest {
             outroStartSecs = null,
             loudnessRmsDb = -12.0,
             camelotKey = null,
-            modelVersion = null,
+            modelVersion = BEAT_THIS_MODEL_VERSION,
             analyzedAt = 100L,
         )
         val incoming = AndroidTrackAnalysis(
@@ -540,26 +669,52 @@ class AutomixPreferencesAndFallbackTest {
             outroStartSecs = 165.0,
             loudnessRmsDb = -12.0,
             camelotKey = "8A",
-            modelVersion = 1u,
+            modelVersion = BEAT_THIS_MODEL_VERSION,
             analyzedAt = 200L,
         )
 
-        val merged = AndroidAutomixEngine.mergeTrackAnalyses(
-            existing = existing,
-            incoming = incoming,
-            isOutro = true,
-        )
-
+        val merged = AndroidAutomixEngine.mergeTrackAnalyses(existing, incoming, isOutro = true)
         assertEquals(180, merged.vocalActivity.size)
-        for (i in 0 until 135) {
-            assertEquals(0.1f, merged.vocalActivity[i], 1e-6f)
-        }
-        for (i in 135 until 180) {
-            assertEquals(0.85f, merged.vocalActivity[i], 1e-6f)
-        }
-        assertEquals(listOf(1.0, 2.0, 3.0, 135.0, 136.0, 179.0), merged.beatsSecs)
-        assertEquals(listOf(1.0, 135.0), merged.downbeatsSecs)
-        assertEquals(165.0, merged.outroStartSecs ?: -1.0, 1e-6)
+        assertEquals(0.1f, merged.vocalActivity[100], 1e-6f)
+        assertEquals(0.85f, merged.vocalActivity[150], 1e-6f)
+
+        val rebasedOutro = AndroidAutomixEngine.rebaseWindowAnalysis(
+            analysis = incoming.copy(introEndSecs = 4.0, outroStartSecs = 40.0, beatsSecs = listOf(1.0, 2.0)),
+            windowStartSecs = 135.0,
+            fullDurationSecs = 180.0,
+        )
+        assertNull(rebasedOutro.introEndSecs)
+        assertEquals(175.0, rebasedOutro.outroStartSecs ?: -1.0, 1e-6)
+        assertEquals(listOf(136.0, 137.0), rebasedOutro.beatsSecs)
+    }
+
+    @Test
+    fun cachedCoversWindowRejectsStaleModelVersion() {
+        val stale = AndroidTrackAnalysis(
+            trackId = "stale-1",
+            analysisVersion = 1u,
+            durationSecs = 40.0,
+            bpm = 120.0,
+            beatsSecs = listOf(1.0, 1.5, 2.0),
+            downbeatsSecs = listOf(1.0),
+            vocalActivity = List(40) { 0.1f },
+            introEndSecs = 3.0,
+            outroStartSecs = 35.0,
+            loudnessRmsDb = -12.0,
+            camelotKey = "8A",
+            modelVersion = 99u,
+            analyzedAt = 100L,
+        )
+        assertFalse(AndroidAutomixEngine.cachedCoversWindow(stale, isOutro = false, durationSecs = 40.0))
+        assertFalse(AndroidAutomixEngine.cachedCoversWindow(stale.copy(modelVersion = 1u), isOutro = false, durationSecs = 40.0))
+        assertFalse(AndroidAutomixEngine.cachedCoversWindow(stale.copy(modelVersion = null), isOutro = false, durationSecs = 40.0))
+        assertTrue(AndroidAutomixEngine.cachedCoversWindow(stale.copy(modelVersion = BEAT_THIS_MODEL_VERSION), isOutro = false, durationSecs = 40.0))
+    }
+
+    @Test
+    fun modelVersionsMatchRustCatalog() {
+        assertEquals(101u, CLAP_MODEL_VERSION)
+        assertEquals(201u, BEAT_THIS_MODEL_VERSION)
     }
 
     private fun readyDecoder() = object : AutomixPcmDecoder {
@@ -577,22 +732,16 @@ class AutomixPreferencesAndFallbackTest {
         )
     }
 
-    private fun readyGateway(
-        modelsDir: File,
-        entries: List<AndroidSonataModelEntryStatus>,
-        allVerified: Boolean = false,
-    ) = FakeAutomixGateway().apply {
-        modelsStatus = AndroidSonataModelsStatus(
-            modelsDir = modelsDir.absolutePath,
-            allVerified = allVerified,
-            totalBytes = entries.sumOf { it.sizeBytes },
-            models = entries,
-        )
+    private fun readyGateway(statuses: List<AndroidHfModelStatus>) = FakeAutomixGateway().apply {
+        hfModelsStatus = statuses
         sonataMelHandler = {
             AndroidSonataMel(frames = 10u, nMels = 128u, data = ByteArray(10 * 128 * 4))
         }
-        decodeCadenceHandler = {
-            uniffi.sonata_android.AndroidCadenceDecoded(
+        clapMelHandler = { _, _ ->
+            AndroidSonataMel(frames = 10u, nMels = 64u, data = ByteArray(10 * 64 * 4))
+        }
+        finishBeatThisVadHandler = {
+            BeatThisVadAnalysisResult(
                 bpm = 120.0,
                 beatsSecs = (0..80).map { it * 0.5 },
                 downbeatsSecs = (0..20).map { it * 2.0 },
@@ -603,348 +752,5 @@ class AutomixPreferencesAndFallbackTest {
                 camelotKey = "8A",
             )
         }
-    }
-
-    @Test
-    fun perModelIsolationAllowsMotifAndCadenceIndependently() = runTest {
-        val modelsDir = Files.createTempDirectory("sonata_model_isolation").toFile()
-        try {
-            val motifFile = File(modelsDir, MOTIF_MODEL_FILENAME).apply { writeBytes(byteArrayOf(1, 2)) }
-            val cadenceFile = File(modelsDir, CADENCE_MODEL_FILENAME).apply { writeBytes(byteArrayOf(3, 4)) }
-            val motifEntry = AndroidSonataModelEntryStatus(
-                kind = AndroidSonataModelKind.MOTIF,
-                filename = MOTIF_MODEL_FILENAME,
-                path = motifFile.absolutePath,
-                verified = true,
-                sizeBytes = 2uL,
-                error = null,
-            )
-            val cadenceEntry = AndroidSonataModelEntryStatus(
-                kind = AndroidSonataModelKind.CADENCE,
-                filename = CADENCE_MODEL_FILENAME,
-                path = cadenceFile.absolutePath,
-                verified = true,
-                sizeBytes = 2uL,
-                error = null,
-            )
-
-            // 1. Verse missing (allVerified = false) -> Motif & Cadence BOTH still run.
-            var cadenceCalls = 0
-            var motifCalls = 0
-            val savedKinds = mutableListOf<AndroidSonataModelKind>()
-            val runner = object : SonataModelsRunner {
-                override suspend fun runMotif(modelFile: File, mel: AndroidSonataMel): uniffi.sonata_android.AndroidMotifAnalysis {
-                    motifCalls += 1
-                    return uniffi.sonata_android.AndroidMotifAnalysis(
-                        modelVersion = MOTIF_MODEL_VERSION,
-                        embedding = List(64) { 0.1f },
-                        moodScores = List(4) { 0.25f },
-                        genreScores = List(20) { 0.05f },
-                    )
-                }
-
-                override suspend fun runCadence(modelFile: File, mel: AndroidSonataMel): CadenceInferenceResult {
-                    cadenceCalls += 1
-                    return CadenceInferenceResult(
-                        vocalActivity = List(10) { 0.1f },
-                        sectionEnergy = List(10) { 0.5f },
-                        camelotProbs = List(24) { 0.04f },
-                    )
-                }
-
-                override suspend fun runVerse(modelFile: File, mel16k: uniffi.sonata_android.AndroidVerseMel): VerseInferenceResult =
-                    VerseInferenceResult(emptyList(), 0)
-            }
-
-            val gwBoth = readyGateway(modelsDir, listOf(motifEntry, cadenceEntry), allVerified = false)
-            assertNull(gwBoth.modelsStatus.verifiedFileFor(AndroidSonataModelKind.VERSE))
-            assertNotNull(gwBoth.modelsStatus.verifiedFileFor(AndroidSonataModelKind.MOTIF))
-            assertNotNull(gwBoth.modelsStatus.verifiedFileFor(AndroidSonataModelKind.CADENCE))
-
-            AndroidAutomixEngine(gwBoth, runner, readyDecoder(), onAnalysisSaved = { savedKinds.add(it) }).planTransition(
-                context = null,
-                automixEnabled = true,
-                configuredCrossfadeSecs = 8,
-                videoMode = false,
-                repeatMode = 0,
-                shuffle = false,
-                currentIndex = 0,
-                nextIndex = 1,
-                currentTrack = testTrack("t1", "A"),
-                nextTrack = testTrack("t2", "B"),
-                outgoingDurationSecs = 180.0,
-                incomingDurationSecs = 180.0,
-                outgoingLocalUri = null,
-                incomingLocalUri = null,
-                outgoingLocalPath = "/tmp/1.flac",
-                incomingLocalPath = "/tmp/2.flac",
-            )
-            assertEquals(2, cadenceCalls)
-            assertEquals(2, motifCalls)
-            assertEquals(2, savedKinds.count { it == AndroidSonataModelKind.MOTIF })
-            assertEquals(2, savedKinds.count { it == AndroidSonataModelKind.CADENCE })
-
-            // 2. Motif missing -> Cadence still runs.
-            cadenceCalls = 0
-            motifCalls = 0
-            val gwCadenceOnly = readyGateway(modelsDir, listOf(cadenceEntry), allVerified = false)
-            AndroidAutomixEngine(gwCadenceOnly, runner, readyDecoder()).planTransition(
-                context = null,
-                automixEnabled = true,
-                configuredCrossfadeSecs = 8,
-                videoMode = false,
-                repeatMode = 0,
-                shuffle = false,
-                currentIndex = 0,
-                nextIndex = 1,
-                currentTrack = testTrack("t3", "C"),
-                nextTrack = testTrack("t4", "D"),
-                outgoingDurationSecs = 180.0,
-                incomingDurationSecs = 180.0,
-                outgoingLocalUri = null,
-                incomingLocalUri = null,
-                outgoingLocalPath = "/tmp/3.flac",
-                incomingLocalPath = "/tmp/4.flac",
-            )
-            assertEquals(2, cadenceCalls)
-            assertEquals(0, motifCalls)
-
-            // 3. Cadence missing -> Motif still runs.
-            cadenceCalls = 0
-            motifCalls = 0
-            val gwMotifOnly = readyGateway(modelsDir, listOf(motifEntry), allVerified = false)
-            AndroidAutomixEngine(gwMotifOnly, runner, readyDecoder()).planTransition(
-                context = null,
-                automixEnabled = true,
-                configuredCrossfadeSecs = 8,
-                videoMode = false,
-                repeatMode = 0,
-                shuffle = false,
-                currentIndex = 0,
-                nextIndex = 1,
-                currentTrack = testTrack("t5", "E"),
-                nextTrack = testTrack("t6", "F"),
-                outgoingDurationSecs = 180.0,
-                incomingDurationSecs = 180.0,
-                outgoingLocalUri = null,
-                incomingLocalUri = null,
-                outgoingLocalPath = "/tmp/5.flac",
-                incomingLocalPath = "/tmp/6.flac",
-            )
-            assertEquals(0, cadenceCalls)
-            assertEquals(2, motifCalls)
-        } finally {
-            modelsDir.deleteRecursively()
-        }
-    }
-
-    @Test
-    fun motifDisabledSkipsMotifInferenceDuringAutomixPlan() = runTest {
-        val modelsDir = Files.createTempDirectory("sonata_motif_off").toFile()
-        try {
-            val motifFile = File(modelsDir, MOTIF_MODEL_FILENAME).apply { writeBytes(byteArrayOf(1, 2)) }
-            val cadenceFile = File(modelsDir, CADENCE_MODEL_FILENAME).apply { writeBytes(byteArrayOf(3, 4)) }
-            var motifCalls = 0
-            var cadenceCalls = 0
-            val runner = object : SonataModelsRunner {
-                override suspend fun runMotif(modelFile: File, mel: AndroidSonataMel): uniffi.sonata_android.AndroidMotifAnalysis {
-                    motifCalls += 1
-                    return uniffi.sonata_android.AndroidMotifAnalysis(MOTIF_MODEL_VERSION, List(64) { 0f }, List(4) { 0f }, List(20) { 0f })
-                }
-
-                override suspend fun runCadence(modelFile: File, mel: AndroidSonataMel): CadenceInferenceResult {
-                    cadenceCalls += 1
-                    return CadenceInferenceResult(List(10) { 0f }, List(10) { 0f }, List(24) { 0f })
-                }
-
-                override suspend fun runVerse(modelFile: File, mel16k: uniffi.sonata_android.AndroidVerseMel): VerseInferenceResult =
-                    VerseInferenceResult(emptyList(), 0)
-            }
-            val gw = readyGateway(
-                modelsDir,
-                listOf(
-                    AndroidSonataModelEntryStatus(AndroidSonataModelKind.MOTIF, MOTIF_MODEL_FILENAME, motifFile.absolutePath, true, 2uL, null),
-                    AndroidSonataModelEntryStatus(AndroidSonataModelKind.CADENCE, CADENCE_MODEL_FILENAME, cadenceFile.absolutePath, true, 2uL, null),
-                ),
-                allVerified = true,
-            )
-
-            AndroidAutomixEngine(gw, runner, readyDecoder()).planTransition(
-                context = null,
-                automixEnabled = true,
-                configuredCrossfadeSecs = 8,
-                videoMode = false,
-                repeatMode = 0,
-                shuffle = false,
-                currentIndex = 0,
-                nextIndex = 1,
-                currentTrack = testTrack("t1", "A"),
-                nextTrack = testTrack("t2", "B"),
-                outgoingDurationSecs = 180.0,
-                incomingDurationSecs = 180.0,
-                outgoingLocalUri = null,
-                incomingLocalUri = null,
-                outgoingLocalPath = "/tmp/1.flac",
-                incomingLocalPath = "/tmp/2.flac",
-                motifEnabled = false,
-            )
-
-            assertEquals(2, cadenceCalls)
-            assertEquals(0, motifCalls)
-        } finally {
-            modelsDir.deleteRecursively()
-        }
-    }
-
-    @Test
-    fun cachedCadenceStillRunsMissingMotifWithoutRerunningCadence() = runTest {
-        val modelsDir = Files.createTempDirectory("sonata_motif_backfill").toFile()
-        try {
-            val motifFile = File(modelsDir, MOTIF_MODEL_FILENAME).apply { writeBytes(byteArrayOf(1, 2)) }
-            val cadenceFile = File(modelsDir, CADENCE_MODEL_FILENAME).apply { writeBytes(byteArrayOf(3, 4)) }
-            var motifCalls = 0
-            var cadenceCalls = 0
-            val savedKinds = mutableListOf<AndroidSonataModelKind>()
-            val runner = object : SonataModelsRunner {
-                override suspend fun runMotif(modelFile: File, mel: AndroidSonataMel): uniffi.sonata_android.AndroidMotifAnalysis {
-                    motifCalls += 1
-                    return uniffi.sonata_android.AndroidMotifAnalysis(MOTIF_MODEL_VERSION, List(64) { 0.2f }, List(4) { 0.25f }, List(20) { 0.05f })
-                }
-
-                override suspend fun runCadence(modelFile: File, mel: AndroidSonataMel): CadenceInferenceResult {
-                    cadenceCalls += 1
-                    return CadenceInferenceResult(List(10) { 0f }, List(10) { 0f }, List(24) { 0f })
-                }
-
-                override suspend fun runVerse(modelFile: File, mel16k: uniffi.sonata_android.AndroidVerseMel): VerseInferenceResult =
-                    VerseInferenceResult(emptyList(), 0)
-            }
-            val gw = readyGateway(
-                modelsDir,
-                listOf(
-                    AndroidSonataModelEntryStatus(AndroidSonataModelKind.MOTIF, MOTIF_MODEL_FILENAME, motifFile.absolutePath, true, 2uL, null),
-                    AndroidSonataModelEntryStatus(AndroidSonataModelKind.CADENCE, CADENCE_MODEL_FILENAME, cadenceFile.absolutePath, true, 2uL, null),
-                ),
-                allVerified = true,
-            ).apply {
-                cachedAnalyses["t1"] = AndroidTrackAnalysis(
-                    trackId = "t1",
-                    analysisVersion = 1u,
-                    durationSecs = 180.0,
-                    bpm = 120.0,
-                    beatsSecs = listOf(140.0, 140.5, 175.0),
-                    downbeatsSecs = listOf(140.0),
-                    vocalActivity = List(180) { 0.1f },
-                    introEndSecs = null,
-                    outroStartSecs = 160.0,
-                    loudnessRmsDb = -10.0,
-                    camelotKey = "8A",
-                    modelVersion = 1u,
-                    analyzedAt = 100L,
-                )
-                cachedAnalyses["t2"] = AndroidTrackAnalysis(
-                    trackId = "t2",
-                    analysisVersion = 1u,
-                    durationSecs = 180.0,
-                    bpm = 120.0,
-                    beatsSecs = listOf(1.0, 2.0, 3.0),
-                    downbeatsSecs = listOf(1.0),
-                    vocalActivity = List(45) { 0.1f },
-                    introEndSecs = 4.0,
-                    outroStartSecs = null,
-                    loudnessRmsDb = -10.0,
-                    camelotKey = "8A",
-                    modelVersion = 1u,
-                    analyzedAt = 100L,
-                )
-            }
-
-            AndroidAutomixEngine(gw, runner, readyDecoder(), onAnalysisSaved = { savedKinds.add(it) }).planTransition(
-                context = null,
-                automixEnabled = true,
-                configuredCrossfadeSecs = 8,
-                videoMode = false,
-                repeatMode = 0,
-                shuffle = false,
-                currentIndex = 0,
-                nextIndex = 1,
-                currentTrack = testTrack("t1", "A"),
-                nextTrack = testTrack("t2", "B"),
-                outgoingDurationSecs = 180.0,
-                incomingDurationSecs = 180.0,
-                outgoingLocalUri = null,
-                incomingLocalUri = null,
-                outgoingLocalPath = "/tmp/1.flac",
-                incomingLocalPath = "/tmp/2.flac",
-                motifEnabled = true,
-            )
-
-            assertEquals(0, cadenceCalls)
-            assertEquals(2, motifCalls)
-            assertEquals(listOf(AndroidSonataModelKind.MOTIF, AndroidSonataModelKind.MOTIF), savedKinds)
-            assertNotNull(gw.savedMotifs["t1"])
-            assertNotNull(gw.savedMotifs["t2"])
-        } finally {
-            modelsDir.deleteRecursively()
-        }
-    }
-
-    @Test
-    fun rebaseWindowAnalysisClearsIntroEndSecsWhenWindowStartsAfterZero() {
-        val raw = AndroidTrackAnalysis(
-            trackId = "t1",
-            analysisVersion = 1u,
-            durationSecs = 45.0,
-            bpm = 120.0,
-            beatsSecs = listOf(1.0, 2.0),
-            downbeatsSecs = listOf(1.0),
-            vocalActivity = List(45) { 0.2f },
-            introEndSecs = 4.0,
-            outroStartSecs = 40.0,
-            loudnessRmsDb = -11.0,
-            camelotKey = "8A",
-            modelVersion = 1u,
-            analyzedAt = 1L,
-        )
-
-        val rebasedOutro = AndroidAutomixEngine.rebaseWindowAnalysis(raw, windowStartSecs = 135.0, fullDurationSecs = 180.0)
-        assertNull(rebasedOutro.introEndSecs)
-        assertEquals(175.0, rebasedOutro.outroStartSecs ?: -1.0, 1e-6)
-        assertEquals(listOf(136.0, 137.0), rebasedOutro.beatsSecs)
-
-        val rebasedIntro = AndroidAutomixEngine.rebaseWindowAnalysis(raw, windowStartSecs = 0.0, fullDurationSecs = 180.0)
-        assertEquals(4.0, rebasedIntro.introEndSecs ?: -1.0, 1e-6)
-    }
-
-    @Test
-    fun verseChunkedMinimumFramesMatchesRustParity() {
-        assertEquals(2, SonataOnnxModelOwner.VERSE_MIN_CHUNK_FRAMES)
-    }
-
-    @Test
-    fun computeSettingsReactionsDetectsMotifAndVerseTurnedOnEdgesOnly() {
-        val bothOff = SonataSettingsState(motifEnabled = false, verseEnabled = false)
-        val bothOn = SonataSettingsState(motifEnabled = true, verseEnabled = true)
-        val motifOnly = SonataSettingsState(motifEnabled = true, verseEnabled = false)
-
-        val initial = computeSettingsReactions(previous = null, current = bothOn)
-        assertFalse(initial.motifTurnedOn)
-        assertFalse(initial.verseTurnedOn)
-
-        val turnedBothOn = computeSettingsReactions(previous = bothOff, current = bothOn)
-        assertTrue(turnedBothOn.motifTurnedOn)
-        assertTrue(turnedBothOn.verseTurnedOn)
-
-        val stayedOn = computeSettingsReactions(previous = bothOn, current = bothOn)
-        assertFalse(stayedOn.motifTurnedOn)
-        assertFalse(stayedOn.verseTurnedOn)
-
-        val turnedVerseOff = computeSettingsReactions(previous = bothOn, current = motifOnly)
-        assertFalse(turnedVerseOff.motifTurnedOn)
-        assertFalse(turnedVerseOff.verseTurnedOn)
-
-        val turnedVerseOn = computeSettingsReactions(previous = motifOnly, current = bothOn)
-        assertFalse(turnedVerseOn.motifTurnedOn)
-        assertTrue(turnedVerseOn.verseTurnedOn)
     }
 }

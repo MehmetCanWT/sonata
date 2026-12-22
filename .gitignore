@@ -65,6 +65,5 @@ skills-lock.json
 /press/
 REDDIT_POSTS*.md
 /N3ON/
-/scripts/colab/artifacts/
 __pycache__/
 *.py[cod]

@@ -101,7 +101,7 @@ settings-local-folder-count = { $count ->
    *[other] { $count }個のフォルダ
     }
 settings-local-folder-none = フォルダはまだありません
-settings-license-short = GPL-3.0 以降
+settings-license-short = MIT OR Apache-2.0
 settings-theme = テーマ
 settings-theme-detail = アプリのカラーパレットを選ぶ
 settings-opacity = 不透明度
@@ -502,14 +502,14 @@ settings-version-detail = 実行中の Sonata のビルド
 # A nightly's version followed by the shortened hash of the commit it was built from.
 settings-version-commit = { $version }（{ $commit }）
 settings-license = ライセンス
-settings-license-detail = GNU General Public License バージョン 3 以降
+settings-license-detail = MIT OR Apache-2.0
 settings-source = ソースコード
 settings-source-detail = このビルドの対応ソース
 settings-team = チーム
 settings-role-lead-maintainer = リードメンテナー
 settings-role-maintainer = メンテナー
 settings-role-contributor = コントリビューター
-settings-notice = Copyright © 2026 Sonata Contributors. Sonata は完全に無保証です。フリーソフトウェアであり、GNU General Public License バージョン 3 以降の条件のもとで自由に再配布できます。Sonata は非公式のクライアントです。
+settings-notice = Copyright © 2026 Sonata Contributors. Sonata comes with absolutely no warranty. Dual-licensed under MIT OR Apache-2.0. Sonata is an unofficial client.
 
 # themes
 theme-system = システム

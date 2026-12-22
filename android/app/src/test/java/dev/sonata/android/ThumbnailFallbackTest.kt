@@ -274,4 +274,73 @@ class ThumbnailFallbackTest {
             SonataThumbnailInterceptor.rustFallbackResolver = previousResolver
         }
     }
+
+    @Test
+    fun rejects_none_and_junk() {
+        val bad = listOf(
+            null,
+            "",
+            "   ",
+            "none",
+            "NONE",
+            "null",
+            "n/a",
+            "undefined",
+            "about:blank",
+            "cover.jpg",
+            "ftp://example.com/a.jpg",
+            "https://",
+            "https://e-cdns-images.dzcdn.net/images/cover/d41d8cd98f00b204e9800998ecf8427e/500x500.jpg",
+            "https://cdn-images.dzcdn.net/images/cover//500x500-000000-80-0-0.jpg",
+        )
+        for (url in bad) {
+            assertTrue("Expected unusable: $url", !SonataThumbnailInterceptor.isUsableArtworkUrl(url))
+        }
+    }
+
+    @Test
+    fun allows_valid_urls() {
+        val good = listOf(
+            "http://example.com/cover.jpg",
+            "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/aa/bb/cc/600x600bb.jpg",
+            "content://media/external/audio/albumart/1",
+            "file:///storage/emulated/0/cover.jpg",
+            "android.resource://dev.sonata.android/drawable/cover",
+            "sonata-itunes://track/daft+punk/instant+crush",
+        )
+        for (url in good) {
+            assertTrue("Expected usable: $url", SonataThumbnailInterceptor.isUsableArtworkUrl(url))
+        }
+    }
+
+    @Test
+    fun synthetic_forces_itunes() {
+        val existingUrl = "https://cdn-images.dzcdn.net/images/cover/abc123/500x500-000000-80-0-0.jpg"
+        val withArt = sampleTrack(
+            id = "deezer:track:1",
+            title = "One More Time",
+            artist = "Daft Punk",
+            thumbnailUrl = existingUrl,
+        )
+        val synth = SonataThumbnailInterceptor.syntheticFallbackUrlFor(withArt)
+        assertNotNull(synth)
+        assertTrue(synth!!.startsWith("sonata-itunes://track/"))
+        assertEquals("deezer:track:1", SonataThumbnailInterceptor.findHint(synth)?.trackId)
+
+        val junkArt = sampleTrack(
+            id = "local:2",
+            title = "One More Time",
+            artist = "Daft Punk",
+            thumbnailUrl = "none",
+        )
+        assertEquals(synth, SonataThumbnailInterceptor.effectiveCoverUrl(junkArt))
+
+        val noMeta = sampleTrack(
+            id = "local:3",
+            title = " ",
+            artist = "Daft Punk",
+            thumbnailUrl = existingUrl,
+        )
+        assertNull(SonataThumbnailInterceptor.syntheticFallbackUrlFor(noMeta))
+    }
 }

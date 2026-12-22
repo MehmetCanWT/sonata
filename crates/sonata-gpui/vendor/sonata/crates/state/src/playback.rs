@@ -854,17 +854,17 @@ pub struct Playback {
     /// Where the music of the track with this id starts after a section SponsorBlock skips from
     /// its opening. The previous button counts its restart window from there.
     lead_in: Option<(String, Duration)>,
-    /// Active Cadence-planned cue/fade transition `(outgoing_id, out_cue_secs, in_cue_secs, fade_secs)`.
+    /// Active Beat This!-planned cue/fade transition `(outgoing_id, out_cue_secs, in_cue_secs, fade_secs)`.
     automix_plan: Option<(TrackId, f64, f64, f64)>,
     /// Outgoing/incoming pair already evaluated so `CacheDb` is queried once per pair.
     automix_queried_for: Option<(TrackId, TrackId)>,
     /// Last AI automix settings tuple observed so changes invalidate the cached plan.
     automix_settings: (bool, bool, u8),
-    /// Multiplicative gain factor (`0.0..=1.0`) applied for Cadence automix fade-out/fade-in ramps.
+    /// Multiplicative gain factor (`0.0..=1.0`) applied for Beat This! automix fade-out/fade-in ramps.
     automix_fade_factor: f32,
     /// Pending `in_cue_secs` seek applied once the incoming track begins playing.
     automix_pending_in_cue: Option<Duration>,
-    /// True once the outgoing track's Cadence `out_cue_secs` already triggered an advance.
+    /// True once the outgoing track's Beat This! `out_cue_secs` already triggered an advance.
     automix_triggered: bool,
 }
 
@@ -963,7 +963,7 @@ impl Playback {
             let s = settings.read(cx);
             (
                 s.ai_automix_enabled(),
-                s.ai_cadence_enabled(),
+                s.ai_beat_this_enabled(),
                 s.ai_crossfade_secs(),
             )
         };
@@ -972,7 +972,7 @@ impl Playback {
                 let s = settings.read(cx);
                 (
                     s.ai_automix_enabled(),
-                    s.ai_cadence_enabled(),
+                    s.ai_beat_this_enabled(),
                     s.ai_crossfade_secs(),
                 )
             };
@@ -3874,24 +3874,24 @@ impl Playback {
         self.update_automix_plan(cx);
     }
 
-    /// Queries `CacheDb` once per `(outgoing, next)` pair and computes a Cadence-planned
-    /// cue/fade transition when Automix and Cadence are enabled. Falls back cleanly to normal
+    /// Queries `CacheDb` once per `(outgoing, next)` pair and computes a Beat This!-planned
+    /// cue/fade transition when Automix and Beat This! are enabled. Falls back cleanly to normal
     /// gapless playback if disabled, bypassed, or unanalyzed.
     fn update_automix_plan(&mut self, cx: &App) {
         if !cx.has_global::<Sonata>() {
             return;
         }
-        let (automix_on, cadence_on, crossfade_secs, cache_db) = {
+        let (automix_on, beat_this_on, crossfade_secs, cache_db) = {
             let sonata = Sonata::global(cx);
             let settings = sonata.settings.read(cx);
             (
                 settings.ai_automix_enabled(),
-                settings.ai_cadence_enabled(),
+                settings.ai_beat_this_enabled(),
                 settings.ai_crossfade_secs(),
                 sonata.cache_db.clone(),
             )
         };
-        if !automix_on || !cadence_on || self.listen_mode().live() || self.repeat == Repeat::One {
+        if !automix_on || !beat_this_on || self.listen_mode().live() || self.repeat == Repeat::One {
             self.automix_plan = None;
             self.automix_queried_for = None;
             if self.automix_fade_factor < 1.0 {
@@ -4001,7 +4001,7 @@ impl Playback {
         self.automix_plan = Some((out_id, out_cue, in_cue, fade_secs));
     }
 
-    /// Applies any active Cadence automix fade-out ramp and triggers the transition at
+    /// Applies any active Beat This! automix fade-out ramp and triggers the transition at
     /// `out_cue_secs`, storing `in_cue_secs` for the incoming track.
     fn step_automix(&mut self, at: Duration, cx: &mut Context<Self>) {
         if self.automix_triggered || self.state != PlaybackState::Playing {

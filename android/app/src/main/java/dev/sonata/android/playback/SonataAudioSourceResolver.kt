@@ -19,7 +19,7 @@ import java.nio.file.attribute.PosixFilePermissions
 import kotlin.math.min
 
 /**
- * Resolved audio source ready for MediaCodec decoding (Motif v2, Cadence v1, Verse v1).
+ * Resolved audio source ready for MediaCodec decoding (CLAP Audio, Beat This! small0, Silero VAD).
  * Always call [close] (e.g. via `.use { ... }`) so any private temp file copied from
  * Media3 `SimpleCache` or SMB is deleted immediately after decode completes.
  */
@@ -36,7 +36,7 @@ data class ResolvedAutomixAudioSource(
 }
 
 /**
- * Unified priority-order audio source resolver shared by Motif v2, Cadence v1, and Verse v1:
+ * Unified priority-order audio source resolver shared by CLAP Audio, Beat This! small0, and Silero VAD:
  * 1. Offline download URI
  * 2. Local MediaStore URI
  * 3. Complete Media3 `SimpleCache` (`exo_media`) entry copied to private `0600` temp file

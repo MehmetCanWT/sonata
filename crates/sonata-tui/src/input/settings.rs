@@ -154,9 +154,10 @@ pub(super) fn activate_settings_row(app: &mut App, row: SettingsRow) {
         SettingsRow::GaplessPlayback => app.toggle_gapless(),
         SettingsRow::Crossfade => app.step_crossfade(true),
         SettingsRow::Automix => app.toggle_automix(),
-        SettingsRow::MotifModel => app.toggle_motif(),
-        SettingsRow::VerseModel => app.toggle_verse(),
-        SettingsRow::ModelsStatus => {}
+        SettingsRow::ClapModel => app.toggle_clap(),
+        SettingsRow::Discovery => app.toggle_discovery(),
+        SettingsRow::HfAutoUpdate => app.toggle_hf_auto_update(),
+        SettingsRow::ModelsStatus => app.trigger_hf_models_sync(false),
         SettingsRow::SleepTimer => app.cycle_sleep_timer(true),
         SettingsRow::Normalization => app.step_normalization_mode(true),
         SettingsRow::Equalizer => app.toggle_equalizer(),
@@ -213,19 +214,6 @@ pub(super) fn activate_settings_row(app: &mut App, row: SettingsRow) {
                 selected: 0,
             });
         }
-        SettingsRow::Connect => {
-            app.modal = ActiveModal::ConnectManager(0);
-        }
-        SettingsRow::ConnectName => {
-            let s = sonata_runtime::i18n::strings(app.config.language);
-            let buf = app.config.effective_connect_device_name().to_string();
-            app.modal = ActiveModal::TextInput {
-                title: s.connect_device_name.to_string(),
-                prompt: s.connect_name_prompt.to_string(),
-                buf,
-                target: TextInputTarget::ConnectDeviceName,
-            };
-        }
         SettingsRow::BrowserSession => app.refresh_account(),
         SettingsRow::VersionUpdates => app.check_for_updates(),
         SettingsRow::Extensions => app.modal = ActiveModal::ExtensionManager(0),
@@ -247,9 +235,10 @@ pub(super) fn step_settings_row_left(app: &mut App, row: SettingsRow) {
         SettingsRow::GaplessPlayback => app.toggle_gapless(),
         SettingsRow::Crossfade => app.step_crossfade(false),
         SettingsRow::Automix => app.toggle_automix(),
-        SettingsRow::MotifModel => app.toggle_motif(),
-        SettingsRow::VerseModel => app.toggle_verse(),
-        SettingsRow::ModelsStatus => {}
+        SettingsRow::ClapModel => app.toggle_clap(),
+        SettingsRow::Discovery => app.toggle_discovery(),
+        SettingsRow::HfAutoUpdate => app.toggle_hf_auto_update(),
+        SettingsRow::ModelsStatus => app.trigger_hf_models_sync(false),
         SettingsRow::SleepTimer => app.cycle_sleep_timer(false),
         SettingsRow::Normalization => app.step_normalization_mode(false),
         SettingsRow::Equalizer => app.toggle_equalizer(),
@@ -270,7 +259,6 @@ pub(super) fn step_settings_row_left(app: &mut App, row: SettingsRow) {
         SettingsRow::DiscordRpc => app.toggle_discord_rpc(),
         SettingsRow::LastFm => app.toggle_lastfm_enabled(),
         SettingsRow::ListenBrainz => app.toggle_listenbrainz_enabled(),
-        SettingsRow::Connect => app.toggle_connect(),
         _ => {}
     }
 }
@@ -291,9 +279,6 @@ pub(super) fn handle_text_input_key(app: &mut App, key: KeyEvent) {
                     ActiveModal::Settings(settings_row_index(app, SettingsRow::DownloadsDir))
                 }
                 TextInputTarget::LocalMusicDir => ActiveModal::LocalMusicManager(0),
-                TextInputTarget::ConnectDeviceName => {
-                    ActiveModal::Settings(settings_row_index(app, SettingsRow::ConnectName))
-                }
                 TextInputTarget::DeezerArl | TextInputTarget::QobuzToken => {
                     ActiveModal::ProviderAccounts(0)
                 }
@@ -319,10 +304,6 @@ pub(super) fn handle_text_input_key(app: &mut App, key: KeyEvent) {
                         app.add_local_music_dir(std::path::PathBuf::from(val));
                     }
                     ActiveModal::LocalMusicManager(0)
-                }
-                TextInputTarget::ConnectDeviceName => {
-                    app.set_connect_device_name(&val);
-                    ActiveModal::Settings(settings_row_index(app, SettingsRow::ConnectName))
                 }
                 TextInputTarget::DeezerArl => {
                     if !val.is_empty() {

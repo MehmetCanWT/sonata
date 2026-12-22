@@ -24,7 +24,7 @@
 - **Strict Provider Isolation:** Library playlists, liked songs, saved albums, followed artists, pinned items, listening history, and home recommendations are strictly isolated to the currently active provider. Signing out clears WebView cookies, `WebStorage`, cache, history, and local provider caches so previous account data never leaks across providers.
 - **Local Stays Strictly Local:** Playback of **Local Music** and self-hosted servers (**Jellyfin**, **Subsonic/Navidrome**, **WebDAV**, **SMB2/SMB3**) stays strictly local and is **never** attributed or reported to YouTube Music, Deezer, Tidal, or Qobuz.
 - **Desktop & Terminal (Browser Cookie Extraction):** Sonata can read session cookies locally from supported desktop browsers (Zen Browser, Firefox, LibreWolf, Floorp, Chrome, Chromium, Brave, Vivaldi, and Edge). Extracted cookies are stored locally under `~/.cache/sonata/` with owner-only `0o600` file permissions inside `0o700` directories.
-- **Android (In-App WebView Sign-In & Keystore Encryption):** Provider session cookies/tokens are stored privately inside the app's sandboxed `filesDir/sonata/` (`0o600` on Unix). Persisted Sonata Connect HMAC tokens and optional Discord tokens are encrypted at rest with `AndroidKeyStore` AES-256-GCM (`AndroidKeyStoreSecretCipher`).
+- **Android (In-App WebView Sign-In & Keystore Encryption):** Provider session cookies/tokens are stored privately inside the app's sandboxed `filesDir/sonata/` (`0o600` on Unix). Optional Discord tokens are encrypted at rest with `AndroidKeyStore` AES-256-GCM (`AndroidKeyStoreSecretCipher`).
 - Provider credentials are sent **solely** over HTTPS to their respective streaming provider (`music.youtube.com`, `tidal.com`, `qobuz.com`, `deezer.com`, or `open.spotify.com`).
 
 ## 3. Direct Third-Party & Local Network Requests
@@ -40,10 +40,9 @@ Depending on the providers and optional features you enable, Sonata sends direct
   - **JioSaavn (`jiosaavn.com`, opt-in module, default OFF):** Only queried when enabled under *Settings → Sources & Modules* (and automatically included in downloads when enabled). Automatically disabled in Personal Only Mode.
 - **Lyrics Providers:** `lrc.red`, BetterLyrics, LyricsPlus v2, Apple Music TTML catalogue proxy (`lyrics-api.binimum.org`), LRCLIB (`lrclib.net`), KuGou (`kugou.com`), NetEase (`music.163.com`), QQ Music (`c.y.qq.com`), YouTube Music native lyrics, and Genius (`genius.com`). Skipped completely in Personal Only Mode.
 - **Artwork & Motion Covers (Canvas):** Sonata can send artist, song and album names to Apple’s iTunes Search service (`itunes.apple.com`) to look up artwork, including for music from other services. Artwork can load from Apple’s CDN (`mzstatic.com`) or the original provider. Motion artwork uses Apple Music HLS (`editorialVideo`), Tidal and community Canvas manifests. Personal Only Mode disables Apple catalog lookups on Android.
-- **Optional Integrations & LAN Handoff:**
+- **Optional Integrations:**
   - **Discord Rich Presence (opt-in):** Uses the official Sonata Discord Application ID (`1520387624861438002`) via local IPC sockets/pipes on Desktop or opt-in WebSocket Gateway on Android.
   - **Last.fm / ListenBrainz Scrobbling (opt-in):** Submits played track metadata only when you configure an account token/session.
-  - **Sonata Connect (LAN only, opt-in):** Discovers and pairs devices on your local network (UDP `45389`, TCP `45390`) using a 6-digit PIN, explicit Approve/Reject confirmation, and HMAC-SHA1 signed requests with replay protection.
 - **Release Checks:** GitHub Releases API (`api.github.com/repos/MehmetCanWT/sonata/releases`) when checking for Sonata app updates.
 - **Anonymous Active User Counter (opt-out):** `sonata-stats.trwinner9.workers.dev/v1/heartbeat` (only when *Anonymous Active User Counter* is enabled in Settings; see Section 1).
 

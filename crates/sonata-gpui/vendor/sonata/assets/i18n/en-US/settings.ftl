@@ -110,7 +110,7 @@ settings-local-folder-count = { $count ->
    *[other] { $count } folders
     }
 settings-local-folder-none = No folders yet
-settings-license-short = GPL-3.0 or later
+settings-license-short = MIT OR Apache-2.0
 settings-theme = Theme
 settings-theme-detail = Choose the application colour palette
 settings-opacity = Opacity
@@ -578,7 +578,7 @@ settings-version-detail = The build of sonata you are running
 # A nightly's version followed by the shortened hash of the commit it was built from.
 settings-version-commit = { $version } ({ $commit })
 settings-license = License
-settings-license-detail = GNU General Public License version 3 or later
+settings-license-detail = Dual-licensed under the MIT License or Apache License, Version 2.0
 settings-source = Source code
 settings-source-detail = The corresponding source for this build
 settings-team = Built with ❤️ by
@@ -592,7 +592,7 @@ settings-team-others = { $count ->
 }
 # Under the team, a link to the page about how the project uses AI tools.
 settings-ai = Learn how we use AI in development
-settings-notice = Copyright © 2026 Sonata Contributors. Sonata comes with absolutely no warranty. It is free software, and you are welcome to redistribute it under the terms of the GNU General Public License version 3 or later. Sonata is an unofficial client.
+settings-notice = Copyright © 2026 Sonata Contributors. Sonata comes with absolutely no warranty. It is free and open-source software, dual-licensed under the MIT License or Apache License, Version 2.0. Sonata is an unofficial client.
 
 # themes
 theme-system = System
@@ -734,7 +734,7 @@ settings-group-cadence = Sonata Cadence v2
 settings-group-motif = Sonata Motif v2
 settings-group-verse = Sonata Verse v1
 settings-models-status = Model status
-settings-models-status-detail = Local ONNX Runtime models: Cadence v1, Motif v2, and Verse v1 verification and analyzed track counts
+settings-models-status-detail = Local ONNX Runtime models: Cadence v2, Motif v2, and Verse v1 verification and analyzed track counts
 settings-models-open-diagnostics = Open diagnostics
 settings-models-analyzed-count = { $count } analyzed
 settings-models-partial-health = { $verified }/{ $total } OK
@@ -744,10 +744,10 @@ settings-taste-profile-title = User taste profile
 settings-taste-profile-samples = { $count } samples
 settings-taste-profile-moods = Moods
 settings-taste-profile-genres = Genres
-settings-cadence-enabled = Analyze tracks with Cadence v1
-settings-cadence-enabled-detail = Extract vocal activity, section energy, and 24-key Camelot harmony locally for Automix
+settings-cadence-enabled = Analyze tracks with Cadence v2
+settings-cadence-enabled-detail = Extract beats, downbeats, tempo, LUFS loudness, vocal activity, section energy, and 24-key Camelot harmony locally for Automix
 settings-automix-enabled = AI Automix transitions
-settings-automix-enabled-detail = Use Cadence v1 cue points and smooth fade ramps between tracks
+settings-automix-enabled-detail = Use Cadence v2 cue points and smooth fade ramps between tracks
 settings-crossfade-secs = Automix crossfade duration
 settings-crossfade-secs-detail = Target transition window in seconds (0 disables overlap)
 settings-crossfade-secs-value = { $secs } s

@@ -138,9 +138,7 @@ internal fun CrimsonLibraryScreen(
     onTrackOptions: (AndroidTrack, Rect?) -> Unit,
     onTrackLongClick: (AndroidTrack, Rect?) -> Unit,
     statsSummary: AndroidStatsSummary?,
-    connectDeviceLabel: String?,
     onOpenStats: () -> Unit,
-    onOpenConnect: () -> Unit,
     @Suppress("UNUSED_PARAMETER") onOpenDislikedSongs: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {

@@ -46,7 +46,6 @@ impl SettingsView {
         groups.push(Group::new("settings-group-sources").rows([
             Slot::LyricsSources,
             Slot::LyricsForLocal,
-            Slot::VerseEnabled,
         ]));
         groups
     }

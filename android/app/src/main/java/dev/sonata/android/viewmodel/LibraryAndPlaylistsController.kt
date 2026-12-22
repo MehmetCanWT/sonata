@@ -124,7 +124,7 @@ internal class LibraryAndPlaylistsController(
     private val downloadsPort: DownloadsPort,
     private val playbackActionsPort: PlaybackActionsPort,
     private val searchExplorePort: SearchExplorePort,
-    private val connectTelemetryPort: ConnectTelemetryPort,
+    private val ecosystemTelemetryPort: EcosystemTelemetryPort,
 ) : LibraryActionsPort, SessionLibraryTarget {
     private val scope get() = env.scope
     private val ioDispatcher get() = env.ioDispatcher
@@ -176,8 +176,6 @@ internal class LibraryAndPlaylistsController(
     ) = playbackActionsPort.playTrack(track, queueList, preserveOrder, explicitQueueIndex, originalQueueOverride, startInVideoMode)
     private fun onToggleGlobalShuffle() = playbackActionsPort.toggleShuffle()
     private fun onStageCrossfadeNextIfEligible() = playbackActionsPort.stageCrossfadeNextIfEligible()
-    private fun onSyncRemoteQueueIfConnected(queue: List<AndroidTrack>, queueIndex: Int, isPlaying: Boolean) =
-        connectTelemetryPort.syncRemoteQueueIfConnected(queue, queueIndex, isPlaying)
     private fun onDownloadTrack(track: AndroidTrack) = downloadsPort.downloadTrack(track)
     private fun onDownloadCollection(tracks: List<AndroidTrack>, id: String) = downloadsPort.downloadCollection(tracks, id)
     private fun isCollectionSyncedProvider(id: String): Boolean = downloadsPort.isCollectionSynced(id)
@@ -3156,7 +3154,6 @@ internal class LibraryAndPlaylistsController(
                 stringsProvider().addedToQueueStatus(tracks.size)
             }
             onStageCrossfadeNextIfEligible()
-            onSyncRemoteQueueIfConnected(mutable, currentIdx, isPlayingProvider())
         }
     }
 
@@ -3219,7 +3216,6 @@ internal class LibraryAndPlaylistsController(
             stringsProvider().addedTrackToQueueStatus(track.title)
         }
         onStageCrossfadeNextIfEligible()
-        onSyncRemoteQueueIfConnected(mutated.queue, mutated.queueIndex, isPlayingProvider())
     }
 
     fun toggleShuffleAndPlay(tracks: List<AndroidTrack>) {

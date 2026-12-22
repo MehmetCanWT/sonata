@@ -444,7 +444,7 @@ class AndroidAutoEnhancementsTest {
             generatedAtUnix = 100uL,
             isPersonalized = true,
             skippedMissingCount = 0u,
-            usedMotifCount = 0u,
+            usedClapCount = 0u,
             usedListeningEvents = 0u,
             tracks = listOf(AndroidMixTrack(sampleTrack, 1.0f, AndroidMixReason.LikedFavorite, null)),
         )

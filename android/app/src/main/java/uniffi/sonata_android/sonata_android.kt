@@ -1065,6 +1065,20 @@ internal open class UniffiVTableCallbackInterfaceAndroidJsCipherSolver(
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -1090,8 +1104,6 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_add_track_to_perso
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_add_tracks_to_playlist(
 ): Short
-fun uniffi_sonata_android_checksum_method_sonataandroidengine_align_and_cache_verse_lyrics(
-): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_attribute_personal_track_to_ytm(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_browse_webdav_folder(
@@ -1104,25 +1116,21 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_check_for_updates_
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_checkpoint_stats_db(
 ): Short
-fun uniffi_sonata_android_checksum_method_sonataandroidengine_cleanup_legacy_automix_models(
-): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_clear_lyrics_cache(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_clear_mix_history(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_complete_tidal_pkce_auth(
 ): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_compute_clap_mel_features(
+): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_compute_intro_outro_and_rms(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_compute_sonata_mel(
 ): Short
-fun uniffi_sonata_android_checksum_method_sonataandroidengine_compute_verse_mel_16k(
-): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_create_personal_playlist(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_create_playlist(
-): Short
-fun uniffi_sonata_android_checksum_method_sonataandroidengine_decode_cadence_outputs(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_deduplicate_personal_playlist(
 ): Short
@@ -1131,6 +1139,8 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_delete_personal_pl
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_delete_playlist(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_delete_server(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_download_or_update_hf_model(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_edit_playlist_metadata(
 ): Short
@@ -1216,6 +1226,8 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_fetch_server_lyric
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_find_jiosaavn_upgrade(
 ): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_finish_beat_this_and_vad_analysis(
+): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_get_account_profile(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_get_active_provider_state(
@@ -1224,11 +1236,13 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_get_cached_account
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_get_cached_library_playlists(
 ): Short
-fun uniffi_sonata_android_checksum_method_sonataandroidengine_get_cached_motif_analysis(
-): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_get_cached_track_analysis(
 ): Short
-fun uniffi_sonata_android_checksum_method_sonataandroidengine_get_cached_verse_alignment(
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_get_clap_embedding(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_get_discovery_seeds(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_get_hf_models_status(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_get_model_analysis_counts(
 ): Short
@@ -1240,17 +1254,17 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_get_server_album(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_get_server_playlist_tracks(
 ): Short
-fun uniffi_sonata_android_checksum_method_sonataandroidengine_get_user_taste_profile(
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_get_taste_cluster_summary(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_import_personal_playlist(
-): Short
-fun uniffi_sonata_android_checksum_method_sonataandroidengine_install_bundled_sonata_model(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_is_mix_history_paused(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_is_signed_in(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_list_mix_exclusions(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_list_pending_discovery_candidates(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_list_personal_playlists(
 ): Short
@@ -1264,6 +1278,10 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_list_server_playli
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_list_servers(
 ): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_mark_discovery_candidate_not_found(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_mark_discovery_candidate_resolved(
+): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_plan_automix_transition(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_poll_tidal_device_auth(
@@ -1275,6 +1293,8 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_query_listening_st
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_read_replaygain_tags(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_record_listening_stat(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_record_mix_exposure(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_record_play_outcome(
 ): Short
@@ -1320,9 +1340,7 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_resolve_stream(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_run_server_speed_test(
 ): Short
-fun uniffi_sonata_android_checksum_method_sonataandroidengine_save_motif_analysis(
-): Short
-fun uniffi_sonata_android_checksum_method_sonataandroidengine_save_motif_analysis_with_key(
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_save_clap_embedding(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_save_scrobble_config(
 ): Short
@@ -1376,11 +1394,13 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_sign_out(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_sign_out_provider(
 ): Short
-fun uniffi_sonata_android_checksum_method_sonataandroidengine_sonata_models_status(
-): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_start_tidal_device_auth(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_start_tidal_pkce_auth(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_sync_discovery_candidates(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_sync_hf_models(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_sync_liked_tracks_batch(
 ): Short
@@ -1388,9 +1408,17 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_sync_track_feedbac
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_test_server_connection(
 ): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_update_mix_bandit_reward(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_update_taste_cluster_from_event(
+): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_upload_playlist_cover(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_upsert_server(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_verify_lastfm(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_verify_listenbrainz(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_warm_cipher_solver(
 ): Short
@@ -1460,8 +1488,6 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_add_track_to_personal_pl
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_add_tracks_to_playlist(`ptr`: Pointer,`playlistId`: RustBuffer.ByValue,`videoIds`: RustBuffer.ByValue,
 ): Long
-fun uniffi_sonata_android_fn_method_sonataandroidengine_align_and_cache_verse_lyrics(`ptr`: Pointer,`trackId`: RustBuffer.ByValue,`plainLines`: RustBuffer.ByValue,`logProbs`: RustBuffer.ByValue,`frames`: Int,`offsetSecs`: Double,
-): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_attribute_personal_track_to_ytm(`ptr`: Pointer,`track`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_browse_webdav_folder(`ptr`: Pointer,`serverId`: RustBuffer.ByValue,`folderPath`: RustBuffer.ByValue,
@@ -1474,25 +1500,21 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_check_for_updates_for_ve
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_checkpoint_stats_db(`ptr`: Pointer,
 ): Long
-fun uniffi_sonata_android_fn_method_sonataandroidengine_cleanup_legacy_automix_models(`ptr`: Pointer,
-): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_clear_lyrics_cache(`ptr`: Pointer,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_clear_mix_history(`ptr`: Pointer,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_complete_tidal_pkce_auth(`ptr`: Pointer,`redirectUrlOrCode`: RustBuffer.ByValue,`codeVerifier`: RustBuffer.ByValue,`clientUniqueKey`: RustBuffer.ByValue,
 ): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_compute_clap_mel_features(`ptr`: Pointer,`pcmMono`: RustBuffer.ByValue,`sampleRate`: Int,
+): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_compute_intro_outro_and_rms(`ptr`: Pointer,`monoPcm22050Le`: RustBuffer.ByValue,`vocalActivity`: RustBuffer.ByValue,`durationSecs`: Double,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_compute_sonata_mel(`ptr`: Pointer,`monoPcm22050Le`: RustBuffer.ByValue,
 ): Long
-fun uniffi_sonata_android_fn_method_sonataandroidengine_compute_verse_mel_16k(`ptr`: Pointer,`monoPcm16000Le`: RustBuffer.ByValue,
-): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_create_personal_playlist(`ptr`: Pointer,`name`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_create_playlist(`ptr`: Pointer,`title`: RustBuffer.ByValue,`description`: RustBuffer.ByValue,`videoIds`: RustBuffer.ByValue,
-): Long
-fun uniffi_sonata_android_fn_method_sonataandroidengine_decode_cadence_outputs(`ptr`: Pointer,`monoPcm22050Le`: RustBuffer.ByValue,`melDataLe`: RustBuffer.ByValue,`melFrames`: Int,`vocalActivity50fps`: RustBuffer.ByValue,`sectionEnergy50fps`: RustBuffer.ByValue,`camelotProbs`: RustBuffer.ByValue,`beatLogits50fps`: RustBuffer.ByValue,`downbeatLogits50fps`: RustBuffer.ByValue,`tempoProbs`: RustBuffer.ByValue,`loudnessLufs50fps`: RustBuffer.ByValue,`durationSecs`: Double,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_deduplicate_personal_playlist(`ptr`: Pointer,`playlistId`: RustBuffer.ByValue,
 ): Long
@@ -1501,6 +1523,8 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_delete_personal_playlist
 fun uniffi_sonata_android_fn_method_sonataandroidengine_delete_playlist(`ptr`: Pointer,`playlistId`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_delete_server(`ptr`: Pointer,`serverId`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_download_or_update_hf_model(`ptr`: Pointer,`kind`: RustBuffer.ByValue,`force`: Byte,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_edit_playlist_metadata(`ptr`: Pointer,`playlistId`: RustBuffer.ByValue,`title`: RustBuffer.ByValue,`description`: RustBuffer.ByValue,`privacy`: RustBuffer.ByValue,
 ): Long
@@ -1586,6 +1610,8 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_fetch_server_lyrics(`ptr
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_find_jiosaavn_upgrade(`ptr`: Pointer,`track`: RustBuffer.ByValue,`currentBitrateKbps`: Int,
 ): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_finish_beat_this_and_vad_analysis(`ptr`: Pointer,`trackId`: RustBuffer.ByValue,`durationSecs`: Double,`loudnessRmsDb`: Double,`camelotKey`: RustBuffer.ByValue,`beatLogits`: RustBuffer.ByValue,`downbeatLogits`: RustBuffer.ByValue,`vadProbs`: RustBuffer.ByValue,`vadFrameSecs`: Double,
+): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_get_account_profile(`ptr`: Pointer,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_get_active_provider_state(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
@@ -1594,15 +1620,17 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_get_cached_account_profi
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_get_cached_library_playlists(`ptr`: Pointer,
 ): Long
-fun uniffi_sonata_android_fn_method_sonataandroidengine_get_cached_motif_analysis(`ptr`: Pointer,`trackId`: RustBuffer.ByValue,
-): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_get_cached_track_analysis(`ptr`: Pointer,`trackId`: RustBuffer.ByValue,
 ): Long
-fun uniffi_sonata_android_fn_method_sonataandroidengine_get_cached_verse_alignment(`ptr`: Pointer,`trackId`: RustBuffer.ByValue,`plainLines`: RustBuffer.ByValue,
+fun uniffi_sonata_android_fn_method_sonataandroidengine_get_clap_embedding(`ptr`: Pointer,`trackId`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_get_discovery_seeds(`ptr`: Pointer,`maxSeeds`: Int,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_get_hf_models_status(`ptr`: Pointer,`verifyHashes`: Byte,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_get_model_analysis_counts(`ptr`: Pointer,
 ): Long
-fun uniffi_sonata_android_fn_method_sonataandroidengine_get_personal_mixes(`ptr`: Pointer,`candidates`: RustBuffer.ByValue,`likedTrackIds`: RustBuffer.ByValue,`dislikedTrackIds`: RustBuffer.ByValue,`localHour`: RustBuffer.ByValue,`forceRefresh`: Byte,`scopeKey`: RustBuffer.ByValue,`motifEnabled`: Byte,
+fun uniffi_sonata_android_fn_method_sonataandroidengine_get_personal_mixes(`ptr`: Pointer,`candidates`: RustBuffer.ByValue,`likedTrackIds`: RustBuffer.ByValue,`dislikedTrackIds`: RustBuffer.ByValue,`localHour`: RustBuffer.ByValue,`forceRefresh`: Byte,`scopeKey`: RustBuffer.ByValue,`clapEnabled`: Byte,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_get_scrobble_config(`ptr`: Pointer,
 ): Long
@@ -1610,17 +1638,17 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_get_server_album(`ptr`: 
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_get_server_playlist_tracks(`ptr`: Pointer,`playlistId`: RustBuffer.ByValue,
 ): Long
-fun uniffi_sonata_android_fn_method_sonataandroidengine_get_user_taste_profile(`ptr`: Pointer,`scope`: RustBuffer.ByValue,
+fun uniffi_sonata_android_fn_method_sonataandroidengine_get_taste_cluster_summary(`ptr`: Pointer,`scope`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_import_personal_playlist(`ptr`: Pointer,`content`: RustBuffer.ByValue,`fallbackName`: RustBuffer.ByValue,
-): Long
-fun uniffi_sonata_android_fn_method_sonataandroidengine_install_bundled_sonata_model(`ptr`: Pointer,`kind`: RustBuffer.ByValue,`bytes`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_is_mix_history_paused(`ptr`: Pointer,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_is_signed_in(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
 fun uniffi_sonata_android_fn_method_sonataandroidengine_list_mix_exclusions(`ptr`: Pointer,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_list_pending_discovery_candidates(`ptr`: Pointer,`limit`: Int,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_list_personal_playlists(`ptr`: Pointer,
 ): Long
@@ -1634,6 +1662,10 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_list_server_playlists(`p
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_list_servers(`ptr`: Pointer,
 ): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_mark_discovery_candidate_not_found(`ptr`: Pointer,`candidateKey`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_mark_discovery_candidate_resolved(`ptr`: Pointer,`candidateKey`: RustBuffer.ByValue,`providerTrackId`: RustBuffer.ByValue,`provider`: RustBuffer.ByValue,
+): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_plan_automix_transition(`ptr`: Pointer,`automixEnabled`: Byte,`configuredCrossfadeSecs`: Byte,`videoMode`: Byte,`audioExclusive`: Byte,`repeatMode`: Byte,`shuffle`: Byte,`currentIndex`: RustBuffer.ByValue,`nextIndex`: RustBuffer.ByValue,`currentTrack`: RustBuffer.ByValue,`nextTrack`: RustBuffer.ByValue,`outgoingDurationSecs`: Double,`incomingDurationSecs`: RustBuffer.ByValue,`outgoingAnalysis`: RustBuffer.ByValue,`incomingAnalysis`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_poll_tidal_device_auth(`ptr`: Pointer,`deviceCode`: RustBuffer.ByValue,
@@ -1646,9 +1678,11 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_read_replaygain_tags(`pt
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_record_listening_stat(`ptr`: Pointer,`track`: RustBuffer.ByValue,`sourceTag`: RustBuffer.ByValue,`playedSecs`: Long,`playedAtUnix`: RustBuffer.ByValue,
 ): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_record_mix_exposure(`ptr`: Pointer,`mixId`: RustBuffer.ByValue,`trackId`: RustBuffer.ByValue,`canonicalKey`: RustBuffer.ByValue,`exposureKind`: RustBuffer.ByValue,
+): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_record_play_outcome(`ptr`: Pointer,`track`: RustBuffer.ByValue,`sourceTag`: RustBuffer.ByValue,`playedSecs`: Long,`localHour`: RustBuffer.ByValue,`manualSelect`: Byte,`playedAtUnix`: RustBuffer.ByValue,
 ): Long
-fun uniffi_sonata_android_fn_method_sonataandroidengine_refresh_personal_mix(`ptr`: Pointer,`mixId`: RustBuffer.ByValue,`candidates`: RustBuffer.ByValue,`likedTrackIds`: RustBuffer.ByValue,`dislikedTrackIds`: RustBuffer.ByValue,`localHour`: RustBuffer.ByValue,`scopeKey`: RustBuffer.ByValue,`motifEnabled`: Byte,
+fun uniffi_sonata_android_fn_method_sonataandroidengine_refresh_personal_mix(`ptr`: Pointer,`mixId`: RustBuffer.ByValue,`candidates`: RustBuffer.ByValue,`likedTrackIds`: RustBuffer.ByValue,`dislikedTrackIds`: RustBuffer.ByValue,`localHour`: RustBuffer.ByValue,`scopeKey`: RustBuffer.ByValue,`clapEnabled`: Byte,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_remove_from_listening_history(`ptr`: Pointer,`videoId`: RustBuffer.ByValue,
 ): Long
@@ -1690,9 +1724,7 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_resolve_stream(`ptr`: Po
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_run_server_speed_test(`ptr`: Pointer,`serverId`: RustBuffer.ByValue,
 ): Long
-fun uniffi_sonata_android_fn_method_sonataandroidengine_save_motif_analysis(`ptr`: Pointer,`trackId`: RustBuffer.ByValue,`analysis`: RustBuffer.ByValue,
-): Long
-fun uniffi_sonata_android_fn_method_sonataandroidengine_save_motif_analysis_with_key(`ptr`: Pointer,`trackId`: RustBuffer.ByValue,`canonicalKey`: RustBuffer.ByValue,`analysis`: RustBuffer.ByValue,
+fun uniffi_sonata_android_fn_method_sonataandroidengine_save_clap_embedding(`ptr`: Pointer,`trackId`: RustBuffer.ByValue,`canonicalKey`: RustBuffer.ByValue,`analysis`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_save_scrobble_config(`ptr`: Pointer,`config`: RustBuffer.ByValue,
 ): Long
@@ -1746,21 +1778,31 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_sign_out(`ptr`: Pointer,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_sign_out_provider(`ptr`: Pointer,`provider`: RustBuffer.ByValue,
 ): Long
-fun uniffi_sonata_android_fn_method_sonataandroidengine_sonata_models_status(`ptr`: Pointer,`verifyHashes`: Byte,
-): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_start_tidal_device_auth(`ptr`: Pointer,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_start_tidal_pkce_auth(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_sonata_android_fn_method_sonataandroidengine_sync_discovery_candidates(`ptr`: Pointer,`force`: Byte,`maxSeeds`: Int,`maxCandidates`: Int,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_sync_hf_models(`ptr`: Pointer,`force`: Byte,
+): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_sync_liked_tracks_batch(`ptr`: Pointer,`tracks`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_sync_track_feedback(`ptr`: Pointer,`trackId`: RustBuffer.ByValue,`title`: RustBuffer.ByValue,`artist`: RustBuffer.ByValue,`liked`: Byte,`disliked`: Byte,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_test_server_connection(`ptr`: Pointer,`profile`: RustBuffer.ByValue,
 ): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_update_mix_bandit_reward(`ptr`: Pointer,`clusterId`: Long,`reward`: Float,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_update_taste_cluster_from_event(`ptr`: Pointer,`trackId`: RustBuffer.ByValue,`outcome`: RustBuffer.ByValue,`playedSecs`: Long,
+): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_upload_playlist_cover(`ptr`: Pointer,`playlistId`: RustBuffer.ByValue,`imageBytes`: RustBuffer.ByValue,`mimeType`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_upsert_server(`ptr`: Pointer,`profile`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_verify_lastfm(`ptr`: Pointer,`apiKey`: RustBuffer.ByValue,`apiSecret`: RustBuffer.ByValue,`sessionKey`: RustBuffer.ByValue,`username`: RustBuffer.ByValue,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_verify_listenbrainz(`ptr`: Pointer,`token`: RustBuffer.ByValue,`username`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_warm_cipher_solver(`ptr`: Pointer,
 ): Long
@@ -1913,9 +1955,6 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_add_tracks_to_playlist() != 1843.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_align_and_cache_verse_lyrics() != 51043.toShort()) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_attribute_personal_track_to_ytm() != 43060.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1934,9 +1973,6 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_checkpoint_stats_db() != 15779.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_cleanup_legacy_automix_models() != 23463.toShort()) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_clear_lyrics_cache() != 9624.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1946,22 +1982,19 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_complete_tidal_pkce_auth() != 45499.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_compute_clap_mel_features() != 20733.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_compute_intro_outro_and_rms() != 63253.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_compute_sonata_mel() != 17325.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_compute_verse_mel_16k() != 63802.toShort()) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_create_personal_playlist() != 16441.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_create_playlist() != 31409.toShort()) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_decode_cadence_outputs() != 7774.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_deduplicate_personal_playlist() != 7520.toShort()) {
@@ -1974,6 +2007,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_delete_server() != 39641.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_download_or_update_hf_model() != 14245.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_edit_playlist_metadata() != 21676.toShort()) {
@@ -2102,6 +2138,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_find_jiosaavn_upgrade() != 29038.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_finish_beat_this_and_vad_analysis() != 32462.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_get_account_profile() != 54796.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2114,19 +2153,22 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_get_cached_library_playlists() != 41152.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_get_cached_motif_analysis() != 2322.toShort()) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_get_cached_track_analysis() != 20044.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_get_cached_verse_alignment() != 52218.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_get_clap_embedding() != 27468.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_get_model_analysis_counts() != 26856.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_get_discovery_seeds() != 7570.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_get_personal_mixes() != 60373.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_get_hf_models_status() != 23842.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_get_model_analysis_counts() != 26662.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_get_personal_mixes() != 37095.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_get_scrobble_config() != 33606.toShort()) {
@@ -2138,13 +2180,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_get_server_playlist_tracks() != 40527.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_get_user_taste_profile() != 23565.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_get_taste_cluster_summary() != 11843.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_import_personal_playlist() != 17943.toShort()) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_install_bundled_sonata_model() != 6120.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_is_mix_history_paused() != 57872.toShort()) {
@@ -2154,6 +2193,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_list_mix_exclusions() != 60583.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_list_pending_discovery_candidates() != 1181.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_list_personal_playlists() != 41757.toShort()) {
@@ -2174,6 +2216,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_list_servers() != 2407.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_mark_discovery_candidate_not_found() != 48493.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_mark_discovery_candidate_resolved() != 35338.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_plan_automix_transition() != 57553.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2192,10 +2240,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_record_listening_stat() != 23470.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_record_mix_exposure() != 20247.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_record_play_outcome() != 16114.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_refresh_personal_mix() != 10180.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_refresh_personal_mix() != 57719.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_remove_from_listening_history() != 49488.toShort()) {
@@ -2258,10 +2309,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_run_server_speed_test() != 36370.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_save_motif_analysis() != 18097.toShort()) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_save_motif_analysis_with_key() != 9799.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_save_clap_embedding() != 40859.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_save_scrobble_config() != 12903.toShort()) {
@@ -2342,13 +2390,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_sign_out_provider() != 53105.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_sonata_models_status() != 48233.toShort()) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_start_tidal_device_auth() != 52955.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_start_tidal_pkce_auth() != 48781.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_sync_discovery_candidates() != 60181.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_sync_hf_models() != 19776.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_sync_liked_tracks_batch() != 62948.toShort()) {
@@ -2360,10 +2411,22 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_test_server_connection() != 9030.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_update_mix_bandit_reward() != 57704.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_update_taste_cluster_from_event() != 23588.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_upload_playlist_cover() != 28266.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_upsert_server() != 40650.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_verify_lastfm() != 56226.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_verify_listenbrainz() != 39217.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_warm_cipher_solver() != 37070.toShort()) {
@@ -2964,11 +3027,6 @@ public interface SonataAndroidEngineInterface {
     suspend fun `addTracksToPlaylist`(`playlistId`: kotlin.String, `videoIds`: List<kotlin.String>)
     
     /**
-     * Runs pure-Rust CTC/Viterbi alignment on plain lyrics with Verse `log_probs` and caches results.
-     */
-    suspend fun `alignAndCacheVerseLyrics`(`trackId`: kotlin.String, `plainLines`: List<kotlin.String>, `logProbs`: List<kotlin.Float>, `frames`: kotlin.UInt, `offsetSecs`: kotlin.Double): List<AndroidLyricLine>
-    
-    /**
      * Attributes a local or self-hosted track play to YouTube Music listening history when signed in.
      */
     suspend fun `attributePersonalTrackToYtm`(`track`: AndroidTrack): kotlin.String?
@@ -2999,11 +3057,6 @@ public interface SonataAndroidEngineInterface {
     suspend fun `checkpointStatsDb`()
     
     /**
-     * Removes legacy Automix model files from `automix_models_dir()`.
-     */
-    suspend fun `cleanupLegacyAutomixModels`(): List<kotlin.String>
-    
-    /**
      * Clears persisted lyrics from SQLite enrichment and on-disk `.lrc`/`.txt` cache files.
      */
     suspend fun `clearLyricsCache`()
@@ -3019,6 +3072,11 @@ public interface SonataAndroidEngineInterface {
     suspend fun `completeTidalPkceAuth`(`redirectUrlOrCode`: kotlin.String, `codeVerifier`: kotlin.String, `clientUniqueKey`: kotlin.String): AndroidAccountProfile
     
     /**
+     * Computes 64-bin LAION CLAP log-Mel features at 48 kHz from mono `f32` PCM at `sample_rate`.
+     */
+    suspend fun `computeClapMelFeatures`(`pcmMono`: List<kotlin.Float>, `sampleRate`: kotlin.UInt): AndroidMelFeatures
+    
+    /**
      * Computes intro/outro boundaries and RMS loudness in dBFS from little-endian 22,050 Hz mono PCM bytes.
      */
     suspend fun `computeIntroOutroAndRms`(`monoPcm22050Le`: kotlin.ByteArray, `vocalActivity`: List<kotlin.Float>, `durationSecs`: kotlin.Double): AndroidIntroOutroAndRms
@@ -3029,11 +3087,6 @@ public interface SonataAndroidEngineInterface {
     suspend fun `computeSonataMel`(`monoPcm22050Le`: kotlin.ByteArray): AndroidSonataMel
     
     /**
-     * Computes Sonata Verse v1 16 kHz 80-bin Slaney log-Mel (`[1, frames, 80]`).
-     */
-    suspend fun `computeVerseMel16k`(`monoPcm16000Le`: kotlin.ByteArray): AndroidVerseMel
-    
-    /**
      * Creates a new locally persisted personal playlist.
      */
     suspend fun `createPersonalPlaylist`(`name`: kotlin.String): AndroidPersonalPlaylist
@@ -3042,11 +3095,6 @@ public interface SonataAndroidEngineInterface {
      * Creates a new playlist strictly on the active signed-in catalog provider.
      */
     suspend fun `createPlaylist`(`title`: kotlin.String, `description`: kotlin.String, `videoIds`: List<kotlin.String>): kotlin.String
-    
-    /**
-     * Decodes Sonata Cadence v2 outputs + 128-bin Mel into beats, vocals, intro/outro, loudness, and Camelot key.
-     */
-    suspend fun `decodeCadenceOutputs`(`monoPcm22050Le`: kotlin.ByteArray, `melDataLe`: kotlin.ByteArray, `melFrames`: kotlin.UInt, `vocalActivity50fps`: List<kotlin.Float>, `sectionEnergy50fps`: List<kotlin.Float>, `camelotProbs`: List<kotlin.Float>, `beatLogits50fps`: List<kotlin.Float>, `downbeatLogits50fps`: List<kotlin.Float>, `tempoProbs`: List<kotlin.Float>, `loudnessLufs50fps`: List<kotlin.Float>, `durationSecs`: kotlin.Double): AndroidCadenceDecoded
     
     /**
      * Removes duplicate tracks from a personal playlist while preserving first-seen order.
@@ -3067,6 +3115,11 @@ public interface SonataAndroidEngineInterface {
      * Deletes a configured self-hosted music server profile by `server_id`.
      */
     suspend fun `deleteServer`(`serverId`: kotlin.String): List<AndroidServerProfile>
+    
+    /**
+     * Checks and downloads/updates a single Hugging Face ONNX model identified by `kind` key.
+     */
+    suspend fun `downloadOrUpdateHfModel`(`kind`: kotlin.String, `force`: kotlin.Boolean): AndroidHfUpdateResult
     
     /**
      * Updates a user-owned playlist's title/description routed strictly to the active signed-in provider.
@@ -3280,6 +3333,11 @@ public interface SonataAndroidEngineInterface {
     suspend fun `findJiosaavnUpgrade`(`track`: AndroidTrack, `currentBitrateKbps`: kotlin.UInt): AndroidJioSaavnStream?
     
     /**
+     * Decodes BeatThis logits and SileroVAD frame probabilities into a persisted `AndroidTrackAnalysis`.
+     */
+    suspend fun `finishBeatThisAndVadAnalysis`(`trackId`: kotlin.String, `durationSecs`: kotlin.Double, `loudnessRmsDb`: kotlin.Double, `camelotKey`: kotlin.String?, `beatLogits`: List<kotlin.Float>, `downbeatLogits`: List<kotlin.Float>, `vadProbs`: List<kotlin.Float>, `vadFrameSecs`: kotlin.Double): AndroidTrackAnalysis
+    
+    /**
      * Fetches the signed-in active catalog provider's account profile, if authenticated.
      */
     suspend fun `getAccountProfile`(): AndroidAccountProfile?
@@ -3300,22 +3358,27 @@ public interface SonataAndroidEngineInterface {
     suspend fun `getCachedLibraryPlaylists`(): List<AndroidPlaylist>
     
     /**
-     * Loads cached `MotifAnalysis` from SQLite off the calling thread.
-     */
-    suspend fun `getCachedMotifAnalysis`(`trackId`: kotlin.String): AndroidMotifAnalysis?
-    
-    /**
      * Loads cached Automix `TrackAnalysis` from SQLite off the calling thread.
      */
     suspend fun `getCachedTrackAnalysis`(`trackId`: kotlin.String): AndroidTrackAnalysis?
     
     /**
-     * Looks up cached Sonata Verse v1 lyric alignment for `(track_id, hash(plain_lines), v1)`.
+     * Loads a cached CLAP audio embedding from SQLite by `track_id`.
      */
-    suspend fun `getCachedVerseAlignment`(`trackId`: kotlin.String, `plainLines`: List<kotlin.String>): List<AndroidLyricLine>?
+    suspend fun `getClapEmbedding`(`trackId`: kotlin.String): AndroidClapAnalysis?
     
     /**
-     * Returns cached ONNX model analysis counts (`motif`, `cadence`, `verse`).
+     * Selects top discovery seed tracks from local listening history and taste clusters.
+     */
+    suspend fun `getDiscoverySeeds`(`maxSeeds`: kotlin.UInt): List<AndroidDiscoverySeed>
+    
+    /**
+     * Returns detailed per-model Hugging Face status records for `ClapAudio`, `BeatThis`, and `SileroVad`.
+     */
+    suspend fun `getHfModelsStatus`(`verifyHashes`: kotlin.Boolean): List<AndroidHfModelStatus>
+    
+    /**
+     * Returns cached analysis counts (`analyzed_track_count`, `clap_count`, `discovery_candidate_count`).
      */
     suspend fun `getModelAnalysisCounts`(): AndroidModelAnalysisCounts
     
@@ -3323,7 +3386,7 @@ public interface SonataAndroidEngineInterface {
      * Generates offline-first Personalized User Mixes (On Repeat, Forgotten Favorites, Discovery,
      * Time of Day, and Taste Cluster Mixes) from local `stats.db` + active candidate pool.
      */
-    suspend fun `getPersonalMixes`(`candidates`: List<AndroidTrack>, `likedTrackIds`: List<kotlin.String>, `dislikedTrackIds`: List<kotlin.String>, `localHour`: kotlin.UByte?, `forceRefresh`: kotlin.Boolean, `scopeKey`: kotlin.String, `motifEnabled`: kotlin.Boolean): List<AndroidPersonalMix>
+    suspend fun `getPersonalMixes`(`candidates`: List<AndroidTrack>, `likedTrackIds`: List<kotlin.String>, `dislikedTrackIds`: List<kotlin.String>, `localHour`: kotlin.UByte?, `forceRefresh`: kotlin.Boolean, `scopeKey`: kotlin.String, `clapEnabled`: kotlin.Boolean): List<AndroidPersonalMix>
     
     /**
      * Loads persisted Last.fm and ListenBrainz scrobbling configuration (`scrobble.json`).
@@ -3341,19 +3404,14 @@ public interface SonataAndroidEngineInterface {
     suspend fun `getServerPlaylistTracks`(`playlistId`: kotlin.String): List<AndroidTrack>
     
     /**
-     * Loads the persisted Motif `UserTasteProfile` for `scope` along with labeled top moods and genres.
+     * Summarizes persisted CLAP taste clusters for `scope` (falling back to `"global"` in core).
      */
-    suspend fun `getUserTasteProfile`(`scope`: kotlin.String): AndroidUserTasteProfile?
+    suspend fun `getTasteClusterSummary`(`scope`: kotlin.String): AndroidTasteClusterSummary?
     
     /**
      * Parses M3U8 or JSON playlist content and persists it as a new personal playlist.
      */
     suspend fun `importPersonalPlaylist`(`content`: kotlin.String, `fallbackName`: kotlin.String): AndroidPersonalPlaylist
-    
-    /**
-     * Verifies SHA-256 and atomically installs bundled ONNX model bytes into `automix_models_dir()`.
-     */
-    suspend fun `installBundledSonataModel`(`kind`: AndroidSonataModelKind, `bytes`: kotlin.ByteArray): kotlin.String
     
     /**
      * Returns whether local listening history recording is currently paused.
@@ -3369,6 +3427,11 @@ public interface SonataAndroidEngineInterface {
      * Lists all active "Don't recommend again" track/artist exclusions.
      */
     suspend fun `listMixExclusions`(): List<AndroidMixExclusion>
+    
+    /**
+     * Lists pending (unresolved) discovery candidates from `stats.db`.
+     */
+    suspend fun `listPendingDiscoveryCandidates`(`limit`: kotlin.UInt): List<AndroidDiscoveryCandidate>
     
     /**
      * Lists all locally persisted personal playlists.
@@ -3401,6 +3464,16 @@ public interface SonataAndroidEngineInterface {
     suspend fun `listServers`(): List<AndroidServerProfile>
     
     /**
+     * Marks a discovery candidate as not found on active providers.
+     */
+    suspend fun `markDiscoveryCandidateNotFound`(`candidateKey`: kotlin.String)
+    
+    /**
+     * Marks a discovery candidate as resolved to a concrete provider track ID.
+     */
+    suspend fun `markDiscoveryCandidateResolved`(`candidateKey`: kotlin.String, `providerTrackId`: kotlin.String, `provider`: kotlin.String)
+    
+    /**
      * Plans a beat-aligned, vocal-clash-aware Automix transition or plain/bypass fallback.
      */
     suspend fun `planAutomixTransition`(`automixEnabled`: kotlin.Boolean, `configuredCrossfadeSecs`: kotlin.UByte, `videoMode`: kotlin.Boolean, `audioExclusive`: kotlin.Boolean, `repeatMode`: kotlin.UByte, `shuffle`: kotlin.Boolean, `currentIndex`: kotlin.UInt?, `nextIndex`: kotlin.UInt?, `currentTrack`: AndroidTrack?, `nextTrack`: AndroidTrack?, `outgoingDurationSecs`: kotlin.Double, `incomingDurationSecs`: kotlin.Double?, `outgoingAnalysis`: AndroidTrackAnalysis?, `incomingAnalysis`: AndroidTrackAnalysis?): AndroidTransitionPlan
@@ -3431,6 +3504,11 @@ public interface SonataAndroidEngineInterface {
     suspend fun `recordListeningStat`(`track`: AndroidTrack, `sourceTag`: kotlin.String, `playedSecs`: kotlin.ULong, `playedAtUnix`: kotlin.ULong?)
     
     /**
+     * Records a mix impression/exposure for diversity cooldown and bandit attribution.
+     */
+    suspend fun `recordMixExposure`(`mixId`: kotlin.String, `trackId`: kotlin.String, `canonicalKey`: kotlin.String, `exposureKind`: kotlin.String)
+    
+    /**
      * Records an implicit-feedback playback outcome (`Completed`, `Partial`, `EarlySkip`, `Browsed`)
      * with actual listened seconds, local wall-clock hour, and manual-select signal.
      */
@@ -3439,7 +3517,7 @@ public interface SonataAndroidEngineInterface {
     /**
      * Rotates the deterministic seed for a single personalized mix without touching playback.
      */
-    suspend fun `refreshPersonalMix`(`mixId`: kotlin.String, `candidates`: List<AndroidTrack>, `likedTrackIds`: List<kotlin.String>, `dislikedTrackIds`: List<kotlin.String>, `localHour`: kotlin.UByte?, `scopeKey`: kotlin.String, `motifEnabled`: kotlin.Boolean): AndroidPersonalMix?
+    suspend fun `refreshPersonalMix`(`mixId`: kotlin.String, `candidates`: List<AndroidTrack>, `likedTrackIds`: List<kotlin.String>, `dislikedTrackIds`: List<kotlin.String>, `localHour`: kotlin.UByte?, `scopeKey`: kotlin.String, `clapEnabled`: kotlin.Boolean): AndroidPersonalMix?
     
     /**
      * Removes `video_id` from YouTube Music listening history only when YTM is active, signed in, and ID is YTM-native.
@@ -3545,14 +3623,9 @@ public interface SonataAndroidEngineInterface {
     suspend fun `runServerSpeedTest`(`serverId`: kotlin.String): AndroidServerSpeedTestReport
     
     /**
-     * Persists `MotifAnalysis` into SQLite off the calling thread.
+     * Persists a CLAP audio embedding and top anchor scores into SQLite with `canonical_key`.
      */
-    suspend fun `saveMotifAnalysis`(`trackId`: kotlin.String, `analysis`: AndroidMotifAnalysis)
-    
-    /**
-     * Persists `MotifAnalysis` into SQLite along with its normalized `canonical_key`.
-     */
-    suspend fun `saveMotifAnalysisWithKey`(`trackId`: kotlin.String, `canonicalKey`: kotlin.String, `analysis`: AndroidMotifAnalysis)
+    suspend fun `saveClapEmbedding`(`trackId`: kotlin.String, `canonicalKey`: kotlin.String, `analysis`: AndroidClapAnalysis)
     
     /**
      * Atomically saves Last.fm and ListenBrainz scrobbling configuration (`0o700` dir / `0o600` file).
@@ -3685,11 +3758,6 @@ public interface SonataAndroidEngineInterface {
     suspend fun `signOutProvider`(`provider`: AndroidCatalogProvider): AndroidActiveProviderState
     
     /**
-     * Inspects the three embedded Sonata ONNX models (`Motif v2`, `Cadence v1`, `Verse v1`).
-     */
-    suspend fun `sonataModelsStatus`(`verifyHashes`: kotlin.Boolean): AndroidSonataModelsStatus
-    
-    /**
      * Starts native Tidal OAuth2 Device Authorization Grant (browser link + short code).
      */
     suspend fun `startTidalDeviceAuth`(): AndroidTidalDeviceAuthSession
@@ -3698,6 +3766,16 @@ public interface SonataAndroidEngineInterface {
      * Starts native Tidal OAuth2 Authorization Code + PKCE (S256) sign-in for Android WebView.
      */
     fun `startTidalPkceAuth`(): AndroidTidalPkceAuthStart
+    
+    /**
+     * Runs remote discovery candidate sync (ListenBrainz / Last.fm similarity) and persists results.
+     */
+    suspend fun `syncDiscoveryCandidates`(`force`: kotlin.Boolean, `maxSeeds`: kotlin.UInt, `maxCandidates`: kotlin.UInt): kotlin.UInt
+    
+    /**
+     * Checks and downloads/updates all three Hugging Face ONNX models (`ClapAudio`, `BeatThis`, `SileroVad`).
+     */
+    suspend fun `syncHfModels`(`force`: kotlin.Boolean): List<AndroidHfUpdateResult>
     
     /**
      * Batch-syncs liked tracks into `stats.db` inside a single transaction, never overwriting
@@ -3716,6 +3794,16 @@ public interface SonataAndroidEngineInterface {
     suspend fun `testServerConnection`(`profile`: AndroidServerProfile): kotlin.String
     
     /**
+     * Applies a contextual bandit reward update for `cluster_id`.
+     */
+    suspend fun `updateMixBanditReward`(`clusterId`: kotlin.Long, `reward`: kotlin.Float)
+    
+    /**
+     * Updates online CLAP taste clusters using the cached embedding for `track_id` and playback outcome.
+     */
+    suspend fun `updateTasteClusterFromEvent`(`trackId`: kotlin.String, `outcome`: kotlin.String, `playedSecs`: kotlin.ULong)
+    
+    /**
      * Uploads a custom cover image (`JPEG`/`PNG`/`WebP` bytes) to YouTube Music and binds it to the playlist.
      */
     suspend fun `uploadPlaylistCover`(`playlistId`: kotlin.String, `imageBytes`: kotlin.ByteArray, `mimeType`: kotlin.String)
@@ -3724,6 +3812,16 @@ public interface SonataAndroidEngineInterface {
      * Creates or updates a self-hosted music server profile and persists it with `0o600` permissions.
      */
     suspend fun `upsertServer`(`profile`: AndroidServerProfile): List<AndroidServerProfile>
+    
+    /**
+     * Verifies Last.fm credentials via `user.getInfo` without modifying saved config.
+     */
+    suspend fun `verifyLastfm`(`apiKey`: kotlin.String, `apiSecret`: kotlin.String, `sessionKey`: kotlin.String, `username`: kotlin.String): AndroidScrobbleCheckResult
+    
+    /**
+     * Verifies a ListenBrainz token against `/1/validate-token` without modifying saved config.
+     */
+    suspend fun `verifyListenbrainz`(`token`: kotlin.String, `username`: kotlin.String): AndroidScrobbleCheckResult
     
     /**
      * Pre-fetches, hooks, caches, and loads YouTube's `base.js` into the registered Android cipher solver.
@@ -3877,30 +3975,6 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Runs pure-Rust CTC/Viterbi alignment on plain lyrics with Verse `log_probs` and caches results.
-     */
-    @Throws(SonataAndroidException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `alignAndCacheVerseLyrics`(`trackId`: kotlin.String, `plainLines`: List<kotlin.String>, `logProbs`: List<kotlin.Float>, `frames`: kotlin.UInt, `offsetSecs`: kotlin.Double) : List<AndroidLyricLine> {
-        return uniffiRustCallAsync(
-        callWithPointer { thisPtr ->
-            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_align_and_cache_verse_lyrics(
-                thisPtr,
-                FfiConverterString.lower(`trackId`),FfiConverterSequenceString.lower(`plainLines`),FfiConverterSequenceFloat.lower(`logProbs`),FfiConverterUInt.lower(`frames`),FfiConverterDouble.lower(`offsetSecs`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterSequenceTypeAndroidLyricLine.lift(it) },
-        // Error FFI converter
-        SonataAndroidException.ErrorHandler,
-    )
-    }
-
-    
-    /**
      * Attributes a local or self-hosted track play to YouTube Music listening history when signed in.
      */
     @Throws(SonataAndroidException::class)
@@ -4037,30 +4111,6 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Removes legacy Automix model files from `automix_models_dir()`.
-     */
-    @Throws(SonataAndroidException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `cleanupLegacyAutomixModels`() : List<kotlin.String> {
-        return uniffiRustCallAsync(
-        callWithPointer { thisPtr ->
-            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_cleanup_legacy_automix_models(
-                thisPtr,
-                
-            )
-        },
-        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterSequenceString.lift(it) },
-        // Error FFI converter
-        SonataAndroidException.ErrorHandler,
-    )
-    }
-
-    
-    /**
      * Clears persisted lyrics from SQLite enrichment and on-disk `.lrc`/`.txt` cache files.
      */
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -4134,6 +4184,30 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
+     * Computes 64-bin LAION CLAP log-Mel features at 48 kHz from mono `f32` PCM at `sample_rate`.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `computeClapMelFeatures`(`pcmMono`: List<kotlin.Float>, `sampleRate`: kotlin.UInt) : AndroidMelFeatures {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_compute_clap_mel_features(
+                thisPtr,
+                FfiConverterSequenceFloat.lower(`pcmMono`),FfiConverterUInt.lower(`sampleRate`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeAndroidMelFeatures.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
      * Computes intro/outro boundaries and RMS loudness in dBFS from little-endian 22,050 Hz mono PCM bytes.
      */
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -4173,29 +4247,6 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
         // lift function
         { FfiConverterTypeAndroidSonataMel.lift(it) },
-        // Error FFI converter
-        UniffiNullRustCallStatusErrorHandler,
-    )
-    }
-
-    
-    /**
-     * Computes Sonata Verse v1 16 kHz 80-bin Slaney log-Mel (`[1, frames, 80]`).
-     */
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `computeVerseMel16k`(`monoPcm16000Le`: kotlin.ByteArray) : AndroidVerseMel {
-        return uniffiRustCallAsync(
-        callWithPointer { thisPtr ->
-            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_compute_verse_mel_16k(
-                thisPtr,
-                FfiConverterByteArray.lower(`monoPcm16000Le`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterTypeAndroidVerseMel.lift(it) },
         // Error FFI converter
         UniffiNullRustCallStatusErrorHandler,
     )
@@ -4244,30 +4295,6 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
         // lift function
         { FfiConverterString.lift(it) },
-        // Error FFI converter
-        SonataAndroidException.ErrorHandler,
-    )
-    }
-
-    
-    /**
-     * Decodes Sonata Cadence v2 outputs + 128-bin Mel into beats, vocals, intro/outro, loudness, and Camelot key.
-     */
-    @Throws(SonataAndroidException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `decodeCadenceOutputs`(`monoPcm22050Le`: kotlin.ByteArray, `melDataLe`: kotlin.ByteArray, `melFrames`: kotlin.UInt, `vocalActivity50fps`: List<kotlin.Float>, `sectionEnergy50fps`: List<kotlin.Float>, `camelotProbs`: List<kotlin.Float>, `beatLogits50fps`: List<kotlin.Float>, `downbeatLogits50fps`: List<kotlin.Float>, `tempoProbs`: List<kotlin.Float>, `loudnessLufs50fps`: List<kotlin.Float>, `durationSecs`: kotlin.Double) : AndroidCadenceDecoded {
-        return uniffiRustCallAsync(
-        callWithPointer { thisPtr ->
-            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_decode_cadence_outputs(
-                thisPtr,
-                FfiConverterByteArray.lower(`monoPcm22050Le`),FfiConverterByteArray.lower(`melDataLe`),FfiConverterUInt.lower(`melFrames`),FfiConverterSequenceFloat.lower(`vocalActivity50fps`),FfiConverterSequenceFloat.lower(`sectionEnergy50fps`),FfiConverterSequenceFloat.lower(`camelotProbs`),FfiConverterSequenceFloat.lower(`beatLogits50fps`),FfiConverterSequenceFloat.lower(`downbeatLogits50fps`),FfiConverterSequenceFloat.lower(`tempoProbs`),FfiConverterSequenceFloat.lower(`loudnessLufs50fps`),FfiConverterDouble.lower(`durationSecs`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterTypeAndroidCadenceDecoded.lift(it) },
         // Error FFI converter
         SonataAndroidException.ErrorHandler,
     )
@@ -4365,6 +4392,30 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
         // lift function
         { FfiConverterSequenceTypeAndroidServerProfile.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Checks and downloads/updates a single Hugging Face ONNX model identified by `kind` key.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `downloadOrUpdateHfModel`(`kind`: kotlin.String, `force`: kotlin.Boolean) : AndroidHfUpdateResult {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_download_or_update_hf_model(
+                thisPtr,
+                FfiConverterString.lower(`kind`),FfiConverterBoolean.lower(`force`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeAndroidHfUpdateResult.lift(it) },
         // Error FFI converter
         SonataAndroidException.ErrorHandler,
     )
@@ -5379,6 +5430,30 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
+     * Decodes BeatThis logits and SileroVAD frame probabilities into a persisted `AndroidTrackAnalysis`.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `finishBeatThisAndVadAnalysis`(`trackId`: kotlin.String, `durationSecs`: kotlin.Double, `loudnessRmsDb`: kotlin.Double, `camelotKey`: kotlin.String?, `beatLogits`: List<kotlin.Float>, `downbeatLogits`: List<kotlin.Float>, `vadProbs`: List<kotlin.Float>, `vadFrameSecs`: kotlin.Double) : AndroidTrackAnalysis {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_finish_beat_this_and_vad_analysis(
+                thisPtr,
+                FfiConverterString.lower(`trackId`),FfiConverterDouble.lower(`durationSecs`),FfiConverterDouble.lower(`loudnessRmsDb`),FfiConverterOptionalString.lower(`camelotKey`),FfiConverterSequenceFloat.lower(`beatLogits`),FfiConverterSequenceFloat.lower(`downbeatLogits`),FfiConverterSequenceFloat.lower(`vadProbs`),FfiConverterDouble.lower(`vadFrameSecs`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeAndroidTrackAnalysis.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
      * Fetches the signed-in active catalog provider's account profile, if authenticated.
      */
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -5463,29 +5538,6 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Loads cached `MotifAnalysis` from SQLite off the calling thread.
-     */
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `getCachedMotifAnalysis`(`trackId`: kotlin.String) : AndroidMotifAnalysis? {
-        return uniffiRustCallAsync(
-        callWithPointer { thisPtr ->
-            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_get_cached_motif_analysis(
-                thisPtr,
-                FfiConverterString.lower(`trackId`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterOptionalTypeAndroidMotifAnalysis.lift(it) },
-        // Error FFI converter
-        UniffiNullRustCallStatusErrorHandler,
-    )
-    }
-
-    
-    /**
      * Loads cached Automix `TrackAnalysis` from SQLite off the calling thread.
      */
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -5509,30 +5561,79 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Looks up cached Sonata Verse v1 lyric alignment for `(track_id, hash(plain_lines), v1)`.
+     * Loads a cached CLAP audio embedding from SQLite by `track_id`.
      */
+    @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `getCachedVerseAlignment`(`trackId`: kotlin.String, `plainLines`: List<kotlin.String>) : List<AndroidLyricLine>? {
+    override suspend fun `getClapEmbedding`(`trackId`: kotlin.String) : AndroidClapAnalysis? {
         return uniffiRustCallAsync(
         callWithPointer { thisPtr ->
-            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_get_cached_verse_alignment(
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_get_clap_embedding(
                 thisPtr,
-                FfiConverterString.lower(`trackId`),FfiConverterSequenceString.lower(`plainLines`),
+                FfiConverterString.lower(`trackId`),
             )
         },
         { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
         { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
         { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
         // lift function
-        { FfiConverterOptionalSequenceTypeAndroidLyricLine.lift(it) },
+        { FfiConverterOptionalTypeAndroidClapAnalysis.lift(it) },
         // Error FFI converter
-        UniffiNullRustCallStatusErrorHandler,
+        SonataAndroidException.ErrorHandler,
     )
     }
 
     
     /**
-     * Returns cached ONNX model analysis counts (`motif`, `cadence`, `verse`).
+     * Selects top discovery seed tracks from local listening history and taste clusters.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `getDiscoverySeeds`(`maxSeeds`: kotlin.UInt) : List<AndroidDiscoverySeed> {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_get_discovery_seeds(
+                thisPtr,
+                FfiConverterUInt.lower(`maxSeeds`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterSequenceTypeAndroidDiscoverySeed.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Returns detailed per-model Hugging Face status records for `ClapAudio`, `BeatThis`, and `SileroVad`.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `getHfModelsStatus`(`verifyHashes`: kotlin.Boolean) : List<AndroidHfModelStatus> {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_get_hf_models_status(
+                thisPtr,
+                FfiConverterBoolean.lower(`verifyHashes`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterSequenceTypeAndroidHfModelStatus.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Returns cached analysis counts (`analyzed_track_count`, `clap_count`, `discovery_candidate_count`).
      */
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
     override suspend fun `getModelAnalysisCounts`() : AndroidModelAnalysisCounts {
@@ -5560,12 +5661,12 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `getPersonalMixes`(`candidates`: List<AndroidTrack>, `likedTrackIds`: List<kotlin.String>, `dislikedTrackIds`: List<kotlin.String>, `localHour`: kotlin.UByte?, `forceRefresh`: kotlin.Boolean, `scopeKey`: kotlin.String, `motifEnabled`: kotlin.Boolean) : List<AndroidPersonalMix> {
+    override suspend fun `getPersonalMixes`(`candidates`: List<AndroidTrack>, `likedTrackIds`: List<kotlin.String>, `dislikedTrackIds`: List<kotlin.String>, `localHour`: kotlin.UByte?, `forceRefresh`: kotlin.Boolean, `scopeKey`: kotlin.String, `clapEnabled`: kotlin.Boolean) : List<AndroidPersonalMix> {
         return uniffiRustCallAsync(
         callWithPointer { thisPtr ->
             UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_get_personal_mixes(
                 thisPtr,
-                FfiConverterSequenceTypeAndroidTrack.lower(`candidates`),FfiConverterSequenceString.lower(`likedTrackIds`),FfiConverterSequenceString.lower(`dislikedTrackIds`),FfiConverterOptionalUByte.lower(`localHour`),FfiConverterBoolean.lower(`forceRefresh`),FfiConverterString.lower(`scopeKey`),FfiConverterBoolean.lower(`motifEnabled`),
+                FfiConverterSequenceTypeAndroidTrack.lower(`candidates`),FfiConverterSequenceString.lower(`likedTrackIds`),FfiConverterSequenceString.lower(`dislikedTrackIds`),FfiConverterOptionalUByte.lower(`localHour`),FfiConverterBoolean.lower(`forceRefresh`),FfiConverterString.lower(`scopeKey`),FfiConverterBoolean.lower(`clapEnabled`),
             )
         },
         { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
@@ -5652,13 +5753,13 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Loads the persisted Motif `UserTasteProfile` for `scope` along with labeled top moods and genres.
+     * Summarizes persisted CLAP taste clusters for `scope` (falling back to `"global"` in core).
      */
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `getUserTasteProfile`(`scope`: kotlin.String) : AndroidUserTasteProfile? {
+    override suspend fun `getTasteClusterSummary`(`scope`: kotlin.String) : AndroidTasteClusterSummary? {
         return uniffiRustCallAsync(
         callWithPointer { thisPtr ->
-            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_get_user_taste_profile(
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_get_taste_cluster_summary(
                 thisPtr,
                 FfiConverterString.lower(`scope`),
             )
@@ -5667,7 +5768,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
         { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
         // lift function
-        { FfiConverterOptionalTypeAndroidUserTasteProfile.lift(it) },
+        { FfiConverterOptionalTypeAndroidTasteClusterSummary.lift(it) },
         // Error FFI converter
         UniffiNullRustCallStatusErrorHandler,
     )
@@ -5692,30 +5793,6 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
         // lift function
         { FfiConverterTypeAndroidPersonalPlaylist.lift(it) },
-        // Error FFI converter
-        SonataAndroidException.ErrorHandler,
-    )
-    }
-
-    
-    /**
-     * Verifies SHA-256 and atomically installs bundled ONNX model bytes into `automix_models_dir()`.
-     */
-    @Throws(SonataAndroidException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `installBundledSonataModel`(`kind`: AndroidSonataModelKind, `bytes`: kotlin.ByteArray) : kotlin.String {
-        return uniffiRustCallAsync(
-        callWithPointer { thisPtr ->
-            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_install_bundled_sonata_model(
-                thisPtr,
-                FfiConverterTypeAndroidSonataModelKind.lower(`kind`),FfiConverterByteArray.lower(`bytes`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterString.lift(it) },
         // Error FFI converter
         SonataAndroidException.ErrorHandler,
     )
@@ -5779,6 +5856,30 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
         // lift function
         { FfiConverterSequenceTypeAndroidMixExclusion.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Lists pending (unresolved) discovery candidates from `stats.db`.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `listPendingDiscoveryCandidates`(`limit`: kotlin.UInt) : List<AndroidDiscoveryCandidate> {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_list_pending_discovery_candidates(
+                thisPtr,
+                FfiConverterUInt.lower(`limit`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterSequenceTypeAndroidDiscoveryCandidate.lift(it) },
         // Error FFI converter
         SonataAndroidException.ErrorHandler,
     )
@@ -5930,6 +6031,56 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
+     * Marks a discovery candidate as not found on active providers.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `markDiscoveryCandidateNotFound`(`candidateKey`: kotlin.String) {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_mark_discovery_candidate_not_found(
+                thisPtr,
+                FfiConverterString.lower(`candidateKey`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_void(future) },
+        // lift function
+        { Unit },
+        
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Marks a discovery candidate as resolved to a concrete provider track ID.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `markDiscoveryCandidateResolved`(`candidateKey`: kotlin.String, `providerTrackId`: kotlin.String, `provider`: kotlin.String) {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_mark_discovery_candidate_resolved(
+                thisPtr,
+                FfiConverterString.lower(`candidateKey`),FfiConverterString.lower(`providerTrackId`),FfiConverterString.lower(`provider`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_void(future) },
+        // lift function
+        { Unit },
+        
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
      * Plans a beat-aligned, vocal-clash-aware Automix transition or plain/bypass fallback.
      */
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -6073,6 +6224,31 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
+     * Records a mix impression/exposure for diversity cooldown and bandit attribution.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `recordMixExposure`(`mixId`: kotlin.String, `trackId`: kotlin.String, `canonicalKey`: kotlin.String, `exposureKind`: kotlin.String) {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_record_mix_exposure(
+                thisPtr,
+                FfiConverterString.lower(`mixId`),FfiConverterString.lower(`trackId`),FfiConverterString.lower(`canonicalKey`),FfiConverterString.lower(`exposureKind`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_void(future) },
+        // lift function
+        { Unit },
+        
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
      * Records an implicit-feedback playback outcome (`Completed`, `Partial`, `EarlySkip`, `Browsed`)
      * with actual listened seconds, local wall-clock hour, and manual-select signal.
      */
@@ -6103,12 +6279,12 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `refreshPersonalMix`(`mixId`: kotlin.String, `candidates`: List<AndroidTrack>, `likedTrackIds`: List<kotlin.String>, `dislikedTrackIds`: List<kotlin.String>, `localHour`: kotlin.UByte?, `scopeKey`: kotlin.String, `motifEnabled`: kotlin.Boolean) : AndroidPersonalMix? {
+    override suspend fun `refreshPersonalMix`(`mixId`: kotlin.String, `candidates`: List<AndroidTrack>, `likedTrackIds`: List<kotlin.String>, `dislikedTrackIds`: List<kotlin.String>, `localHour`: kotlin.UByte?, `scopeKey`: kotlin.String, `clapEnabled`: kotlin.Boolean) : AndroidPersonalMix? {
         return uniffiRustCallAsync(
         callWithPointer { thisPtr ->
             UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_refresh_personal_mix(
                 thisPtr,
-                FfiConverterString.lower(`mixId`),FfiConverterSequenceTypeAndroidTrack.lower(`candidates`),FfiConverterSequenceString.lower(`likedTrackIds`),FfiConverterSequenceString.lower(`dislikedTrackIds`),FfiConverterOptionalUByte.lower(`localHour`),FfiConverterString.lower(`scopeKey`),FfiConverterBoolean.lower(`motifEnabled`),
+                FfiConverterString.lower(`mixId`),FfiConverterSequenceTypeAndroidTrack.lower(`candidates`),FfiConverterSequenceString.lower(`likedTrackIds`),FfiConverterSequenceString.lower(`dislikedTrackIds`),FfiConverterOptionalUByte.lower(`localHour`),FfiConverterString.lower(`scopeKey`),FfiConverterBoolean.lower(`clapEnabled`),
             )
         },
         { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
@@ -6605,41 +6781,16 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Persists `MotifAnalysis` into SQLite off the calling thread.
+     * Persists a CLAP audio embedding and top anchor scores into SQLite with `canonical_key`.
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `saveMotifAnalysis`(`trackId`: kotlin.String, `analysis`: AndroidMotifAnalysis) {
+    override suspend fun `saveClapEmbedding`(`trackId`: kotlin.String, `canonicalKey`: kotlin.String, `analysis`: AndroidClapAnalysis) {
         return uniffiRustCallAsync(
         callWithPointer { thisPtr ->
-            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_save_motif_analysis(
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_save_clap_embedding(
                 thisPtr,
-                FfiConverterString.lower(`trackId`),FfiConverterTypeAndroidMotifAnalysis.lower(`analysis`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_void(future, callback, continuation) },
-        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_void(future, continuation) },
-        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_void(future) },
-        // lift function
-        { Unit },
-        
-        // Error FFI converter
-        SonataAndroidException.ErrorHandler,
-    )
-    }
-
-    
-    /**
-     * Persists `MotifAnalysis` into SQLite along with its normalized `canonical_key`.
-     */
-    @Throws(SonataAndroidException::class)
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `saveMotifAnalysisWithKey`(`trackId`: kotlin.String, `canonicalKey`: kotlin.String, `analysis`: AndroidMotifAnalysis) {
-        return uniffiRustCallAsync(
-        callWithPointer { thisPtr ->
-            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_save_motif_analysis_with_key(
-                thisPtr,
-                FfiConverterString.lower(`trackId`),FfiConverterString.lower(`canonicalKey`),FfiConverterTypeAndroidMotifAnalysis.lower(`analysis`),
+                FfiConverterString.lower(`trackId`),FfiConverterString.lower(`canonicalKey`),FfiConverterTypeAndroidClapAnalysis.lower(`analysis`),
             )
         },
         { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_void(future, callback, continuation) },
@@ -7277,29 +7428,6 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
-     * Inspects the three embedded Sonata ONNX models (`Motif v2`, `Cadence v1`, `Verse v1`).
-     */
-    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `sonataModelsStatus`(`verifyHashes`: kotlin.Boolean) : AndroidSonataModelsStatus {
-        return uniffiRustCallAsync(
-        callWithPointer { thisPtr ->
-            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_sonata_models_status(
-                thisPtr,
-                FfiConverterBoolean.lower(`verifyHashes`),
-            )
-        },
-        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
-        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
-        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
-        // lift function
-        { FfiConverterTypeAndroidSonataModelsStatus.lift(it) },
-        // Error FFI converter
-        UniffiNullRustCallStatusErrorHandler,
-    )
-    }
-
-    
-    /**
      * Starts native Tidal OAuth2 Device Authorization Grant (browser link + short code).
      */
     @Throws(SonataAndroidException::class)
@@ -7337,6 +7465,54 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
     )
     }
     
+
+    
+    /**
+     * Runs remote discovery candidate sync (ListenBrainz / Last.fm similarity) and persists results.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `syncDiscoveryCandidates`(`force`: kotlin.Boolean, `maxSeeds`: kotlin.UInt, `maxCandidates`: kotlin.UInt) : kotlin.UInt {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_sync_discovery_candidates(
+                thisPtr,
+                FfiConverterBoolean.lower(`force`),FfiConverterUInt.lower(`maxSeeds`),FfiConverterUInt.lower(`maxCandidates`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_u32(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_u32(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_u32(future) },
+        // lift function
+        { FfiConverterUInt.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Checks and downloads/updates all three Hugging Face ONNX models (`ClapAudio`, `BeatThis`, `SileroVad`).
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `syncHfModels`(`force`: kotlin.Boolean) : List<AndroidHfUpdateResult> {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_sync_hf_models(
+                thisPtr,
+                FfiConverterBoolean.lower(`force`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterSequenceTypeAndroidHfUpdateResult.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
 
     
     /**
@@ -7414,6 +7590,56 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
+     * Applies a contextual bandit reward update for `cluster_id`.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `updateMixBanditReward`(`clusterId`: kotlin.Long, `reward`: kotlin.Float) {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_update_mix_bandit_reward(
+                thisPtr,
+                FfiConverterLong.lower(`clusterId`),FfiConverterFloat.lower(`reward`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_void(future) },
+        // lift function
+        { Unit },
+        
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Updates online CLAP taste clusters using the cached embedding for `track_id` and playback outcome.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `updateTasteClusterFromEvent`(`trackId`: kotlin.String, `outcome`: kotlin.String, `playedSecs`: kotlin.ULong) {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_update_taste_cluster_from_event(
+                thisPtr,
+                FfiConverterString.lower(`trackId`),FfiConverterString.lower(`outcome`),FfiConverterULong.lower(`playedSecs`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_void(future) },
+        // lift function
+        { Unit },
+        
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
      * Uploads a custom cover image (`JPEG`/`PNG`/`WebP` bytes) to YouTube Music and binds it to the playlist.
      */
     @Throws(SonataAndroidException::class)
@@ -7458,6 +7684,52 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         { FfiConverterSequenceTypeAndroidServerProfile.lift(it) },
         // Error FFI converter
         SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Verifies Last.fm credentials via `user.getInfo` without modifying saved config.
+     */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `verifyLastfm`(`apiKey`: kotlin.String, `apiSecret`: kotlin.String, `sessionKey`: kotlin.String, `username`: kotlin.String) : AndroidScrobbleCheckResult {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_verify_lastfm(
+                thisPtr,
+                FfiConverterString.lower(`apiKey`),FfiConverterString.lower(`apiSecret`),FfiConverterString.lower(`sessionKey`),FfiConverterString.lower(`username`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeAndroidScrobbleCheckResult.lift(it) },
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Verifies a ListenBrainz token against `/1/validate-token` without modifying saved config.
+     */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `verifyListenbrainz`(`token`: kotlin.String, `username`: kotlin.String) : AndroidScrobbleCheckResult {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_verify_listenbrainz(
+                thisPtr,
+                FfiConverterString.lower(`token`),FfiConverterString.lower(`username`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeAndroidScrobbleCheckResult.lift(it) },
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
     )
     }
 
@@ -7639,6 +7911,38 @@ public object FfiConverterTypeAndroidAlbumStat: FfiConverterRustBuffer<AndroidAl
 
 
 
+data class AndroidAnchorScore (
+    var `label`: kotlin.String, 
+    var `score`: kotlin.Float
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidAnchorScore: FfiConverterRustBuffer<AndroidAnchorScore> {
+    override fun read(buf: ByteBuffer): AndroidAnchorScore {
+        return AndroidAnchorScore(
+            FfiConverterString.read(buf),
+            FfiConverterFloat.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidAnchorScore) = (
+            FfiConverterString.allocationSize(value.`label`) +
+            FfiConverterFloat.allocationSize(value.`score`)
+    )
+
+    override fun write(value: AndroidAnchorScore, buf: ByteBuffer) {
+            FfiConverterString.write(value.`label`, buf)
+            FfiConverterFloat.write(value.`score`, buf)
+    }
+}
+
+
+
 data class AndroidArtistPage (
     var `id`: kotlin.String, 
     var `channelId`: kotlin.String? = null, 
@@ -7759,15 +8063,10 @@ public object FfiConverterTypeAndroidArtistStat: FfiConverterRustBuffer<AndroidA
 
 
 
-data class AndroidCadenceDecoded (
-    var `bpm`: kotlin.Double?, 
-    var `beatsSecs`: List<kotlin.Double>, 
-    var `downbeatsSecs`: List<kotlin.Double>, 
-    var `vocalActivity`: List<kotlin.Float>, 
-    var `introEndSecs`: kotlin.Double?, 
-    var `outroStartSecs`: kotlin.Double?, 
-    var `loudnessRmsDb`: kotlin.Double, 
-    var `camelotKey`: kotlin.String
+data class AndroidClapAnalysis (
+    var `modelVersion`: kotlin.UInt, 
+    var `embedding`: List<kotlin.Float>, 
+    var `topAnchors`: List<AndroidAnchorScore>
 ) {
     
     companion object
@@ -7776,40 +8075,25 @@ data class AndroidCadenceDecoded (
 /**
  * @suppress
  */
-public object FfiConverterTypeAndroidCadenceDecoded: FfiConverterRustBuffer<AndroidCadenceDecoded> {
-    override fun read(buf: ByteBuffer): AndroidCadenceDecoded {
-        return AndroidCadenceDecoded(
-            FfiConverterOptionalDouble.read(buf),
-            FfiConverterSequenceDouble.read(buf),
-            FfiConverterSequenceDouble.read(buf),
+public object FfiConverterTypeAndroidClapAnalysis: FfiConverterRustBuffer<AndroidClapAnalysis> {
+    override fun read(buf: ByteBuffer): AndroidClapAnalysis {
+        return AndroidClapAnalysis(
+            FfiConverterUInt.read(buf),
             FfiConverterSequenceFloat.read(buf),
-            FfiConverterOptionalDouble.read(buf),
-            FfiConverterOptionalDouble.read(buf),
-            FfiConverterDouble.read(buf),
-            FfiConverterString.read(buf),
+            FfiConverterSequenceTypeAndroidAnchorScore.read(buf),
         )
     }
 
-    override fun allocationSize(value: AndroidCadenceDecoded) = (
-            FfiConverterOptionalDouble.allocationSize(value.`bpm`) +
-            FfiConverterSequenceDouble.allocationSize(value.`beatsSecs`) +
-            FfiConverterSequenceDouble.allocationSize(value.`downbeatsSecs`) +
-            FfiConverterSequenceFloat.allocationSize(value.`vocalActivity`) +
-            FfiConverterOptionalDouble.allocationSize(value.`introEndSecs`) +
-            FfiConverterOptionalDouble.allocationSize(value.`outroStartSecs`) +
-            FfiConverterDouble.allocationSize(value.`loudnessRmsDb`) +
-            FfiConverterString.allocationSize(value.`camelotKey`)
+    override fun allocationSize(value: AndroidClapAnalysis) = (
+            FfiConverterUInt.allocationSize(value.`modelVersion`) +
+            FfiConverterSequenceFloat.allocationSize(value.`embedding`) +
+            FfiConverterSequenceTypeAndroidAnchorScore.allocationSize(value.`topAnchors`)
     )
 
-    override fun write(value: AndroidCadenceDecoded, buf: ByteBuffer) {
-            FfiConverterOptionalDouble.write(value.`bpm`, buf)
-            FfiConverterSequenceDouble.write(value.`beatsSecs`, buf)
-            FfiConverterSequenceDouble.write(value.`downbeatsSecs`, buf)
-            FfiConverterSequenceFloat.write(value.`vocalActivity`, buf)
-            FfiConverterOptionalDouble.write(value.`introEndSecs`, buf)
-            FfiConverterOptionalDouble.write(value.`outroStartSecs`, buf)
-            FfiConverterDouble.write(value.`loudnessRmsDb`, buf)
-            FfiConverterString.write(value.`camelotKey`, buf)
+    override fun write(value: AndroidClapAnalysis, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`modelVersion`, buf)
+            FfiConverterSequenceFloat.write(value.`embedding`, buf)
+            FfiConverterSequenceTypeAndroidAnchorScore.write(value.`topAnchors`, buf)
     }
 }
 
@@ -7842,6 +8126,142 @@ public object FfiConverterTypeAndroidDeduplicateResult: FfiConverterRustBuffer<A
     override fun write(value: AndroidDeduplicateResult, buf: ByteBuffer) {
             FfiConverterTypeAndroidPersonalPlaylist.write(value.`playlist`, buf)
             FfiConverterUInt.write(value.`removedCount`, buf)
+    }
+}
+
+
+
+data class AndroidDiscoveryCandidate (
+    var `candidateKey`: kotlin.String, 
+    var `title`: kotlin.String, 
+    var `artist`: kotlin.String, 
+    var `artistKey`: kotlin.String, 
+    var `recordingMbid`: kotlin.String?, 
+    var `artistMbid`: kotlin.String?, 
+    var `source`: kotlin.String, 
+    var `seedKey`: kotlin.String?, 
+    var `seedClusterId`: kotlin.Long?, 
+    var `collabScore`: kotlin.Float, 
+    var `globalPopularity`: kotlin.Float, 
+    var `tags`: List<kotlin.String>, 
+    var `resolvedTrackId`: kotlin.String?, 
+    var `resolveState`: kotlin.String
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidDiscoveryCandidate: FfiConverterRustBuffer<AndroidDiscoveryCandidate> {
+    override fun read(buf: ByteBuffer): AndroidDiscoveryCandidate {
+        return AndroidDiscoveryCandidate(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalLong.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidDiscoveryCandidate) = (
+            FfiConverterString.allocationSize(value.`candidateKey`) +
+            FfiConverterString.allocationSize(value.`title`) +
+            FfiConverterString.allocationSize(value.`artist`) +
+            FfiConverterString.allocationSize(value.`artistKey`) +
+            FfiConverterOptionalString.allocationSize(value.`recordingMbid`) +
+            FfiConverterOptionalString.allocationSize(value.`artistMbid`) +
+            FfiConverterString.allocationSize(value.`source`) +
+            FfiConverterOptionalString.allocationSize(value.`seedKey`) +
+            FfiConverterOptionalLong.allocationSize(value.`seedClusterId`) +
+            FfiConverterFloat.allocationSize(value.`collabScore`) +
+            FfiConverterFloat.allocationSize(value.`globalPopularity`) +
+            FfiConverterSequenceString.allocationSize(value.`tags`) +
+            FfiConverterOptionalString.allocationSize(value.`resolvedTrackId`) +
+            FfiConverterString.allocationSize(value.`resolveState`)
+    )
+
+    override fun write(value: AndroidDiscoveryCandidate, buf: ByteBuffer) {
+            FfiConverterString.write(value.`candidateKey`, buf)
+            FfiConverterString.write(value.`title`, buf)
+            FfiConverterString.write(value.`artist`, buf)
+            FfiConverterString.write(value.`artistKey`, buf)
+            FfiConverterOptionalString.write(value.`recordingMbid`, buf)
+            FfiConverterOptionalString.write(value.`artistMbid`, buf)
+            FfiConverterString.write(value.`source`, buf)
+            FfiConverterOptionalString.write(value.`seedKey`, buf)
+            FfiConverterOptionalLong.write(value.`seedClusterId`, buf)
+            FfiConverterFloat.write(value.`collabScore`, buf)
+            FfiConverterFloat.write(value.`globalPopularity`, buf)
+            FfiConverterSequenceString.write(value.`tags`, buf)
+            FfiConverterOptionalString.write(value.`resolvedTrackId`, buf)
+            FfiConverterString.write(value.`resolveState`, buf)
+    }
+}
+
+
+
+data class AndroidDiscoverySeed (
+    var `canonicalKey`: kotlin.String, 
+    var `title`: kotlin.String, 
+    var `artist`: kotlin.String, 
+    var `artistKey`: kotlin.String, 
+    var `recordingMbid`: kotlin.String?, 
+    var `artistMbid`: kotlin.String?, 
+    var `weight`: kotlin.Float, 
+    var `clusterId`: kotlin.Long?
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidDiscoverySeed: FfiConverterRustBuffer<AndroidDiscoverySeed> {
+    override fun read(buf: ByteBuffer): AndroidDiscoverySeed {
+        return AndroidDiscoverySeed(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterOptionalLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidDiscoverySeed) = (
+            FfiConverterString.allocationSize(value.`canonicalKey`) +
+            FfiConverterString.allocationSize(value.`title`) +
+            FfiConverterString.allocationSize(value.`artist`) +
+            FfiConverterString.allocationSize(value.`artistKey`) +
+            FfiConverterOptionalString.allocationSize(value.`recordingMbid`) +
+            FfiConverterOptionalString.allocationSize(value.`artistMbid`) +
+            FfiConverterFloat.allocationSize(value.`weight`) +
+            FfiConverterOptionalLong.allocationSize(value.`clusterId`)
+    )
+
+    override fun write(value: AndroidDiscoverySeed, buf: ByteBuffer) {
+            FfiConverterString.write(value.`canonicalKey`, buf)
+            FfiConverterString.write(value.`title`, buf)
+            FfiConverterString.write(value.`artist`, buf)
+            FfiConverterString.write(value.`artistKey`, buf)
+            FfiConverterOptionalString.write(value.`recordingMbid`, buf)
+            FfiConverterOptionalString.write(value.`artistMbid`, buf)
+            FfiConverterFloat.write(value.`weight`, buf)
+            FfiConverterOptionalLong.write(value.`clusterId`, buf)
     }
 }
 
@@ -8483,6 +8903,126 @@ public object FfiConverterTypeAndroidHeader: FfiConverterRustBuffer<AndroidHeade
 
 
 
+data class AndroidHfModelStatus (
+    var `kind`: kotlin.String, 
+    var `displayName`: kotlin.String, 
+    var `license`: kotlin.String, 
+    var `hfRepo`: kotlin.String, 
+    var `hfFilePath`: kotlin.String, 
+    var `filename`: kotlin.String, 
+    var `installed`: kotlin.Boolean, 
+    var `verified`: kotlin.Boolean, 
+    var `revisionSha`: kotlin.String?, 
+    var `sizeBytes`: kotlin.ULong, 
+    var `lastCheckedUnix`: kotlin.Long?, 
+    var `error`: kotlin.String?
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidHfModelStatus: FfiConverterRustBuffer<AndroidHfModelStatus> {
+    override fun read(buf: ByteBuffer): AndroidHfModelStatus {
+        return AndroidHfModelStatus(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterOptionalLong.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidHfModelStatus) = (
+            FfiConverterString.allocationSize(value.`kind`) +
+            FfiConverterString.allocationSize(value.`displayName`) +
+            FfiConverterString.allocationSize(value.`license`) +
+            FfiConverterString.allocationSize(value.`hfRepo`) +
+            FfiConverterString.allocationSize(value.`hfFilePath`) +
+            FfiConverterString.allocationSize(value.`filename`) +
+            FfiConverterBoolean.allocationSize(value.`installed`) +
+            FfiConverterBoolean.allocationSize(value.`verified`) +
+            FfiConverterOptionalString.allocationSize(value.`revisionSha`) +
+            FfiConverterULong.allocationSize(value.`sizeBytes`) +
+            FfiConverterOptionalLong.allocationSize(value.`lastCheckedUnix`) +
+            FfiConverterOptionalString.allocationSize(value.`error`)
+    )
+
+    override fun write(value: AndroidHfModelStatus, buf: ByteBuffer) {
+            FfiConverterString.write(value.`kind`, buf)
+            FfiConverterString.write(value.`displayName`, buf)
+            FfiConverterString.write(value.`license`, buf)
+            FfiConverterString.write(value.`hfRepo`, buf)
+            FfiConverterString.write(value.`hfFilePath`, buf)
+            FfiConverterString.write(value.`filename`, buf)
+            FfiConverterBoolean.write(value.`installed`, buf)
+            FfiConverterBoolean.write(value.`verified`, buf)
+            FfiConverterOptionalString.write(value.`revisionSha`, buf)
+            FfiConverterULong.write(value.`sizeBytes`, buf)
+            FfiConverterOptionalLong.write(value.`lastCheckedUnix`, buf)
+            FfiConverterOptionalString.write(value.`error`, buf)
+    }
+}
+
+
+
+data class AndroidHfUpdateResult (
+    var `kind`: kotlin.String, 
+    var `status`: kotlin.String, 
+    var `installedRevision`: kotlin.String?, 
+    var `remoteRevision`: kotlin.String?, 
+    var `sizeBytes`: kotlin.ULong, 
+    var `message`: kotlin.String
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidHfUpdateResult: FfiConverterRustBuffer<AndroidHfUpdateResult> {
+    override fun read(buf: ByteBuffer): AndroidHfUpdateResult {
+        return AndroidHfUpdateResult(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidHfUpdateResult) = (
+            FfiConverterString.allocationSize(value.`kind`) +
+            FfiConverterString.allocationSize(value.`status`) +
+            FfiConverterOptionalString.allocationSize(value.`installedRevision`) +
+            FfiConverterOptionalString.allocationSize(value.`remoteRevision`) +
+            FfiConverterULong.allocationSize(value.`sizeBytes`) +
+            FfiConverterString.allocationSize(value.`message`)
+    )
+
+    override fun write(value: AndroidHfUpdateResult, buf: ByteBuffer) {
+            FfiConverterString.write(value.`kind`, buf)
+            FfiConverterString.write(value.`status`, buf)
+            FfiConverterOptionalString.write(value.`installedRevision`, buf)
+            FfiConverterOptionalString.write(value.`remoteRevision`, buf)
+            FfiConverterULong.write(value.`sizeBytes`, buf)
+            FfiConverterString.write(value.`message`, buf)
+    }
+}
+
+
+
 data class AndroidHomeCard (
     var `kind`: AndroidHomeCardKind, 
     var `id`: kotlin.String, 
@@ -8799,38 +9339,6 @@ public object FfiConverterTypeAndroidJioSaavnStream: FfiConverterRustBuffer<Andr
 
 
 
-data class AndroidLabeledScore (
-    var `label`: kotlin.String, 
-    var `score`: kotlin.Float
-) {
-    
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeAndroidLabeledScore: FfiConverterRustBuffer<AndroidLabeledScore> {
-    override fun read(buf: ByteBuffer): AndroidLabeledScore {
-        return AndroidLabeledScore(
-            FfiConverterString.read(buf),
-            FfiConverterFloat.read(buf),
-        )
-    }
-
-    override fun allocationSize(value: AndroidLabeledScore) = (
-            FfiConverterString.allocationSize(value.`label`) +
-            FfiConverterFloat.allocationSize(value.`score`)
-    )
-
-    override fun write(value: AndroidLabeledScore, buf: ByteBuffer) {
-            FfiConverterString.write(value.`label`, buf)
-            FfiConverterFloat.write(value.`score`, buf)
-    }
-}
-
-
-
 data class AndroidLastFmConfig (
     var `enabled`: kotlin.Boolean, 
     var `apiKey`: kotlin.String, 
@@ -9039,6 +9547,46 @@ public object FfiConverterTypeAndroidLyricsProviderResult: FfiConverterRustBuffe
 
 
 
+data class AndroidMelFeatures (
+    var `frames`: kotlin.UInt, 
+    var `nMels`: kotlin.UInt, 
+    var `sampleRate`: kotlin.UInt, 
+    var `data`: List<kotlin.Float>
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidMelFeatures: FfiConverterRustBuffer<AndroidMelFeatures> {
+    override fun read(buf: ByteBuffer): AndroidMelFeatures {
+        return AndroidMelFeatures(
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterSequenceFloat.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidMelFeatures) = (
+            FfiConverterUInt.allocationSize(value.`frames`) +
+            FfiConverterUInt.allocationSize(value.`nMels`) +
+            FfiConverterUInt.allocationSize(value.`sampleRate`) +
+            FfiConverterSequenceFloat.allocationSize(value.`data`)
+    )
+
+    override fun write(value: AndroidMelFeatures, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`frames`, buf)
+            FfiConverterUInt.write(value.`nMels`, buf)
+            FfiConverterUInt.write(value.`sampleRate`, buf)
+            FfiConverterSequenceFloat.write(value.`data`, buf)
+    }
+}
+
+
+
 data class AndroidMixExclusion (
     var `scope`: kotlin.String, 
     var `key`: kotlin.String, 
@@ -9120,9 +9668,9 @@ public object FfiConverterTypeAndroidMixTrack: FfiConverterRustBuffer<AndroidMix
 
 
 data class AndroidModelAnalysisCounts (
-    var `motifCount`: kotlin.ULong, 
-    var `cadenceCount`: kotlin.ULong, 
-    var `verseCount`: kotlin.ULong
+    var `analyzedTrackCount`: kotlin.ULong, 
+    var `clapCount`: kotlin.ULong, 
+    var `discoveryCandidateCount`: kotlin.ULong
 ) {
     
     companion object
@@ -9141,15 +9689,15 @@ public object FfiConverterTypeAndroidModelAnalysisCounts: FfiConverterRustBuffer
     }
 
     override fun allocationSize(value: AndroidModelAnalysisCounts) = (
-            FfiConverterULong.allocationSize(value.`motifCount`) +
-            FfiConverterULong.allocationSize(value.`cadenceCount`) +
-            FfiConverterULong.allocationSize(value.`verseCount`)
+            FfiConverterULong.allocationSize(value.`analyzedTrackCount`) +
+            FfiConverterULong.allocationSize(value.`clapCount`) +
+            FfiConverterULong.allocationSize(value.`discoveryCandidateCount`)
     )
 
     override fun write(value: AndroidModelAnalysisCounts, buf: ByteBuffer) {
-            FfiConverterULong.write(value.`motifCount`, buf)
-            FfiConverterULong.write(value.`cadenceCount`, buf)
-            FfiConverterULong.write(value.`verseCount`, buf)
+            FfiConverterULong.write(value.`analyzedTrackCount`, buf)
+            FfiConverterULong.write(value.`clapCount`, buf)
+            FfiConverterULong.write(value.`discoveryCandidateCount`, buf)
     }
 }
 
@@ -9226,46 +9774,6 @@ public object FfiConverterTypeAndroidMoodChip: FfiConverterRustBuffer<AndroidMoo
     override fun write(value: AndroidMoodChip, buf: ByteBuffer) {
             FfiConverterString.write(value.`label`, buf)
             FfiConverterString.write(value.`params`, buf)
-    }
-}
-
-
-
-data class AndroidMotifAnalysis (
-    var `modelVersion`: kotlin.UInt, 
-    var `embedding`: List<kotlin.Float>, 
-    var `moodScores`: List<kotlin.Float>, 
-    var `genreScores`: List<kotlin.Float>
-) {
-    
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeAndroidMotifAnalysis: FfiConverterRustBuffer<AndroidMotifAnalysis> {
-    override fun read(buf: ByteBuffer): AndroidMotifAnalysis {
-        return AndroidMotifAnalysis(
-            FfiConverterUInt.read(buf),
-            FfiConverterSequenceFloat.read(buf),
-            FfiConverterSequenceFloat.read(buf),
-            FfiConverterSequenceFloat.read(buf),
-        )
-    }
-
-    override fun allocationSize(value: AndroidMotifAnalysis) = (
-            FfiConverterUInt.allocationSize(value.`modelVersion`) +
-            FfiConverterSequenceFloat.allocationSize(value.`embedding`) +
-            FfiConverterSequenceFloat.allocationSize(value.`moodScores`) +
-            FfiConverterSequenceFloat.allocationSize(value.`genreScores`)
-    )
-
-    override fun write(value: AndroidMotifAnalysis, buf: ByteBuffer) {
-            FfiConverterUInt.write(value.`modelVersion`, buf)
-            FfiConverterSequenceFloat.write(value.`embedding`, buf)
-            FfiConverterSequenceFloat.write(value.`moodScores`, buf)
-            FfiConverterSequenceFloat.write(value.`genreScores`, buf)
     }
 }
 
@@ -9456,7 +9964,7 @@ data class AndroidPersonalMix (
     var `generatedAtUnix`: kotlin.ULong, 
     var `isPersonalized`: kotlin.Boolean, 
     var `skippedMissingCount`: kotlin.UInt, 
-    var `usedMotifCount`: kotlin.UInt, 
+    var `usedClapCount`: kotlin.UInt, 
     var `usedListeningEvents`: kotlin.UInt, 
     var `tracks`: List<AndroidMixTrack>
 ) {
@@ -9493,7 +10001,7 @@ public object FfiConverterTypeAndroidPersonalMix: FfiConverterRustBuffer<Android
             FfiConverterULong.allocationSize(value.`generatedAtUnix`) +
             FfiConverterBoolean.allocationSize(value.`isPersonalized`) +
             FfiConverterUInt.allocationSize(value.`skippedMissingCount`) +
-            FfiConverterUInt.allocationSize(value.`usedMotifCount`) +
+            FfiConverterUInt.allocationSize(value.`usedClapCount`) +
             FfiConverterUInt.allocationSize(value.`usedListeningEvents`) +
             FfiConverterSequenceTypeAndroidMixTrack.allocationSize(value.`tracks`)
     )
@@ -9507,7 +10015,7 @@ public object FfiConverterTypeAndroidPersonalMix: FfiConverterRustBuffer<Android
             FfiConverterULong.write(value.`generatedAtUnix`, buf)
             FfiConverterBoolean.write(value.`isPersonalized`, buf)
             FfiConverterUInt.write(value.`skippedMissingCount`, buf)
-            FfiConverterUInt.write(value.`usedMotifCount`, buf)
+            FfiConverterUInt.write(value.`usedClapCount`, buf)
             FfiConverterUInt.write(value.`usedListeningEvents`, buf)
             FfiConverterSequenceTypeAndroidMixTrack.write(value.`tracks`, buf)
     }
@@ -9802,6 +10310,46 @@ public object FfiConverterTypeAndroidResolvedStream: FfiConverterRustBuffer<Andr
             FfiConverterString.write(value.`url`, buf)
             FfiConverterString.write(value.`badge`, buf)
             FfiConverterSequenceTypeAndroidHeader.write(value.`headers`, buf)
+    }
+}
+
+
+
+data class AndroidScrobbleCheckResult (
+    var `ok`: kotlin.Boolean, 
+    var `service`: kotlin.String, 
+    var `username`: kotlin.String, 
+    var `message`: kotlin.String
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidScrobbleCheckResult: FfiConverterRustBuffer<AndroidScrobbleCheckResult> {
+    override fun read(buf: ByteBuffer): AndroidScrobbleCheckResult {
+        return AndroidScrobbleCheckResult(
+            FfiConverterBoolean.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidScrobbleCheckResult) = (
+            FfiConverterBoolean.allocationSize(value.`ok`) +
+            FfiConverterString.allocationSize(value.`service`) +
+            FfiConverterString.allocationSize(value.`username`) +
+            FfiConverterString.allocationSize(value.`message`)
+    )
+
+    override fun write(value: AndroidScrobbleCheckResult, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`ok`, buf)
+            FfiConverterString.write(value.`service`, buf)
+            FfiConverterString.write(value.`username`, buf)
+            FfiConverterString.write(value.`message`, buf)
     }
 }
 
@@ -10199,94 +10747,6 @@ public object FfiConverterTypeAndroidSonataMel: FfiConverterRustBuffer<AndroidSo
 
 
 
-data class AndroidSonataModelEntryStatus (
-    var `kind`: AndroidSonataModelKind, 
-    var `filename`: kotlin.String, 
-    var `path`: kotlin.String, 
-    var `verified`: kotlin.Boolean, 
-    var `sizeBytes`: kotlin.ULong, 
-    var `error`: kotlin.String?
-) {
-    
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeAndroidSonataModelEntryStatus: FfiConverterRustBuffer<AndroidSonataModelEntryStatus> {
-    override fun read(buf: ByteBuffer): AndroidSonataModelEntryStatus {
-        return AndroidSonataModelEntryStatus(
-            FfiConverterTypeAndroidSonataModelKind.read(buf),
-            FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
-            FfiConverterBoolean.read(buf),
-            FfiConverterULong.read(buf),
-            FfiConverterOptionalString.read(buf),
-        )
-    }
-
-    override fun allocationSize(value: AndroidSonataModelEntryStatus) = (
-            FfiConverterTypeAndroidSonataModelKind.allocationSize(value.`kind`) +
-            FfiConverterString.allocationSize(value.`filename`) +
-            FfiConverterString.allocationSize(value.`path`) +
-            FfiConverterBoolean.allocationSize(value.`verified`) +
-            FfiConverterULong.allocationSize(value.`sizeBytes`) +
-            FfiConverterOptionalString.allocationSize(value.`error`)
-    )
-
-    override fun write(value: AndroidSonataModelEntryStatus, buf: ByteBuffer) {
-            FfiConverterTypeAndroidSonataModelKind.write(value.`kind`, buf)
-            FfiConverterString.write(value.`filename`, buf)
-            FfiConverterString.write(value.`path`, buf)
-            FfiConverterBoolean.write(value.`verified`, buf)
-            FfiConverterULong.write(value.`sizeBytes`, buf)
-            FfiConverterOptionalString.write(value.`error`, buf)
-    }
-}
-
-
-
-data class AndroidSonataModelsStatus (
-    var `modelsDir`: kotlin.String, 
-    var `allVerified`: kotlin.Boolean, 
-    var `totalBytes`: kotlin.ULong, 
-    var `models`: List<AndroidSonataModelEntryStatus>
-) {
-    
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeAndroidSonataModelsStatus: FfiConverterRustBuffer<AndroidSonataModelsStatus> {
-    override fun read(buf: ByteBuffer): AndroidSonataModelsStatus {
-        return AndroidSonataModelsStatus(
-            FfiConverterString.read(buf),
-            FfiConverterBoolean.read(buf),
-            FfiConverterULong.read(buf),
-            FfiConverterSequenceTypeAndroidSonataModelEntryStatus.read(buf),
-        )
-    }
-
-    override fun allocationSize(value: AndroidSonataModelsStatus) = (
-            FfiConverterString.allocationSize(value.`modelsDir`) +
-            FfiConverterBoolean.allocationSize(value.`allVerified`) +
-            FfiConverterULong.allocationSize(value.`totalBytes`) +
-            FfiConverterSequenceTypeAndroidSonataModelEntryStatus.allocationSize(value.`models`)
-    )
-
-    override fun write(value: AndroidSonataModelsStatus, buf: ByteBuffer) {
-            FfiConverterString.write(value.`modelsDir`, buf)
-            FfiConverterBoolean.write(value.`allVerified`, buf)
-            FfiConverterULong.write(value.`totalBytes`, buf)
-            FfiConverterSequenceTypeAndroidSonataModelEntryStatus.write(value.`models`, buf)
-    }
-}
-
-
-
 data class AndroidSourceStat (
     var `sourceTag`: kotlin.String, 
     var `plays`: kotlin.ULong, 
@@ -10378,6 +10838,42 @@ public object FfiConverterTypeAndroidStatsSummary: FfiConverterRustBuffer<Androi
             FfiConverterSequenceTypeAndroidTrackStat.write(value.`topTracks`, buf)
             FfiConverterSequenceTypeAndroidAlbumStat.write(value.`topAlbums`, buf)
             FfiConverterSequenceTypeAndroidSourceStat.write(value.`sourceBreakdown`, buf)
+    }
+}
+
+
+
+data class AndroidTasteClusterSummary (
+    var `clusterCount`: kotlin.UInt, 
+    var `totalSamples`: kotlin.ULong, 
+    var `topMoods`: List<AndroidAnchorScore>
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidTasteClusterSummary: FfiConverterRustBuffer<AndroidTasteClusterSummary> {
+    override fun read(buf: ByteBuffer): AndroidTasteClusterSummary {
+        return AndroidTasteClusterSummary(
+            FfiConverterUInt.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterSequenceTypeAndroidAnchorScore.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidTasteClusterSummary) = (
+            FfiConverterUInt.allocationSize(value.`clusterCount`) +
+            FfiConverterULong.allocationSize(value.`totalSamples`) +
+            FfiConverterSequenceTypeAndroidAnchorScore.allocationSize(value.`topMoods`)
+    )
+
+    override fun write(value: AndroidTasteClusterSummary, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`clusterCount`, buf)
+            FfiConverterULong.write(value.`totalSamples`, buf)
+            FfiConverterSequenceTypeAndroidAnchorScore.write(value.`topMoods`, buf)
     }
 }
 
@@ -10790,94 +11286,6 @@ public object FfiConverterTypeAndroidUpdateInfo: FfiConverterRustBuffer<AndroidU
             FfiConverterString.write(value.`releaseUrl`, buf)
             FfiConverterOptionalString.write(value.`apkDownloadUrl`, buf)
             FfiConverterString.write(value.`releaseNotes`, buf)
-    }
-}
-
-
-
-data class AndroidUserTasteProfile (
-    var `scope`: kotlin.String, 
-    var `modelVersion`: kotlin.UInt, 
-    var `moodScores`: List<kotlin.Float>, 
-    var `topMoods`: List<AndroidLabeledScore>, 
-    var `topGenres`: List<AndroidLabeledScore>, 
-    var `sampleCount`: kotlin.UInt, 
-    var `updatedAtUnix`: kotlin.ULong
-) {
-    
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeAndroidUserTasteProfile: FfiConverterRustBuffer<AndroidUserTasteProfile> {
-    override fun read(buf: ByteBuffer): AndroidUserTasteProfile {
-        return AndroidUserTasteProfile(
-            FfiConverterString.read(buf),
-            FfiConverterUInt.read(buf),
-            FfiConverterSequenceFloat.read(buf),
-            FfiConverterSequenceTypeAndroidLabeledScore.read(buf),
-            FfiConverterSequenceTypeAndroidLabeledScore.read(buf),
-            FfiConverterUInt.read(buf),
-            FfiConverterULong.read(buf),
-        )
-    }
-
-    override fun allocationSize(value: AndroidUserTasteProfile) = (
-            FfiConverterString.allocationSize(value.`scope`) +
-            FfiConverterUInt.allocationSize(value.`modelVersion`) +
-            FfiConverterSequenceFloat.allocationSize(value.`moodScores`) +
-            FfiConverterSequenceTypeAndroidLabeledScore.allocationSize(value.`topMoods`) +
-            FfiConverterSequenceTypeAndroidLabeledScore.allocationSize(value.`topGenres`) +
-            FfiConverterUInt.allocationSize(value.`sampleCount`) +
-            FfiConverterULong.allocationSize(value.`updatedAtUnix`)
-    )
-
-    override fun write(value: AndroidUserTasteProfile, buf: ByteBuffer) {
-            FfiConverterString.write(value.`scope`, buf)
-            FfiConverterUInt.write(value.`modelVersion`, buf)
-            FfiConverterSequenceFloat.write(value.`moodScores`, buf)
-            FfiConverterSequenceTypeAndroidLabeledScore.write(value.`topMoods`, buf)
-            FfiConverterSequenceTypeAndroidLabeledScore.write(value.`topGenres`, buf)
-            FfiConverterUInt.write(value.`sampleCount`, buf)
-            FfiConverterULong.write(value.`updatedAtUnix`, buf)
-    }
-}
-
-
-
-data class AndroidVerseMel (
-    var `frames`: kotlin.UInt, 
-    var `nMels`: kotlin.UInt, 
-    var `data`: kotlin.ByteArray
-) {
-    
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeAndroidVerseMel: FfiConverterRustBuffer<AndroidVerseMel> {
-    override fun read(buf: ByteBuffer): AndroidVerseMel {
-        return AndroidVerseMel(
-            FfiConverterUInt.read(buf),
-            FfiConverterUInt.read(buf),
-            FfiConverterByteArray.read(buf),
-        )
-    }
-
-    override fun allocationSize(value: AndroidVerseMel) = (
-            FfiConverterUInt.allocationSize(value.`frames`) +
-            FfiConverterUInt.allocationSize(value.`nMels`) +
-            FfiConverterByteArray.allocationSize(value.`data`)
-    )
-
-    override fun write(value: AndroidVerseMel, buf: ByteBuffer) {
-            FfiConverterUInt.write(value.`frames`, buf)
-            FfiConverterUInt.write(value.`nMels`, buf)
-            FfiConverterByteArray.write(value.`data`, buf)
     }
 }
 
@@ -11323,6 +11731,19 @@ sealed class AndroidMixReason {
         companion object
     }
     
+    data class DiscoveredFromSeed(
+        val `seedTitle`: kotlin.String) : AndroidMixReason() {
+        companion object
+    }
+    
+    data class MoodClusterMatch(
+        val `moodLabel`: kotlin.String) : AndroidMixReason() {
+        companion object
+    }
+    
+    object ListenBrainzExplore : AndroidMixReason()
+    
+    
     object ColdStartRecentlyAdded : AndroidMixReason()
     
     
@@ -11358,7 +11779,14 @@ public object FfiConverterTypeAndroidMixReason : FfiConverterRustBuffer<AndroidM
             7 -> AndroidMixReason.TimeOfDayFit(
                 FfiConverterTypeAndroidTimeBucket.read(buf),
                 )
-            8 -> AndroidMixReason.ColdStartRecentlyAdded
+            8 -> AndroidMixReason.DiscoveredFromSeed(
+                FfiConverterString.read(buf),
+                )
+            9 -> AndroidMixReason.MoodClusterMatch(
+                FfiConverterString.read(buf),
+                )
+            10 -> AndroidMixReason.ListenBrainzExplore
+            11 -> AndroidMixReason.ColdStartRecentlyAdded
             else -> throw RuntimeException("invalid enum value, something is very wrong!!")
         }
     }
@@ -11414,6 +11842,26 @@ public object FfiConverterTypeAndroidMixReason : FfiConverterRustBuffer<AndroidM
                 + FfiConverterTypeAndroidTimeBucket.allocationSize(value.`bucket`)
             )
         }
+        is AndroidMixReason.DiscoveredFromSeed -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`seedTitle`)
+            )
+        }
+        is AndroidMixReason.MoodClusterMatch -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`moodLabel`)
+            )
+        }
+        is AndroidMixReason.ListenBrainzExplore -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
         is AndroidMixReason.ColdStartRecentlyAdded -> {
             // Add the size for the Int that specifies the variant plus the size needed for all fields
             (
@@ -11460,8 +11908,22 @@ public object FfiConverterTypeAndroidMixReason : FfiConverterRustBuffer<AndroidM
                 FfiConverterTypeAndroidTimeBucket.write(value.`bucket`, buf)
                 Unit
             }
-            is AndroidMixReason.ColdStartRecentlyAdded -> {
+            is AndroidMixReason.DiscoveredFromSeed -> {
                 buf.putInt(8)
+                FfiConverterString.write(value.`seedTitle`, buf)
+                Unit
+            }
+            is AndroidMixReason.MoodClusterMatch -> {
+                buf.putInt(9)
+                FfiConverterString.write(value.`moodLabel`, buf)
+                Unit
+            }
+            is AndroidMixReason.ListenBrainzExplore -> {
+                buf.putInt(10)
+                Unit
+            }
+            is AndroidMixReason.ColdStartRecentlyAdded -> {
+                buf.putInt(11)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
@@ -11496,37 +11958,6 @@ public object FfiConverterTypeAndroidServerKind: FfiConverterRustBuffer<AndroidS
     override fun allocationSize(value: AndroidServerKind) = 4UL
 
     override fun write(value: AndroidServerKind, buf: ByteBuffer) {
-        buf.putInt(value.ordinal + 1)
-    }
-}
-
-
-
-
-
-
-enum class AndroidSonataModelKind {
-    
-    MOTIF,
-    CADENCE,
-    VERSE;
-    companion object
-}
-
-
-/**
- * @suppress
- */
-public object FfiConverterTypeAndroidSonataModelKind: FfiConverterRustBuffer<AndroidSonataModelKind> {
-    override fun read(buf: ByteBuffer) = try {
-        AndroidSonataModelKind.values()[buf.getInt() - 1]
-    } catch (e: IndexOutOfBoundsException) {
-        throw RuntimeException("invalid enum value, something is very wrong!!", e)
-    }
-
-    override fun allocationSize(value: AndroidSonataModelKind) = 4UL
-
-    override fun write(value: AndroidSonataModelKind, buf: ByteBuffer) {
         buf.putInt(value.ordinal + 1)
     }
 }
@@ -12152,6 +12583,38 @@ public object FfiConverterOptionalULong: FfiConverterRustBuffer<kotlin.ULong?> {
 /**
  * @suppress
  */
+public object FfiConverterOptionalLong: FfiConverterRustBuffer<kotlin.Long?> {
+    override fun read(buf: ByteBuffer): kotlin.Long? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterLong.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.Long?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterLong.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.Long?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterLong.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalFloat: FfiConverterRustBuffer<kotlin.Float?> {
     override fun read(buf: ByteBuffer): kotlin.Float? {
         if (buf.get().toInt() == 0) {
@@ -12344,6 +12807,38 @@ public object FfiConverterOptionalTypeAndroidAccountProfile: FfiConverterRustBuf
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeAndroidClapAnalysis: FfiConverterRustBuffer<AndroidClapAnalysis?> {
+    override fun read(buf: ByteBuffer): AndroidClapAnalysis? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeAndroidClapAnalysis.read(buf)
+    }
+
+    override fun allocationSize(value: AndroidClapAnalysis?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeAndroidClapAnalysis.allocationSize(value)
+        }
+    }
+
+    override fun write(value: AndroidClapAnalysis?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeAndroidClapAnalysis.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeAndroidFlacHeaderMetadata: FfiConverterRustBuffer<AndroidFlacHeaderMetadata?> {
     override fun read(buf: ByteBuffer): AndroidFlacHeaderMetadata? {
         if (buf.get().toInt() == 0) {
@@ -12430,38 +12925,6 @@ public object FfiConverterOptionalTypeAndroidJioSaavnStream: FfiConverterRustBuf
         } else {
             buf.put(1)
             FfiConverterTypeAndroidJioSaavnStream.write(value, buf)
-        }
-    }
-}
-
-
-
-
-/**
- * @suppress
- */
-public object FfiConverterOptionalTypeAndroidMotifAnalysis: FfiConverterRustBuffer<AndroidMotifAnalysis?> {
-    override fun read(buf: ByteBuffer): AndroidMotifAnalysis? {
-        if (buf.get().toInt() == 0) {
-            return null
-        }
-        return FfiConverterTypeAndroidMotifAnalysis.read(buf)
-    }
-
-    override fun allocationSize(value: AndroidMotifAnalysis?): ULong {
-        if (value == null) {
-            return 1UL
-        } else {
-            return 1UL + FfiConverterTypeAndroidMotifAnalysis.allocationSize(value)
-        }
-    }
-
-    override fun write(value: AndroidMotifAnalysis?, buf: ByteBuffer) {
-        if (value == null) {
-            buf.put(0)
-        } else {
-            buf.put(1)
-            FfiConverterTypeAndroidMotifAnalysis.write(value, buf)
         }
     }
 }
@@ -12696,6 +13159,38 @@ public object FfiConverterOptionalTypeAndroidSolvedCipher: FfiConverterRustBuffe
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeAndroidTasteClusterSummary: FfiConverterRustBuffer<AndroidTasteClusterSummary?> {
+    override fun read(buf: ByteBuffer): AndroidTasteClusterSummary? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeAndroidTasteClusterSummary.read(buf)
+    }
+
+    override fun allocationSize(value: AndroidTasteClusterSummary?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeAndroidTasteClusterSummary.allocationSize(value)
+        }
+    }
+
+    override fun write(value: AndroidTasteClusterSummary?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeAndroidTasteClusterSummary.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeAndroidTrack: FfiConverterRustBuffer<AndroidTrack?> {
     override fun read(buf: ByteBuffer): AndroidTrack? {
         if (buf.get().toInt() == 0) {
@@ -12760,38 +13255,6 @@ public object FfiConverterOptionalTypeAndroidTrackAnalysis: FfiConverterRustBuff
 /**
  * @suppress
  */
-public object FfiConverterOptionalTypeAndroidUserTasteProfile: FfiConverterRustBuffer<AndroidUserTasteProfile?> {
-    override fun read(buf: ByteBuffer): AndroidUserTasteProfile? {
-        if (buf.get().toInt() == 0) {
-            return null
-        }
-        return FfiConverterTypeAndroidUserTasteProfile.read(buf)
-    }
-
-    override fun allocationSize(value: AndroidUserTasteProfile?): ULong {
-        if (value == null) {
-            return 1UL
-        } else {
-            return 1UL + FfiConverterTypeAndroidUserTasteProfile.allocationSize(value)
-        }
-    }
-
-    override fun write(value: AndroidUserTasteProfile?, buf: ByteBuffer) {
-        if (value == null) {
-            buf.put(0)
-        } else {
-            buf.put(1)
-            FfiConverterTypeAndroidUserTasteProfile.write(value, buf)
-        }
-    }
-}
-
-
-
-
-/**
- * @suppress
- */
 public object FfiConverterOptionalTypeAndroidExtensionSettingValue: FfiConverterRustBuffer<AndroidExtensionSettingValue?> {
     override fun read(buf: ByteBuffer): AndroidExtensionSettingValue? {
         if (buf.get().toInt() == 0) {
@@ -12814,38 +13277,6 @@ public object FfiConverterOptionalTypeAndroidExtensionSettingValue: FfiConverter
         } else {
             buf.put(1)
             FfiConverterTypeAndroidExtensionSettingValue.write(value, buf)
-        }
-    }
-}
-
-
-
-
-/**
- * @suppress
- */
-public object FfiConverterOptionalSequenceTypeAndroidLyricLine: FfiConverterRustBuffer<List<AndroidLyricLine>?> {
-    override fun read(buf: ByteBuffer): List<AndroidLyricLine>? {
-        if (buf.get().toInt() == 0) {
-            return null
-        }
-        return FfiConverterSequenceTypeAndroidLyricLine.read(buf)
-    }
-
-    override fun allocationSize(value: List<AndroidLyricLine>?): ULong {
-        if (value == null) {
-            return 1UL
-        } else {
-            return 1UL + FfiConverterSequenceTypeAndroidLyricLine.allocationSize(value)
-        }
-    }
-
-    override fun write(value: List<AndroidLyricLine>?, buf: ByteBuffer) {
-        if (value == null) {
-            buf.put(0)
-        } else {
-            buf.put(1)
-            FfiConverterSequenceTypeAndroidLyricLine.write(value, buf)
         }
     }
 }
@@ -12968,6 +13399,34 @@ public object FfiConverterSequenceTypeAndroidAlbumStat: FfiConverterRustBuffer<L
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeAndroidAnchorScore: FfiConverterRustBuffer<List<AndroidAnchorScore>> {
+    override fun read(buf: ByteBuffer): List<AndroidAnchorScore> {
+        val len = buf.getInt()
+        return List<AndroidAnchorScore>(len) {
+            FfiConverterTypeAndroidAnchorScore.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<AndroidAnchorScore>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeAndroidAnchorScore.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<AndroidAnchorScore>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeAndroidAnchorScore.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeAndroidArtistStat: FfiConverterRustBuffer<List<AndroidArtistStat>> {
     override fun read(buf: ByteBuffer): List<AndroidArtistStat> {
         val len = buf.getInt()
@@ -12986,6 +13445,62 @@ public object FfiConverterSequenceTypeAndroidArtistStat: FfiConverterRustBuffer<
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeAndroidArtistStat.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeAndroidDiscoveryCandidate: FfiConverterRustBuffer<List<AndroidDiscoveryCandidate>> {
+    override fun read(buf: ByteBuffer): List<AndroidDiscoveryCandidate> {
+        val len = buf.getInt()
+        return List<AndroidDiscoveryCandidate>(len) {
+            FfiConverterTypeAndroidDiscoveryCandidate.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<AndroidDiscoveryCandidate>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeAndroidDiscoveryCandidate.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<AndroidDiscoveryCandidate>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeAndroidDiscoveryCandidate.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeAndroidDiscoverySeed: FfiConverterRustBuffer<List<AndroidDiscoverySeed>> {
+    override fun read(buf: ByteBuffer): List<AndroidDiscoverySeed> {
+        val len = buf.getInt()
+        return List<AndroidDiscoverySeed>(len) {
+            FfiConverterTypeAndroidDiscoverySeed.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<AndroidDiscoverySeed>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeAndroidDiscoverySeed.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<AndroidDiscoverySeed>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeAndroidDiscoverySeed.write(it, buf)
         }
     }
 }
@@ -13192,6 +13707,62 @@ public object FfiConverterSequenceTypeAndroidHeader: FfiConverterRustBuffer<List
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeAndroidHfModelStatus: FfiConverterRustBuffer<List<AndroidHfModelStatus>> {
+    override fun read(buf: ByteBuffer): List<AndroidHfModelStatus> {
+        val len = buf.getInt()
+        return List<AndroidHfModelStatus>(len) {
+            FfiConverterTypeAndroidHfModelStatus.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<AndroidHfModelStatus>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeAndroidHfModelStatus.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<AndroidHfModelStatus>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeAndroidHfModelStatus.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeAndroidHfUpdateResult: FfiConverterRustBuffer<List<AndroidHfUpdateResult>> {
+    override fun read(buf: ByteBuffer): List<AndroidHfUpdateResult> {
+        val len = buf.getInt()
+        return List<AndroidHfUpdateResult>(len) {
+            FfiConverterTypeAndroidHfUpdateResult.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<AndroidHfUpdateResult>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeAndroidHfUpdateResult.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<AndroidHfUpdateResult>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeAndroidHfUpdateResult.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeAndroidHomeCard: FfiConverterRustBuffer<List<AndroidHomeCard>> {
     override fun read(buf: ByteBuffer): List<AndroidHomeCard> {
         val len = buf.getInt()
@@ -13266,34 +13837,6 @@ public object FfiConverterSequenceTypeAndroidInstalledExtension: FfiConverterRus
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeAndroidInstalledExtension.write(it, buf)
-        }
-    }
-}
-
-
-
-
-/**
- * @suppress
- */
-public object FfiConverterSequenceTypeAndroidLabeledScore: FfiConverterRustBuffer<List<AndroidLabeledScore>> {
-    override fun read(buf: ByteBuffer): List<AndroidLabeledScore> {
-        val len = buf.getInt()
-        return List<AndroidLabeledScore>(len) {
-            FfiConverterTypeAndroidLabeledScore.read(buf)
-        }
-    }
-
-    override fun allocationSize(value: List<AndroidLabeledScore>): ULong {
-        val sizeForLength = 4UL
-        val sizeForItems = value.map { FfiConverterTypeAndroidLabeledScore.allocationSize(it) }.sum()
-        return sizeForLength + sizeForItems
-    }
-
-    override fun write(value: List<AndroidLabeledScore>, buf: ByteBuffer) {
-        buf.putInt(value.size)
-        value.iterator().forEach {
-            FfiConverterTypeAndroidLabeledScore.write(it, buf)
         }
     }
 }
@@ -13686,34 +14229,6 @@ public object FfiConverterSequenceTypeAndroidServerProfile: FfiConverterRustBuff
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeAndroidServerProfile.write(it, buf)
-        }
-    }
-}
-
-
-
-
-/**
- * @suppress
- */
-public object FfiConverterSequenceTypeAndroidSonataModelEntryStatus: FfiConverterRustBuffer<List<AndroidSonataModelEntryStatus>> {
-    override fun read(buf: ByteBuffer): List<AndroidSonataModelEntryStatus> {
-        val len = buf.getInt()
-        return List<AndroidSonataModelEntryStatus>(len) {
-            FfiConverterTypeAndroidSonataModelEntryStatus.read(buf)
-        }
-    }
-
-    override fun allocationSize(value: List<AndroidSonataModelEntryStatus>): ULong {
-        val sizeForLength = 4UL
-        val sizeForItems = value.map { FfiConverterTypeAndroidSonataModelEntryStatus.allocationSize(it) }.sum()
-        return sizeForLength + sizeForItems
-    }
-
-    override fun write(value: List<AndroidSonataModelEntryStatus>, buf: ByteBuffer) {
-        buf.putInt(value.size)
-        value.iterator().forEach {
-            FfiConverterTypeAndroidSonataModelEntryStatus.write(it, buf)
         }
     }
 }

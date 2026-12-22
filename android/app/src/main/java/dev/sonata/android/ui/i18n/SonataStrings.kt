@@ -490,28 +490,36 @@ data class PlayerStrings(
     val downloadStageDownloading: String,
     val downloadStageDownloadingVideo: String,
     val downloadStageSaving: String,
-    val connectRemoteAudioPipeline: String,
-    val connectRemoteAudioControls: String,
-    val connectRemoteRateNative: String,
-    val connectRemoteRateResampled: String,
-    val connectRemoteDspLabel: String,
-    val connectRemoteBitTransparent: String,
-    val connectRemoteOutputDevice: String,
-    val connectRemoteAudioDriver: String,
-    val connectRemoteDeviceAuto: String,
-    val connectRemoteExclusiveMode: String,
-    val connectRemoteExclusiveModeDesc: String,
-    val connectRemoteExclusiveActive: String,
-    val connectRemoteExclusiveShared: String,
-    val connectRemoteExclusiveUnsupported: String,
-    val connectRemoteUnknownValue: String,
-    val connectRemoteChannelsMono: String,
-    val connectRemoteChannelsStereo: String,
-    val connectRemoteChannelsMulti: (Int) -> String,
     val mixingLabel: String,
     val mixingLoopBars: (Int) -> String,
     val mixingBpmGlide: (Int, Int) -> String,
     val mixingBeatSync: String,
+)
+
+data class AiModelsStrings(
+    val aiModelsHeader: String,
+    val aiModelsFooter: String,
+    val aiModelsStatusVerified: String,
+    val aiModelsStatusInstalled: String,
+    val aiModelsStatusNotInstalled: String,
+    val aiModelsRevisionPrefix: String,
+    val aiModelsDownload: String,
+    val aiModelsCheckUpdates: String,
+    val aiModelsChecking: String,
+    val aiModelsAutoUpdateTitle: String,
+    val aiModelsAutoUpdateDesc: String,
+    val aiModelsAnalyzedCount: (Long) -> String,
+    val aiModelsDiscoveryCount: (Long) -> String,
+    val aiModelsClapTitle: String,
+    val aiModelsClapDesc: String,
+    val aiModelsClapBadge: String,
+    val aiModelsBeatThisTitle: String,
+    val aiModelsBeatThisDesc: String,
+    val aiModelsBeatThisBadge: String,
+    val aiModelsSileroTitle: String,
+    val aiModelsSileroDesc: String,
+    val aiModelsSileroBadge: String,
+    val mixingBeatThisBadge: String,
 )
 
 data class SettingsStrings(
@@ -627,25 +635,7 @@ data class SettingsStrings(
     val crossfade: String,
     val automixTitle: String,
     val automixDesc: String,
-    val aiModelsHeader: String,
-    val aiModelsFooter: String,
-    val aiModelsStatusVerified: String,
-    val aiModelsStatusMissing: String,
-    val aiModelsStatusVerifying: String,
-    val aiModelsAnalyzedCount: (Long) -> String,
-    val aiModelsAlignedCount: (Long) -> String,
-    val aiModelsCadenceTitle: String,
-    val aiModelsCadenceDesc: String,
-    val aiModelsCadenceBadge: String,
-    val aiModelsMotifTitle: String,
-    val aiModelsMotifDesc: String,
-    val aiModelsMotifBadge: String,
-    val aiModelsVerseTitle: String,
-    val aiModelsVerseDesc: String,
-    val aiModelsVerseBadge: String,
-    val aiModelsVerseLyricsToggle: String,
-    val mixingCadenceBadge: String,
-    val lyricsVerseBadge: String,
+    val aiModels: AiModelsStrings,
     val skipSilenceDesc: String,
     val sleepTimerFadeOut: String,
     val sleepTimerFadeOutDesc: String,
@@ -758,7 +748,31 @@ data class SettingsStrings(
     val eqPresetPodcast: String,
     val eqPresetCustom: String,
     val storageFreeOf: (String, String) -> String,
-)
+) {
+    val aiModelsHeader: String get() = aiModels.aiModelsHeader
+    val aiModelsFooter: String get() = aiModels.aiModelsFooter
+    val aiModelsStatusVerified: String get() = aiModels.aiModelsStatusVerified
+    val aiModelsStatusInstalled: String get() = aiModels.aiModelsStatusInstalled
+    val aiModelsStatusNotInstalled: String get() = aiModels.aiModelsStatusNotInstalled
+    val aiModelsRevisionPrefix: String get() = aiModels.aiModelsRevisionPrefix
+    val aiModelsDownload: String get() = aiModels.aiModelsDownload
+    val aiModelsCheckUpdates: String get() = aiModels.aiModelsCheckUpdates
+    val aiModelsChecking: String get() = aiModels.aiModelsChecking
+    val aiModelsAutoUpdateTitle: String get() = aiModels.aiModelsAutoUpdateTitle
+    val aiModelsAutoUpdateDesc: String get() = aiModels.aiModelsAutoUpdateDesc
+    val aiModelsAnalyzedCount: (Long) -> String get() = aiModels.aiModelsAnalyzedCount
+    val aiModelsDiscoveryCount: (Long) -> String get() = aiModels.aiModelsDiscoveryCount
+    val aiModelsClapTitle: String get() = aiModels.aiModelsClapTitle
+    val aiModelsClapDesc: String get() = aiModels.aiModelsClapDesc
+    val aiModelsClapBadge: String get() = aiModels.aiModelsClapBadge
+    val aiModelsBeatThisTitle: String get() = aiModels.aiModelsBeatThisTitle
+    val aiModelsBeatThisDesc: String get() = aiModels.aiModelsBeatThisDesc
+    val aiModelsBeatThisBadge: String get() = aiModels.aiModelsBeatThisBadge
+    val aiModelsSileroTitle: String get() = aiModels.aiModelsSileroTitle
+    val aiModelsSileroDesc: String get() = aiModels.aiModelsSileroDesc
+    val aiModelsSileroBadge: String get() = aiModels.aiModelsSileroBadge
+    val mixingBeatThisBadge: String get() = aiModels.mixingBeatThisBadge
+}
 
 data class EqStrings(
     val eqCustomPresets: String,
@@ -943,15 +957,11 @@ data class AudioOutputStrings(
     val thisPhoneFallback: String,
     val playingHere: String,
     val tapToPlayHere: String,
-    val castAndConnect: String,
-    val castAndConnectHint: String,
-    val connectOnlyHint: String,
     val castingTo: (String) -> String,
     val castDevicesTitle: String,
     val castScanning: String,
     val castNoDevices: String,
     val castDisconnect: String,
-    val manageConnect: String,
     val volumeLabel: String,
     val pcmSummary: (Int, String) -> String,
     val pipelineSignalPathSubtitle: String,
@@ -1234,15 +1244,11 @@ private val EnglishAudioOutputStrings = AudioOutputStrings(
     thisPhoneFallback = "This Phone",
     playingHere = "Playing here",
     tapToPlayHere = "Tap to play on this device",
-    castAndConnect = "Cast & Sonata Connect",
-    castAndConnectHint = "Speakers, TVs & LAN devices",
-    connectOnlyHint = "Sonata Connect LAN devices",
     castingTo = { name -> "Casting to $name" },
     castDevicesTitle = "Cast Devices",
     castScanning = "Searching for Cast devices...",
     castNoDevices = "No Cast receivers found nearby",
     castDisconnect = "Stop casting",
-    manageConnect = "Manage Sonata Connect",
     volumeLabel = "Volume",
     pcmSummary = { bits, rate -> "$bits-bit PCM • $rate" },
     pipelineSignalPathSubtitle = "Live signal path from decoder to output",
@@ -1437,15 +1443,11 @@ private val TurkishAudioOutputStrings = AudioOutputStrings(
     thisPhoneFallback = "Bu Telefon",
     playingHere = "Burada çalınıyor",
     tapToPlayHere = "Burada çalmak için dokun",
-    castAndConnect = "Yayın ve Sonata Connect",
-    castAndConnectHint = "Hoparlör, TV ve yerel ağ cihazları",
-    connectOnlyHint = "Sonata Connect yerel ağ cihazları",
     castingTo = { name -> "$name cihazına yayınlanıyor" },
     castDevicesTitle = "Yayın Cihazları",
     castScanning = "Yayın cihazları aranıyor...",
     castNoDevices = "Yakında yayın cihazı bulunamadı",
     castDisconnect = "Yayını durdur",
-    manageConnect = "Sonata Connect'i Yönet",
     volumeLabel = "Ses Düzeyi",
     pcmSummary = { bits, rate -> "$bits-bit PCM • $rate" },
     pipelineSignalPathSubtitle = "Kod çözücüden çıkışa canlı sinyal yolu",
@@ -1634,15 +1636,11 @@ private val RussianAudioOutputStrings = AudioOutputStrings(
     thisPhoneFallback = "Этот телефон",
     playingHere = "Воспроизведение здесь",
     tapToPlayHere = "Нажмите для воспроизведения здесь",
-    castAndConnect = "Трансляция и Sonata Connect",
-    castAndConnectHint = "Колонки, ТВ и устройства в сети",
-    connectOnlyHint = "Устройства Sonata Connect в сети",
     castingTo = { name -> "Трансляция на $name" },
     castDevicesTitle = "Устройства трансляции",
     castScanning = "Поиск устройств трансляции...",
     castNoDevices = "Устройства трансляции не найдены",
     castDisconnect = "Остановить трансляцию",
-    manageConnect = "Управление Sonata Connect",
     volumeLabel = "Громкость",
     pcmSummary = { bits, rate -> "$bits-бит PCM • $rate" },
     pipelineSignalPathSubtitle = "Сигнальный путь от декодера к выходу",
@@ -2559,24 +2557,6 @@ data class SonataStrings(
     val downloadStageDownloading: String get() = player.downloadStageDownloading
     val downloadStageDownloadingVideo: String get() = player.downloadStageDownloadingVideo
     val downloadStageSaving: String get() = player.downloadStageSaving
-    val connectRemoteAudioPipeline: String get() = player.connectRemoteAudioPipeline
-    val connectRemoteAudioControls: String get() = player.connectRemoteAudioControls
-    val connectRemoteRateNative: String get() = player.connectRemoteRateNative
-    val connectRemoteRateResampled: String get() = player.connectRemoteRateResampled
-    val connectRemoteDspLabel: String get() = player.connectRemoteDspLabel
-    val connectRemoteBitTransparent: String get() = player.connectRemoteBitTransparent
-    val connectRemoteOutputDevice: String get() = player.connectRemoteOutputDevice
-    val connectRemoteAudioDriver: String get() = player.connectRemoteAudioDriver
-    val connectRemoteDeviceAuto: String get() = player.connectRemoteDeviceAuto
-    val connectRemoteExclusiveMode: String get() = player.connectRemoteExclusiveMode
-    val connectRemoteExclusiveModeDesc: String get() = player.connectRemoteExclusiveModeDesc
-    val connectRemoteExclusiveActive: String get() = player.connectRemoteExclusiveActive
-    val connectRemoteExclusiveShared: String get() = player.connectRemoteExclusiveShared
-    val connectRemoteExclusiveUnsupported: String get() = player.connectRemoteExclusiveUnsupported
-    val connectRemoteUnknownValue: String get() = player.connectRemoteUnknownValue
-    val connectRemoteChannelsMono: String get() = player.connectRemoteChannelsMono
-    val connectRemoteChannelsStereo: String get() = player.connectRemoteChannelsStereo
-    val connectRemoteChannelsMulti: (Int) -> String get() = player.connectRemoteChannelsMulti
     val mixingLabel: String get() = player.mixingLabel
     val mixingLoopBars: (Int) -> String get() = player.mixingLoopBars
     val mixingBpmGlide: (Int, Int) -> String get() = player.mixingBpmGlide
@@ -2733,22 +2713,26 @@ data class SonataStrings(
     val aiModelsHeader: String get() = settings.aiModelsHeader
     val aiModelsFooter: String get() = settings.aiModelsFooter
     val aiModelsStatusVerified: String get() = settings.aiModelsStatusVerified
-    val aiModelsStatusMissing: String get() = settings.aiModelsStatusMissing
-    val aiModelsStatusVerifying: String get() = settings.aiModelsStatusVerifying
+    val aiModelsStatusInstalled: String get() = settings.aiModelsStatusInstalled
+    val aiModelsStatusNotInstalled: String get() = settings.aiModelsStatusNotInstalled
+    val aiModelsRevisionPrefix: String get() = settings.aiModelsRevisionPrefix
+    val aiModelsDownload: String get() = settings.aiModelsDownload
+    val aiModelsCheckUpdates: String get() = settings.aiModelsCheckUpdates
+    val aiModelsChecking: String get() = settings.aiModelsChecking
+    val aiModelsAutoUpdateTitle: String get() = settings.aiModelsAutoUpdateTitle
+    val aiModelsAutoUpdateDesc: String get() = settings.aiModelsAutoUpdateDesc
     val aiModelsAnalyzedCount: (Long) -> String get() = settings.aiModelsAnalyzedCount
-    val aiModelsAlignedCount: (Long) -> String get() = settings.aiModelsAlignedCount
-    val aiModelsCadenceTitle: String get() = settings.aiModelsCadenceTitle
-    val aiModelsCadenceDesc: String get() = settings.aiModelsCadenceDesc
-    val aiModelsCadenceBadge: String get() = settings.aiModelsCadenceBadge
-    val aiModelsMotifTitle: String get() = settings.aiModelsMotifTitle
-    val aiModelsMotifDesc: String get() = settings.aiModelsMotifDesc
-    val aiModelsMotifBadge: String get() = settings.aiModelsMotifBadge
-    val aiModelsVerseTitle: String get() = settings.aiModelsVerseTitle
-    val aiModelsVerseDesc: String get() = settings.aiModelsVerseDesc
-    val aiModelsVerseBadge: String get() = settings.aiModelsVerseBadge
-    val aiModelsVerseLyricsToggle: String get() = settings.aiModelsVerseLyricsToggle
-    val mixingCadenceBadge: String get() = settings.mixingCadenceBadge
-    val lyricsVerseBadge: String get() = settings.lyricsVerseBadge
+    val aiModelsDiscoveryCount: (Long) -> String get() = settings.aiModelsDiscoveryCount
+    val aiModelsClapTitle: String get() = settings.aiModelsClapTitle
+    val aiModelsClapDesc: String get() = settings.aiModelsClapDesc
+    val aiModelsClapBadge: String get() = settings.aiModelsClapBadge
+    val aiModelsBeatThisTitle: String get() = settings.aiModelsBeatThisTitle
+    val aiModelsBeatThisDesc: String get() = settings.aiModelsBeatThisDesc
+    val aiModelsBeatThisBadge: String get() = settings.aiModelsBeatThisBadge
+    val aiModelsSileroTitle: String get() = settings.aiModelsSileroTitle
+    val aiModelsSileroDesc: String get() = settings.aiModelsSileroDesc
+    val aiModelsSileroBadge: String get() = settings.aiModelsSileroBadge
+    val mixingBeatThisBadge: String get() = settings.mixingBeatThisBadge
     val skipSilenceDesc: String get() = settings.skipSilenceDesc
     val sleepTimerFadeOut: String get() = settings.sleepTimerFadeOut
     val sleepTimerFadeOutDesc: String get() = settings.sleepTimerFadeOutDesc
@@ -3564,24 +3548,6 @@ val EnglishSonataStrings = SonataStrings(
         downloadStageDownloading = "Downloading",
         downloadStageDownloadingVideo = "Downloading video",
         downloadStageSaving = "Saving",
-        connectRemoteAudioPipeline = "Remote Audio Pipeline",
-        connectRemoteAudioControls = "Remote Audio Controls",
-        connectRemoteRateNative = "Native Rate",
-        connectRemoteRateResampled = "Resampled",
-        connectRemoteDspLabel = "Signal Path",
-        connectRemoteBitTransparent = "Bit-Transparent",
-        connectRemoteOutputDevice = "Output Device",
-        connectRemoteAudioDriver = "Backend",
-        connectRemoteDeviceAuto = "Auto",
-        connectRemoteExclusiveMode = "Exclusive Mode",
-        connectRemoteExclusiveModeDesc = "Bypass system mixer when supported by the output backend",
-        connectRemoteExclusiveActive = "Exclusive",
-        connectRemoteExclusiveShared = "Shared",
-        connectRemoteExclusiveUnsupported = "Exclusive mode unsupported on active backend",
-        connectRemoteUnknownValue = "Unknown",
-        connectRemoteChannelsMono = "Mono",
-        connectRemoteChannelsStereo = "Stereo",
-        connectRemoteChannelsMulti = { ch -> "${ch}ch" },
         mixingLabel = "Mixing",
         mixingLoopBars = { bars -> "${bars}-bar loop" },
         mixingBpmGlide = { outBpm, inBpm -> "$outBpm → $inBpm BPM" },
@@ -3699,26 +3665,32 @@ val EnglishSonataStrings = SonataStrings(
         autoplayDesc = "Continue playing personalized related tracks when queue finishes",
         crossfade = "Crossfade",
         automixTitle = "Automix",
-        automixDesc = "Beat-aligned, vocal-aware transitions powered by Sonata Cadence v2",
-        aiModelsHeader = "On-Device AI Models",
-        aiModelsFooter = "All three Sonata ONNX models are bundled offline, SHA-256 verified, and run privately on your device.",
-        aiModelsStatusVerified = "Verified",
-        aiModelsStatusMissing = "Missing",
-        aiModelsStatusVerifying = "Checking…",
-        aiModelsAnalyzedCount = { n -> "$n analyzed" },
-        aiModelsAlignedCount = { n -> "$n aligned" },
-        aiModelsCadenceTitle = "Sonata Cadence v2",
-        aiModelsCadenceDesc = "Vocal activity, section energy & 24-key Camelot harmony for beat-aligned Automix transitions",
-        aiModelsCadenceBadge = "Cadence v1 · 1.8 MB",
-        aiModelsMotifTitle = "Sonata Motif v2",
-        aiModelsMotifDesc = "64-D acoustic embeddings, 4 moods & 20 genres fused with listening history for Smart Mixes",
-        aiModelsMotifBadge = "Motif v2 · 7.0 MB",
-        aiModelsVerseTitle = "Sonata Verse v1",
-        aiModelsVerseDesc = "Multilingual singing-voice CTC forced alignment to time-sync plain lyrics offline",
-        aiModelsVerseBadge = "Verse v1 · 13.3 MB",
-        aiModelsVerseLyricsToggle = "Auto-sync plain lyrics (Verse v1)",
-        mixingCadenceBadge = "Cadence v1",
-        lyricsVerseBadge = "Sonata Verse v1",
+        automixDesc = "Beat-aligned, vocal-aware transitions powered by Beat This! small0 and Silero VAD",
+        aiModels = AiModelsStrings(
+            aiModelsHeader = "On-Device AI Models (Hugging Face)",
+            aiModelsFooter = "Downloaded directly from Hugging Face, SHA-256 verified, and run privately on your device.",
+            aiModelsStatusVerified = "Verified",
+            aiModelsStatusInstalled = "Installed",
+            aiModelsStatusNotInstalled = "Not downloaded",
+            aiModelsRevisionPrefix = "rev",
+            aiModelsDownload = "Download",
+            aiModelsCheckUpdates = "Check for Updates",
+            aiModelsChecking = "Checking Hugging Face…",
+            aiModelsAutoUpdateTitle = "Auto-update from Hugging Face",
+            aiModelsAutoUpdateDesc = "Check for updated ONNX model revisions on Wi-Fi (24h cooldown)",
+            aiModelsAnalyzedCount = { n -> "$n analyzed" },
+            aiModelsDiscoveryCount = { n -> "$n discovery" },
+            aiModelsClapTitle = "CLAP Audio",
+            aiModelsClapDesc = "512-D acoustic embeddings & semantic anchor matching for Discovery Mixes",
+            aiModelsClapBadge = "Apache-2.0 · ~34 MB",
+            aiModelsBeatThisTitle = "Beat This! small0",
+            aiModelsBeatThisDesc = "On-device beat & downbeat tracking for seamless Automix transitions",
+            aiModelsBeatThisBadge = "MIT · ~10 MB",
+            aiModelsSileroTitle = "Silero VAD",
+            aiModelsSileroDesc = "Voice activity detection to avoid vocal clashes during crossfades",
+            aiModelsSileroBadge = "MIT · ~0.6 MB",
+            mixingBeatThisBadge = "Beat This!",
+        ),
         skipSilenceDesc = "Shorten silent gaps during playback",
         sleepTimerFadeOut = "Sleep Timer Fade Out",
         sleepTimerFadeOutDesc = "Gently lower volume over the final seconds before pausing",
@@ -4489,24 +4461,6 @@ val TurkishSonataStrings = SonataStrings(
         downloadStageDownloading = "İndiriliyor",
         downloadStageDownloadingVideo = "Video indiriliyor",
         downloadStageSaving = "Kaydediliyor",
-        connectRemoteAudioPipeline = "Uzak Ses Hattı",
-        connectRemoteAudioControls = "Uzak Ses Kontrolleri",
-        connectRemoteRateNative = "Doğal Örnekleme",
-        connectRemoteRateResampled = "Yeniden Örneklendi",
-        connectRemoteDspLabel = "Sinyal Yolu",
-        connectRemoteBitTransparent = "Bit-Birebir",
-        connectRemoteOutputDevice = "Çıkış Cihazı",
-        connectRemoteAudioDriver = "Ses Sürücüsü",
-        connectRemoteDeviceAuto = "Otomatik",
-        connectRemoteExclusiveMode = "Özel Mod",
-        connectRemoteExclusiveModeDesc = "Çıkış sürücüsü desteklediğinde sistem mikserini atla",
-        connectRemoteExclusiveActive = "Özel",
-        connectRemoteExclusiveShared = "Paylaşımlı",
-        connectRemoteExclusiveUnsupported = "Etkin sürücüde özel mod desteklenmiyor",
-        connectRemoteUnknownValue = "Bilinmiyor",
-        connectRemoteChannelsMono = "Mono",
-        connectRemoteChannelsStereo = "Stereo",
-        connectRemoteChannelsMulti = { ch -> "$ch kanal" },
         mixingLabel = "Karıştırılıyor",
         mixingLoopBars = { bars -> "$bars ölçü döngü" },
         mixingBpmGlide = { outBpm, inBpm -> "$outBpm → $inBpm BPM" },
@@ -4624,26 +4578,32 @@ val TurkishSonataStrings = SonataStrings(
         autoplayDesc = "Liste veya sıra bittiğinde kişiselleştirilmiş benzer şarkılarla devam et",
         crossfade = "Geçiş (Crossfade)",
         automixTitle = "Automix",
-        automixDesc = "Sonata Cadence v2 destekli ritme ve vokale duyarlı akıllı geçişler",
-        aiModelsHeader = "Cihaz İçi Yapay Zeka Modelleri",
-        aiModelsFooter = "Üç Sonata ONNX modeli de uygulamaya gömülüdür, SHA-256 doğrulamalıdır ve tamamen cihazınızda gizli çalışır.",
-        aiModelsStatusVerified = "Doğrulandı",
-        aiModelsStatusMissing = "Eksik",
-        aiModelsStatusVerifying = "Kontrol ediliyor…",
-        aiModelsAnalyzedCount = { n -> "$n analiz edildi" },
-        aiModelsAlignedCount = { n -> "$n hizalandı" },
-        aiModelsCadenceTitle = "Sonata Cadence v2",
-        aiModelsCadenceDesc = "Ritme hizalı Automix geçişleri için vokal aktivitesi, bölüm enerjisi ve 24 anahtarlı Camelot uyumu",
-        aiModelsCadenceBadge = "Cadence v1 · 1,8 MB",
-        aiModelsMotifTitle = "Sonata Motif v2",
-        aiModelsMotifDesc = "Akıllı Miksler için dinleme geçmişiyle birleşen 64-D akustik vektör, 4 ruh hali ve 20 tür",
-        aiModelsMotifBadge = "Motif v2 · 7,0 MB",
-        aiModelsVerseTitle = "Sonata Verse v1",
-        aiModelsVerseDesc = "Düz şarkı sözlerini çevrimdışı senkronize eden çok dilli CTC vokal hizalama",
-        aiModelsVerseBadge = "Verse v1 · 13,3 MB",
-        aiModelsVerseLyricsToggle = "Düz sözleri otomatik hizala (Verse v1)",
-        mixingCadenceBadge = "Cadence v1",
-        lyricsVerseBadge = "Sonata Verse v1",
+        automixDesc = "Beat This! small0 ve Silero VAD destekli ritme ve vokale duyarlı geçişler",
+        aiModels = AiModelsStrings(
+            aiModelsHeader = "Cihaz İçi Yapay Zeka Modelleri (Hugging Face)",
+            aiModelsFooter = "Doğrudan Hugging Face üzerinden indirilir, SHA-256 ile doğrulanır ve cihazınızda gizli çalışır.",
+            aiModelsStatusVerified = "Doğrulandı",
+            aiModelsStatusInstalled = "Kurulu",
+            aiModelsStatusNotInstalled = "İndirilmedi",
+            aiModelsRevisionPrefix = "rev",
+            aiModelsDownload = "İndir",
+            aiModelsCheckUpdates = "Güncellemeleri Kontrol Et",
+            aiModelsChecking = "Hugging Face kontrol ediliyor…",
+            aiModelsAutoUpdateTitle = "Hugging Face'ten otomatik güncelle",
+            aiModelsAutoUpdateDesc = "Wi-Fi üzerinde güncel ONNX revizyonlarını kontrol et (24s bekleme)",
+            aiModelsAnalyzedCount = { n -> "$n analiz edildi" },
+            aiModelsDiscoveryCount = { n -> "$n keşif" },
+            aiModelsClapTitle = "CLAP Audio",
+            aiModelsClapDesc = "Keşif miksleri için 512-D akustik vektörler ve anlamsal etiket eşleştirme",
+            aiModelsClapBadge = "Apache-2.0 · ~34 MB",
+            aiModelsBeatThisTitle = "Beat This! small0",
+            aiModelsBeatThisDesc = "Kusursuz Automix geçişleri için cihaz içi vuruş ve ölçü başı takibi",
+            aiModelsBeatThisBadge = "MIT · ~10 MB",
+            aiModelsSileroTitle = "Silero VAD",
+            aiModelsSileroDesc = "Geçişlerde vokal çakışmasını önlemek için ses aktivitesi algılama",
+            aiModelsSileroBadge = "MIT · ~0,6 MB",
+            mixingBeatThisBadge = "Beat This!",
+        ),
         skipSilenceDesc = "Oynatma sırasındaki sessiz boşlukları atla",
         sleepTimerFadeOut = "Uyku Zamanlayıcısı Kısılması",
         sleepTimerFadeOutDesc = "Duraklatmadan önceki son saniyelerde sesi yavaşça kıs",
@@ -5461,24 +5421,6 @@ val RussianSonataStrings = SonataStrings(
         downloadStageDownloading = "Загрузка",
         downloadStageDownloadingVideo = "Загрузка видео",
         downloadStageSaving = "Сохранение",
-        connectRemoteAudioPipeline = "Удалённый аудиотракт",
-        connectRemoteAudioControls = "Удалённое управление звуком",
-        connectRemoteRateNative = "Исходная частота",
-        connectRemoteRateResampled = "Ресемплинг",
-        connectRemoteDspLabel = "Тракт сигнала",
-        connectRemoteBitTransparent = "Побитовый",
-        connectRemoteOutputDevice = "Устройство вывода",
-        connectRemoteAudioDriver = "Драйвер вывода",
-        connectRemoteDeviceAuto = "Авто",
-        connectRemoteExclusiveMode = "Эксклюзивный режим",
-        connectRemoteExclusiveModeDesc = "Обходить системный микшер при поддержке устройством вывода",
-        connectRemoteExclusiveActive = "Эксклюзивный",
-        connectRemoteExclusiveShared = "Общий",
-        connectRemoteExclusiveUnsupported = "Эксклюзивный режим не поддерживается активным выводом",
-        connectRemoteUnknownValue = "Неизвестно",
-        connectRemoteChannelsMono = "Моно",
-        connectRemoteChannelsStereo = "Стерео",
-        connectRemoteChannelsMulti = { ch -> "$ch кан." },
         mixingLabel = "Сведение",
         mixingLoopBars = { bars -> "Петля $bars такт." },
         mixingBpmGlide = { outBpm, inBpm -> "$outBpm → $inBpm BPM" },
@@ -5596,26 +5538,32 @@ val RussianSonataStrings = SonataStrings(
         autoplayDesc = "Продолжать поток похожими треками после завершения очереди",
         crossfade = "Кроссфейд",
         automixTitle = "Автомикс",
-        automixDesc = "Умные переходы по битам и вокалу на базе Sonata Cadence v2",
-        aiModelsHeader = "Локальные ИИ-модели",
-        aiModelsFooter = "Все три модели Sonata ONNX встроены в приложение, проверены SHA-256 и работают полностью локально.",
-        aiModelsStatusVerified = "Проверено",
-        aiModelsStatusMissing = "Отсутствует",
-        aiModelsStatusVerifying = "Проверка…",
-        aiModelsAnalyzedCount = { n -> "Проанализировано: $n" },
-        aiModelsAlignedCount = { n -> "Синхронизировано: $n" },
-        aiModelsCadenceTitle = "Sonata Cadence v2",
-        aiModelsCadenceDesc = "Активность вокала, энергия секций и 24 тональности Camelot для переходов автомикса",
-        aiModelsCadenceBadge = "Cadence v1 · 1,8 МБ",
-        aiModelsMotifTitle = "Sonata Motif v2",
-        aiModelsMotifDesc = "64-мерные эмбеддинги, 4 настроения и 20 жанров с историей прослушиваний для Умных миксов",
-        aiModelsMotifBadge = "Motif v2 · 7,0 МБ",
-        aiModelsVerseTitle = "Sonata Verse v1",
-        aiModelsVerseDesc = "Мультиязычное CTC-выравнивание вокала для синхронизации обычных текстов офлайн",
-        aiModelsVerseBadge = "Verse v1 · 13,3 МБ",
-        aiModelsVerseLyricsToggle = "Автосинхронизация текстов (Verse v1)",
-        mixingCadenceBadge = "Cadence v1",
-        lyricsVerseBadge = "Sonata Verse v1",
+        automixDesc = "Переходы по битам и вокалу на базе Beat This! small0 и Silero VAD",
+        aiModels = AiModelsStrings(
+            aiModelsHeader = "Локальные ИИ-модели (Hugging Face)",
+            aiModelsFooter = "Загружаются напрямую с Hugging Face, проверяются SHA-256 и работают полностью локально.",
+            aiModelsStatusVerified = "Проверено",
+            aiModelsStatusInstalled = "Установлено",
+            aiModelsStatusNotInstalled = "Не загружено",
+            aiModelsRevisionPrefix = "rev",
+            aiModelsDownload = "Скачать",
+            aiModelsCheckUpdates = "Проверить обновления",
+            aiModelsChecking = "Проверка Hugging Face…",
+            aiModelsAutoUpdateTitle = "Автообновление с Hugging Face",
+            aiModelsAutoUpdateDesc = "Проверять обновления ONNX-моделей по Wi-Fi (интервал 24 ч)",
+            aiModelsAnalyzedCount = { n -> "Проанализировано: $n" },
+            aiModelsDiscoveryCount = { n -> "Открытий: $n" },
+            aiModelsClapTitle = "CLAP Audio",
+            aiModelsClapDesc = "512-мерные аудио-эмбеддинги и семантические якоря для миксов открытий",
+            aiModelsClapBadge = "Apache-2.0 · ~34 МБ",
+            aiModelsBeatThisTitle = "Beat This! small0",
+            aiModelsBeatThisDesc = "Локальное определение битов и сильных долей для плавного автомикса",
+            aiModelsBeatThisBadge = "MIT · ~10 МБ",
+            aiModelsSileroTitle = "Silero VAD",
+            aiModelsSileroDesc = "Детекция речи/вокала для избежания наложений при кроссфейде",
+            aiModelsSileroBadge = "MIT · ~0,6 МБ",
+            mixingBeatThisBadge = "Beat This!",
+        ),
         skipSilenceDesc = "Сокращать тихие паузы во время воспроизведения",
         sleepTimerFadeOut = "Затухание таймера сна",
         sleepTimerFadeOutDesc = "Плавно снижать громкость перед остановкой по таймеру",

@@ -20,7 +20,7 @@ const MARK_TILE: f32 = 0.5;
 const APP_ICON: &str = "brand/sonata.svg";
 /// How large a team member's avatar draws, as a share of a list thumbnail.
 const AVATAR: f32 = 1.2;
-const LICENSE_URL: &str = "https://www.gnu.org/licenses/gpl-3.0.html";
+const LICENSE_URL: &str = "https://github.com/MehmetCanWT/sonata#license";
 const SOURCE_URL: &str = "https://github.com/MehmetCanWT/sonata";
 const CONTRIBUTORS_URL: &str = "https://github.com/MehmetCanWT/sonata/graphs/contributors";
 /// How many faces stand for the contributors outside the team.

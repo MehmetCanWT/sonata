@@ -7,10 +7,7 @@ use gpui::{App, Context, Entity, Task};
 use logic::lyrics::{awaits_better, gather, ordered_with_romanizer};
 use lyrics::LOCAL;
 use lyrics::romanize::{Romanizer, Scripts};
-use music::{
-    LyricsHit, LyricsLine, LyricsProvider, LyricsQuery, LyricsWord, Track, TrackId, TrackKey,
-    Voice, WritingSystem,
-};
+use music::{LyricsHit, LyricsProvider, LyricsQuery, Track, TrackId, TrackKey, WritingSystem};
 
 use crate::sheets::{Sheets, Unsaved};
 use crate::{AppSettings, Io, Playback, Queue, QueuePosition, Session, SessionEvent, join};
@@ -37,7 +34,6 @@ pub struct Lyrics {
     chosen: usize,
     picked: bool,
     settled: bool,
-    aligned_by_verse: bool,
     revision: u64,
     following: Option<TrackId>,
     following_query: Option<LyricsQuery>,
@@ -58,8 +54,6 @@ pub struct Lyrics {
     priority: Vec<String>,
     /// Whether the answer on show was ranked with word-by-word lyrics ahead of the source order.
     worded_first: bool,
-    /// Whether Sonata Verse v1 forced alignment is enabled.
-    ai_verse_enabled: bool,
     /// The writing systems the listener reads romanized. Sheets are romanized in these when they
     /// are ranked for the screen, and turning one on romanizes the sheets on screen again.
     scripts: Scripts,
@@ -68,10 +62,7 @@ pub struct Lyrics {
     session: Entity<Session>,
     settings: Entity<AppSettings>,
     io: Io,
-    models: Arc<sonata_runtime::models::SonataModelsOwner>,
-    cache_db: Option<Arc<sonata_core::cache::CacheDb>>,
     task: Option<Task<()>>,
-    verse_task: Option<Task<()>>,
     ahead: Option<Task<()>>,
     ahead_of: Option<TrackId>,
     /// Rankings being made off the main thread for answers held in memory, by track and stamp.
@@ -86,7 +77,6 @@ pub struct Lyrics {
 }
 
 impl Lyrics {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         playback: Entity<Playback>,
         queue: Entity<Queue>,
@@ -94,8 +84,6 @@ impl Lyrics {
         settings: Entity<AppSettings>,
         providers: Vec<Arc<dyn LyricsProvider>>,
         io: Io,
-        models: Arc<sonata_runtime::models::SonataModelsOwner>,
-        cache_db: Option<Arc<sonata_core::cache::CacheDb>>,
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&playback, |this, _, cx| {
@@ -132,9 +120,6 @@ impl Lyrics {
             let worded_first = settings.lyrics_word_synced_first();
             let local_online = settings.lyrics_for_local_files();
             let offline = settings.offline_mode();
-            let verse_enabled = settings.ai_verse_enabled();
-            let verse_turned_on = !this.ai_verse_enabled && verse_enabled;
-            this.ai_verse_enabled = verse_enabled;
             let scripts = scripts_of(settings);
             let turned_on = !this.scripts.covers(scripts);
             this.scripts = scripts;
@@ -147,9 +132,6 @@ impl Lyrics {
             {
                 if turned_on {
                     this.reromanize(cx);
-                }
-                if verse_turned_on {
-                    this.maybe_align_plain_with_verse(cx);
                 }
                 return;
             }
@@ -183,7 +165,6 @@ impl Lyrics {
             chosen: 0,
             picked: false,
             settled: false,
-            aligned_by_verse: false,
             revision: 0,
             following: None,
             following_query: None,
@@ -197,17 +178,13 @@ impl Lyrics {
             offline: settings.read(cx).offline_mode(),
             priority,
             worded_first,
-            ai_verse_enabled: settings.read(cx).ai_verse_enabled(),
             scripts,
             playback,
             queue,
             session,
             settings,
             io,
-            models,
-            cache_db,
             task: None,
-            verse_task: None,
             ahead: None,
             ahead_of: None,
             preparing: Vec::new(),
@@ -305,21 +282,14 @@ impl Lyrics {
         self.revision
     }
 
-    pub fn aligned_by_verse(&self) -> bool {
-        self.aligned_by_verse
-    }
-
     pub fn choose(&mut self, index: usize, cx: &mut Context<Self>) {
         if index >= self.hits.len() || index == self.chosen {
             return;
         }
         self.chosen = index;
         self.picked = true;
-        self.aligned_by_verse = false;
-        self.verse_task = None;
         self.revision = self.revision.wrapping_add(1);
         cx.notify();
-        self.maybe_align_plain_with_verse(cx);
     }
 
     pub fn active_line(&self, cx: &Context<Self>) -> Option<usize> {
@@ -356,7 +326,6 @@ impl Lyrics {
                 return;
             }
             self.task = None;
-            self.verse_task = None;
             self.ahead = None;
             self.ahead_of = None;
             self.recent.retain(|(held, _)| held != id);
@@ -367,7 +336,6 @@ impl Lyrics {
         self.chosen = 0;
         self.picked = false;
         self.settled = false;
-        self.aligned_by_verse = false;
         self.revision = self.revision.wrapping_add(1);
 
         let query = self.query(&track, &id, cx);
@@ -471,7 +439,6 @@ impl Lyrics {
         self.state = state_for(&self.hits, shown.instrumental);
         cx.notify();
         self.catch_up(shown.ranking.scripts, cx);
-        self.maybe_align_plain_with_verse(cx);
         self.prefetch(cx);
     }
 
@@ -731,14 +698,12 @@ impl Lyrics {
             return;
         }
         self.task = None;
-        self.verse_task = None;
         self.following = None;
         self.following_query = None;
         self.hits.clear();
         self.chosen = 0;
         self.picked = false;
         self.settled = false;
-        self.aligned_by_verse = false;
         self.revision = self.revision.wrapping_add(1);
         self.state = LyricsState::Idle;
         cx.notify();
@@ -1087,170 +1052,9 @@ impl Lyrics {
             self.pin(ranked, displayed);
             self.state = state_for(&self.hits, instrumental);
             self.catch_up(romanized, cx);
-            self.maybe_align_plain_with_verse(cx);
         }
         cx.notify();
         self.prefetch(cx);
-    }
-
-    /// Runs Sonata Verse v1 forced alignment in the background when enabled and the active sheet
-    /// is plain text, decoding audio via `Player::decode_mono_pcm_window` (with local ffmpeg
-    /// fallback). Never overwrites synced lyrics.
-    fn maybe_align_plain_with_verse(&mut self, cx: &mut Context<Self>) {
-        if !self.settings.read(cx).ai_verse_enabled() {
-            return;
-        }
-        if self.state != LyricsState::Ready {
-            return;
-        }
-        let Some(id) = self.following.clone().filter(|id| !id.is_station()) else {
-            return;
-        };
-        let Some(hit) = self.current() else {
-            return;
-        };
-        let music::Lyrics::Plain { text, .. } = &hit.lyrics else {
-            return;
-        };
-        let plain_lines: Vec<String> = text
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(ToOwned::to_owned)
-            .collect();
-        if plain_lines.is_empty() {
-            return;
-        }
-        let (duration_secs, canonical_key) = self
-            .following_query
-            .as_ref()
-            .map(|q| {
-                (
-                    q.duration.as_secs_f64(),
-                    sonata_core::stats::canonical_track_key(&q.title, &q.artist),
-                )
-            })
-            .unwrap_or((0.0, String::new()));
-        let max_dur = Duration::from_secs_f64(if duration_secs > 0.0 {
-            duration_secs.clamp(30.0, 600.0)
-        } else {
-            300.0
-        });
-        let player = self.playback.read(cx).player_for(&id);
-        let local_path = id.local().map(|p| p.to_path_buf());
-        let models = self.models.clone();
-        let cache_db = self.cache_db.clone();
-        let io = self.io.clone();
-        let track_key = id.to_string();
-        let track_key_notify = track_key.clone();
-        let canonical_notify = canonical_key.clone();
-        let chosen_at_start = self.chosen;
-
-        self.verse_task = Some(cx.spawn(async move |this, cx| {
-            let id_bg = id.clone();
-            let worker = io.spawn(async move {
-                let hash = sonata_core::lyrics::align::hash_plain_lyrics(&plain_lines);
-                if let Some(ref db) = cache_db
-                    && let Some(cached) = db.get_verse_alignment(
-                        &track_key,
-                        &hash,
-                        sonata_core::automix::VERSE_MODEL_VERSION,
-                    )
-                    && !cached.is_empty()
-                {
-                    return Ok::<Option<(Vec<sonata_core::lyrics::LyricLine>, bool)>, anyhow::Error>(
-                        Some((cached, false)),
-                    );
-                }
-                if !models.is_model_available(sonata_core::automix::SonataModelKind::Verse) {
-                    return Ok(None);
-                }
-                let decoded = match player {
-                    Some(player) => {
-                        player
-                            .decode_mono_pcm_window(&id_bg, Duration::ZERO, max_dur, 16_000)
-                            .await
-                            .map(|(mono, _, _, _)| mono)
-                    }
-                    None => Err(anyhow::anyhow!("no playback engine for track")),
-                };
-                let mono = match decoded {
-                    Ok(mono) => mono,
-                    Err(player_err) => {
-                        if let Some(path) = local_path {
-                            let path_str = path.to_string_lossy().into_owned();
-                            sonata_runtime::automix::decode_audio_16k_mono_ffmpeg(
-                                &path_str,
-                                &[],
-                                duration_secs,
-                            )
-                            .await
-                            .map_err(|err| anyhow::anyhow!("{err}"))?
-                        } else {
-                            return Err(player_err);
-                        }
-                    }
-                };
-                let (mel_16k, frames) = sonata_core::automix::dsp::compute_verse_mel_16k(&mono);
-                if frames == 0 {
-                    return Ok(None);
-                }
-                let (log_probs, out_frames) =
-                    models.infer_verse_chunked_blocking(mel_16k, frames).await?;
-                let aligned = sonata_core::lyrics::align::align_plain_lyrics_with_verse(
-                    &plain_lines,
-                    &log_probs,
-                    out_frames,
-                    sonata_core::automix::VERSE_OUTPUT_FPS,
-                    0.0,
-                )?;
-                if let Some(ref db) = cache_db {
-                    db.set_verse_alignment(
-                        &track_key,
-                        &hash,
-                        sonata_core::automix::VERSE_MODEL_VERSION,
-                        &aligned,
-                    );
-                }
-                Ok(Some((aligned, true)))
-            });
-
-            match join(worker).await {
-                Ok(Some((aligned, freshly_persisted))) if !aligned.is_empty() => {
-                    let synced = convert_aligned_lyrics(aligned);
-                    this.update(cx, |this, cx| {
-                        if this.following.as_ref() != Some(&id) || this.chosen != chosen_at_start {
-                            return;
-                        }
-                        if let Some(hit) = this.hits.get_mut(this.chosen)
-                            && matches!(hit.lyrics, music::Lyrics::Plain { .. })
-                        {
-                            hit.lyrics = synced;
-                            this.aligned_by_verse = true;
-                            this.revision = this.revision.wrapping_add(1);
-                            log::info!("lyrics: aligned plain lyrics with Sonata Verse v1 for {id}");
-                            cx.notify();
-                            if freshly_persisted && cx.has_global::<crate::Sonata>() {
-                                let analyzer = crate::Sonata::global(cx).model_analyzer.clone();
-                                analyzer.update(cx, |m, cx| {
-                                    m.report_external_update(
-                                        sonata_core::automix::SonataModelKind::Verse,
-                                        track_key_notify,
-                                        canonical_notify,
-                                        cx,
-                                    );
-                                });
-                            }
-                        }
-                    })
-                    .ok();
-                }
-                Ok(_) => {}
-                Err(err) => {
-                    log::debug!("lyrics: Verse v1 alignment skipped for {id}: {err:#}");
-                }
-            }
-        }));
     }
 
     fn pin(&mut self, ranked: Vec<LyricsHit>, displayed: Option<&LyricsHit>) {
@@ -1476,54 +1280,6 @@ fn query_for(track: &Track, key: Option<TrackKey>) -> LyricsQuery {
         duration: track.duration,
         track: key,
     }
-}
-
-fn duration_from_secs_f64(secs: f64) -> Duration {
-    if secs.is_finite() && secs > 0.0 {
-        Duration::from_secs_f64(secs)
-    } else {
-        Duration::ZERO
-    }
-}
-
-fn convert_aligned_lyrics(lines: Vec<sonata_core::lyrics::LyricLine>) -> music::Lyrics {
-    let converted: Arc<[LyricsLine]> = lines
-        .into_iter()
-        .map(|line| {
-            let words = (!line.words.is_empty()).then(|| {
-                line.words
-                    .into_iter()
-                    .map(|w| {
-                        let start = duration_from_secs_f64(w.start_secs);
-                        let end = w
-                            .end_secs
-                            .map(duration_from_secs_f64)
-                            .filter(|d| *d >= start)
-                            .unwrap_or_else(|| start + Duration::from_millis(350));
-                        LyricsWord {
-                            start,
-                            end,
-                            text: w.text,
-                        }
-                    })
-                    .collect()
-            });
-            let voice = match line.voice {
-                sonata_core::lyrics::LyricVoice::Lead => Voice::Lead,
-                sonata_core::lyrics::LyricVoice::Counter => Voice::Counter,
-            };
-            LyricsLine {
-                start: duration_from_secs_f64(line.time_secs),
-                end: None,
-                text: line.text,
-                romanized: None,
-                words,
-                secondary: Vec::new(),
-                voice,
-            }
-        })
-        .collect();
-    music::Lyrics::Synced { lines: converted }
 }
 
 #[cfg(test)]

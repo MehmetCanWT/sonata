@@ -192,23 +192,3 @@ Contains the complete track lyrics sheet for rich synced overlays:
   "on-scroll-down": "playerctl -p sonata previous"
 }
 ```
-
----
-
-## 3. Sonata Connect (LAN Remote Control & Queue Handoff)
-
-`sonata-desktop` and `sonata` (TUI) host a local LAN discovery broadcaster and HTTP/JSON control server when Sonata Connect is enabled:
-
-- **UDP discovery broadcast**: port `45389` (`ConnectBeacon` JSON payload every ~2 seconds).
-- **HTTP/JSON control server**: binds TCP port `45390` by default (automatically falling back to an ephemeral port if `45390` is already held by another local Sonata instance).
-- **Endpoints**:
-  - `GET /connect/info` — device identity, protocol version, and PIN requirement flag.
-  - `POST /connect/pair` — 6-digit PIN pairing exchange returning the per-device 64-hex HMAC token.
-  - `GET /connect/state` — live playback snapshot (`playing`, `position_secs`, `duration_secs`, `volume` `0..=100`, active track metadata, and queue).
-  - `POST /connect/command` — HMAC-SHA1 authenticated (`X-Sonata-Device-Id`, lowercase hex `X-Sonata-Signature` over raw request body) `snake_case` commands (`play`, `pause`, `next`, `prev`, `seek_absolute`, `set_volume`, `transfer_queue`).
-
-On Linux hosts with an active firewall (such as `ufw`), allow LAN TCP traffic to port `45390`:
-
-```sh
-sudo ufw allow from 192.168.1.0/24 to any port 45390 proto tcp comment 'Sonata Connect'
-```

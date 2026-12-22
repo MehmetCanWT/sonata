@@ -5,11 +5,12 @@ use std::time::{Duration, Instant};
 use gpui::{App, Context, Entity, EventEmitter, Task};
 use music::{Player, Track, TrackId};
 use sonata_core::automix::{
-    AutomixInferenceBackend, AutomixInferenceError, CadenceOutput, MOTIF_MODEL_VERSION,
-    SonataModelKind, TrackAnalysis, analyze_track_mel_with_cadence, dsp, merge_track_analyses,
-    rebase_window_analysis,
+    AutomixInferenceBackend, AutomixInferenceError, BEAT_THIS_MODEL_VERSION, BeatThisOutput,
+    CLAP_AUDIO_MODEL_VERSION, HfUpdateStatus, SileroVadOutput, SonataModelKind, TrackAnalysis,
+    analyze_track_mel_with_beat_this, dsp, merge_track_analyses, rebase_window_analysis,
 };
 use sonata_core::cache::CacheDb;
+use sonata_core::discovery::profile::encode_embedding_fp16;
 use sonata_core::stats::canonical_track_key;
 use sonata_runtime::models::SonataModelsOwner;
 
@@ -19,7 +20,7 @@ const FAILURE_COOLDOWN: Duration = Duration::from_secs(10 * 60);
 const WINDOW_SECS: f64 = 45.0;
 const WARMUP_DELAY: Duration = Duration::from_millis(500);
 
-/// Event emitted whenever Cadence, Motif, or Verse writes a fresh analysis result.
+/// Event emitted whenever Beat This! or CLAP writes a fresh analysis result.
 #[derive(Clone, Debug)]
 pub struct ModelAnalysisUpdated {
     pub kind: SonataModelKind,
@@ -27,29 +28,40 @@ pub struct ModelAnalysisUpdated {
     pub canonical_key: String,
 }
 
-struct CadenceOnlyBackend<'a>(&'a SonataModelsOwner);
+struct BeatThisSileroBackend<'a>(&'a SonataModelsOwner);
 
-impl AutomixInferenceBackend for CadenceOnlyBackend<'_> {
+impl AutomixInferenceBackend for BeatThisSileroBackend<'_> {
     fn is_available(&self) -> bool {
-        self.0.is_model_available(SonataModelKind::Cadence)
+        self.0.is_model_available(SonataModelKind::BeatThis)
     }
 
-    fn run_cadence(
+    fn run_beat_this(
         &self,
         mel: &[f32],
         frames: usize,
         _n_mels: usize,
-    ) -> Result<CadenceOutput, AutomixInferenceError> {
+    ) -> Result<BeatThisOutput, AutomixInferenceError> {
         self.0
-            .infer_cadence(mel, frames)
-            .map_err(|err| AutomixInferenceError::inference_failed("cadence", format!("{err:#}")))
+            .infer_beat_this(mel, frames)
+            .map_err(|err| AutomixInferenceError::inference_failed("beat_this", format!("{err:#}")))
+    }
+
+    fn run_silero_vad(&self, mono_16k: &[f32]) -> Result<SileroVadOutput, AutomixInferenceError> {
+        if !self.0.is_model_available(SonataModelKind::SileroVad) {
+            return Err(AutomixInferenceError::unavailable(
+                "Silero VAD model unavailable",
+            ));
+        }
+        self.0.infer_silero_vad(mono_16k).map_err(|err| {
+            AutomixInferenceError::inference_failed("silero_vad", format!("{err:#}"))
+        })
     }
 }
 
-/// Runs Sonata Cadence v1 (`track_analysis`) and Motif v2 (`motif_analysis`) in the background
-/// for local, vault-cached, and streaming tracks via `Player::decode_mono_pcm_window` (with local
-/// ffmpeg fallback), computing the shared 128-bin Slaney Mel spectrogram once per window and
-/// caching results in the shared `CacheDb` without blocking playback.
+/// Runs the auto-updating 3-model Hugging Face Sonata stack (`BeatThis`, `SileroVad`, `ClapAudio`)
+/// in the background for local, vault-cached, and streaming tracks via
+/// `Player::decode_mono_pcm_window` (with local ffmpeg fallback), caching results in the shared
+/// `CacheDb` without blocking playback.
 pub struct ModelAnalyzer {
     playback: Entity<Playback>,
     queue: Entity<Queue>,
@@ -68,6 +80,9 @@ pub struct ModelAnalyzer {
     next_active_key: Option<String>,
     warmup_task: Option<Task<()>>,
     warming_up: bool,
+    hf_sync_task: Option<Task<()>>,
+    hf_syncing: bool,
+    last_sync_summary: Option<String>,
 }
 
 impl EventEmitter<ModelAnalysisUpdated> for ModelAnalyzer {}
@@ -81,12 +96,14 @@ struct AnalysisTarget {
 }
 
 struct AnalysisOutcome {
-    cadence_saved: bool,
-    motif_saved: bool,
-    cadence_err: Option<String>,
-    motif_err: Option<String>,
-    cadence_skip: Option<String>,
-    motif_skip: Option<String>,
+    beat_this_saved: bool,
+    clap_saved: bool,
+    beat_this_err: Option<String>,
+    clap_err: Option<String>,
+    beat_this_skip: Option<String>,
+    clap_skip: Option<String>,
+    silero_skip: Option<String>,
+    silero_ran: bool,
     decode_err: Option<String>,
 }
 
@@ -113,7 +130,11 @@ impl ModelAnalyzer {
             this.maybe_analyze(cx);
         })
         .detach();
-        Self {
+        let auto_update = {
+            let s = settings.read(cx);
+            s.ai_hf_auto_update_models() && !s.offline_mode()
+        };
+        let mut this = Self {
             playback,
             queue,
             settings,
@@ -131,7 +152,14 @@ impl ModelAnalyzer {
             next_active_key: None,
             warmup_task: None,
             warming_up: false,
+            hf_sync_task: None,
+            hf_syncing: false,
+            last_sync_summary: None,
+        };
+        if auto_update {
+            this.sync_hf_models(false, cx);
         }
+        this
     }
 
     pub fn last_error(&self, kind: SonataModelKind) -> Option<&str> {
@@ -146,8 +174,16 @@ impl ModelAnalyzer {
         self.warming_up
     }
 
-    /// Broadcasts an external analysis update (such as Verse v1 alignment from `Lyrics`) and
-    /// clears any stale error/skip diagnostics for that model.
+    pub fn is_syncing(&self) -> bool {
+        self.hf_syncing
+    }
+
+    pub fn last_sync_summary(&self) -> Option<&str> {
+        self.last_sync_summary.as_deref()
+    }
+
+    /// Broadcasts an external analysis update and clears any stale error/skip diagnostics for
+    /// that model.
     pub fn report_external_update(
         &mut self,
         kind: SonataModelKind,
@@ -165,6 +201,92 @@ impl ModelAnalyzer {
         cx.notify();
     }
 
+    /// Synchronizes `ClapAudio`, `BeatThis`, and `SileroVad` against Hugging Face in the
+    /// background, unloading cached ONNX sessions for any updated revision.
+    pub fn sync_hf_models(&mut self, force: bool, cx: &mut Context<Self>) {
+        if self.hf_syncing {
+            return;
+        }
+        self.hf_syncing = true;
+        self.last_sync_summary = Some("Syncing Hugging Face models...".to_owned());
+        cx.notify();
+
+        let models = self.models.clone();
+        let io = self.io.clone();
+        self.hf_sync_task = Some(cx.spawn(async move |this, cx| {
+            let worker = io.spawn(async move {
+                let client = reqwest::Client::builder()
+                    .user_agent(sonata_core::SONATA_REPO_USER_AGENT)
+                    .build()
+                    .unwrap_or_default();
+                Ok(models.sync_hf_models(&client, force).await)
+            });
+
+            let result = join(worker).await;
+            this.update(cx, |this, cx| {
+                this.hf_syncing = false;
+                match result {
+                    Ok(results) => {
+                        let mut updated = 0usize;
+                        let mut installed = 0usize;
+                        let mut up_to_date = 0usize;
+                        let mut skipped = 0usize;
+                        let mut failed = 0usize;
+                        let mut changed_kinds = HashSet::new();
+                        for res in results {
+                            match res.status {
+                                HfUpdateStatus::Updated => {
+                                    updated += 1;
+                                    this.last_error.remove(&res.kind);
+                                    this.last_skip_reason.remove(&res.kind);
+                                    changed_kinds.insert(res.kind);
+                                }
+                                HfUpdateStatus::Installed => {
+                                    installed += 1;
+                                    this.last_error.remove(&res.kind);
+                                    this.last_skip_reason.remove(&res.kind);
+                                    changed_kinds.insert(res.kind);
+                                }
+                                HfUpdateStatus::UpToDate => up_to_date += 1,
+                                HfUpdateStatus::SkippedCooldown => skipped += 1,
+                                HfUpdateStatus::Failed => {
+                                    failed += 1;
+                                    this.last_error.insert(res.kind, res.message);
+                                }
+                            }
+                        }
+                        if !changed_kinds.is_empty() {
+                            this.cooldown_until
+                                .retain(|(_, kind), _| !changed_kinds.contains(kind));
+                            this.analyzed.clear();
+                        }
+                        let summary = if failed > 0 {
+                            format!(
+                                "HF sync: {installed} new, {updated} updated, {up_to_date} ok, {skipped} skipped, {failed} failed"
+                            )
+                        } else {
+                            format!(
+                                "HF sync: {installed} new, {updated} updated, {up_to_date} ok, {skipped} skipped"
+                            )
+                        };
+                        log::info!("models: {summary}");
+                        this.last_sync_summary = Some(summary);
+                        if !changed_kinds.is_empty() {
+                            this.maybe_analyze(cx);
+                        }
+                    }
+                    Err(err) => {
+                        let msg = format!("HF sync failed: {err:#}");
+                        log::debug!("models: {msg}");
+                        this.last_sync_summary = Some(msg);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     fn on_cooldown(&self, track_id: &str, kind: SonataModelKind, now: Instant) -> bool {
         self.cooldown_until
             .get(&(track_id.to_owned(), kind))
@@ -173,7 +295,7 @@ impl ModelAnalyzer {
 
     fn enabled_flags(&self, cx: &App) -> (bool, bool) {
         let settings = self.settings.read(cx);
-        (settings.ai_cadence_enabled(), settings.ai_motif_enabled())
+        (settings.ai_beat_this_enabled(), settings.ai_clap_enabled())
     }
 
     fn maybe_analyze(&mut self, cx: &mut Context<Self>) {
@@ -182,8 +304,8 @@ impl ModelAnalyzer {
     }
 
     fn maybe_analyze_current(&mut self, cx: &mut Context<Self>) {
-        let (cadence_enabled, motif_enabled) = self.enabled_flags(cx);
-        if !cadence_enabled && !motif_enabled {
+        let (beat_this_enabled, clap_enabled) = self.enabled_flags(cx);
+        if !beat_this_enabled && !clap_enabled {
             return;
         }
         let Some(track) = self.playback.read(cx).shown_track(cx) else {
@@ -208,8 +330,8 @@ impl ModelAnalyzer {
                 start_secs,
                 player,
             },
-            cadence_enabled,
-            motif_enabled,
+            beat_this_enabled,
+            clap_enabled,
             cx,
         );
         if let Some((key, task)) = spawned {
@@ -221,8 +343,8 @@ impl ModelAnalyzer {
     }
 
     fn maybe_analyze_next(&mut self, cx: &mut Context<Self>) {
-        let (cadence_enabled, motif_enabled) = self.enabled_flags(cx);
-        if !cadence_enabled && !motif_enabled {
+        let (beat_this_enabled, clap_enabled) = self.enabled_flags(cx);
+        if !beat_this_enabled && !clap_enabled {
             return;
         }
         let Some(track) = self.queue.read(cx).upcoming().next().cloned() else {
@@ -240,8 +362,8 @@ impl ModelAnalyzer {
                 start_secs: 0.0,
                 player,
             },
-            cadence_enabled,
-            motif_enabled,
+            beat_this_enabled,
+            clap_enabled,
             cx,
         );
         if let Some((key, task)) = spawned {
@@ -255,23 +377,24 @@ impl ModelAnalyzer {
     fn spawn_target_analysis(
         &mut self,
         target: AnalysisTarget,
-        cadence_enabled: bool,
-        motif_enabled: bool,
+        beat_this_enabled: bool,
+        clap_enabled: bool,
         cx: &mut Context<Self>,
     ) -> Option<(String, Task<()>)> {
         let track_id = target.id.to_string();
         let now = Instant::now();
-        let want_cadence =
-            cadence_enabled && !self.on_cooldown(&track_id, SonataModelKind::Cadence, now);
-        let want_motif = motif_enabled && !self.on_cooldown(&track_id, SonataModelKind::Motif, now);
-        if !want_cadence && !want_motif {
+        let want_beat_this =
+            beat_this_enabled && !self.on_cooldown(&track_id, SonataModelKind::BeatThis, now);
+        let want_clap =
+            clap_enabled && !self.on_cooldown(&track_id, SonataModelKind::ClapAudio, now);
+        if !want_beat_this && !want_clap {
             return None;
         }
         let role = if target.is_outro { "outro" } else { "intro" };
         let attempt_key = format!(
             "{track_id}:{role}:{}:{}",
-            u8::from(want_cadence),
-            u8::from(want_motif)
+            u8::from(want_beat_this),
+            u8::from(want_clap)
         );
         if self.analyzed.contains(&attempt_key) || self.in_flight.contains(&attempt_key) {
             return None;
@@ -304,8 +427,8 @@ impl ModelAnalyzer {
                     duration_secs,
                     is_outro,
                     start_secs,
-                    want_cadence,
-                    want_motif,
+                    want_beat_this,
+                    want_clap,
                     player,
                     local_path,
                     models,
@@ -329,8 +452,8 @@ impl ModelAnalyzer {
                             &track_id,
                             &canonical_key,
                             &attempt_key,
-                            want_cadence,
-                            want_motif,
+                            want_beat_this,
+                            want_clap,
                             outcome,
                             cx,
                         );
@@ -339,16 +462,16 @@ impl ModelAnalyzer {
                         let msg = format!("{err:#}");
                         log::debug!("models: background analyzer worker failed: {msg}");
                         let until = Instant::now() + FAILURE_COOLDOWN;
-                        if want_cadence {
+                        if want_beat_this {
                             this.last_error
-                                .insert(SonataModelKind::Cadence, msg.clone());
+                                .insert(SonataModelKind::BeatThis, msg.clone());
                             this.cooldown_until
-                                .insert((track_id.clone(), SonataModelKind::Cadence), until);
+                                .insert((track_id.clone(), SonataModelKind::BeatThis), until);
                         }
-                        if want_motif {
-                            this.last_error.insert(SonataModelKind::Motif, msg);
+                        if want_clap {
+                            this.last_error.insert(SonataModelKind::ClapAudio, msg);
                             this.cooldown_until
-                                .insert((track_id.clone(), SonataModelKind::Motif), until);
+                                .insert((track_id.clone(), SonataModelKind::ClapAudio), until);
                         }
                         cx.notify();
                     }
@@ -365,8 +488,8 @@ impl ModelAnalyzer {
         track_id: &str,
         canonical_key: &str,
         attempt_key: &str,
-        want_cadence: bool,
-        want_motif: bool,
+        want_beat_this: bool,
+        want_clap: bool,
         outcome: AnalysisOutcome,
         cx: &mut Context<Self>,
     ) {
@@ -374,67 +497,77 @@ impl ModelAnalyzer {
         let until = Instant::now() + FAILURE_COOLDOWN;
 
         if let Some(err) = outcome.decode_err {
-            if want_cadence {
+            if want_beat_this {
                 self.last_error
-                    .insert(SonataModelKind::Cadence, err.clone());
+                    .insert(SonataModelKind::BeatThis, err.clone());
                 self.cooldown_until
-                    .insert((track_id.to_owned(), SonataModelKind::Cadence), until);
+                    .insert((track_id.to_owned(), SonataModelKind::BeatThis), until);
             }
-            if want_motif {
-                self.last_error.insert(SonataModelKind::Motif, err);
+            if want_clap {
+                self.last_error.insert(SonataModelKind::ClapAudio, err);
                 self.cooldown_until
-                    .insert((track_id.to_owned(), SonataModelKind::Motif), until);
+                    .insert((track_id.to_owned(), SonataModelKind::ClapAudio), until);
             }
             cx.notify();
             return;
         }
 
-        if let Some(reason) = outcome.cadence_skip {
+        if let Some(reason) = outcome.beat_this_skip {
             self.last_skip_reason
-                .insert(SonataModelKind::Cadence, reason);
+                .insert(SonataModelKind::BeatThis, reason);
             changed = true;
         }
-        if let Some(reason) = outcome.motif_skip {
+        if let Some(reason) = outcome.clap_skip {
             self.last_skip_reason
-                .insert(SonataModelKind::Motif, reason);
+                .insert(SonataModelKind::ClapAudio, reason);
             changed = true;
         }
-        if let Some(ref err) = outcome.cadence_err {
+        if let Some(reason) = outcome.silero_skip {
+            self.last_skip_reason
+                .insert(SonataModelKind::SileroVad, reason);
+            changed = true;
+        }
+        if let Some(ref err) = outcome.beat_this_err {
             self.last_error
-                .insert(SonataModelKind::Cadence, err.clone());
+                .insert(SonataModelKind::BeatThis, err.clone());
             self.cooldown_until
-                .insert((track_id.to_owned(), SonataModelKind::Cadence), until);
+                .insert((track_id.to_owned(), SonataModelKind::BeatThis), until);
             changed = true;
         }
-        if let Some(ref err) = outcome.motif_err {
-            self.last_error.insert(SonataModelKind::Motif, err.clone());
+        if let Some(ref err) = outcome.clap_err {
+            self.last_error
+                .insert(SonataModelKind::ClapAudio, err.clone());
             self.cooldown_until
-                .insert((track_id.to_owned(), SonataModelKind::Motif), until);
+                .insert((track_id.to_owned(), SonataModelKind::ClapAudio), until);
             changed = true;
         }
 
-        if outcome.cadence_saved {
-            self.last_error.remove(&SonataModelKind::Cadence);
-            self.last_skip_reason.remove(&SonataModelKind::Cadence);
+        if outcome.beat_this_saved {
+            self.last_error.remove(&SonataModelKind::BeatThis);
+            self.last_skip_reason.remove(&SonataModelKind::BeatThis);
+            if outcome.silero_ran {
+                self.last_error.remove(&SonataModelKind::SileroVad);
+                self.last_skip_reason.remove(&SonataModelKind::SileroVad);
+            }
             cx.emit(ModelAnalysisUpdated {
-                kind: SonataModelKind::Cadence,
+                kind: SonataModelKind::BeatThis,
                 track_id: track_id.to_owned(),
                 canonical_key: canonical_key.to_owned(),
             });
             changed = true;
         }
-        if outcome.motif_saved {
-            self.last_error.remove(&SonataModelKind::Motif);
-            self.last_skip_reason.remove(&SonataModelKind::Motif);
+        if outcome.clap_saved {
+            self.last_error.remove(&SonataModelKind::ClapAudio);
+            self.last_skip_reason.remove(&SonataModelKind::ClapAudio);
             cx.emit(ModelAnalysisUpdated {
-                kind: SonataModelKind::Motif,
+                kind: SonataModelKind::ClapAudio,
                 track_id: track_id.to_owned(),
                 canonical_key: canonical_key.to_owned(),
             });
             changed = true;
         }
 
-        if outcome.cadence_err.is_none() && outcome.motif_err.is_none() {
+        if outcome.beat_this_err.is_none() && outcome.clap_err.is_none() {
             self.analyzed.insert(attempt_key.to_owned());
         }
         if changed {
@@ -443,16 +576,16 @@ impl ModelAnalyzer {
     }
 
     /// Walks liked + history tracks one at a time in the background and computes missing
-    /// Motif v2 embeddings (`model_version == 2`), emitting `ModelAnalysisUpdated` as each
-    /// track completes. Overlapping invocations are ignored.
+    /// CLAP embeddings (`model_version == CLAP_AUDIO_MODEL_VERSION`), emitting
+    /// `ModelAnalysisUpdated` as each track completes. Overlapping invocations are ignored.
     pub fn warm_up_library(&mut self, cx: &mut Context<Self>) {
         if self.warming_up || !cx.has_global::<Sonata>() {
             return;
         }
-        if !self.models.is_model_available(SonataModelKind::Motif) {
+        if !self.models.is_model_available(SonataModelKind::ClapAudio) {
             self.last_skip_reason.insert(
-                SonataModelKind::Motif,
-                "Motif v2 model unavailable or ONNX Runtime missing".to_owned(),
+                SonataModelKind::ClapAudio,
+                "CLAP Audio model unavailable or ONNX Runtime missing".to_owned(),
             );
             cx.notify();
             return;
@@ -473,7 +606,8 @@ impl ModelAnalyzer {
                     return;
                 };
                 let tid = id.to_string();
-                if !seen.insert(tid.clone()) || self.on_cooldown(&tid, SonataModelKind::Motif, now)
+                if !seen.insert(tid.clone())
+                    || self.on_cooldown(&tid, SonataModelKind::ClapAudio, now)
                 {
                     return;
                 }
@@ -508,8 +642,10 @@ impl ModelAnalyzer {
                     let db = cache_db.clone();
                     let tid = track_id.clone();
                     io.spawn_blocking(move || {
-                        db.get_motif_analysis(&tid)
-                            .is_some_and(|m| m.model_version == MOTIF_MODEL_VERSION)
+                        db.get_clap_embedding(&tid)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|m| m.model_version == CLAP_AUDIO_MODEL_VERSION)
                     })
                     .await
                     .unwrap_or(true)
@@ -546,11 +682,11 @@ impl ModelAnalyzer {
 
                 let keep_going = this
                     .update(cx, |this, cx| match outcome {
-                        Ok(out) if out.motif_saved => {
-                            this.last_error.remove(&SonataModelKind::Motif);
-                            this.last_skip_reason.remove(&SonataModelKind::Motif);
+                        Ok(out) if out.clap_saved => {
+                            this.last_error.remove(&SonataModelKind::ClapAudio);
+                            this.last_skip_reason.remove(&SonataModelKind::ClapAudio);
                             cx.emit(ModelAnalysisUpdated {
-                                kind: SonataModelKind::Motif,
+                                kind: SonataModelKind::ClapAudio,
                                 track_id,
                                 canonical_key,
                             });
@@ -558,19 +694,19 @@ impl ModelAnalyzer {
                         }
                         Ok(out) => {
                             let until = Instant::now() + FAILURE_COOLDOWN;
-                            if let Some(err) = out.decode_err.or(out.motif_err) {
-                                this.last_error.insert(SonataModelKind::Motif, err);
+                            if let Some(err) = out.decode_err.or(out.clap_err) {
+                                this.last_error.insert(SonataModelKind::ClapAudio, err);
                                 this.cooldown_until
-                                    .insert((track_id, SonataModelKind::Motif), until);
+                                    .insert((track_id, SonataModelKind::ClapAudio), until);
                                 cx.notify();
                             }
                         }
                         Err(err) => {
                             let until = Instant::now() + FAILURE_COOLDOWN;
                             this.last_error
-                                .insert(SonataModelKind::Motif, format!("{err:#}"));
+                                .insert(SonataModelKind::ClapAudio, format!("{err:#}"));
                             this.cooldown_until
-                                .insert((track_id, SonataModelKind::Motif), until);
+                                .insert((track_id, SonataModelKind::ClapAudio), until);
                             cx.notify();
                         }
                     })
@@ -583,7 +719,7 @@ impl ModelAnalyzer {
             }
             this.update(cx, |this, cx| {
                 this.warming_up = false;
-                log::info!("models: warm-up complete ({processed} Motif v2 tracks processed)");
+                log::info!("models: warm-up complete ({processed} CLAP tracks processed)");
                 cx.notify();
             })
             .ok();
@@ -591,7 +727,7 @@ impl ModelAnalyzer {
     }
 }
 
-fn cadence_window_cached(
+fn beat_this_window_cached(
     existing: Option<&TrackAnalysis>,
     is_outro: bool,
     window_start_secs: f64,
@@ -599,6 +735,9 @@ fn cadence_window_cached(
     let Some(existing) = existing else {
         return false;
     };
+    if existing.model_version != Some(BEAT_THIS_MODEL_VERSION) {
+        return false;
+    }
     if is_outro {
         existing.outro_start_secs.is_some()
             && existing
@@ -620,53 +759,68 @@ async fn analyze_window_job(
     duration_secs: f64,
     is_outro: bool,
     start_secs: f64,
-    want_cadence: bool,
-    want_motif: bool,
+    want_beat_this: bool,
+    want_clap: bool,
     player: Option<Arc<dyn Player>>,
     local_path: Option<std::path::PathBuf>,
     models: Arc<SonataModelsOwner>,
     cache_db: Option<Arc<CacheDb>>,
 ) -> Result<AnalysisOutcome, anyhow::Error> {
-    let existing_cadence = if want_cadence {
+    let existing_beat_this = if want_beat_this {
         cache_db
             .as_ref()
             .and_then(|db| db.get_track_analysis(&track_id))
     } else {
         None
     };
-    let need_cadence =
-        want_cadence && !cadence_window_cached(existing_cadence.as_ref(), is_outro, start_secs);
-    let need_motif = want_motif
+    let need_beat_this = want_beat_this
+        && !beat_this_window_cached(existing_beat_this.as_ref(), is_outro, start_secs);
+    let need_clap = want_clap
         && !cache_db.as_ref().is_some_and(|db| {
-            db.get_motif_analysis(&track_id)
-                .is_some_and(|m| m.model_version == MOTIF_MODEL_VERSION)
+            db.get_clap_embedding(&track_id)
+                .ok()
+                .flatten()
+                .is_some_and(|m| m.model_version == CLAP_AUDIO_MODEL_VERSION)
         });
 
     let mut outcome = AnalysisOutcome {
-        cadence_saved: false,
-        motif_saved: false,
-        cadence_err: None,
-        motif_err: None,
-        cadence_skip: None,
-        motif_skip: None,
+        beat_this_saved: false,
+        clap_saved: false,
+        beat_this_err: None,
+        clap_err: None,
+        beat_this_skip: None,
+        clap_skip: None,
+        silero_skip: None,
+        silero_ran: false,
         decode_err: None,
     };
-    if !need_cadence && !need_motif {
+    if !need_beat_this && !need_clap {
         return Ok(outcome);
     }
 
-    let cadence_avail = need_cadence && models.is_model_available(SonataModelKind::Cadence);
-    let motif_avail = need_motif && models.is_model_available(SonataModelKind::Motif);
-    if need_cadence && !cadence_avail {
-        outcome.cadence_skip = Some("Cadence v1 model unavailable".to_owned());
+    let beat_this_avail = need_beat_this && models.is_model_available(SonataModelKind::BeatThis);
+    let silero_avail = beat_this_avail && models.is_model_available(SonataModelKind::SileroVad);
+    let clap_avail = need_clap && models.is_model_available(SonataModelKind::ClapAudio);
+    if need_beat_this && !beat_this_avail {
+        outcome.beat_this_skip = Some("Beat This! model unavailable".to_owned());
     }
-    if need_motif && !motif_avail {
-        outcome.motif_skip = Some("Motif v2 model unavailable".to_owned());
+    if beat_this_avail && !silero_avail {
+        outcome.silero_skip = Some("Silero VAD model unavailable".to_owned());
     }
-    if !cadence_avail && !motif_avail {
+    if need_clap && !clap_avail {
+        outcome.clap_skip = Some("CLAP Audio model unavailable".to_owned());
+    }
+    if !beat_this_avail && !clap_avail {
         return Ok(outcome);
     }
 
+    // Decode at 48 kHz when CLAP is needed so it keeps full bandwidth and Beat This!/Silero
+    // downsample from the same decoded window; otherwise decode directly at 22.05 kHz.
+    let target_rate = if clap_avail {
+        dsp::CLAP_SAMPLE_RATE
+    } else {
+        dsp::SONATA_MEL_SAMPLE_RATE
+    };
     let decoded = match player {
         Some(player) => {
             player
@@ -674,32 +828,54 @@ async fn analyze_window_job(
                     &id,
                     Duration::from_secs_f64(start_secs.max(0.0)),
                     Duration::from_secs_f64(WINDOW_SECS),
-                    dsp::SONATA_MEL_SAMPLE_RATE,
+                    target_rate,
                 )
                 .await
         }
         None => Err(anyhow::anyhow!("no playback engine for track")),
     };
 
-    let (mono_22k, actual_start_secs, window_dur, full_dur) = match decoded {
-        Ok(tuple) => tuple,
+    let (pcm, pcm_rate, actual_start_secs, window_dur, full_dur) = match decoded {
+        Ok((pcm, actual_start, win_dur, full_dur)) => {
+            (pcm, target_rate, actual_start, win_dur, full_dur)
+        }
         Err(player_err) => {
             if let Some(path) = local_path {
                 let path_str = path.to_string_lossy().into_owned();
-                let window = sonata_runtime::automix::decode_audio_window_ffmpeg(
-                    &path_str,
-                    &[],
-                    is_outro,
-                    duration_secs,
-                )
-                .await
-                .map_err(|err| anyhow::anyhow!("{err}"))?;
-                (
-                    window.mono_22050,
-                    window.window_start_secs,
-                    window.window_duration_secs,
-                    duration_secs,
-                )
+                if clap_avail {
+                    let mono_48k = sonata_runtime::automix::decode_audio_clap_ffmpeg(
+                        &path_str,
+                        &[],
+                        start_secs.max(0.0),
+                        WINDOW_SECS,
+                    )
+                    .await
+                    .map_err(|err| anyhow::anyhow!("{err}"))?;
+                    let win_dur = mono_48k.len() as f64 / f64::from(dsp::CLAP_SAMPLE_RATE);
+                    (
+                        mono_48k,
+                        dsp::CLAP_SAMPLE_RATE,
+                        start_secs.max(0.0),
+                        win_dur,
+                        duration_secs,
+                    )
+                } else {
+                    let window = sonata_runtime::automix::decode_audio_window_ffmpeg(
+                        &path_str,
+                        &[],
+                        is_outro,
+                        duration_secs,
+                    )
+                    .await
+                    .map_err(|err| anyhow::anyhow!("{err}"))?;
+                    (
+                        window.mono_22050,
+                        dsp::SONATA_MEL_SAMPLE_RATE,
+                        window.window_start_secs,
+                        window.window_duration_secs,
+                        duration_secs,
+                    )
+                }
             } else {
                 outcome.decode_err = Some(format!("{player_err:#}"));
                 return Ok(outcome);
@@ -717,85 +893,123 @@ async fn analyze_window_job(
     let track_id_bg = track_id.clone();
     let models_bg = models.clone();
     let computed = tokio::task::spawn_blocking(move || {
-        let (mel, frames) = dsp::compute_sonata_mel_128(&mono_22k);
-        if frames == 0 {
-            return (
-                cadence_avail.then(|| Err("audio too short for mel frames".to_owned())),
-                motif_avail.then(|| Err("audio too short for mel frames".to_owned())),
-            );
-        }
-        let loudness_rms_db = dsp::compute_rms_db(&mono_22k);
-        let cadence_res = if cadence_avail {
-            let backend = CadenceOnlyBackend(&models_bg);
-            Some(
-                analyze_track_mel_with_cadence(
-                    &track_id_bg,
-                    &mono_22k,
-                    &mel,
-                    frames,
-                    window_dur,
-                    loudness_rms_db,
-                    &backend,
+        let beat_this_res = if beat_this_avail {
+            let mono_22k_owned;
+            let mono_22k = if pcm_rate == dsp::SONATA_MEL_SAMPLE_RATE {
+                &pcm
+            } else {
+                mono_22k_owned =
+                    dsp::downmix_and_resample_mono(&pcm, pcm_rate, 1, dsp::SONATA_MEL_SAMPLE_RATE);
+                &mono_22k_owned
+            };
+            let (mel, frames) = dsp::compute_sonata_mel_128(mono_22k);
+            if frames == 0 {
+                Some(Err("audio too short for Beat This! mel frames".to_owned()))
+            } else {
+                let mono_16k = if silero_avail {
+                    dsp::downmix_and_resample_mono(&pcm, pcm_rate, 1, dsp::SILERO_SAMPLE_RATE)
+                } else {
+                    Vec::new()
+                };
+                let loudness_rms_db = dsp::compute_rms_db(mono_22k);
+                let backend = BeatThisSileroBackend(&models_bg);
+                Some(
+                    analyze_track_mel_with_beat_this(
+                        &track_id_bg,
+                        mono_22k,
+                        &mono_16k,
+                        &mel,
+                        frames,
+                        window_dur,
+                        loudness_rms_db,
+                        &backend,
+                    )
+                    .map(|raw| rebase_window_analysis(raw, actual_start_secs, full_duration_secs))
+                    .map_err(|err| format!("{err}")),
                 )
-                .map(|raw| rebase_window_analysis(raw, actual_start_secs, full_duration_secs))
-                .map_err(|err| format!("{err}")),
-            )
+            }
         } else {
             None
         };
-        let motif_res = if motif_avail {
-            Some(
-                models_bg
-                    .infer_motif(&mel, frames)
-                    .map_err(|err| format!("{err:#}")),
-            )
+
+        let clap_res = if clap_avail {
+            let (clap_mel, clap_frames) = dsp::compute_clap_mel_64(&pcm);
+            if clap_frames == 0 {
+                Some(Err("audio too short for CLAP mel frames".to_owned()))
+            } else {
+                Some(
+                    models_bg
+                        .infer_clap_audio(&clap_mel, clap_frames)
+                        .map_err(|err| format!("{err:#}")),
+                )
+            }
         } else {
             None
         };
-        (cadence_res, motif_res)
+        (beat_this_res, clap_res)
     })
     .await
     .map_err(|err| anyhow::anyhow!("model analyzer task panicked: {err}"))?;
 
-    if let Some(cadence_res) = computed.0 {
-        match cadence_res {
+    if let Some(beat_this_res) = computed.0 {
+        match beat_this_res {
             Ok(rebased) => {
+                outcome.silero_ran = silero_avail && !rebased.vocal_activity.is_empty();
                 if let Some(ref db) = cache_db {
-                    let final_analysis = match existing_cadence {
-                        Some(existing) => merge_track_analyses(existing, rebased, is_outro),
-                        None => rebased,
+                    let final_analysis = match existing_beat_this {
+                        Some(existing)
+                            if existing.model_version == Some(BEAT_THIS_MODEL_VERSION) =>
+                        {
+                            merge_track_analyses(existing, rebased, is_outro)
+                        }
+                        _ => rebased,
                     };
                     db.set_track_analysis_with_key(&final_analysis, &canonical_key);
-                    outcome.cadence_saved = true;
+                    outcome.beat_this_saved = true;
                 }
             }
             Err(err) => {
-                log::debug!("models: Cadence v1 failed for {track_name}: {err}");
-                outcome.cadence_err = Some(err);
+                log::debug!("models: Beat This! failed for {track_name}: {err}");
+                outcome.beat_this_err = Some(err);
             }
         }
     }
-    if let Some(motif_res) = computed.1 {
-        match motif_res {
-            Ok(motif) => {
+    if let Some(clap_res) = computed.1 {
+        match clap_res {
+            Ok(clap) => {
                 if let Some(ref db) = cache_db {
-                    db.set_motif_analysis_with_key(&track_id, &canonical_key, &motif);
-                    outcome.motif_saved = true;
+                    let fp16 = encode_embedding_fp16(&clap.embedding);
+                    let anchors_json = serde_json::to_string(&clap.top_anchors)
+                        .unwrap_or_else(|_| "[]".to_owned());
+                    match db.upsert_clap_embedding(
+                        &track_id,
+                        &canonical_key,
+                        clap.model_version,
+                        &fp16,
+                        &anchors_json,
+                    ) {
+                        Ok(()) => outcome.clap_saved = true,
+                        Err(err) => {
+                            log::debug!("models: CLAP cache write failed for {track_name}: {err}");
+                            outcome.clap_err = Some(err.to_string());
+                        }
+                    }
                 }
             }
             Err(err) => {
-                log::debug!("models: Motif v2 failed for {track_name}: {err}");
-                outcome.motif_err = Some(err);
+                log::debug!("models: CLAP failed for {track_name}: {err}");
+                outcome.clap_err = Some(err);
             }
         }
     }
-    if outcome.cadence_saved || outcome.motif_saved {
+    if outcome.beat_this_saved || outcome.clap_saved {
         log::info!(
-            "models: analyzed {} (role={}, cadence={}, motif={})",
+            "models: analyzed {} (role={}, beat_this={}, silero={}, clap={})",
             track_name,
             if is_outro { "outro" } else { "intro" },
-            outcome.cadence_saved,
-            outcome.motif_saved
+            outcome.beat_this_saved,
+            outcome.silero_ran,
+            outcome.clap_saved
         );
     }
     Ok(outcome)

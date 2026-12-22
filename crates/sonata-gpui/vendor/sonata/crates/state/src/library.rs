@@ -5685,15 +5685,46 @@ fn record_track_feedback(track: &Track, liked: bool, io: &Io, cx: &App) {
     let Some(id) = track.id.as_ref() else {
         return;
     };
-    let Some(stats_db) = crate::Sonata::global(cx).stats_db.clone() else {
+    let sonata = crate::Sonata::global(cx);
+    let Some(stats_db) = sonata.stats_db.clone() else {
         return;
     };
+    let clap_enabled = liked && sonata.settings.read(cx).ai_clap_enabled();
+    let cache_db = clap_enabled.then(|| sonata.cache_db.clone()).flatten();
+    let scope = sonata
+        .session
+        .read(cx)
+        .provider_slug()
+        .unwrap_or("local")
+        .to_owned();
+    let local_hour = jiff::ZonedDateTime::now().hour().clamp(0, 23) as u8;
     let tid = id.to_string();
     let title = track.name.clone();
     let artist = track.artists.to_string();
-    drop(io.spawn_blocking(move || {
-        if let Err(err) = stats_db.set_track_feedback(&tid, &title, &artist, liked, false) {
-            log::debug!("library: failed to sync track feedback to stats_db: {err}");
+    drop(io.spawn(async move {
+        let fb_db = stats_db.clone();
+        let fb_tid = tid.clone();
+        let ok = tokio::task::spawn_blocking(move || {
+            match fb_db.set_track_feedback(&fb_tid, &title, &artist, liked, false) {
+                Ok(()) => true,
+                Err(err) => {
+                    log::debug!("library: failed to sync track feedback to stats_db: {err}");
+                    false
+                }
+            }
+        })
+        .await
+        .unwrap_or(false);
+        if ok && clap_enabled {
+            sonata_runtime::personal_mixes::update_desktop_taste_from_event(
+                stats_db.as_ref().clone(),
+                cache_db.as_deref().cloned(),
+                tid,
+                "liked",
+                Some(local_hour),
+                scope,
+            )
+            .await;
         }
     }));
 }

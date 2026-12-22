@@ -108,13 +108,11 @@ fun NowPlayingOptionsMenu(
     romanizationEnabled: Boolean = false,
     translationEnabled: Boolean = false,
     pipelineSummary: String? = null,
-    connectDeviceName: String? = null,
     activeLyricFontName: String? = null,
     appLanguage: AppLanguage = AppLanguage.SYSTEM,
     backdrop: Backdrop? = null,
     forceDarkGlass: Boolean = true,
     onDismiss: () -> Unit,
-    onOpenConnectDevices: () -> Unit = {},
     onToggleLike: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onShareInApp: () -> Unit,
@@ -201,7 +199,6 @@ fun NowPlayingOptionsMenu(
                 val darkGlass = isGlassDarkSurface(forceDarkGlass)
                 val rawAccent = if (darkGlass) nowPlayingAccent() else themeTokens.petalLavender
                 val menuAccent = ensureContrastInk(rawAccent, onDarkSurface = darkGlass)
-                val connectActiveColor = ensureContrastInk(Color(0xFF34C759), onDarkSurface = darkGlass)
                 val likeTint = when {
                     !isLiked -> menuPrimaryInk
                     else -> menuAccent
@@ -246,19 +243,6 @@ fun NowPlayingOptionsMenu(
 
                 Spacer(Modifier.height(6.dp))
                 TrackMenuSectionDivider(horizontalInset = 6.dp)
-
-                val eco = remember(appLanguage) { ecosystemStrings(appLanguage) }
-                // Connect Devices
-                PopoverActionRow(
-                    icon = SonataIcons.Wifi,
-                    title = eco.connectDevicesTitle,
-                    subtitle = connectDeviceName?.let { eco.connectPlayingOn(it) } ?: eco.connectThisPhone,
-                    tint = if (connectDeviceName != null) connectActiveColor else menuPrimaryInk,
-                    onClick = {
-                        onDismiss()
-                        onOpenConnectDevices()
-                    },
-                )
 
                 // Audio Controls, Equalizer Studio & Audio Pipeline
                 PopoverActionRow(

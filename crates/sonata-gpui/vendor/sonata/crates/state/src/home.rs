@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -10,11 +10,13 @@ use music::{
     TrackId,
 };
 use serde::{Deserialize, Serialize};
+use sonata_core::mixes::{MixReason, MixSnapshot, TimeBucket};
+use sonata_core::stats::TasteClusterSummary;
 
 use crate::releases::account;
 use crate::{
     Io, Library, LibraryPart, LibraryState, ModelAnalysisUpdated, Network, Releases, Session,
-    SessionEvent, Shelf, Sonata, SonataModelKind, UserTasteProfile, join,
+    SessionEvent, Shelf, Sonata, SonataModelKind, join,
 };
 
 const GROUP_SIZE: usize = 10;
@@ -50,7 +52,25 @@ const EDITORS_TITLE: &str = "nav-new";
 const MADE_FOR_YOU_TITLE: &str = "home-made-for-you";
 const MIX_CANDIDATE_CAP: usize = 2_500;
 
-type MixSignature = (Shelf, usize, bool, usize, i64, i64);
+type MixSignature = (Shelf, usize, bool, bool, usize, i64, i64);
+
+#[derive(Clone, Debug)]
+pub struct PersonalMixTrackItem {
+    pub track: Track,
+    pub reason: String,
+    pub cluster_id: Option<u16>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PersonalMixCard {
+    pub id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub cover_url: Option<String>,
+    pub track_count: usize,
+    pub used_clap_count: u32,
+    pub tracks: Vec<PersonalMixTrackItem>,
+}
 
 pub struct Home {
     library: Entity<Library>,
@@ -69,10 +89,10 @@ pub struct Home {
     picks_seed: u64,
     /// The provider's shelves, as its feed listed them.
     sections: Rc<Vec<GenreSection>>,
-    /// Personalized shelves generated from `MixEngine` + Motif v2 embeddings.
+    /// Personalized shelves generated from `MixEngine` + CLAP audio embeddings.
     personalized_sections: Rc<Vec<GenreSection>>,
-    /// Latest persisted user taste profile loaded from `StatsDb`.
-    taste_profile: Option<UserTasteProfile>,
+    /// Latest persisted taste cluster summary loaded from `StatsDb`.
+    taste_clusters: Option<TasteClusterSummary>,
     /// `sections` with the shelves Sonata adds among them, which is what the page draws.
     page: Rc<Vec<GenreSection>>,
     releases: Entity<Releases>,
@@ -100,7 +120,18 @@ pub struct Home {
     naming: Option<Task<()>>,
     mix_task: Option<Task<()>>,
     mix_signature: Option<MixSignature>,
-    last_motif_enabled: bool,
+    last_clap_enabled: bool,
+    http: reqwest::Client,
+    discovery_task: Option<Task<()>>,
+    discovery_sync_inflight: bool,
+    discovery_last_sync_unix: i64,
+    discovery_last_sync_summary: Option<String>,
+    discovery_candidate_count: u64,
+    recorded_mix_exposures: HashSet<String>,
+    personal_mixes: Vec<PersonalMixCard>,
+    mixes_loading: bool,
+    mixes_task: Option<Task<()>>,
+    personal_mixes_signature: Option<MixSignature>,
 }
 
 /// The shelf of editors' picks as `cache.sqlite` keeps it.
@@ -153,21 +184,24 @@ impl Home {
         })
         .detach();
 
-        let last_motif_enabled = if cx.has_global::<Sonata>() {
+        let last_clap_enabled = if cx.has_global::<Sonata>() {
             let sonata = Sonata::global(cx);
             let analyzer = sonata.model_analyzer.clone();
             let settings = sonata.settings.clone();
-            let motif_on = settings.read(cx).ai_motif_enabled();
+            let clap_on = settings.read(cx).ai_clap_enabled();
             cx.subscribe(&analyzer, |this, _, event: &ModelAnalysisUpdated, cx| {
-                if event.kind == SonataModelKind::Motif {
+                if event.kind == SonataModelKind::ClapAudio {
                     this.mix(cx);
                 }
             })
             .detach();
             cx.observe(&settings, |this, settings, cx| {
-                let on = settings.read(cx).ai_motif_enabled();
-                if this.last_motif_enabled != on {
-                    this.last_motif_enabled = on;
+                let (on, discovery_on) = {
+                    let s = settings.read(cx);
+                    (s.ai_clap_enabled(), s.ai_discovery_enabled())
+                };
+                if this.last_clap_enabled != on {
+                    this.last_clap_enabled = on;
                     this.mix_signature = None;
                     if !on {
                         this.personalized_sections = Rc::new(Vec::new());
@@ -176,10 +210,13 @@ impl Home {
                     } else {
                         this.mix(cx);
                     }
+                } else if on && this.mix_signature.is_some_and(|sig| sig.3 != discovery_on) {
+                    this.mix_signature = None;
+                    this.mix(cx);
                 }
             })
             .detach();
-            motif_on
+            clap_on
         } else {
             false
         };
@@ -195,7 +232,7 @@ impl Home {
             picks_seed,
             sections: Rc::new(Vec::new()),
             personalized_sections: Rc::new(Vec::new()),
-            taste_profile: None,
+            taste_clusters: None,
             page: Rc::new(Vec::new()),
             releases,
             released: Rc::new(Vec::new()),
@@ -212,7 +249,21 @@ impl Home {
             naming: None,
             mix_task: None,
             mix_signature: None,
-            last_motif_enabled,
+            last_clap_enabled,
+            http: reqwest::Client::builder()
+                .timeout(Duration::from_secs(20))
+                .build()
+                .unwrap_or_default(),
+            discovery_task: None,
+            discovery_sync_inflight: false,
+            discovery_last_sync_unix: 0,
+            discovery_last_sync_summary: None,
+            discovery_candidate_count: 0,
+            recorded_mix_exposures: HashSet::new(),
+            personal_mixes: Vec::new(),
+            mixes_loading: false,
+            mixes_task: None,
+            personal_mixes_signature: None,
         };
         home.feed(cx);
         home
@@ -228,8 +279,135 @@ impl Home {
         self.personalized_sections.clone()
     }
 
-    pub fn taste_profile(&self) -> Option<&UserTasteProfile> {
-        self.taste_profile.as_ref()
+    pub fn taste_clusters(&self) -> Option<&TasteClusterSummary> {
+        self.taste_clusters.as_ref()
+    }
+
+    pub fn discovery_candidate_count(&self) -> u64 {
+        self.discovery_candidate_count
+    }
+
+    pub fn discovery_sync_inflight(&self) -> bool {
+        self.discovery_sync_inflight
+    }
+
+    pub fn discovery_last_sync_summary(&self) -> Option<&str> {
+        self.discovery_last_sync_summary.as_deref()
+    }
+
+    pub fn personal_mixes(&self) -> &[PersonalMixCard] {
+        &self.personal_mixes
+    }
+
+    pub fn mixes_loading(&self) -> bool {
+        self.mixes_loading
+    }
+
+    pub fn sync_discovery(&mut self, force: bool, cx: &mut Context<Self>) {
+        if self.discovery_sync_inflight || Network::offline(cx) || !cx.has_global::<Sonata>() {
+            return;
+        }
+        let (discovery_enabled, stats_db, cache_db) = {
+            let sonata = Sonata::global(cx);
+            (
+                sonata.settings.read(cx).ai_discovery_enabled(),
+                sonata.stats_db.clone(),
+                sonata.cache_db.clone(),
+            )
+        };
+        if !discovery_enabled {
+            return;
+        }
+        let (Some(stats_db), Some(cache_db)) = (stats_db, cache_db) else {
+            return;
+        };
+        let now_secs = now() as i64;
+        let worker_cfg = sonata_runtime::discovery_sync::DiscoverySyncWorkerConfig::default();
+        let cooldown_elapsed = self.discovery_last_sync_unix == 0
+            || now_secs.saturating_sub(self.discovery_last_sync_unix)
+                >= worker_cfg.interval_secs as i64;
+        if !force && !cooldown_elapsed && self.discovery_candidate_count > 0 {
+            return;
+        }
+
+        let sync_cfg = sonata_core::discovery::DiscoverySyncConfig::default();
+        let last_sync =
+            (self.discovery_last_sync_unix > 0).then_some(self.discovery_last_sync_unix);
+        let http = self.http.clone();
+        let io = self.io.clone();
+        self.discovery_sync_inflight = true;
+        cx.notify();
+
+        self.discovery_task = Some(cx.spawn(async move |this, cx| {
+            let outcome = io
+                .spawn(async move {
+                    let res = sonata_runtime::discovery_sync::maybe_run_discovery_sync(
+                        &http,
+                        cache_db.as_ref(),
+                        stats_db.as_ref(),
+                        &worker_cfg,
+                        &sync_cfg,
+                        last_sync,
+                        now_secs,
+                        force,
+                    )
+                    .await;
+                    let count_db = stats_db.clone();
+                    let candidate_count = tokio::task::spawn_blocking(move || {
+                        count_db.count_discovery_candidates(None).unwrap_or(0)
+                    })
+                    .await
+                    .unwrap_or(0);
+                    (res, candidate_count)
+                })
+                .await;
+
+            this.update(cx, |this, cx| {
+                this.discovery_sync_inflight = false;
+                match outcome {
+                    Ok((Ok(Some(report)), candidate_count)) => {
+                        this.discovery_last_sync_unix = now_secs;
+                        this.discovery_candidate_count = candidate_count;
+                        this.discovery_last_sync_summary = Some(format!(
+                            "Discovery: +{} candidates",
+                            report.candidates_stored
+                        ));
+                        if report.candidates_stored > 0 {
+                            this.mix_signature = None;
+                            this.mix(cx);
+                            this.refresh_personal_mixes(true, cx);
+                        }
+                    }
+                    Ok((Ok(None), candidate_count)) => {
+                        this.discovery_last_sync_unix = now_secs;
+                        this.discovery_candidate_count = candidate_count;
+                        this.discovery_last_sync_summary =
+                            Some(format!("Discovery: {candidate_count} candidates"));
+                    }
+                    Ok((Err(err), candidate_count)) => {
+                        let cooldown_secs =
+                            sonata_runtime::discovery_sync::DEFAULT_DISCOVERY_SYNC_INTERVAL_SECS
+                                as i64;
+                        this.discovery_last_sync_unix =
+                            now_secs.saturating_sub(cooldown_secs.saturating_sub(300));
+                        this.discovery_candidate_count = candidate_count;
+                        log::warn!("home: discovery sync failed: {err:#}");
+                        this.discovery_last_sync_summary = Some(format!("Discovery: error {err}"));
+                    }
+                    Err(err) => {
+                        let cooldown_secs =
+                            sonata_runtime::discovery_sync::DEFAULT_DISCOVERY_SYNC_INTERVAL_SECS
+                                as i64;
+                        this.discovery_last_sync_unix =
+                            now_secs.saturating_sub(cooldown_secs.saturating_sub(300));
+                        log::warn!("home: discovery sync task failed: {err}");
+                        this.discovery_last_sync_summary = Some(format!("Discovery: error {err}"));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     pub fn is_feeding(&self) -> bool {
@@ -270,6 +448,16 @@ impl Home {
         self.naming = None;
         self.mix_task = None;
         self.mix_signature = None;
+        self.discovery_task = None;
+        self.discovery_sync_inflight = false;
+        self.discovery_last_sync_unix = 0;
+        self.discovery_last_sync_summary = None;
+        self.discovery_candidate_count = 0;
+        self.recorded_mix_exposures.clear();
+        self.personal_mixes.clear();
+        self.mixes_loading = false;
+        self.mixes_task = None;
+        self.personal_mixes_signature = None;
         self.picking = None;
         self.unpicked = false;
         self.recent = Rc::new(Vec::new());
@@ -278,7 +466,7 @@ impl Home {
         self.quick_picks = Rc::new(Vec::new());
         self.sections = Rc::new(Vec::new());
         self.personalized_sections = Rc::new(Vec::new());
-        self.taste_profile = None;
+        self.taste_clusters = None;
         self.page = Rc::new(Vec::new());
         self.editors = None;
         self.feeding = false;
@@ -678,7 +866,7 @@ impl Home {
             || self.library.read(cx).loading(shelf, LibraryPart::Tracks)
     }
 
-    /// Mixes picks from the library when the provider sent none, and builds Motif v2
+    /// Mixes picks from the library when the provider sent none, and builds CLAP-powered
     /// personalized mixes whenever enabled and `stats_db` is available (even when the provider
     /// already returned Quick picks).
     fn mix(&mut self, cx: &mut Context<Self>) {
@@ -697,10 +885,12 @@ impl Home {
         if !cx.has_global::<Sonata>() {
             return;
         }
-        let (motif_enabled, stats_db, cache_db) = {
+        let (clap_enabled, discovery_enabled, stats_db, cache_db) = {
             let sonata = Sonata::global(cx);
+            let settings = sonata.settings.read(cx);
             (
-                sonata.settings.read(cx).ai_motif_enabled(),
+                settings.ai_clap_enabled(),
+                settings.ai_discovery_enabled(),
                 sonata.stats_db.clone(),
                 sonata.cache_db.clone(),
             )
@@ -708,51 +898,30 @@ impl Home {
         let Some(stats_db) = stats_db else {
             return;
         };
-        if !motif_enabled {
+        if discovery_enabled && !Network::offline(cx) && !self.discovery_sync_inflight {
+            let now_secs = now() as i64;
+            let cooldown_secs =
+                sonata_runtime::discovery_sync::DEFAULT_DISCOVERY_SYNC_INTERVAL_SECS as i64;
+            let due = self.discovery_last_sync_unix == 0
+                || now_secs.saturating_sub(self.discovery_last_sync_unix) >= cooldown_secs
+                || (self.discovery_candidate_count == 0
+                    && now_secs.saturating_sub(self.discovery_last_sync_unix) >= 300);
+            if due {
+                self.sync_discovery(false, cx);
+            }
+        }
+        if (self.personal_mixes.is_empty() && self.personal_mixes_signature.is_none())
+            || (self.mix_signature.is_some() && self.personal_mixes_signature != self.mix_signature)
+        {
+            self.refresh_personal_mixes(false, cx);
+        }
+        if !clap_enabled {
             return;
         }
 
-        let mut seen = HashSet::new();
-        let mut tracks = Vec::new();
-        let mut liked_ids = HashSet::new();
-        {
-            let library = self.library.read(cx);
-            if ready {
-                for track in library.state(shelf).tracks() {
-                    if let Some(ref id) = track.id {
-                        let id_str = id.to_string();
-                        if library.saved(id) {
-                            liked_ids.insert(id_str.clone());
-                        }
-                        if seen.insert(id_str) {
-                            tracks.push(track.clone());
-                            if tracks.len() >= MIX_CANDIDATE_CAP {
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-            if tracks.len() < MIX_CANDIDATE_CAP {
-                for track in Sonata::global(cx).history.read(cx).tracks() {
-                    if let Some(ref id) = track.id {
-                        let id_str = id.to_string();
-                        if library.saved(id) {
-                            liked_ids.insert(id_str.clone());
-                        }
-                        if seen.insert(id_str) {
-                            tracks.push(track.clone());
-                            if tracks.len() >= MIX_CANDIDATE_CAP {
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if tracks.is_empty() {
+        let Some((shelf, tracks, liked_ids)) = self.collect_mix_candidates(cx) else {
             return;
-        }
+        };
         let prev_sig = self.mix_signature;
         let scope_key = self
             .session
@@ -761,20 +930,23 @@ impl Home {
             .unwrap_or("local")
             .to_owned();
         let io = self.io.clone();
+        let exposure_stats_db = stats_db.clone();
+        let exposure_io = io.clone();
         self.mix_task = Some(cx.spawn(async move |this, cx| {
             let built = io
                 .spawn_blocking(move || {
-                    let motif_count = cache_db
+                    let clap_count = cache_db
                         .as_deref()
-                        .map(|db| db.count_model_analyses().0)
+                        .and_then(|db| db.count_clap_embeddings().ok())
                         .unwrap_or(0);
                     let (max_event_id, feedback_updated_at) =
                         stats_db.current_history_watermark().unwrap_or((0, 0));
                     let sig: MixSignature = (
                         shelf,
                         tracks.len(),
-                        motif_enabled,
-                        motif_count as usize,
+                        clap_enabled,
+                        discovery_enabled,
+                        clap_count as usize,
                         max_event_id,
                         feedback_updated_at,
                     );
@@ -787,23 +959,62 @@ impl Home {
                         &stats_db,
                         cache_db.as_deref(),
                         &scope_key,
-                        motif_enabled,
+                        clap_enabled,
+                        discovery_enabled,
                     );
-                    let taste_profile = stats_db.load_user_taste_profile(&scope_key).ok().flatten();
-                    Some((sig, personalized, taste_profile))
+                    let taste_clusters = stats_db
+                        .summarize_taste_clusters(&scope_key)
+                        .ok()
+                        .filter(|summary| summary.cluster_count > 0 || summary.total_samples > 0);
+                    Some((sig, personalized, taste_clusters))
                 })
                 .await
                 .ok()
                 .flatten();
-            let Some((sig, personalized, taste_profile)) = built else {
+            let Some((sig, personalized, taste_clusters)) = built else {
                 return;
             };
             this.update(cx, |this, cx| {
                 this.mix_signature = Some(sig);
-                this.taste_profile = taste_profile;
+                this.taste_clusters = taste_clusters;
+                if this.personal_mixes_signature != Some(sig) {
+                    this.refresh_personal_mixes(false, cx);
+                }
                 if let Some(personalized) = personalized
                     && !personalized.is_empty()
                 {
+                    let now_unix = now() as i64;
+                    let mut exposures_to_record = Vec::new();
+                    for track in personalized.iter().take(ADDED_LIMIT) {
+                        if let Some(ref id) = track.id {
+                            let dedup_key = format!("made_for_you:{id}");
+                            if this.recorded_mix_exposures.insert(dedup_key) {
+                                let canon_key = sonata_core::stats::canonical_track_key(
+                                    &track.name,
+                                    &track.artists,
+                                );
+                                if !canon_key.is_empty() {
+                                    exposures_to_record.push(canon_key);
+                                }
+                            }
+                        }
+                    }
+                    if !exposures_to_record.is_empty() {
+                        drop(exposure_io.spawn_blocking(move || {
+                            for canon_key in exposures_to_record {
+                                if let Err(err) = exposure_stats_db.record_mix_exposure(
+                                    &canon_key,
+                                    "made_for_you",
+                                    now_unix,
+                                    "shown",
+                                ) {
+                                    log::debug!(
+                                        "home: failed to record mix exposure for {canon_key}: {err}"
+                                    );
+                                }
+                            }
+                        }));
+                    }
                     let section = GenreSection {
                         title: MADE_FOR_YOU_TITLE.to_owned(),
                         items: personalized
@@ -827,6 +1038,303 @@ impl Home {
                 cx.notify();
             })
             .ok();
+        }));
+    }
+
+    fn collect_mix_candidates(&self, cx: &App) -> Option<(Shelf, Vec<Track>, HashSet<String>)> {
+        let shelf = self.shelf(cx);
+        let ready = matches!(self.library.read(cx).state(shelf), LibraryState::Ready(_));
+        let mut seen = HashSet::new();
+        let mut tracks = Vec::new();
+        let mut liked_ids = HashSet::new();
+        {
+            let library = self.library.read(cx);
+            if ready {
+                for track in library.state(shelf).tracks() {
+                    if let Some(ref id) = track.id {
+                        let id_str = id.to_string();
+                        if library.saved(id) {
+                            liked_ids.insert(id_str.clone());
+                        }
+                        if seen.insert(id_str) {
+                            tracks.push(track.clone());
+                            if tracks.len() >= MIX_CANDIDATE_CAP {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if tracks.len() < MIX_CANDIDATE_CAP && cx.has_global::<Sonata>() {
+                for track in Sonata::global(cx).history.read(cx).tracks() {
+                    if let Some(ref id) = track.id {
+                        let id_str = id.to_string();
+                        if library.saved(id) {
+                            liked_ids.insert(id_str.clone());
+                        }
+                        if seen.insert(id_str) {
+                            tracks.push(track.clone());
+                            if tracks.len() >= MIX_CANDIDATE_CAP {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        (!tracks.is_empty()).then_some((shelf, tracks, liked_ids))
+    }
+
+    pub fn refresh_personal_mixes(&mut self, force: bool, cx: &mut Context<Self>) {
+        if !cx.has_global::<Sonata>() || (self.mixes_loading && !force) {
+            return;
+        }
+        let (clap_enabled, discovery_enabled, stats_db, cache_db) = {
+            let sonata = Sonata::global(cx);
+            let settings = sonata.settings.read(cx);
+            (
+                settings.ai_clap_enabled(),
+                settings.ai_discovery_enabled(),
+                sonata.stats_db.clone(),
+                sonata.cache_db.clone(),
+            )
+        };
+        let Some(stats_db) = stats_db else {
+            return;
+        };
+        let Some((shelf, tracks, liked_ids)) = self.collect_mix_candidates(cx) else {
+            return;
+        };
+        let scope_key = self
+            .session
+            .read(cx)
+            .provider_slug()
+            .unwrap_or("local")
+            .to_owned();
+        let prev_sig = self.personal_mixes_signature;
+        let has_existing = !self.personal_mixes.is_empty();
+        let io = self.io.clone();
+        self.mixes_loading = true;
+        cx.notify();
+
+        self.mixes_task = Some(cx.spawn(async move |this, cx| {
+            let outcome = io
+                .spawn(async move {
+                    let sig_stats = stats_db.clone();
+                    let sig_cache = cache_db.clone();
+                    let track_count = tracks.len();
+                    let sig = tokio::task::spawn_blocking(move || {
+                        let clap_count = sig_cache
+                            .as_deref()
+                            .and_then(|db| db.count_clap_embeddings().ok())
+                            .unwrap_or(0);
+                        let (max_event_id, feedback_updated_at) =
+                            sig_stats.current_history_watermark().unwrap_or((0, 0));
+                        (
+                            shelf,
+                            track_count,
+                            clap_enabled,
+                            discovery_enabled,
+                            clap_count as usize,
+                            max_event_id,
+                            feedback_updated_at,
+                        )
+                    })
+                    .await
+                    .unwrap_or((
+                        shelf,
+                        track_count,
+                        clap_enabled,
+                        discovery_enabled,
+                        0,
+                        0,
+                        0,
+                    ));
+                    if !force && has_existing && prev_sig == Some(sig) {
+                        return Ok(None);
+                    }
+                    let (candidates, by_id) =
+                        music_to_core_tracks(&tracks, &liked_ids, &scope_key);
+                    if candidates.is_empty() {
+                        return Ok(Some((sig, Vec::new())));
+                    }
+                    let req = sonata_runtime::personal_mixes::DesktopMixRequest {
+                        candidates,
+                        liked_track_ids: liked_ids,
+                        disliked_track_ids: HashSet::new(),
+                        local_hour: local_hour(),
+                        scope_key,
+                        clap_enabled,
+                        discovery_enabled,
+                        force_refresh: force,
+                    };
+                    let snapshots = sonata_runtime::personal_mixes::build_desktop_mixes(
+                        (*stats_db).clone(),
+                        cache_db.as_deref().cloned(),
+                        req,
+                    )
+                    .await?;
+                    let cards = snapshots
+                        .into_iter()
+                        .map(|snapshot| snapshot_to_card(snapshot, &by_id))
+                        .filter(|card| !card.tracks.is_empty())
+                        .collect::<Vec<_>>();
+                    Ok::<_, anyhow::Error>(Some((sig, cards)))
+                })
+                .await;
+
+            this.update(cx, |this, cx| {
+                this.mixes_loading = false;
+                match outcome {
+                    Ok(Ok(Some((sig, cards)))) => {
+                        this.personal_mixes_signature = Some(sig);
+                        if cx.has_global::<Sonata>() {
+                            if let Ok(mut shared) = Sonata::global(cx).personal_mixes.lock() {
+                                *shared = cards.clone();
+                            }
+                        }
+                        this.personal_mixes = cards;
+                    }
+                    Ok(Ok(None)) => {}
+                    Ok(Err(err)) => {
+                        log::warn!("home: failed to build personal mixes: {err:#}");
+                    }
+                    Err(err) => {
+                        log::warn!("home: personal mixes task failed: {err}");
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    pub fn rotate_personal_mix(&mut self, mix_id: String, cx: &mut Context<Self>) {
+        if !cx.has_global::<Sonata>() {
+            return;
+        }
+        let (clap_enabled, discovery_enabled, stats_db, cache_db) = {
+            let sonata = Sonata::global(cx);
+            let settings = sonata.settings.read(cx);
+            (
+                settings.ai_clap_enabled(),
+                settings.ai_discovery_enabled(),
+                sonata.stats_db.clone(),
+                sonata.cache_db.clone(),
+            )
+        };
+        let Some(stats_db) = stats_db else {
+            return;
+        };
+        let Some((_shelf, tracks, liked_ids)) = self.collect_mix_candidates(cx) else {
+            return;
+        };
+        let scope_key = self
+            .session
+            .read(cx)
+            .provider_slug()
+            .unwrap_or("local")
+            .to_owned();
+        let io = self.io.clone();
+        self.mixes_loading = true;
+        cx.notify();
+
+        self.mixes_task = Some(cx.spawn(async move |this, cx| {
+            let outcome = io
+                .spawn(async move {
+                    let (candidates, by_id) =
+                        music_to_core_tracks(&tracks, &liked_ids, &scope_key);
+                    let req = sonata_runtime::personal_mixes::DesktopMixRequest {
+                        candidates,
+                        liked_track_ids: liked_ids,
+                        disliked_track_ids: HashSet::new(),
+                        local_hour: local_hour(),
+                        scope_key,
+                        clap_enabled,
+                        discovery_enabled,
+                        force_refresh: true,
+                    };
+                    let refreshed = sonata_runtime::personal_mixes::refresh_desktop_mix(
+                        (*stats_db).clone(),
+                        cache_db.as_deref().cloned(),
+                        mix_id,
+                        req,
+                    )
+                    .await?;
+                    Ok::<_, anyhow::Error>(
+                        refreshed
+                            .map(|snapshot| snapshot_to_card(snapshot, &by_id))
+                            .filter(|card| !card.tracks.is_empty()),
+                    )
+                })
+                .await;
+
+            this.update(cx, |this, cx| {
+                this.mixes_loading = false;
+                match outcome {
+                    Ok(Ok(Some(card))) => {
+                        if let Some(existing) = this
+                            .personal_mixes
+                            .iter_mut()
+                            .find(|item| item.id == card.id)
+                        {
+                            *existing = card;
+                        } else {
+                            this.personal_mixes.push(card);
+                        }
+                        if cx.has_global::<Sonata>() {
+                            if let Ok(mut shared) = Sonata::global(cx).personal_mixes.lock() {
+                                *shared = this.personal_mixes.clone();
+                            }
+                        }
+                    }
+                    Ok(Ok(None)) => {}
+                    Ok(Err(err)) => {
+                        log::warn!("home: failed to rotate personal mix: {err:#}");
+                    }
+                    Err(err) => {
+                        log::warn!("home: rotate personal mix task failed: {err}");
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    pub fn record_mix_play(
+        &mut self,
+        mix_id: String,
+        track: Track,
+        cluster_id: Option<u16>,
+        cx: &mut Context<Self>,
+    ) {
+        if !cx.has_global::<Sonata>() {
+            return;
+        }
+        let Some(stats_db) = Sonata::global(cx).stats_db.clone() else {
+            return;
+        };
+        let canonical_key = sonata_core::stats::canonical_track_key(&track.name, &track.artists);
+        let bucket_key = match cluster_id {
+            Some(id) => format!("{mix_id}:{id}"),
+            None => mix_id.clone(),
+        };
+        let stats_db = (*stats_db).clone();
+        drop(self.io.spawn(async move {
+            sonata_runtime::personal_mixes::record_desktop_mix_exposure(
+                stats_db.clone(),
+                canonical_key,
+                mix_id,
+                "play",
+            )
+            .await;
+            sonata_runtime::personal_mixes::update_desktop_bandit_reward(
+                stats_db,
+                bucket_key,
+                0.25,
+            )
+            .await;
         }));
     }
 }
@@ -928,27 +1436,35 @@ fn picks(library: &Entity<Library>, shelf: Shelf, seed: u64, cx: &App) -> Rc<Vec
     Rc::new(mixed_tracks(tracks, seed))
 }
 
-fn build_personalized_picks(
+fn local_hour() -> Option<u8> {
+    Some(jiff::ZonedDateTime::now().hour().clamp(0, 23) as u8)
+}
+
+fn provider_source_for(id: &TrackId, scope_key: &str) -> sonata_core::providers::ProviderSource {
+    use sonata_core::providers::ProviderSource;
+    if id.is_local() {
+        ProviderSource::Extension
+    } else {
+        match scope_key.to_ascii_lowercase().as_str() {
+            "youtube" | "ytm" => ProviderSource::YouTubeMusic,
+            "tidal" | "tdl" => ProviderSource::Tidal,
+            "qobuz" | "qbz" => ProviderSource::Qobuz,
+            "deezer" | "dzr" => ProviderSource::Deezer,
+            "spotify" | "spf" => ProviderSource::Spotify,
+            other => ProviderSource::from_short_tag(other).unwrap_or(ProviderSource::YouTubeMusic),
+        }
+    }
+}
+
+fn music_to_core_tracks(
     tracks: &[Track],
     liked_track_ids: &HashSet<String>,
-    stats_db: &sonata_core::stats::StatsDb,
-    cache_db: Option<&sonata_core::cache::CacheDb>,
     scope_key: &str,
-    motif_enabled: bool,
-) -> Option<Vec<Track>> {
-    use std::collections::HashMap;
-    use sonata_core::mixes::{AcousticHint, MixBuildInput, MixEngine};
-    use sonata_core::providers::{ProviderSource, Track as CoreTrack};
-    use sonata_core::stats::canonical_track_key;
+) -> (Vec<sonata_core::providers::Track>, HashMap<String, Track>) {
+    use sonata_core::providers::Track as CoreTrack;
 
-    let mut by_id: HashMap<String, Track> = HashMap::new();
+    let mut by_id = HashMap::new();
     let mut candidates = Vec::new();
-    let mut seen_ids = HashSet::new();
-    let mut seen_keys = HashSet::new();
-    let mut track_ids = Vec::new();
-    let mut canonical_keys = Vec::new();
-    let mut cover_url_by_track_id = HashMap::new();
-
     for track in tracks
         .iter()
         .filter(|t| t.playable && t.id.is_some())
@@ -956,22 +1472,6 @@ fn build_personalized_picks(
     {
         let Some(ref id) = track.id else { continue };
         let id_str = id.to_string();
-        let canonical = canonical_track_key(&track.name, &track.artists);
-        let source = if id.is_local() {
-            ProviderSource::Extension
-        } else {
-            match scope_key.to_ascii_lowercase().as_str() {
-                "youtube" | "ytm" => ProviderSource::YouTubeMusic,
-                "tidal" | "tdl" => ProviderSource::Tidal,
-                "qobuz" | "qbz" => ProviderSource::Qobuz,
-                "deezer" | "dzr" => ProviderSource::Deezer,
-                "spotify" | "spf" => ProviderSource::Spotify,
-                other => ProviderSource::from_short_tag(other).unwrap_or(ProviderSource::YouTubeMusic),
-            }
-        };
-        if let Some(ref cover) = track.cover {
-            cover_url_by_track_id.insert(id_str.clone(), cover.to_string());
-        }
         let liked = liked_track_ids.contains(&id_str);
         candidates.push(CoreTrack {
             id: id_str.clone(),
@@ -980,23 +1480,163 @@ fn build_personalized_picks(
             album: track.album.to_string(),
             duration_secs: (track.duration.as_secs() > 0).then_some(track.duration.as_secs()),
             thumbnail_url: track.cover.as_deref().map(str::to_owned),
-            source,
+            source: provider_source_for(id, scope_key),
             audio_badge: None,
             set_video_id: None,
             liked,
             album_id: track.album_id.as_ref().map(|a| a.to_string()),
             is_explicit: track.explicit,
         });
-        if seen_ids.insert(id_str.clone()) {
-            track_ids.push(id_str.clone());
+        by_id.insert(id_str, track.clone());
+    }
+    (candidates, by_id)
+}
+
+fn core_to_music_track(core: &sonata_core::providers::Track) -> Track {
+    let id = (!core.id.trim().is_empty()).then(|| TrackId::from(core.id.clone()));
+    let cover = core
+        .thumbnail_url
+        .as_deref()
+        .filter(|url| crate::is_usable_cover_url(url))
+        .map(Arc::from);
+    let artist_refs: Arc<[music::ArtistRef]> = if core.artist.trim().is_empty() {
+        Arc::from(Vec::new())
+    } else {
+        Arc::from([music::ArtistRef {
+            name: core.artist.clone(),
+            id: None,
+            channel: false,
+        }])
+    };
+    Track {
+        id,
+        name: core.title.clone(),
+        playable: true,
+        artists: Arc::from(core.artist.as_str()),
+        artist_refs,
+        album: Arc::from(core.album.as_str()),
+        album_id: core
+            .album_id
+            .as_deref()
+            .filter(|a| !a.trim().is_empty())
+            .map(ItemId::read),
+        cover,
+        duration: Duration::from_secs(core.duration_secs.unwrap_or(0)),
+        explicit: core.is_explicit,
+        ..Default::default()
+    }
+}
+
+fn time_bucket_label(bucket: TimeBucket) -> &'static str {
+    match bucket {
+        TimeBucket::Morning => "morning",
+        TimeBucket::Afternoon => "afternoon",
+        TimeBucket::Evening => "evening",
+        TimeBucket::LateNight => "late night",
+    }
+}
+
+fn format_mix_reason(reason: &MixReason) -> String {
+    match reason {
+        MixReason::PlayedRecently { count, days } => format!("Played {count}x in {days}d"),
+        MixReason::ForgottenFavorite {
+            days_since_last, ..
+        } => format!("Forgotten · {days_since_last}d ago"),
+        MixReason::LikedFavorite => "Liked favorite".to_owned(),
+        MixReason::SessionNeighbor { seed_title } => format!("Similar to {seed_title}"),
+        MixReason::SimilarArtistInLibrary { seed_artist } => {
+            format!("Similar artist: {seed_artist}")
         }
+        MixReason::AcousticMatch { bpm } => match bpm {
+            Some(bpm) if *bpm > 0 => format!("Acoustic match · {bpm} BPM"),
+            _ => "Acoustic match".to_owned(),
+        },
+        MixReason::TimeOfDayFit { bucket } => format!("Fits {}", time_bucket_label(*bucket)),
+        MixReason::DiscoveredFromSeed { seed_title } => format!("Discovered from {seed_title}"),
+        MixReason::MoodClusterMatch { mood_label } => format!("Mood · {mood_label}"),
+        MixReason::ListenBrainzExplore => "ListenBrainz explore".to_owned(),
+        MixReason::ColdStartRecentlyAdded => "Recently added".to_owned(),
+    }
+}
+
+fn snapshot_to_card(snapshot: MixSnapshot, by_id: &HashMap<String, Track>) -> PersonalMixCard {
+    let tracks = snapshot
+        .tracks
+        .into_iter()
+        .map(|item| {
+            let mut track = by_id
+                .get(&item.track.id)
+                .cloned()
+                .unwrap_or_else(|| core_to_music_track(&item.track));
+            if track.cover.is_none() {
+                track.cover = item
+                    .track
+                    .thumbnail_url
+                    .as_deref()
+                    .filter(|url| crate::is_usable_cover_url(url))
+                    .map(Arc::from);
+            }
+            PersonalMixTrackItem {
+                track,
+                reason: format_mix_reason(&item.reason),
+                cluster_id: item.cluster_id,
+            }
+        })
+        .collect::<Vec<_>>();
+    let cover_url = tracks.iter().find_map(|item| {
+        item.track
+            .cover
+            .as_deref()
+            .filter(|url| crate::is_usable_cover_url(url))
+            .map(str::to_owned)
+    });
+    let track_count = tracks.len();
+    PersonalMixCard {
+        id: snapshot.id,
+        title: snapshot.title,
+        subtitle: snapshot.subtitle,
+        cover_url,
+        track_count,
+        used_clap_count: snapshot.used_clap_count,
+        tracks,
+    }
+}
+
+fn build_personalized_picks(
+    tracks: &[Track],
+    liked_track_ids: &HashSet<String>,
+    stats_db: &sonata_core::stats::StatsDb,
+    cache_db: Option<&sonata_core::cache::CacheDb>,
+    scope_key: &str,
+    clap_enabled: bool,
+    discovery_enabled: bool,
+) -> Option<Vec<Track>> {
+    use sonata_core::automix::ClapAnalysis;
+    use sonata_core::discovery::profile::decode_embedding_fp16;
+    use sonata_core::mixes::{AcousticHint, MixBuildInput, MixEngine};
+    use sonata_core::stats::canonical_track_key;
+
+    let (candidates, by_id) = music_to_core_tracks(tracks, liked_track_ids, scope_key);
+    if candidates.is_empty() {
+        return None;
+    }
+    let mut seen_ids = HashSet::new();
+    let mut seen_keys = HashSet::new();
+    let mut track_ids = Vec::new();
+    let mut canonical_keys = Vec::new();
+    let mut cover_url_by_track_id = HashMap::new();
+
+    for core in &candidates {
+        if let Some(ref cover) = core.thumbnail_url {
+            cover_url_by_track_id.insert(core.id.clone(), cover.clone());
+        }
+        if seen_ids.insert(core.id.clone()) {
+            track_ids.push(core.id.clone());
+        }
+        let canonical = canonical_track_key(&core.title, &core.artist);
         if !canonical.is_empty() && seen_keys.insert(canonical.clone()) {
             canonical_keys.push(canonical);
         }
-        by_id.insert(id_str, track.clone());
-    }
-    if candidates.is_empty() {
-        return None;
     }
 
     if let Ok(events) = stats_db.query_play_events_for_mixes(MIX_CANDIDATE_CAP) {
@@ -1019,48 +1659,63 @@ fn build_personalized_picks(
             a.vocal_activity.iter().copied().sum::<f32>() / a.vocal_activity.len() as f32
         },
     };
-    let (
-        acoustic_by_track_id,
-        acoustic_by_canonical_key,
-        motif_by_track_id,
-        motif_by_canonical_key,
-    ) = match cache_db {
-        Some(db) => {
-            let a_id = db
-                .get_track_analyses_for_ids(&track_ids)
-                .into_iter()
-                .map(|(k, v)| (k, to_hint(v)))
-                .collect();
-            let a_key = db
-                .get_track_analyses_by_canonical_keys(&canonical_keys)
-                .into_iter()
-                .map(|(k, v)| (k, to_hint(v)))
-                .collect();
-            let (m_id, m_key) = if motif_enabled {
-                (
-                    db.get_motif_analyses_for_ids(&track_ids),
-                    db.get_motif_analyses_by_canonical_keys(&canonical_keys),
-                )
-            } else {
-                (HashMap::new(), HashMap::new())
-            };
-            (a_id, a_key, m_id, m_key)
-        }
-        None => (HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new()),
-    };
+    let (acoustic_by_track_id, acoustic_by_canonical_key, clap_by_track_id, clap_by_canonical_key) =
+        match cache_db {
+            Some(db) => {
+                let a_id = db
+                    .get_track_analyses_for_ids(&track_ids)
+                    .into_iter()
+                    .map(|(k, v)| (k, to_hint(v)))
+                    .collect();
+                let a_key = db
+                    .get_track_analyses_by_canonical_keys(&canonical_keys)
+                    .into_iter()
+                    .map(|(k, v)| (k, to_hint(v)))
+                    .collect();
+                let (mut c_id, mut c_key) = (HashMap::new(), HashMap::new());
+                if clap_enabled && let Ok(rows) = db.list_clap_embeddings(4_000) {
+                    let id_set: HashSet<&str> = track_ids.iter().map(String::as_str).collect();
+                    let key_set: HashSet<&str> =
+                        canonical_keys.iter().map(String::as_str).collect();
+                    for row in rows {
+                        let analysis = ClapAnalysis {
+                            model_version: row.model_version,
+                            embedding: decode_embedding_fp16(&row.embedding_fp16),
+                            top_anchors: row.anchor_scores,
+                        };
+                        if id_set.contains(row.track_id.as_str()) {
+                            c_id.insert(row.track_id.clone(), analysis.clone());
+                        }
+                        if !row.canonical_key.is_empty()
+                            && key_set.contains(row.canonical_key.as_str())
+                        {
+                            c_key.entry(row.canonical_key).or_insert(analysis);
+                        }
+                    }
+                }
+                (a_id, a_key, c_id, c_key)
+            }
+            None => (
+                HashMap::new(),
+                HashMap::new(),
+                HashMap::new(),
+                HashMap::new(),
+            ),
+        };
 
     let input = MixBuildInput {
         candidates,
         liked_track_ids: liked_track_ids.clone(),
         acoustic_by_track_id,
         acoustic_by_canonical_key,
-        motif_by_track_id,
-        motif_by_canonical_key,
+        clap_by_track_id,
+        clap_by_canonical_key,
         cover_url_by_track_id,
-        local_hour: Some(jiff::ZonedDateTime::now().hour().clamp(0, 23) as u8),
+        local_hour: local_hour(),
         track_limit: LIMIT,
         scope_key: scope_key.to_owned(),
-        motif_enabled,
+        clap_enabled,
+        discovery_enabled,
         ..Default::default()
     };
 
@@ -1069,7 +1724,7 @@ fn build_personalized_picks(
     let mut out = Vec::new();
     let has_signal = snapshots
         .iter()
-        .any(|s| s.is_personalized || s.used_listening_events > 0 || s.used_motif_count > 0);
+        .any(|s| s.is_personalized || s.used_listening_events > 0 || s.used_clap_count > 0);
     if !has_signal {
         return None;
     }

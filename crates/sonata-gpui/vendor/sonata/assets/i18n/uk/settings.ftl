@@ -103,7 +103,7 @@ settings-local-folder-count = { $count ->
    *[other] { $count } папок
     }
 settings-local-folder-none = Папок ще немає
-settings-license-short = GPL-3.0 або новіша
+settings-license-short = MIT OR Apache-2.0
 settings-theme = Тема
 settings-theme-detail = Кольорова палітра застосунку
 settings-opacity = Непрозорість
@@ -509,14 +509,14 @@ settings-version-detail = Складання Sonata, яке зараз запу�
 # A nightly's version followed by the shortened hash of the commit it was built from.
 settings-version-commit = { $version } ({ $commit })
 settings-license = Ліцензія
-settings-license-detail = GNU General Public License версії 3 або новішої
+settings-license-detail = MIT OR Apache-2.0
 settings-source = Початковий код
 settings-source-detail = Початковий код, що відповідає цьому складанню
 settings-team = Команда
 settings-role-lead-maintainer = Головний розробник
 settings-role-maintainer = Розробник
 settings-role-contributor = Контриб'ютор
-settings-notice = Copyright © 2026 Sonata Contributors. Sonata постачається без жодних гарантій. Це вільне програмне забезпечення, і ви можете поширювати його на умовах GNU General Public License версії 3 або новішої. Sonata — неофіційний клієнт.
+settings-notice = Copyright © 2026 Sonata Contributors. Sonata comes with absolutely no warranty. Dual-licensed under MIT OR Apache-2.0. Sonata is an unofficial client.
 
 # themes
 theme-system = Системна

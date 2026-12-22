@@ -85,7 +85,7 @@ jobs:
           printf '%s\n' "${CHANGED_FILES}" | sed 's/^/  /'
 
           has_match() {
-            printf '%s\n' "${CHANGED_FILES}" | grep -Eq "$1"
+            grep -Eq "$1" <<< "${CHANGED_FILES}"
           }
 
           RUST_DESKTOP_TUI="false"
@@ -141,6 +141,10 @@ jobs:
           sudo apt-get install -y -o Acquire::Retries=3 appstream desktop-file-utils libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-dev libvulkan-dev libasound2-dev libpulse-dev libfontconfig1-dev libfreetype-dev libdbus-1-dev libssl-dev libsqlite3-dev pkg-config ripgrep
       - name: Architecture & dependency boundary checks
         run: ./scripts/check_boundaries.sh
+      - name: Validate Hugging Face model manifest
+        run: |
+          python3 -m py_compile scripts/publish_sonata_models.py scripts/build_clap_anchors.py
+          python3 scripts/publish_sonata_models.py manifest >/dev/null
       - name: Validate Flatpak & desktop metadata
         run: |
           appstreamcli validate --no-net --pedantic packaging/flatpak/dev.sonata.Desktop.metainfo.xml

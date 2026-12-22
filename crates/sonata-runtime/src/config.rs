@@ -45,7 +45,6 @@ pub const MAX_PLAYBACK_SPEED: f64 = 2.0;
 pub const DEFAULT_PLAYBACK_SPEED: f64 = 1.0;
 pub const DEFAULT_VIDEO_QUALITY: &str = "Auto";
 pub const MAX_CROSSFADE_SECS: u8 = 12;
-pub const DEFAULT_CONNECT_DEVICE_NAME: &str = "Sonata Linux";
 pub const DEFAULT_AUDIO_DEVICE: &str = "auto";
 pub const EQ_BAND_COUNT: usize = 10;
 pub const EQ_BAND_FREQUENCIES_HZ: [u32; EQ_BAND_COUNT] =
@@ -419,10 +418,6 @@ fn default_playback_speed() -> f64 {
 
 fn default_video_quality() -> String {
     DEFAULT_VIDEO_QUALITY.to_string()
-}
-
-fn default_connect_device_name() -> String {
-    DEFAULT_CONNECT_DEVICE_NAME.to_string()
 }
 
 fn default_audio_device() -> String {
@@ -1125,21 +1120,18 @@ pub struct AppConfig {
     /// Track transition crossfade duration in seconds (`0..=12`, `0` disables crossfade).
     #[serde(default)]
     pub crossfade_secs: u8,
-    /// Whether beat-aligned ONNX Automix transitions (Sonata Cadence v1) are enabled.
+    /// Whether beat-aligned ONNX Automix transitions (Beat This! + Silero VAD) are enabled.
     #[serde(default)]
     pub automix_enabled: bool,
-    /// Whether on-device Sonata Motif v2 audio embeddings/mood/genre power Smart Mixes.
+    /// Whether on-device CLAP audio embeddings power similarity and Taste Clusters.
     #[serde(default = "default_true")]
-    pub motif_enabled: bool,
-    /// Whether on-device Sonata Verse v1 aligns plain lyrics without LRC timestamps.
+    pub clap_enabled: bool,
+    /// Whether background Discovery Mix candidate sync and lazy resolution are enabled.
     #[serde(default = "default_true")]
-    pub verse_enabled: bool,
-    /// Whether the Sonata Connect LAN discovery and remote control server is enabled.
-    #[serde(default)]
-    pub connect_enabled: bool,
-    /// Display name advertised by this Linux instance over Sonata Connect.
-    #[serde(default = "default_connect_device_name")]
-    pub connect_device_name: String,
+    pub discovery_enabled: bool,
+    /// Whether Sonata automatically checks Hugging Face for updated ONNX model revisions.
+    #[serde(default = "default_true")]
+    pub hf_auto_update_models: bool,
     /// Whether the 10-band parametric equalizer is enabled.
     #[serde(default)]
     pub eq_enabled: bool,
@@ -1229,10 +1221,9 @@ impl Default for AppConfig {
             gapless_enabled: true,
             crossfade_secs: 0,
             automix_enabled: false,
-            motif_enabled: true,
-            verse_enabled: true,
-            connect_enabled: false,
-            connect_device_name: DEFAULT_CONNECT_DEVICE_NAME.to_string(),
+            clap_enabled: true,
+            discovery_enabled: true,
+            hf_auto_update_models: true,
             eq_enabled: false,
             eq_preamp_db: 0.0,
             eq_bands_db: [0.0; EQ_BAND_COUNT],
@@ -1269,16 +1260,6 @@ impl AppConfig {
     /// playback stays strictly local while remote services report only to their own active service.
     pub fn effective_attribute_personal_to_ytm(&self) -> bool {
         false
-    }
-
-    /// Returns the configured Sonata Connect device name or `"Sonata Linux"` when blank.
-    pub fn effective_connect_device_name(&self) -> &str {
-        let trimmed = self.connect_device_name.trim();
-        if trimmed.is_empty() {
-            DEFAULT_CONNECT_DEVICE_NAME
-        } else {
-            trimmed
-        }
     }
 
     /// Returns active local music directories, falling back to `dirs::audio_dir()` when enabled and empty.
@@ -1460,9 +1441,6 @@ error = "#f38ba8"
         self.audio_device = sanitize_audio_device(&self.audio_device);
         if self.video_quality.trim().is_empty() {
             self.video_quality = default_video_quality();
-        }
-        if self.connect_device_name.trim().is_empty() {
-            self.connect_device_name = default_connect_device_name();
         }
         let lyrics_order = std::mem::take(&mut self.lyrics_provider_order);
         self.lyrics_provider_order = sanitize_lyrics_provider_order(lyrics_order);
@@ -1904,40 +1882,26 @@ mod tests {
     }
 
     #[test]
-    fn gapless_crossfade_and_connect_defaults_clamp_and_roundtrip() {
+    fn gapless_and_crossfade_defaults_clamp_and_roundtrip() {
         let default_cfg = AppConfig::default();
         assert!(default_cfg.gapless_enabled);
         assert_eq!(default_cfg.crossfade_secs, 0);
-        assert!(!default_cfg.connect_enabled);
-        assert_eq!(default_cfg.connect_device_name, "Sonata Linux");
 
         let legacy: AppConfig = toml::from_str("").expect("legacy empty config should parse");
         assert!(legacy.gapless_enabled);
         assert_eq!(legacy.crossfade_secs, 0);
-        assert!(!legacy.connect_enabled);
-        assert_eq!(legacy.connect_device_name, "Sonata Linux");
 
         let dir = TempTestDir::new("cfg_ecosystem");
         let cfg_path = dir.path().join("config.toml");
         let custom = AppConfig {
             gapless_enabled: false,
             crossfade_secs: 25,
-            connect_enabled: true,
-            connect_device_name: "Studio Desk".to_string(),
             ..AppConfig::default()
         };
         custom.save_to(&cfg_path).expect("save ecosystem config");
         let reloaded = AppConfig::load_from(&cfg_path);
         assert!(!reloaded.gapless_enabled);
         assert_eq!(reloaded.crossfade_secs, 12);
-        assert!(reloaded.connect_enabled);
-        assert_eq!(reloaded.connect_device_name, "Studio Desk");
-
-        let blank_name_path = dir.path().join("blank_connect.toml");
-        std::fs::write(&blank_name_path, "connect_device_name = \"   \"\n")
-            .expect("write blank connect_device_name");
-        let fallback = AppConfig::load_from(&blank_name_path);
-        assert_eq!(fallback.connect_device_name, "Sonata Linux");
     }
 
     #[cfg(unix)]
@@ -2379,22 +2343,31 @@ mod tests {
     fn automix_enabled_defaults_false_and_roundtrips() {
         let default_cfg = AppConfig::default();
         assert!(!default_cfg.automix_enabled);
-
-        let legacy: AppConfig = toml::from_str("").expect("legacy empty config should parse");
-        assert!(!legacy.automix_enabled);
+        assert!(default_cfg.clap_enabled);
+        assert!(default_cfg.discovery_enabled);
+        assert!(default_cfg.hf_auto_update_models);
 
         let dir = TempTestDir::new("cfg_automix_roundtrip");
         let cfg_path = dir.path().join("config.toml");
         let enabled_cfg = AppConfig {
             automix_enabled: true,
+            clap_enabled: false,
+            discovery_enabled: false,
+            hf_auto_update_models: false,
             ..AppConfig::default()
         };
         enabled_cfg.save_to(&cfg_path).expect("save automix config");
         let saved_toml = std::fs::read_to_string(&cfg_path).expect("read saved config");
         assert!(saved_toml.contains("automix_enabled = true"));
+        assert!(saved_toml.contains("clap_enabled = false"));
+        assert!(saved_toml.contains("discovery_enabled = false"));
+        assert!(saved_toml.contains("hf_auto_update_models = false"));
 
         let reloaded = AppConfig::load_from(&cfg_path);
         assert!(reloaded.automix_enabled);
+        assert!(!reloaded.clap_enabled);
+        assert!(!reloaded.discovery_enabled);
+        assert!(!reloaded.hf_auto_update_models);
     }
 
     #[cfg(unix)]

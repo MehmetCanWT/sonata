@@ -536,8 +536,9 @@ data class SonataSettingsState(
     val crossfadeEnabled: Boolean = false,
     val crossfadeSeconds: Int = 4,
     val automixEnabled: Boolean = false,
-    val motifEnabled: Boolean = true,
-    val verseEnabled: Boolean = true,
+    val clapEnabled: Boolean = true,
+    val discoveryEnabled: Boolean = true,
+    val hfAutoUpdateModels: Boolean = true,
     val normalizationMode: NormalizationMode = NormalizationMode.OFF,
     val skipSilenceEnabled: Boolean = false,
     val usbBitPerfectEnabled: Boolean = false,
@@ -615,9 +616,7 @@ data class SonataSettingsState(
     val discordShowArtwork: Boolean = true,
     val discordShowButtons: Boolean = true,
 
-    // Sonata Connect & Scrobbling (non-secret flags & device label only; tokens/keys stay isolated)
-    val connectEnabled: Boolean = false,
-    val connectDeviceName: String = SonataPreferences.DEFAULT_CONNECT_DEVICE_NAME,
+    // Scrobbling (non-secret flags only; tokens/keys stay isolated)
     val lastFmEnabled: Boolean = false,
     val listenBrainzEnabled: Boolean = false,
 
@@ -713,8 +712,9 @@ data class SonataSettingsState(
         crossfadeEnabled = crossfadeEnabled,
         crossfadeSeconds = crossfadeSeconds,
         automixEnabled = automixEnabled,
-        motifEnabled = motifEnabled,
-        verseEnabled = verseEnabled,
+        clapEnabled = clapEnabled,
+        discoveryEnabled = discoveryEnabled,
+        hfAutoUpdateModels = hfAutoUpdateModels,
         normalizationMode = normalizationMode,
         skipSilenceEnabled = skipSilenceEnabled,
         usbBitPerfectEnabled = usbBitPerfectEnabled,
@@ -779,8 +779,6 @@ data class SonataSettingsState(
         discordShowTimestamps = discordShowTimestamps,
         discordShowArtwork = discordShowArtwork,
         discordShowButtons = discordShowButtons,
-        connectEnabled = connectEnabled,
-        connectDeviceName = connectDeviceName,
         lastFmEnabled = lastFmEnabled,
         listenBrainzEnabled = listenBrainzEnabled,
         carLyricsEnabled = carLyricsEnabled,
@@ -915,12 +913,6 @@ class SonataPreferences internal constructor(
     private val _automixEnabled = MutableStateFlow(false)
     val automixEnabled: StateFlow<Boolean> = _automixEnabled.asStateFlow()
 
-    private val _connectEnabled = MutableStateFlow(false)
-    val connectEnabled: StateFlow<Boolean> = _connectEnabled.asStateFlow()
-
-    private val _connectDeviceName = MutableStateFlow(DEFAULT_CONNECT_DEVICE_NAME)
-    val connectDeviceName: StateFlow<String> = _connectDeviceName.asStateFlow()
-
     private val _lastFmEnabled = MutableStateFlow(false)
     val lastFmEnabled: StateFlow<Boolean> = _lastFmEnabled.asStateFlow()
 
@@ -981,8 +973,6 @@ class SonataPreferences internal constructor(
         }
         _automixEnabled.value = next.automixEnabled
         dev.sonata.android.ui.i18n.updateCachedAppLanguage(next.appLanguage)
-        _connectEnabled.value = next.connectEnabled
-        _connectDeviceName.value = next.connectDeviceName
         _lastFmEnabled.value = next.lastFmEnabled
         _listenBrainzEnabled.value = next.listenBrainzEnabled
     }
@@ -1214,21 +1204,6 @@ class SonataPreferences internal constructor(
     }
 
     /**
-     * Enables or disables the Sonata Connect LAN client.
-     */
-    fun setConnectEnabled(enabled: Boolean) {
-        update { it.copy(connectEnabled = enabled) }
-    }
-
-    /**
-     * Updates the user-visible device name advertised to Sonata Connect peers.
-     */
-    fun setConnectDeviceName(name: String) {
-        val normalized = normalizeConnectDeviceName(name)
-        update { it.copy(connectDeviceName = normalized) }
-    }
-
-    /**
      * Enables or disables Last.fm scrobbling.
      */
     fun setLastFmEnabled(enabled: Boolean) {
@@ -1375,7 +1350,6 @@ class SonataPreferences internal constructor(
         private const val MIN_LYRIC_OFFSET_MS = -30_000L
         private const val MAX_LYRIC_OFFSET_MS = 30_000L
         private const val MAX_LOCAL_MIN_DURATION_SEC = 600
-        internal const val DEFAULT_CONNECT_DEVICE_NAME = "Sonata Android"
         internal const val DEFAULT_LYRIC_FONT_ID = "system"
         internal val DEFAULT_LYRICS_PROVIDER_ORDER: List<String> = listOf(
             "lrcred",
@@ -1640,8 +1614,9 @@ class SonataPreferences internal constructor(
             boolField("crossfade_enabled", { it.crossfadeEnabled }, { s, v -> s.copy(crossfadeEnabled = v) }),
             intField("crossfade_seconds", { it.crossfadeSeconds }, { s, v -> s.copy(crossfadeSeconds = v) }),
             boolField("automix_enabled", { it.automixEnabled }, { s, v -> s.copy(automixEnabled = v) }),
-            boolField("motif_enabled", { it.motifEnabled }, { s, v -> s.copy(motifEnabled = v) }),
-            boolField("verse_enabled", { it.verseEnabled }, { s, v -> s.copy(verseEnabled = v) }),
+            boolField("clap_enabled", { it.clapEnabled }, { s, v -> s.copy(clapEnabled = v) }),
+            boolField("discovery_enabled", { it.discoveryEnabled }, { s, v -> s.copy(discoveryEnabled = v) }),
+            boolField("hf_auto_update_models", { it.hfAutoUpdateModels }, { s, v -> s.copy(hfAutoUpdateModels = v) }),
             customField(
                 key = "normalization_mode",
                 get = { it.normalizationMode },
@@ -1867,9 +1842,7 @@ class SonataPreferences internal constructor(
             boolField("discord_show_artwork", { it.discordShowArtwork }, { s, _ -> s.copy(discordShowArtwork = true) }),
             boolField("discord_show_buttons", { it.discordShowButtons }, { s, _ -> s.copy(discordShowButtons = true) }),
 
-            // Sonata Connect & Scrobbling
-            boolField("connect_enabled", { it.connectEnabled }, { s, v -> s.copy(connectEnabled = v) }),
-            stringField("connect_device_name", { it.connectDeviceName }, { s, v -> s.copy(connectDeviceName = v) }),
+            // Scrobbling
             boolField("lastfm_enabled", { it.lastFmEnabled }, { s, v -> s.copy(lastFmEnabled = v) }),
             boolField("listenbrainz_enabled", { it.listenBrainzEnabled }, { s, v -> s.copy(listenBrainzEnabled = v) }),
 
@@ -2053,7 +2026,6 @@ class SonataPreferences internal constructor(
                 discordShowTimestamps = true,
                 discordShowArtwork = true,
                 discordShowButtons = true,
-                connectDeviceName = normalizeConnectDeviceName(state.connectDeviceName),
                 carFoldersCsv = state.carFoldersCsv.trim(),
                 carSessionButtonsCsv = CarSessionButton.toCsv(CarSessionButton.parseCsv(state.carSessionButtonsCsv)),
                 carHoldSeekSeconds = state.carHoldSeekSeconds.coerceIn(5, 60),
@@ -2110,9 +2082,6 @@ class SonataPreferences internal constructor(
             if (raw.isNullOrBlank()) return emptySet()
             return runCatching { parseStringSet(JSONArray(raw)) }.getOrDefault(emptySet())
         }
-
-        internal fun normalizeConnectDeviceName(raw: String?): String =
-            raw?.trim()?.takeIf { it.isNotEmpty() }?.take(64) ?: DEFAULT_CONNECT_DEVICE_NAME
 
         internal fun normalizeUserDisplayName(raw: String?): String =
             raw?.trim()

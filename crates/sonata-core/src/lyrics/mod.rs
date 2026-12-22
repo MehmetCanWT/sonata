@@ -12,13 +12,11 @@
 //! 6. **Translation & Romanization**: `translate` handles batched `LyricsState`-aligned
 //!    translation, portable offline script romanization, and private JSON caching.
 
-pub mod align;
 pub mod lrclib;
 pub mod providers;
 pub mod translate;
 pub mod ttml;
 
-pub use align::{align_plain_lyrics_with_verse, should_run_verse_alignment, verse_token_id};
 pub use translate::{
     contains_non_latin_letter, extract_lyrics_lines, romanize_lines_offline, romanize_lyrics_lines,
     romanize_lyrics_state, romanize_text, translate_lyrics_lines, translate_lyrics_state,

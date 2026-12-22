@@ -109,7 +109,7 @@ settings-local-folder-count = { $count ->
    *[other] { $count } klasör
     }
 settings-local-folder-none = Henüz klasör yok
-settings-license-short = GPL-3.0 ya da sonrası
+settings-license-short = MIT OR Apache-2.0
 settings-theme = Tema
 settings-theme-detail = Uygulamanın renk paletini seç
 settings-opacity = Saydamlık
@@ -570,7 +570,7 @@ settings-version-detail = Çalıştırdığın sonata yapısı
 # A nightly's version followed by the shortened hash of the commit it was built from.
 settings-version-commit = { $version } ({ $commit })
 settings-license = Lisans
-settings-license-detail = GNU Genel Kamu Lisansı sürüm 3 ya da sonrası
+settings-license-detail = MIT Lisansı veya Apache Lisansı, Sürüm 2.0 altında çift lisanslıdır
 settings-source = Kaynak kodu
 settings-source-detail = Bu yapıya karşılık gelen kaynak
 settings-team = Ekip
@@ -584,7 +584,7 @@ settings-team-others = { $count ->
 }
 # Under the team, a link to the page about how the project uses AI tools.
 settings-ai = Geliştirmede yapay zekâyı nasıl kullandığımızı öğren
-settings-notice = Copyright © 2026 Sonata Contributors. Sonata kesinlikle hiçbir garanti vermez. Bu özgür bir yazılımdır ve GNU Genel Kamu Lisansı sürüm 3 ya da sonrasının koşulları altında yeniden dağıtabilirsin. Sonata resmi olmayan bir istemcidir.
+settings-notice = Copyright © 2026 Sonata Contributors. Sonata kesinlikle hiçbir garanti vermez. MIT Lisansı veya Apache Lisansı Sürüm 2.0 altında çift lisanslı özgür ve açık kaynaklı bir yazılımdır. Sonata resmi olmayan bir istemcidir.
 
 # themes
 theme-system = Sistem
@@ -726,7 +726,7 @@ settings-group-cadence = Sonata Cadence v2
 settings-group-motif = Sonata Motif v2
 settings-group-verse = Sonata Verse v1
 settings-models-status = Model durumu
-settings-models-status-detail = Yerel ONNX Runtime modelleri: Cadence v1, Motif v2 ve Verse v1 doğrulaması ve analiz edilen parça sayıları
+settings-models-status-detail = Yerel ONNX Runtime modelleri: Cadence v2, Motif v2 ve Verse v1 doğrulaması ve analiz edilen parça sayıları
 settings-models-open-diagnostics = Tanılamayı aç
 settings-models-analyzed-count = { $count } analiz
 settings-models-partial-health = { $verified }/{ $total } TAMAM
@@ -736,10 +736,10 @@ settings-taste-profile-title = Kullanıcı zevk profili
 settings-taste-profile-samples = { $count } örnek
 settings-taste-profile-moods = Ruh halleri
 settings-taste-profile-genres = Türler
-settings-cadence-enabled = Parçaları Cadence v1 ile analiz et
-settings-cadence-enabled-detail = Automix için vokal aktivitesini, bölüm enerjisini ve 24 anahtarlı Camelot uyumunu cihazda çıkar
+settings-cadence-enabled = Parçaları Cadence v2 ile analiz et
+settings-cadence-enabled-detail = Automix için vuruş, ölçü başı, tempo, LUFS ses yüksekliği, vokal aktivitesi, bölüm enerjisi ve 24 anahtarlı Camelot uyumunu cihazda çıkar
 settings-automix-enabled = Yapay zekâ Automix geçişleri
-settings-automix-enabled-detail = Parçalar arasında Cadence v1 geçiş noktalarını ve yumuşak ses geçişlerini kullan
+settings-automix-enabled-detail = Parçalar arasında Cadence v2 geçiş noktalarını ve yumuşak ses geçişlerini kullan
 settings-crossfade-secs = Automix geçiş süresi
 settings-crossfade-secs-detail = Saniye cinsinden hedef geçiş penceresi (0 geçişi kapatır)
 settings-crossfade-secs-value = { $secs } sn

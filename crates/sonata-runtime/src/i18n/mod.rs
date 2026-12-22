@@ -276,7 +276,7 @@ pub struct UiStrings {
     pub smb_mount_path: &'static str,
     pub personal_only_active: &'static str,
 
-    // Gapless, Crossfade, Scrobbling, Listening Stats & Sonata Connect
+    // Gapless, Crossfade, Scrobbling & Listening Stats
     pub gapless_playback: &'static str,
     pub gapless_playback_desc: &'static str,
     pub crossfade: &'static str,
@@ -293,19 +293,11 @@ pub struct UiStrings {
     pub top_artists: &'static str,
     pub top_tracks: &'static str,
     pub top_albums: &'static str,
-    pub sonata_connect: &'static str,
-    pub sonata_connect_desc: &'static str,
-    pub connect_device_name: &'static str,
-    pub pairing_pin: &'static str,
-    pub paired_devices: &'static str,
     pub stats_week: &'static str,
     pub stats_month: &'static str,
     pub stats_year: &'static str,
     pub stats_all_time: &'static str,
-    pub regenerate_pin: &'static str,
-    pub unpair: &'static str,
     pub no_stats_yet: &'static str,
-    pub no_paired_devices: &'static str,
     pub scrobbling: &'static str,
     pub col_title: &'static str,
     pub col_artist: &'static str,
@@ -340,22 +332,6 @@ pub struct UiStrings {
     pub discord_connected: &'static str,
     pub discord_listening_on_sonata: &'static str,
     pub discord_paused: &'static str,
-    pub connect_device_updated: &'static str,
-    pub connect_pin_refreshed: &'static str,
-    pub connect_device_unpaired: &'static str,
-    pub connect_unpair_failed: &'static str,
-    pub connect_start_failed: &'static str,
-    pub connect_handoff_ignored: &'static str,
-    pub connect_queue_adopted: &'static str,
-    pub connect_pair_request_title: &'static str,
-    pub connect_pair_request_prompt: &'static str,
-    pub connect_pair_approved: &'static str,
-    pub connect_pair_rejected: &'static str,
-    pub connect_pair_failed: &'static str,
-    pub connect_name_prompt: &'static str,
-    pub connect_modal_hints: &'static str,
-    pub connect_pair_hints: &'static str,
-    pub connect_short: &'static str,
     pub downloads_path_prompt: &'static str,
     pub local_folder_prompt: &'static str,
     pub playing_prefix: &'static str,
@@ -692,7 +668,7 @@ pub struct UiStrings {
     pub playlist_dedup_personal_only: &'static str,
     pub tui_help_playlist_io: &'static str,
 
-    // Automix & Sonata On-Device ONNX Models
+    // Automix & Auto-Updating Hugging Face ONNX Models
     pub automix: &'static str,
     pub automix_desc: &'static str,
     pub automix_models_label: &'static str,
@@ -700,16 +676,25 @@ pub struct UiStrings {
     pub automix_models_missing: &'static str,
     pub automix_enabled_notice: &'static str,
     pub automix_disabled_notice: &'static str,
-    pub cadence_model_name: &'static str,
-    pub cadence_model_desc: &'static str,
-    pub motif_model_name: &'static str,
-    pub motif_model_desc: &'static str,
-    pub motif_enabled_notice: &'static str,
-    pub motif_disabled_notice: &'static str,
-    pub verse_model_name: &'static str,
-    pub verse_model_desc: &'static str,
-    pub verse_enabled_notice: &'static str,
-    pub verse_disabled_notice: &'static str,
+    pub beat_this_model_name: &'static str,
+    pub beat_this_model_desc: &'static str,
+    pub clap_model_name: &'static str,
+    pub clap_model_desc: &'static str,
+    pub clap_enabled_notice: &'static str,
+    pub clap_disabled_notice: &'static str,
+    pub silero_vad_model_name: &'static str,
+    pub silero_vad_model_desc: &'static str,
+    pub discovery_mix_name: &'static str,
+    pub discovery_mix_desc: &'static str,
+    pub discovery_enabled_notice: &'static str,
+    pub discovery_disabled_notice: &'static str,
+    pub hf_auto_update_name: &'static str,
+    pub hf_auto_update_desc: &'static str,
+    pub hf_auto_update_enabled_notice: &'static str,
+    pub hf_auto_update_disabled_notice: &'static str,
+    pub models_sync_checking: &'static str,
+    pub models_sync_up_to_date: &'static str,
+    pub models_sync_updated: &'static str,
     pub models_status_title: &'static str,
     pub models_status_verified: &'static str,
     pub models_status_partial: &'static str,
@@ -1743,7 +1728,7 @@ mod tests {
             .attribute_personal_to_ytm
             .is_empty());
 
-        // Faz 4 Gapless, Crossfade, Scrobbling, Listening Stats & Sonata Connect strings
+        // Faz 4 Gapless, Crossfade, Scrobbling & Listening Stats strings
         assert_eq!(
             strings(AppLanguage::En).gapless_playback,
             "Gapless Playback"
@@ -1772,8 +1757,6 @@ mod tests {
             strings(AppLanguage::Tr).listening_stats,
             "Dinleme İstatistikleri"
         );
-        assert_eq!(strings(AppLanguage::En).sonata_connect, "Sonata Connect");
-        assert_eq!(strings(AppLanguage::Ru).sonata_connect, "Sonata Connect");
         assert_eq!(strings(AppLanguage::En).approve, "Approve");
         assert_eq!(strings(AppLanguage::Tr).approve, "Onayla");
         assert_eq!(strings(AppLanguage::Ru).approve, "Разрешить");
@@ -1967,16 +1950,25 @@ mod tests {
             assert!(!s.automix_models_missing.is_empty());
             assert!(!s.automix_enabled_notice.is_empty());
             assert!(!s.automix_disabled_notice.is_empty());
-            assert!(!s.cadence_model_name.is_empty());
-            assert!(!s.cadence_model_desc.is_empty());
-            assert!(!s.motif_model_name.is_empty());
-            assert!(!s.motif_model_desc.is_empty());
-            assert!(!s.motif_enabled_notice.is_empty());
-            assert!(!s.motif_disabled_notice.is_empty());
-            assert!(!s.verse_model_name.is_empty());
-            assert!(!s.verse_model_desc.is_empty());
-            assert!(!s.verse_enabled_notice.is_empty());
-            assert!(!s.verse_disabled_notice.is_empty());
+            assert!(!s.beat_this_model_name.is_empty());
+            assert!(!s.beat_this_model_desc.is_empty());
+            assert!(!s.clap_model_name.is_empty());
+            assert!(!s.clap_model_desc.is_empty());
+            assert!(!s.clap_enabled_notice.is_empty());
+            assert!(!s.clap_disabled_notice.is_empty());
+            assert!(!s.silero_vad_model_name.is_empty());
+            assert!(!s.silero_vad_model_desc.is_empty());
+            assert!(!s.discovery_mix_name.is_empty());
+            assert!(!s.discovery_mix_desc.is_empty());
+            assert!(!s.discovery_enabled_notice.is_empty());
+            assert!(!s.discovery_disabled_notice.is_empty());
+            assert!(!s.hf_auto_update_name.is_empty());
+            assert!(!s.hf_auto_update_desc.is_empty());
+            assert!(!s.hf_auto_update_enabled_notice.is_empty());
+            assert!(!s.hf_auto_update_disabled_notice.is_empty());
+            assert!(!s.models_sync_checking.is_empty());
+            assert!(!s.models_sync_up_to_date.is_empty());
+            assert!(!s.models_sync_updated.is_empty());
             assert!(!s.models_status_title.is_empty());
             assert!(!s.models_status_verified.is_empty());
             assert!(!s.models_status_partial.is_empty());

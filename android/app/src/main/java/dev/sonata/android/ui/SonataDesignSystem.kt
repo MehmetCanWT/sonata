@@ -579,7 +579,8 @@ fun rememberArtworkRequest(
 ): ImageRequest? {
     val context = LocalPlatformContext.current
     return remember(context, url, widthPx, heightPx, placeholderKey) {
-        val clean = url?.takeIf { it.isNotBlank() } ?: return@remember null
+        val clean = url?.trim()?.takeIf { SonataThumbnailInterceptor.isUsableArtworkUrl(it) }
+            ?: return@remember null
         ImageRequest.Builder(context)
             .data(clean)
             .size(widthPx, heightPx)

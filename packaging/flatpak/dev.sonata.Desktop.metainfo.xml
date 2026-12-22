@@ -2,7 +2,7 @@
 <component type="desktop-application">
   <id>dev.sonata.Desktop</id>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>GPL-3.0-only</project_license>
+  <project_license>MIT OR Apache-2.0</project_license>
 
   <name>Sonata</name>
   <summary>High-fidelity music player for Local Music, self-hosted servers, and streaming</summary>
@@ -12,8 +12,8 @@
       Sonata is a fast, native desktop and terminal music player built in Rust with
       GPU-accelerated GPUI and Ratatui. It supports offline Local Music collections, self-hosted
       Jellyfin, Subsonic/Navidrome, WebDAV, and SMB servers, YouTube Music, Deezer, Tidal,
-      and Qobuz with Hi-Fi upgrades, word-synced karaoke lyrics, animated album
-      artwork, and LAN playback handoff via Sonata Connect.
+      and Qobuz with Hi-Fi upgrades, word-synced karaoke lyrics, and animated album
+      artwork.
     </p>
     <p>Features:</p>
     <ul>

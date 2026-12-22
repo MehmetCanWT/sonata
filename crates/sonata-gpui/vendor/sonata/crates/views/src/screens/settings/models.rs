@@ -19,13 +19,13 @@ impl SettingsView {
         let _ = cx;
         vec![
             Group::new("settings-group-models-status").rows([Slot::ModelsStatus]),
-            Group::new("settings-group-cadence").rows([
-                Slot::CadenceEnabled,
+            Group::new("Beat This! small0 (MIT)").rows([
+                Slot::BeatThisEnabled,
                 Slot::AutomixEnabled,
                 Slot::CrossfadeSecs,
             ]),
-            Group::new("settings-group-motif").rows([Slot::MotifEnabled]),
-            Group::new("settings-group-verse").rows([Slot::VerseEnabled]),
+            Group::new("CLAP Audio (Apache-2.0)").rows([Slot::ClapEnabled, Slot::DiscoveryEnabled]),
+            Group::new("Hugging Face model updates").rows([Slot::HfAutoUpdateEnabled]),
         ]
     }
 
@@ -33,13 +33,20 @@ impl SettingsView {
         let theme = *cx.theme();
         let sonata = Sonata::global(cx);
         let status = sonata.models.status(false);
-        let (motif_count, cadence_count, verse_count) = sonata
+        let (clap_count, beat_this_count, _) = sonata
             .cache_db
             .as_ref()
             .map(|db| db.count_model_analyses())
             .unwrap_or((0, 0, 0));
         let model_analyzer = sonata.model_analyzer.clone();
-        let warming_up = model_analyzer.read(cx).is_warming_up();
+        let (warming_up, syncing, sync_summary) = {
+            let analyzer = model_analyzer.read(cx);
+            (
+                analyzer.is_warming_up(),
+                analyzer.is_syncing(),
+                analyzer.last_sync_summary().map(str::to_owned),
+            )
+        };
         let diagnostics: Vec<(Option<String>, Option<String>)> = status
             .models
             .iter()
@@ -52,10 +59,15 @@ impl SettingsView {
             })
             .collect();
         let scope = sonata.session.read(cx).provider_slug().unwrap_or("local");
-        let taste_profile = sonata
+        let taste_summary = sonata
             .stats_db
             .as_ref()
-            .and_then(|db| db.load_user_taste_profile(scope).ok().flatten());
+            .and_then(|db| db.summarize_taste_clusters(scope).ok())
+            .filter(|summary| {
+                summary.cluster_count > 0
+                    || summary.total_samples > 0
+                    || !summary.top_moods.is_empty()
+            });
         let total_mib = status.total_bytes as f64 / (1024.0 * 1024.0);
         let total_models = status.models.len();
         let verified_count = status.models.iter().filter(|m| m.verified).count();
@@ -100,9 +112,9 @@ impl SettingsView {
                     t!("diagnostics-model-missing")
                 };
                 let count = match entry.kind.as_key() {
-                    "motif" => motif_count,
-                    "cadence" => cadence_count,
-                    "verse" => verse_count,
+                    "clap_audio" => clap_count,
+                    "beat_this" => beat_this_count,
+                    "silero_vad" => beat_this_count,
                     _ => 0,
                 };
                 let mib = entry.size_bytes as f64 / (1024.0 * 1024.0);
@@ -149,7 +161,10 @@ impl SettingsView {
                                                     .text_size(theme.text(Text::Tiny))
                                                     .text_color(theme.muted_foreground)
                                                     .font_features(tabular())
-                                                    .child(format!("v{}", spec.model_version)),
+                                                    .child(format!(
+                                                        "v{} · {}",
+                                                        spec.model_version, spec.license
+                                                    )),
                                             ),
                                     )
                                     .child(
@@ -208,12 +223,18 @@ impl SettingsView {
                     })
             });
 
-        let warmup_label = if warming_up {
-            t!("settings-models-warming-up")
+        let warmup_label: SharedString = if warming_up {
+            "Warming up…".into()
         } else {
-            t!("settings-models-warm-up")
+            "Warm up CLAP library".into()
         };
         let warmup_entity = model_analyzer.clone();
+        let sync_label: SharedString = if syncing {
+            "Checking…".into()
+        } else {
+            "Check HF updates".into()
+        };
+        let sync_entity = model_analyzer.clone();
 
         div()
             .flex()
@@ -272,6 +293,16 @@ impl SettingsView {
                                     }),
                             )
                             .child(
+                                Button::new("models-check-hf-updates")
+                                    .outline()
+                                    .small()
+                                    .disabled(syncing)
+                                    .label(sync_label)
+                                    .on_click(move |_, _, cx| {
+                                        sync_entity.update(cx, |m, cx| m.sync_hf_models(true, cx));
+                                    }),
+                            )
+                            .child(
                                 Button::new("models-open-diagnostics")
                                     .outline()
                                     .small()
@@ -281,6 +312,16 @@ impl SettingsView {
                             ),
                     ),
             )
+            .when_some(sync_summary, |this, summary| {
+                this.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(theme.text(Text::Tiny))
+                        .text_color(theme.muted_foreground)
+                        .child(summary),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -289,49 +330,51 @@ impl SettingsView {
                     .pt(px(2.))
                     .children(rows),
             )
-            .when_some(taste_profile, |this, profile| {
-                this.child(taste_profile_summary_block(&profile, &theme))
+            .when_some(taste_summary, |this, summary| {
+                this.child(taste_cluster_summary_block(&summary, &theme))
             })
             .into_any_element()
     }
 
-    pub(super) fn cadence_enabled_row(&self, cx: &mut Context<Self>) -> AnyElement {
-        let on = self.settings.read(cx).ai_cadence_enabled();
+    pub(super) fn beat_this_enabled_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let on = self.settings.read(cx).ai_beat_this_enabled();
         Row::switch(
-            t!("settings-cadence-enabled"),
-            Switch::new("ai-cadence-enabled", on).on_click(cx.listener(move |this, _, _, cx| {
+            "Beat This! small0 (MIT)".into(),
+            Switch::new("ai-beat-this-enabled", on).on_click(cx.listener(move |this, _, _, cx| {
                 this.settings.update(cx, |settings, cx| {
-                    settings.set_ai_cadence_enabled(!on, cx);
+                    settings.set_ai_beat_this_enabled(!on, cx);
                 });
             })),
         )
-        .detail(t!("settings-cadence-enabled-detail"))
+        .detail(
+            "Extract beats, downbeats, tempo, vocal activity (Silero VAD), and cue points locally for Automix".into(),
+        )
         .into_any_element()
     }
 
     pub(super) fn automix_enabled_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let settings = self.settings.read(cx);
-        let cadence_on = settings.ai_cadence_enabled();
+        let beat_this_on = settings.ai_beat_this_enabled();
         let on = settings.ai_automix_enabled();
         Row::switch(
             t!("settings-automix-enabled"),
             Switch::new("ai-automix-enabled", on)
-                .disabled(!cadence_on)
+                .disabled(!beat_this_on)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.settings.update(cx, |settings, cx| {
                         settings.set_ai_automix_enabled(!on, cx);
                     });
                 })),
         )
-        .detail(t!("settings-automix-enabled-detail"))
-        .disabled(!cadence_on)
+        .detail("Use Beat This! beat/downbeat cues and smooth fade ramps between tracks".into())
+        .disabled(!beat_this_on)
         .into_any_element()
     }
 
     pub(super) fn crossfade_secs_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.theme();
         let settings = self.settings.read(cx);
-        let enabled = settings.ai_cadence_enabled() && settings.ai_automix_enabled();
+        let enabled = settings.ai_beat_this_enabled() && settings.ai_automix_enabled();
         let current = self
             .pending_crossfade
             .unwrap_or_else(|| settings.ai_crossfade_secs())
@@ -399,59 +442,80 @@ impl SettingsView {
             .into_any_element()
     }
 
-    pub(super) fn motif_enabled_row(&self, cx: &mut Context<Self>) -> AnyElement {
-        let on = self.settings.read(cx).ai_motif_enabled();
+    pub(super) fn clap_enabled_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let on = self.settings.read(cx).ai_clap_enabled();
         Row::switch(
-            t!("settings-motif-enabled"),
-            Switch::new("ai-motif-enabled", on).on_click(cx.listener(move |this, _, _, cx| {
+            "CLAP Audio (Apache-2.0)".into(),
+            Switch::new("ai-clap-enabled", on).on_click(cx.listener(move |this, _, _, cx| {
                 this.settings.update(cx, |settings, cx| {
-                    settings.set_ai_motif_enabled(!on, cx);
+                    settings.set_ai_clap_enabled(!on, cx);
                 });
             })),
         )
-        .detail(t!("settings-motif-enabled-detail"))
+        .detail(
+            "Extract 512-D zero-shot audio embeddings and mood anchors locally for taste clustering and similarity".into(),
+        )
         .into_any_element()
     }
 
-    pub(super) fn verse_enabled_row(&self, cx: &mut Context<Self>) -> AnyElement {
-        let on = self.settings.read(cx).ai_verse_enabled();
+    pub(super) fn discovery_enabled_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let on = self.settings.read(cx).ai_discovery_enabled();
         Row::switch(
-            t!("settings-verse-enabled"),
-            Switch::new("ai-verse-enabled", on).on_click(cx.listener(move |this, _, _, cx| {
+            "Discovery Mixes".into(),
+            Switch::new("ai-discovery-enabled", on).on_click(cx.listener(move |this, _, _, cx| {
                 this.settings.update(cx, |settings, cx| {
-                    settings.set_ai_verse_enabled(!on, cx);
+                    settings.set_ai_discovery_enabled(!on, cx);
                 });
             })),
         )
-        .detail(t!("settings-verse-enabled-detail"))
+        .detail(
+            "Build personalized discovery mixes from your CLAP taste clusters and listening history".into(),
+        )
+        .into_any_element()
+    }
+
+    pub(super) fn hf_auto_update_enabled_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let on = self.settings.read(cx).ai_hf_auto_update_models();
+        Row::switch(
+            "Auto-update from Hugging Face".into(),
+            Switch::new("ai-hf-auto-update-enabled", on).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.settings.update(cx, |settings, cx| {
+                        settings.set_ai_hf_auto_update_models(!on, cx);
+                    });
+                },
+            )),
+        )
+        .detail(
+            "Check Hugging Face Hub for verified ONNX revisions of CLAP Audio, Beat This! small0, and Silero VAD".into(),
+        )
         .into_any_element()
     }
 }
 
-pub(crate) fn taste_profile_summary_block(
-    profile: &state::UserTasteProfile,
+pub(crate) fn taste_cluster_summary_block(
+    summary: &state::TasteClusterSummary,
     theme: &ui::Theme,
 ) -> AnyElement {
-    let summary = state::summarize_taste_profile(profile);
-    let moods = summary
-        .top_moods
-        .iter()
-        .take(3)
-        .map(|(label, score)| format!("{label} {:.0}%", (score * 100.0).clamp(0.0, 100.0)))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let genres = summary
-        .top_genres
-        .iter()
-        .take(4)
-        .map(|(label, score)| format!("{label} {:.0}%", (score * 100.0).clamp(0.0, 100.0)))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let pills = summary.top_moods.iter().take(6).map(|(label, score)| {
+        let pct = (score * 100.0).clamp(0.0, 100.0);
+        div()
+            .px_2()
+            .py_0p5()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.secondary)
+            .text_size(theme.text(Text::Tiny))
+            .text_color(theme.foreground)
+            .font_features(tabular())
+            .child(format!("{label} {pct:.0}%"))
+    });
 
     div()
         .flex()
         .flex_col()
-        .gap_1()
+        .gap_1p5()
         .pt_2()
         .mt_1()
         .border_t_1()
@@ -467,31 +531,20 @@ pub(crate) fn taste_profile_summary_block(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.foreground)
-                        .child(t!("settings-taste-profile-title")),
+                        .child("Taste clusters"),
                 )
                 .child(
                     div()
                         .text_color(theme.muted_foreground)
                         .font_features(tabular())
-                        .child(t!(
-                            "settings-taste-profile-samples",
-                            count = u64::from(profile.sample_count)
+                        .child(format!(
+                            "{} clusters · {} samples",
+                            summary.cluster_count, summary.total_samples
                         )),
                 ),
         )
-        .when(!moods.is_empty(), |this| {
-            this.child(
-                div()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("{}: {moods}", t!("settings-taste-profile-moods"))),
-            )
-        })
-        .when(!genres.is_empty(), |this| {
-            this.child(
-                div()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("{}: {genres}", t!("settings-taste-profile-genres"))),
-            )
+        .when(!summary.top_moods.is_empty(), |this| {
+            this.child(div().flex().flex_wrap().gap_1p5().children(pills))
         })
         .into_any_element()
 }

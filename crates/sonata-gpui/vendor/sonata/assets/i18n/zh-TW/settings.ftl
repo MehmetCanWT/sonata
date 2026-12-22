@@ -110,7 +110,7 @@ settings-local-folder-count = { $count ->
    *[other] { $count } 個資料夾
     }
 settings-local-folder-none = 還沒有資料夾
-settings-license-short = GPL-3.0 或更高版本
+settings-license-short = MIT OR Apache-2.0
 settings-theme = 主題
 settings-theme-detail = 選擇應用的配色方案
 settings-opacity = 不透明度
@@ -516,14 +516,14 @@ settings-version-detail = 你正在執行的 Sonata 版本
 # A nightly's version followed by the shortened hash of the commit it was built from.
 settings-version-commit = { $version }（{ $commit }）
 settings-license = 授權條款
-settings-license-detail = GNU 通用公共授權條款第 3 版或更新版本
+settings-license-detail = MIT OR Apache-2.0
 settings-source = 原始碼
 settings-source-detail = 此建置對應的原始碼
 settings-team = 團隊
 settings-role-lead-maintainer = 首席維護者
 settings-role-maintainer = 維護者
 settings-role-contributor = 貢獻者
-settings-notice = 著作權所有 © 2026 Sonata 貢獻者。Sonata 不提供任何擔保。這是自由軟體，你可以依據 GNU 通用公共授權條款第 3 版或更新版本的條款重新散布。Sonata 是非官方用戶端。
+settings-notice = Copyright © 2026 Sonata Contributors. Sonata comes with absolutely no warranty. Dual-licensed under MIT OR Apache-2.0. Sonata is an unofficial client.
 
 # themes
 theme-system = 系統

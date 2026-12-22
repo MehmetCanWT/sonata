@@ -73,7 +73,7 @@ pub use autostart::Autostart;
 pub use comments::{Comments, CommentsState};
 pub use contributors::{Contributor, Contributors};
 pub use control::Control;
-pub use cover::Cover;
+pub use cover::{Cover, is_usable_cover_url};
 pub use detail::{Collection, Detail, DetailEvent, Header, Reorder};
 pub use devices::Devices;
 pub use downloads::{
@@ -85,7 +85,7 @@ pub use equalizer::{DeviceRule, Equalizer, RuleDevice, Sound};
 pub use folder::FolderShuffle;
 pub use genre::{BrowsePage, GenreDetails, Genres};
 pub use history::{History, HistoryState};
-pub use home::Home;
+pub use home::{Home, PersonalMixCard, PersonalMixTrackItem};
 pub use library::{
     Addition, CoverEdit, Leaving, Library, LibraryEvent, LibraryPart, LibraryState, Problem, Ready,
     Shelf, cover_problem,
@@ -99,7 +99,7 @@ pub use logic::live::ListenMode;
 pub use lyrics::{Lyrics, LyricsState};
 pub use models::{ModelAnalysisUpdated, ModelAnalyzer};
 pub use sonata_core::automix::SonataModelKind;
-pub use sonata_core::stats::{TasteProfileSummary, UserTasteProfile, summarize_taste_profile};
+pub use sonata_core::stats::TasteClusterSummary;
 pub use music::connect::{Elsewhere, Repeat};
 pub use network::{Network, Reconnected};
 pub use outline::{Filed, Folder, Outline};
@@ -125,7 +125,7 @@ pub use remote::{Remote, attach as attach_remote};
 pub use reposts::Reposts;
 pub use requirements::{Requirement, Requirements};
 pub use scan::Scan;
-pub use scrobble::{ScrobbleRow, ScrobbleState, Scrobbling};
+pub use scrobble::{ScrobbleRow, ScrobbleState, ScrobbleVerifyState, Scrobbling};
 pub use search::{AlbumHit, ArtistHit, Hit, Kind, PlaylistHit, Search};
 pub use session::{Failure, ProviderInfo, Session, SessionEvent, SessionState, Source};
 pub use settings::{
@@ -364,6 +364,7 @@ pub struct Sonata {
     pub usage: Entity<Usage>,
     pub wake: Entity<Wake>,
     pub autostart: Entity<Autostart>,
+    pub personal_mixes: Arc<std::sync::Mutex<Vec<PersonalMixCard>>>,
 }
 
 impl Global for Sonata {}
@@ -501,8 +502,6 @@ pub fn init(
             settings.clone(),
             lyrics_providers,
             io.clone(),
-            models.clone(),
-            cache_db.clone(),
             cx,
         )
     });
@@ -520,7 +519,7 @@ pub fn init(
     cx.subscribe(&model_analyzer, {
         let playback = playback.clone();
         move |_, event: &ModelAnalysisUpdated, cx| {
-            if event.kind == SonataModelKind::Cadence {
+            if event.kind == SonataModelKind::BeatThis {
                 playback.update(cx, |playback, cx| playback.invalidate_automix_plan(cx));
             }
         }
@@ -618,6 +617,7 @@ pub fn init(
         models,
         cache_db,
         stats_db,
+        personal_mixes: Arc::new(std::sync::Mutex::new(Vec::new())),
         model_analyzer,
         ahead,
         wallpaper_themes,

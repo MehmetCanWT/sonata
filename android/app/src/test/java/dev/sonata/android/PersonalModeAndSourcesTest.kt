@@ -4,9 +4,6 @@ import android.Manifest
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
-import dev.sonata.android.connect.ConnectController
-import dev.sonata.android.connect.ConnectSecretStore
-import dev.sonata.android.connect.SonataConnectClient
 import dev.sonata.android.data.AppLanguage
 import dev.sonata.android.data.AudioQualityTier
 import dev.sonata.android.data.LocalAudioTrack
@@ -658,42 +655,6 @@ class PersonalModeAndSourcesTest {
         assertTrue(shouldCreatePersonalPlaylist(forcePersonal = false, hasPersonalTrack = true, signedIn = true))
         assertTrue(shouldCreatePersonalPlaylist(forcePersonal = false, hasPersonalTrack = false, signedIn = false))
         assertFalse(shouldCreatePersonalPlaylist(forcePersonal = false, hasPersonalTrack = false, signedIn = true))
-    }
-
-    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    @Test
-    fun `ConnectController defers secret store reads off caller thread during construction`() = runTest {
-        var pairedIdsReadCount = 0
-        val countingStore = object : ConnectSecretStore {
-            override fun getSecret(deviceId: String): String? = null
-            override fun saveSecret(deviceId: String, secret: String) = Unit
-            override fun removeSecret(deviceId: String) = Unit
-            override fun pairedDeviceIds(): Set<String> {
-                pairedIdsReadCount++
-                return setOf("desktop-1")
-            }
-        }
-        val testDispatcher = StandardTestDispatcher(testScheduler)
-        val controllerScope = CoroutineScope(SupervisorJob() + testDispatcher)
-        try {
-            val controller = ConnectController(
-                client = SonataConnectClient(localDeviceIdProvider = { "android-1" }),
-                secretStore = countingStore,
-                scope = controllerScope,
-                deviceNameProvider = { "Pixel 9" },
-                ioDispatcher = testDispatcher,
-            )
-            // Constructor must not synchronously read SharedPreferences on caller thread
-            assertEquals(0, pairedIdsReadCount)
-            assertTrue(controller.state.value.pairedDeviceIds.isEmpty())
-
-            advanceUntilIdle()
-            assertEquals(1, pairedIdsReadCount)
-            assertEquals(setOf("desktop-1"), controller.state.value.pairedDeviceIds)
-            controller.close()
-        } finally {
-            controllerScope.cancel()
-        }
     }
 
     @Test

@@ -54,7 +54,7 @@ mod storage;
 mod themes;
 
 pub(crate) use about::snapshot;
-pub(crate) use models::taste_profile_summary_block;
+pub(crate) use models::taste_cluster_summary_block;
 pub use header::SettingsHeader;
 use layout::section_title;
 pub(crate) use layout::{Layout, SettingsFrame};
@@ -134,11 +134,12 @@ enum Slot {
     Normalisation,
     Gapless,
     ModelsStatus,
-    CadenceEnabled,
+    BeatThisEnabled,
     AutomixEnabled,
     CrossfadeSecs,
-    MotifEnabled,
-    VerseEnabled,
+    ClapEnabled,
+    DiscoveryEnabled,
+    HfAutoUpdateEnabled,
     SponsorBlock,
     SkipAiMusic,
     KeepTracks,
@@ -1310,27 +1311,31 @@ impl SettingsView {
             Slot::Gapless => (t!("settings-gapless"), t!("settings-gapless-detail")),
             Slot::ModelsStatus => (
                 t!("settings-models-status"),
-                t!("settings-models-status-detail"),
+                "Auto-updating Hugging Face ONNX Runtime models: CLAP Audio, Beat This! small0, and Silero VAD status and analyzed track counts".into(),
             ),
-            Slot::CadenceEnabled => (
-                t!("settings-cadence-enabled"),
-                t!("settings-cadence-enabled-detail"),
+            Slot::BeatThisEnabled => (
+                "Beat This! small0 (MIT)".into(),
+                "Extract beats, downbeats, tempo, vocal activity (Silero VAD), and cue points locally for Automix".into(),
             ),
             Slot::AutomixEnabled => (
                 t!("settings-automix-enabled"),
-                t!("settings-automix-enabled-detail"),
+                "Use Beat This! beat/downbeat cues and smooth fade ramps between tracks".into(),
             ),
             Slot::CrossfadeSecs => (
                 t!("settings-crossfade-secs"),
                 t!("settings-crossfade-secs-detail"),
             ),
-            Slot::MotifEnabled => (
-                t!("settings-motif-enabled"),
-                t!("settings-motif-enabled-detail"),
+            Slot::ClapEnabled => (
+                "CLAP Audio (Apache-2.0)".into(),
+                "Extract 512-D zero-shot audio embeddings and mood anchors locally for taste clustering and similarity".into(),
             ),
-            Slot::VerseEnabled => (
-                t!("settings-verse-enabled"),
-                t!("settings-verse-enabled-detail"),
+            Slot::DiscoveryEnabled => (
+                "Discovery Mixes".into(),
+                "Build personalized discovery mixes from your CLAP taste clusters and listening history".into(),
+            ),
+            Slot::HfAutoUpdateEnabled => (
+                "Auto-update from Hugging Face".into(),
+                "Check Hugging Face Hub for verified ONNX revisions of CLAP Audio, Beat This! small0, and Silero VAD".into(),
             ),
             Slot::SponsorBlock => (
                 t!("settings-sponsorblock"),
@@ -1605,11 +1610,12 @@ impl SettingsView {
             Slot::Normalisation => self.playback_row(cx),
             Slot::Gapless => self.gapless_row(cx),
             Slot::ModelsStatus => self.models_status_card(cx),
-            Slot::CadenceEnabled => self.cadence_enabled_row(cx),
+            Slot::BeatThisEnabled => self.beat_this_enabled_row(cx),
             Slot::AutomixEnabled => self.automix_enabled_row(cx),
             Slot::CrossfadeSecs => self.crossfade_secs_row(cx),
-            Slot::MotifEnabled => self.motif_enabled_row(cx),
-            Slot::VerseEnabled => self.verse_enabled_row(cx),
+            Slot::ClapEnabled => self.clap_enabled_row(cx),
+            Slot::DiscoveryEnabled => self.discovery_enabled_row(cx),
+            Slot::HfAutoUpdateEnabled => self.hf_auto_update_enabled_row(cx),
             Slot::SponsorBlock => self.sponsorblock_row(cx),
             Slot::SkipAiMusic => self.skip_ai_music_row(cx),
             Slot::KeepTracks => self.keep_tracks_row(cx),
@@ -1696,7 +1702,12 @@ impl SettingsView {
         let Group { title, cards, rows } = group;
         // a name wider than the column wraps onto more lines, since translations often run longer
         let heading = title.map(|key| {
-            Label::new(i18n::lookup(key, None))
+            let label = if key.starts_with("settings-") {
+                i18n::lookup(key, None)
+            } else {
+                SharedString::from(key)
+            };
+            Label::new(label)
                 .eyebrow()
                 .flex_1()
                 .min_w_0()

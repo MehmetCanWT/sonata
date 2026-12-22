@@ -1,7 +1,5 @@
 package dev.sonata.android
 
-import dev.sonata.android.connect.ConnectCommand
-import dev.sonata.android.connect.SonataConnectClient
 import dev.sonata.android.data.SonataDownloadManager
 import dev.sonata.android.discord.isAllowedDiscordNavigationUrl
 import dev.sonata.android.discord.isAllowedDiscordOrigin
@@ -201,29 +199,6 @@ class AndroidSecurityHardeningTest {
         } finally {
             tempRoot.deleteRecursively()
         }
-    }
-
-    @Test
-    fun sonataConnectClientRethrowsCancellationException() = runBlocking {
-        val cancellingHttp = OkHttpClient.Builder()
-            .addInterceptor { throw CancellationException("cancelled-in-test") }
-            .build()
-        val client = SonataConnectClient(localDeviceId = "test-dev", httpClient = cancellingHttp)
-
-        suspend fun assertCancels(block: suspend () -> Any?) {
-            var caughtCancellation = false
-            try {
-                block()
-            } catch (_: CancellationException) {
-                caughtCancellation = true
-            }
-            assertTrue("Expected CancellationException to propagate", caughtCancellation)
-        }
-
-        assertCancels { client.fetchInfo("http://127.0.0.1:1") }
-        assertCancels { client.pair("http://127.0.0.1:1", "Phone", "123456") }
-        assertCancels { client.fetchState("http://127.0.0.1:1", "secret") }
-        assertCancels { client.sendCommand("http://127.0.0.1:1", "secret", ConnectCommand.Play) }
     }
 
     @Test

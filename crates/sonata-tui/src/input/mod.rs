@@ -114,10 +114,6 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) {
             ecosystem::handle_listenbrainz_form_key(app, key);
             return;
         }
-        ActiveModal::ConnectManager(_) => {
-            ecosystem::handle_connect_manager_key(app, key);
-            return;
-        }
         ActiveModal::Equalizer { .. } => {
             settings::handle_equalizer_key(app, key);
             return;
@@ -126,11 +122,7 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) {
             settings::handle_audio_pipeline_key(app, key);
             return;
         }
-        ActiveModal::None => {
-            if app.focus != FocusPane::SearchInput && ecosystem::handle_connect_pair_key(app, key) {
-                return;
-            }
-        }
+        ActiveModal::None => {}
     }
 
     if app.focus == FocusPane::SearchInput {

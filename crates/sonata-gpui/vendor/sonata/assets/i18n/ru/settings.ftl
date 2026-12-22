@@ -104,7 +104,7 @@ settings-local-folder-count = { $count ->
    *[other] { $count } папок
     }
 settings-local-folder-none = Папок пока нет
-settings-license-short = GPL-3.0 или новее
+settings-license-short = MIT OR Apache-2.0
 settings-theme = Тема
 settings-theme-detail = Цветовая палитра приложения
 settings-opacity = Непрозрачность
@@ -545,14 +545,14 @@ settings-version-detail = Сборка Sonata, которая сейчас за�
 # A nightly's version followed by the shortened hash of the commit it was built from.
 settings-version-commit = { $version } ({ $commit })
 settings-license = Лицензия
-settings-license-detail = GNU General Public License версии 3 или новее
+settings-license-detail = Двойная лицензия MIT или Apache License версии 2.0
 settings-source = Исходный код
 settings-source-detail = Исходный код, соответствующий этой сборке
 settings-team = Команда
 settings-role-lead-maintainer = Ведущий разработчик
 settings-role-maintainer = Разработчик
 settings-role-contributor = Контрибьютор
-settings-notice = Copyright © 2026 Sonata Contributors. Sonata поставляется без каких-либо гарантий. Это свободное программное обеспечение, и вы можете распространять его на условиях GNU General Public License версии 3 или новее. Sonata — неофициальный клиент.
+settings-notice = Copyright © 2026 Sonata Contributors. Sonata поставляется без каких-либо гарантий. Это свободное ПО с открытым исходным кодом под двойной лицензией MIT или Apache License версии 2.0. Sonata — неофициальный клиент.
 
 # themes
 theme-system = Системная
@@ -677,7 +677,7 @@ settings-group-cadence = Sonata Cadence v2
 settings-group-motif = Sonata Motif v2
 settings-group-verse = Sonata Verse v1
 settings-models-status = Статус моделей
-settings-models-status-detail = Локальные модели ONNX Runtime: проверка Cadence v1, Motif v2 и Verse v1 и число проанализированных треков
+settings-models-status-detail = Локальные модели ONNX Runtime: проверка Cadence v2, Motif v2 и Verse v1 и число проанализированных треков
 settings-models-open-diagnostics = Открыть диагностику
 settings-models-analyzed-count = { $count } трек.
 settings-models-partial-health = { $verified }/{ $total } ОК
@@ -687,10 +687,10 @@ settings-taste-profile-title = Профиль музыкальных вкусо�
 settings-taste-profile-samples = { $count } выб.
 settings-taste-profile-moods = Настроения
 settings-taste-profile-genres = Жанры
-settings-cadence-enabled = Анализировать треки с Cadence v1
-settings-cadence-enabled-detail = Локально определять активность вокала, энергию разделов и тональность Camelot (24 ключа) для Automix
+settings-cadence-enabled = Анализировать треки с Cadence v2
+settings-cadence-enabled-detail = Локально определять биты, сильные доли, темп, громкость LUFS, активность вокала, энергию разделов и тональность Camelot (24 ключа) для Automix
 settings-automix-enabled = Переходы AI Automix
-settings-automix-enabled-detail = Использовать точки перехода Cadence v1 и плавное затухание между треками
+settings-automix-enabled-detail = Использовать точки перехода Cadence v2 и плавное затухание между треками
 settings-crossfade-secs = Длительность кроссфейда Automix
 settings-crossfade-secs-detail = Целевое окно перехода в секундах (0 отключает наложение)
 settings-crossfade-secs-value = { $secs } с

@@ -435,13 +435,20 @@ impl DiagnosticsView {
         let theme = *cx.theme();
         let sonata = Sonata::global(cx);
         let status = sonata.models.status(false);
-        let (motif_count, cadence_count, verse_count) = sonata
+        let (clap_count, beat_this_count, _) = sonata
             .cache_db
             .as_ref()
             .map(|db| db.count_model_analyses())
             .unwrap_or((0, 0, 0));
         let model_analyzer = sonata.model_analyzer.clone();
-        let warming_up = model_analyzer.read(cx).is_warming_up();
+        let (warming_up, syncing, sync_summary) = {
+            let analyzer = model_analyzer.read(cx);
+            (
+                analyzer.is_warming_up(),
+                analyzer.is_syncing(),
+                analyzer.last_sync_summary().map(str::to_owned),
+            )
+        };
         let diagnostics: Vec<(Option<String>, Option<String>)> = status
             .models
             .iter()
@@ -454,10 +461,15 @@ impl DiagnosticsView {
             })
             .collect();
         let scope = sonata.session.read(cx).provider_slug().unwrap_or("local");
-        let taste_profile = sonata
+        let taste_summary = sonata
             .stats_db
             .as_ref()
-            .and_then(|db| db.load_user_taste_profile(scope).ok().flatten());
+            .and_then(|db| db.summarize_taste_clusters(scope).ok())
+            .filter(|summary| {
+                summary.cluster_count > 0
+                    || summary.total_samples > 0
+                    || !summary.top_moods.is_empty()
+            });
         let total_mib = status.total_bytes as f64 / (1024.0 * 1024.0);
         let total_models = status.models.len();
         let verified_count = status.models.iter().filter(|m| m.verified).count();
@@ -501,9 +513,9 @@ impl DiagnosticsView {
                     t!("diagnostics-model-missing")
                 };
                 let count = match entry.kind.as_key() {
-                    "motif" => motif_count,
-                    "cadence" => cadence_count,
-                    "verse" => verse_count,
+                    "clap_audio" => clap_count,
+                    "beat_this" => beat_this_count,
+                    "silero_vad" => beat_this_count,
                     _ => 0,
                 };
                 let mib = entry.size_bytes as f64 / (1024.0 * 1024.0);
@@ -591,12 +603,18 @@ impl DiagnosticsView {
                     })
             });
 
-        let warmup_label = if warming_up {
-            t!("settings-models-warming-up")
+        let warmup_label: SharedString = if warming_up {
+            "Warming up…".into()
         } else {
-            t!("settings-models-warm-up")
+            "Warm up CLAP library".into()
         };
         let warmup_entity = model_analyzer.clone();
+        let sync_label: SharedString = if syncing {
+            "Checking…".into()
+        } else {
+            "Check HF updates".into()
+        };
+        let sync_entity = model_analyzer.clone();
 
         div()
             .flex()
@@ -646,12 +664,34 @@ impl DiagnosticsView {
                                         warmup_entity.update(cx, |m, cx| m.warm_up_library(cx));
                                     }),
                             )
+                            .child(
+                                Button::new("diagnostics-models-check-hf-updates")
+                                    .outline()
+                                    .small()
+                                    .disabled(syncing)
+                                    .label(sync_label)
+                                    .on_click(move |_, _, cx| {
+                                        sync_entity.update(cx, |m, cx| m.sync_hf_models(true, cx));
+                                    }),
+                            )
                             .child(Badge::text(badge_label).text_color(badge_color)),
                     ),
             )
+            .when_some(sync_summary, |this, summary| {
+                this.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(theme.text(Text::Tiny))
+                        .text_color(theme.muted_foreground)
+                        .child(summary),
+                )
+            })
             .children(rows)
-            .when_some(taste_profile, |this, profile| {
-                this.child(super::settings::taste_profile_summary_block(&profile, &theme))
+            .when_some(taste_summary, |this, summary| {
+                this.child(super::settings::taste_cluster_summary_block(
+                    &summary, &theme,
+                ))
             })
             .into_any_element()
     }

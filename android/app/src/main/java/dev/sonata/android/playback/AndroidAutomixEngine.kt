@@ -19,7 +19,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import uniffi.sonata_android.AndroidSonataModelKind
+import uniffi.sonata_android.AndroidClapAnalysis
+import uniffi.sonata_android.AndroidHfModelStatus
 import uniffi.sonata_android.AndroidTrack
 import uniffi.sonata_android.AndroidTrackAnalysis
 import uniffi.sonata_android.AndroidTransitionPlan
@@ -46,8 +47,15 @@ internal fun FloatArray.toLittleEndianBytes(): ByteArray {
 internal fun ByteArray.asLittleEndianFloatBuffer(): FloatBuffer =
     ByteBuffer.wrap(this).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
 
+internal fun ByteArray.toLittleEndianFloatArray(): FloatArray {
+    val fb = asLittleEndianFloatBuffer()
+    val out = FloatArray(fb.remaining())
+    fb.get(out)
+    return out
+}
+
 /**
- * Decoded bounded PCM window ready for Sonata Motif v2 / Cadence v1 (22,050 Hz mono) analysis.
+ * Decoded bounded PCM window ready for CLAP Audio / Beat This! small0 / Silero VAD analysis.
  */
 data class DecodedAutomixPcmWindow(
     val mono22050: FloatArray,
@@ -417,7 +425,7 @@ class MediaCodecAutomixPcmDecoder : AutomixPcmDecoder {
 
     /**
      * Decodes up to [maxSecs] (default 300s = 5 min) directly from MediaCodec into 16 kHz mono
-     * PCM for Sonata Verse v1 forced alignment without truncating at 45s.
+     * PCM for Silero VAD analysis without truncating at 45s.
      */
     suspend fun decodeMono16kFullTrack(
         context: Context?,
@@ -429,7 +437,7 @@ class MediaCodecAutomixPcmDecoder : AutomixPcmDecoder {
         val rawLocation = mediaPath?.takeIf { it.isNotBlank() } ?: mediaUri?.toString()
         if (rawLocation.isNullOrBlank()) return null
         val safeMaxSecs = maxSecs.coerceIn(5.0, MAX_FULL_TRACK_SECS)
-        val singleflightKey = "$rawLocation|full|${safeMaxSecs.roundToInt()}|$VERSE_SAMPLE_RATE"
+        val singleflightKey = "$rawLocation|full|${safeMaxSecs.roundToInt()}|$VAD_SAMPLE_RATE"
         val deferred = inFlightFullTracks.computeIfAbsent(singleflightKey) {
             singleflightScope.async {
                 decodeMono16kFullTrackInternal(
@@ -595,7 +603,7 @@ class MediaCodecAutomixPcmDecoder : AutomixPcmDecoder {
                                     pcm = trimmed,
                                     srcRate = srcSampleRate,
                                     srcChannels = srcChannels,
-                                    dstRate = VERSE_SAMPLE_RATE,
+                                    dstRate = VAD_SAMPLE_RATE,
                                 )
                                 if (mono16k.isNotEmpty()) {
                                     monoChunks.add(mono16k)
@@ -904,7 +912,7 @@ class MediaCodecAutomixPcmDecoder : AutomixPcmDecoder {
         private const val CODEC_TIMEOUT_US = 10_000L
         private const val MAX_EOS_DRAIN_RETRIES = 50
         private const val SONATA_MEL_SAMPLE_RATE = 22_050
-        private const val VERSE_SAMPLE_RATE = 16_000
+        private const val VAD_SAMPLE_RATE = 16_000
         private const val AUTOMIX_TMP_DIR_NAME = "automix_tmp"
         private const val HTTP_CONNECT_TIMEOUT_MS = 8_000
         private const val HTTP_READ_TIMEOUT_MS = 8_000
@@ -958,7 +966,8 @@ class AndroidAutomixEngine(
     private val gateway: AutomixGateway,
     private val modelsRunner: SonataModelsRunner = SonataOnnxModelOwner.shared,
     private val pcmDecoder: AutomixPcmDecoder = MediaCodecAutomixPcmDecoder(),
-    private val onAnalysisSaved: ((AndroidSonataModelKind) -> Unit)? = null,
+    private val onAnalysisSaved: ((String) -> Unit)? = null,
+    private val modelsDirOverride: File? = null,
 ) {
     /**
      * Plans the transition between [currentTrack] and [nextTrack].
@@ -989,7 +998,7 @@ class AndroidAutomixEngine(
         incomingStreamUrl: String? = null,
         outgoingHeaders: Map<String, String> = emptyMap(),
         incomingHeaders: Map<String, String> = emptyMap(),
-        motifEnabled: Boolean = true,
+        clapEnabled: Boolean = true,
     ): AndroidTransitionPlan {
         val rawCrossfade = configuredCrossfadeSecs.coerceIn(0, 12)
         val effectiveCrossfade = if (rawCrossfade > 0) {
@@ -1042,9 +1051,11 @@ class AndroidAutomixEngine(
             )
         }
 
-        val modelsStatus = runSuspendCatching { gateway.sonataModelsStatus(verifyHashes = false) }.getOrNull()
+        val modelsStatus = runSuspendCatching { gateway.getHfModelsStatus(verifyHashes = false) }.getOrDefault(emptyList())
+        val resolvedModelsDir = modelsDirOverride ?: context?.let(::hfModelsDir)
         val outAnalysis = resolveOrAnalyzeTrack(
             context = context,
+            modelsDir = resolvedModelsDir,
             track = currentTrack,
             localUri = outgoingLocalUri,
             localPath = outgoingLocalPath,
@@ -1053,10 +1064,11 @@ class AndroidAutomixEngine(
             isOutro = true,
             knownDurationSecs = outgoingDurationSecs,
             modelsStatus = modelsStatus,
-            motifEnabled = motifEnabled,
+            clapEnabled = clapEnabled,
         )
         val inAnalysis = resolveOrAnalyzeTrack(
             context = context,
+            modelsDir = resolvedModelsDir,
             track = nextTrack,
             localUri = incomingLocalUri,
             localPath = incomingLocalPath,
@@ -1065,7 +1077,7 @@ class AndroidAutomixEngine(
             isOutro = false,
             knownDurationSecs = incomingDurationSecs,
             modelsStatus = modelsStatus,
-            motifEnabled = motifEnabled,
+            clapEnabled = clapEnabled,
         )
 
         return planWithFallback(
@@ -1087,26 +1099,36 @@ class AndroidAutomixEngine(
     }
 
     /**
-     * Computes & caches a track's Sonata Motif v2 embedding/mood/genre analysis independently
-     * of Automix whenever [motifEnabled] is true.
+     * Computes & caches a track's CLAP Audio 512-D embedding and optional anchor tags
+     * independently of Automix whenever [clapEnabled] is true.
      */
-    suspend fun analyzeTrackMotifIfNeeded(
+    suspend fun analyzeTrackClapIfNeeded(
         context: Context?,
         track: AndroidTrack,
         localUri: Uri?,
         localPath: String? = localUri?.toString(),
         streamUrl: String? = null,
         headers: Map<String, String> = emptyMap(),
-        motifEnabled: Boolean,
+        clapEnabled: Boolean,
     ): Boolean {
-        if (!motifEnabled || track.id.isBlank()) return false
-        val existing = runSuspendCatching { gateway.getCachedMotifAnalysis(track.id) }.getOrNull()
-        if (existing != null && existing.modelVersion == MOTIF_MODEL_VERSION) return false
-        val status = runSuspendCatching { gateway.sonataModelsStatus(verifyHashes = false) }.getOrNull()
-        val motifFile = status?.verifiedFileFor(AndroidSonataModelKind.MOTIF) ?: return false
+        if (!clapEnabled || track.id.isBlank()) return false
+        val existing = runSuspendCatching { gateway.getClapEmbedding(track.id) }.getOrNull()
+        if (existing != null && existing.modelVersion == CLAP_MODEL_VERSION) return false
+        val resolvedModelsDir = modelsDirOverride ?: context?.let(::hfModelsDir) ?: run {
+            Log.w(TAG, "CLAP skipped track=${track.id}: modelsDir unavailable (context is null)")
+            return false
+        }
+        val status = runSuspendCatching { gateway.getHfModelsStatus(verifyHashes = false) }.getOrDefault(emptyList())
+        val clapFile = status.verifiedFileFor(resolvedModelsDir, HF_KIND_CLAP_AUDIO) ?: run {
+            Log.w(TAG, "CLAP skipped track=${track.id}: clap_audio model unavailable in dir=${resolvedModelsDir.absolutePath}")
+            return false
+        }
         val effectivePath = localPath?.takeIf { it.isNotBlank() } ?: streamUrl?.takeIf { it.isNotBlank() }
         val effectiveUri = localUri ?: effectivePath?.let { runCatching { Uri.parse(it) }.getOrNull() }
-        if (effectiveUri == null && effectivePath.isNullOrBlank()) return false
+        if (effectiveUri == null && effectivePath.isNullOrBlank()) {
+            Log.w(TAG, "CLAP skipped track=${track.id}: empty audio source (pathEmpty=${effectivePath.isNullOrBlank()}, uriEmpty=${effectiveUri == null})")
+            return false
+        }
         val decoded = pcmDecoder.decodeWindow(
             context = context,
             mediaUri = effectiveUri,
@@ -1114,27 +1136,62 @@ class AndroidAutomixEngine(
             isOutro = false,
             knownDurationSecs = track.durationSecs?.toDouble(),
             headers = headers,
-        ) ?: return false
-        return runSuspendCatching {
-            val monoLe = decoded.mono22050.toLittleEndianBytes()
-            val mel = gateway.computeSonataMel(monoLe)
-            if (mel.frames == 0u) return@runSuspendCatching false
-            val motif = modelsRunner.runMotif(motifFile, mel)
-            gateway.saveMotifAnalysisWithKey(
-                trackId = track.id,
-                canonicalKey = gateway.canonicalTrackKey(track.title, track.artist),
-                analysis = motif,
-            )
-            onAnalysisSaved?.invoke(AndroidSonataModelKind.MOTIF)
-            true
-        }.getOrElse { err ->
-            Log.w(TAG, "Background Motif v2 analysis skipped for track=${track.id}: ${err.message}")
-            false
+        ) ?: run {
+            Log.w(TAG, "CLAP skipped track=${track.id}: PCM decode returned null (pathEmpty=${effectivePath.isNullOrBlank()}, uriEmpty=${effectiveUri == null})")
+            return false
         }
+        return runClapAndSave(
+            track = track,
+            clapFile = clapFile,
+            modelsDir = resolvedModelsDir,
+            mono22050 = decoded.mono22050,
+            canonKey = gateway.canonicalTrackKey(track.title, track.artist),
+        )
+    }
+
+    private suspend fun runClapAndSave(
+        track: AndroidTrack,
+        clapFile: File,
+        modelsDir: File?,
+        mono22050: FloatArray,
+        canonKey: String,
+    ): Boolean = runSuspendCatching {
+        val mel = gateway.computeClapMelFeatures(
+            pcmMono = mono22050.toList(),
+            sampleRate = 22_050u,
+        )
+        if (mel.frames == 0u || mel.nMels == 0u) return@runSuspendCatching false
+        val embedding = modelsRunner.runClapAudio(
+            modelFile = clapFile,
+            inputFeatures = mel.data.toLittleEndianFloatArray(),
+            frames = mel.frames.toInt(),
+            nMels = mel.nMels.toInt(),
+        )
+        val topAnchors = SonataOnnxModelOwner.shared.scoreClapAnchors(
+            modelsDir = modelsDir,
+            embedding = embedding,
+            topK = 12,
+        )
+        gateway.saveClapEmbedding(
+            trackId = track.id,
+            canonicalKey = canonKey,
+            analysis = AndroidClapAnalysis(
+                modelVersion = CLAP_MODEL_VERSION,
+                embedding = embedding.toList(),
+                topAnchors = topAnchors,
+            ),
+        )
+        Log.i(TAG, "CLAP saved track=${track.id} dim=${embedding.size} anchors=${topAnchors.size}")
+        onAnalysisSaved?.invoke(HF_KIND_CLAP_AUDIO)
+        true
+    }.getOrElse { err ->
+        Log.w(TAG, "CLAP Audio analysis skipped for track=${track.id}: ${err.message}")
+        false
     }
 
     private suspend fun resolveOrAnalyzeTrack(
         context: Context?,
+        modelsDir: File?,
         track: AndroidTrack,
         localUri: Uri?,
         localPath: String?,
@@ -1142,8 +1199,8 @@ class AndroidAutomixEngine(
         headers: Map<String, String>,
         isOutro: Boolean,
         knownDurationSecs: Double?,
-        modelsStatus: uniffi.sonata_android.AndroidSonataModelsStatus?,
-        motifEnabled: Boolean = true,
+        modelsStatus: List<AndroidHfModelStatus>,
+        clapEnabled: Boolean = true,
     ): AndroidTrackAnalysis? {
         val cached = runSuspendCatching {
             gateway.getCachedTrackAnalysis(track.id)
@@ -1158,17 +1215,18 @@ class AndroidAutomixEngine(
         val effectivePath = localPath?.takeIf { it.isNotBlank() } ?: streamUrl?.takeIf { it.isNotBlank() }
         val effectiveUri = localUri ?: effectivePath?.let { runCatching { Uri.parse(it) }.getOrNull() }
         val hasAudioSource = effectiveUri != null || !effectivePath.isNullOrBlank()
-        val cadenceFile = modelsStatus?.verifiedFileFor(AndroidSonataModelKind.CADENCE)
-        val motifFile = modelsStatus?.verifiedFileFor(AndroidSonataModelKind.MOTIF)
+        val beatThisFile = modelsDir?.let { modelsStatus.verifiedFileFor(it, HF_KIND_BEAT_THIS) }
+        val sileroFile = modelsDir?.let { modelsStatus.verifiedFileFor(it, HF_KIND_SILERO_VAD) }
+        val clapFile = modelsDir?.let { modelsStatus.verifiedFileFor(it, HF_KIND_CLAP_AUDIO) }
 
-        val cadenceCovers = cached != null && cachedCoversWindow(cached, isOutro, durationEstimate)
-        val needsMotif = motifEnabled && motifFile != null && hasAudioSource &&
-            runSuspendCatching { gateway.getCachedMotifAnalysis(track.id) }
+        val beatThisCovers = cached != null && cachedCoversWindow(cached, isOutro, durationEstimate)
+        val needsClap = clapEnabled && clapFile != null && hasAudioSource &&
+            runSuspendCatching { gateway.getClapEmbedding(track.id) }
                 .getOrNull()
-                ?.let { it.modelVersion == MOTIF_MODEL_VERSION } != true
+                ?.let { it.modelVersion == CLAP_MODEL_VERSION } != true
 
-        if (cadenceCovers) {
-            if (needsMotif && motifFile != null) {
+        if (beatThisCovers) {
+            if (needsClap && clapFile != null) {
                 runSuspendCatching {
                     val decoded = pcmDecoder.decodeWindow(
                         context = context,
@@ -1178,21 +1236,22 @@ class AndroidAutomixEngine(
                         knownDurationSecs = knownDurationSecs ?: track.durationSecs?.toDouble(),
                         headers = headers,
                     ) ?: return@runSuspendCatching
-                    val monoLe = decoded.mono22050.toLittleEndianBytes()
-                    val mel = gateway.computeSonataMel(monoLe)
-                    if (mel.frames == 0u) return@runSuspendCatching
-                    val motif = modelsRunner.runMotif(motifFile, mel)
                     val canonKey = gateway.canonicalTrackKey(track.title, track.artist)
-                    gateway.saveMotifAnalysisWithKey(track.id, canonKey, motif)
-                    onAnalysisSaved?.invoke(AndroidSonataModelKind.MOTIF)
+                    runClapAndSave(
+                        track = track,
+                        clapFile = clapFile,
+                        modelsDir = modelsDir,
+                        mono22050 = decoded.mono22050,
+                        canonKey = canonKey,
+                    )
                 }.onFailure { err ->
-                    Log.w(TAG, "Opportunistic Motif v2 analysis skipped for track=${track.id}: ${err.message}")
+                    Log.w(TAG, "Opportunistic CLAP Audio analysis skipped for track=${track.id}: ${err.message}")
                 }
             }
             return cached
         }
 
-        if (!hasAudioSource || (cadenceFile == null && !needsMotif)) {
+        if (!hasAudioSource || (beatThisFile == null && !needsClap)) {
             return cached
         }
 
@@ -1206,56 +1265,66 @@ class AndroidAutomixEngine(
         ) ?: return cached
 
         val monoLe = decoded.mono22050.toLittleEndianBytes()
-        val mel = runSuspendCatching { gateway.computeSonataMel(monoLe) }
-            .onFailure { err ->
-                Log.w(TAG, "Mel computation failed for track=${track.id}: ${err.message}")
-            }
-            .getOrNull()
-            ?.takeIf { it.frames > 0u }
-            ?: return cached
-
         val canonKey = gateway.canonicalTrackKey(track.title, track.artist)
 
-        // Run Motif v2 and Cadence v1 independently so failure in one never drops the other.
-        if (needsMotif && motifFile != null) {
-            runSuspendCatching {
-                val motif = modelsRunner.runMotif(motifFile, mel)
-                gateway.saveMotifAnalysisWithKey(track.id, canonKey, motif)
-                onAnalysisSaved?.invoke(AndroidSonataModelKind.MOTIF)
-            }.onFailure { err ->
-                Log.w(TAG, "Motif v2 analysis skipped for track=${track.id}: ${err.message}")
-            }
+        // Run CLAP Audio and Beat This! + Silero VAD independently so failure in one never drops the other.
+        if (needsClap && clapFile != null) {
+            runClapAndSave(
+                track = track,
+                clapFile = clapFile,
+                modelsDir = modelsDir,
+                mono22050 = decoded.mono22050,
+                canonKey = canonKey,
+            )
         }
 
-        val fresh = if (cadenceFile != null) {
+        val fresh = if (beatThisFile != null) {
             runSuspendCatching {
-                val cadence = modelsRunner.runCadence(cadenceFile, mel)
-                val decodedCadence = gateway.decodeCadenceOutputs(
+                val mel = gateway.computeSonataMel(monoLe)
+                if (mel.frames == 0u || mel.nMels == 0u) return@runSuspendCatching null
+                val melFloats = mel.data.toLittleEndianFloatArray()
+                val beatOut = modelsRunner.runBeatThis(
+                    modelFile = beatThisFile,
+                    mel = melFloats,
+                    frames = mel.frames.toInt(),
+                    nMels = mel.nMels.toInt(),
+                )
+                val vadProbs = if (sileroFile != null) {
+                    runSuspendCatching {
+                        val mono16k = downmixAndResampleMono(
+                            pcm = decoded.mono22050,
+                            srcRate = 22_050,
+                            srcChannels = 1,
+                            dstRate = SILERO_SAMPLE_RATE.toInt(),
+                        )
+                        modelsRunner.runSileroVad(sileroFile, mono16k).toList()
+                    }.onFailure { err ->
+                        Log.w(TAG, "Silero VAD skipped for track=${track.id}: ${err.message}")
+                    }.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+
+                val finished = gateway.finishBeatThisAndVadAnalysis(
                     monoPcm22050Le = monoLe,
-                    melDataLe = mel.data,
-                    melFrames = mel.frames,
-                    vocalActivity50fps = cadence.vocalActivity,
-                    sectionEnergy50fps = cadence.sectionEnergy,
-                    camelotProbs = cadence.camelotProbs,
+                    beatLogits = beatOut.beatLogits,
+                    downbeatLogits = beatOut.downbeatLogits,
+                    vadProbs = vadProbs,
                     durationSecs = decoded.windowDurationSecs,
-                    beatLogits50fps = cadence.beatLogits,
-                    downbeatLogits50fps = cadence.downbeatLogits,
-                    tempoProbs = cadence.tempoProbs,
-                    loudnessLufs50fps = cadence.loudnessLufs,
                 )
                 val rawAnalysis = AndroidTrackAnalysis(
                     trackId = track.id,
                     analysisVersion = AUTOMIX_ANALYSIS_VERSION,
                     durationSecs = decoded.fullDurationSecs,
-                    bpm = decodedCadence.bpm,
-                    beatsSecs = decodedCadence.beatsSecs,
-                    downbeatsSecs = decodedCadence.downbeatsSecs,
-                    vocalActivity = decodedCadence.vocalActivity,
-                    introEndSecs = decodedCadence.introEndSecs,
-                    outroStartSecs = decodedCadence.outroStartSecs,
-                    loudnessRmsDb = decodedCadence.loudnessRmsDb,
-                    camelotKey = decodedCadence.camelotKey,
-                    modelVersion = CADENCE_MODEL_VERSION,
+                    bpm = finished.bpm,
+                    beatsSecs = finished.beatsSecs,
+                    downbeatsSecs = finished.downbeatsSecs,
+                    vocalActivity = finished.vocalActivity,
+                    introEndSecs = finished.introEndSecs,
+                    outroStartSecs = finished.outroStartSecs,
+                    loudnessRmsDb = finished.loudnessRmsDb,
+                    camelotKey = finished.camelotKey,
+                    modelVersion = BEAT_THIS_MODEL_VERSION,
                     analyzedAt = System.currentTimeMillis() / 1000L,
                 )
                 val rebased = rebaseWindowAnalysis(
@@ -1263,16 +1332,23 @@ class AndroidAutomixEngine(
                     windowStartSecs = decoded.windowStartSecs,
                     fullDurationSecs = decoded.fullDurationSecs,
                 )
-                val finalAnalysis = if (cached != null && cached.analysisVersion == AUTOMIX_ANALYSIS_VERSION) {
+                val finalAnalysis = if (
+                    cached != null &&
+                    cached.analysisVersion == AUTOMIX_ANALYSIS_VERSION &&
+                    cached.modelVersion == BEAT_THIS_MODEL_VERSION
+                ) {
                     mergeTrackAnalyses(existing = cached, incoming = rebased, isOutro = isOutro)
                 } else {
                     rebased
                 }
                 gateway.saveTrackAnalysisWithKey(finalAnalysis, canonKey)
-                onAnalysisSaved?.invoke(AndroidSonataModelKind.CADENCE)
+                onAnalysisSaved?.invoke(HF_KIND_BEAT_THIS)
+                if (vadProbs.isNotEmpty()) {
+                    onAnalysisSaved?.invoke(HF_KIND_SILERO_VAD)
+                }
                 finalAnalysis
             }.getOrElse { err ->
-                Log.w(TAG, "Cadence v1 analysis skipped for track=${track.id}: ${err.message}")
+                Log.w(TAG, "Beat This! / Silero VAD analysis skipped for track=${track.id}: ${err.message}")
                 null
             }
         } else {
@@ -1357,7 +1433,11 @@ class AndroidAutomixEngine(
             isOutro: Boolean,
             durationSecs: Double,
         ): Boolean {
-            if (analysis.analysisVersion != AUTOMIX_ANALYSIS_VERSION || analysis.beatsSecs.size < 2) {
+            if (
+                analysis.analysisVersion != AUTOMIX_ANALYSIS_VERSION ||
+                analysis.modelVersion != BEAT_THIS_MODEL_VERSION ||
+                analysis.beatsSecs.size < 2
+            ) {
                 return false
             }
             if (!durationSecs.isFinite() || durationSecs <= AUTOMIX_DECODE_WINDOW_SECS) {
@@ -1409,8 +1489,18 @@ class AndroidAutomixEngine(
             incoming: AndroidTrackAnalysis,
             isOutro: Boolean,
         ): AndroidTrackAnalysis {
+            if (existing.modelVersion != BEAT_THIS_MODEL_VERSION && incoming.modelVersion == BEAT_THIS_MODEL_VERSION) {
+                return incoming
+            }
             val mergedDuration = max(existing.durationSecs, incoming.durationSecs)
             val mergedBpm = existing.bpm ?: incoming.bpm
+            val mergedLoudness = if (existing.loudnessRmsDb.isFinite() && incoming.loudnessRmsDb.isFinite()) {
+                0.5 * (existing.loudnessRmsDb + incoming.loudnessRmsDb)
+            } else if (incoming.loudnessRmsDb.isFinite()) {
+                incoming.loudnessRmsDb
+            } else {
+                existing.loudnessRmsDb
+            }
             return if (isOutro) {
                 val cutoff = incoming.beatsSecs.firstOrNull() ?: Double.MAX_VALUE
                 val beats = existing.beatsSecs.filter { it < cutoff - 0.05 } + incoming.beatsSecs
@@ -1438,6 +1528,7 @@ class AndroidAutomixEngine(
                     downbeatsSecs = downbeats,
                     vocalActivity = vocals,
                     outroStartSecs = incoming.outroStartSecs ?: existing.outroStartSecs,
+                    loudnessRmsDb = mergedLoudness,
                     camelotKey = existing.camelotKey ?: incoming.camelotKey,
                     modelVersion = incoming.modelVersion ?: existing.modelVersion,
                     analyzedAt = incoming.analyzedAt,
@@ -1461,6 +1552,7 @@ class AndroidAutomixEngine(
                     downbeatsSecs = downbeats,
                     vocalActivity = mergedVocals,
                     introEndSecs = incoming.introEndSecs ?: existing.introEndSecs,
+                    loudnessRmsDb = mergedLoudness,
                     camelotKey = existing.camelotKey ?: incoming.camelotKey,
                     modelVersion = incoming.modelVersion ?: existing.modelVersion,
                     analyzedAt = incoming.analyzedAt,

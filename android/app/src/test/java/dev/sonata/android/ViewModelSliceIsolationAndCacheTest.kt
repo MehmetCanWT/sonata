@@ -213,7 +213,6 @@ class ViewModelSliceIsolationAndCacheTest {
         override fun dismissLoginSheet() = Unit
         override fun setShowServersSheet(visible: Boolean) = Unit
         override fun setShowStatsScreen(visible: Boolean) = Unit
-        override fun setShowConnectSheet(visible: Boolean) = Unit
         override fun navigateToSearchTab() = Unit
         override fun requestExtensionVerification(
             extensionId: String,
@@ -325,21 +324,6 @@ class ViewModelSliceIsolationAndCacheTest {
         override fun ensureFallbackActiveTrackFromHome(firstTracks: List<AndroidTrack>) = Unit
         override fun scheduleWarmupAndPrefetchFromHome(displayShelves: List<AndroidHomeShelf>) = Unit
         override fun fetchLyricsInBackground(track: AndroidTrack) = Unit
-        override fun pauseLocalPlaybackForConnect() = Unit
-        override fun applyRemoteMirroredState(
-            isRemoteConnectActive: Boolean,
-            activeTrack: AndroidTrack?,
-            queue: List<AndroidTrack>,
-            queueIndex: Int,
-            isPlaying: Boolean,
-            streamBadge: String,
-        ) = Unit
-        override fun applyLocalRestoredState(
-            activeTrack: AndroidTrack?,
-            queue: List<AndroidTrack>,
-            queueIndex: Int,
-            streamBadge: String,
-        ) = Unit
     }
 
     private val noOpSourcesPort = object : SourcesPort {
@@ -535,7 +519,7 @@ class ViewModelSliceIsolationAndCacheTest {
     }
 
     @Test
-    fun `PlaybackUiState queue navigation guards respect repeat mode and remote connect`() {
+    fun `PlaybackUiState queue navigation guards respect repeat mode`() {
         val t1 = testTrack("test-track-1")
         val t2 = testTrack("test-track-2")
 
@@ -562,9 +546,5 @@ class ViewModelSliceIsolationAndCacheTest {
         )
         assertFalse(twoTracksSecond.hasNext)
         assertTrue(twoTracksSecond.hasPreviousInQueue)
-
-        val remoteConnect = PlaybackUiState(isRemoteConnectActive = true)
-        assertTrue(remoteConnect.hasNext)
-        assertTrue(remoteConnect.hasPrevious(0L))
     }
 }

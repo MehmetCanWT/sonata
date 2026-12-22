@@ -7,6 +7,7 @@ pub mod cookies;
 
 pub use cookies::{
     build_from_rows, compute_sapisidhash, compute_sapisidhash_triple, compute_sapisidhash_variants,
-    create_private_file, ensure_private_dir, ensure_private_file, parse_netscape_cookies,
-    write_private_file, write_private_file_atomic, CookieRow, ExtractedCookies,
+    create_private_file, ensure_private_dir, ensure_private_file, generate_random_hex_id,
+    parse_netscape_cookies, write_private_file, write_private_file_atomic, CookieRow,
+    ExtractedCookies,
 };

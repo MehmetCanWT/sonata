@@ -22,9 +22,6 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import dev.sonata.android.connect.ConnectBeacon
-import dev.sonata.android.connect.ConnectUiState
-import dev.sonata.android.connect.PendingPairState
 import dev.sonata.android.data.AppLanguage
 import dev.sonata.android.data.SonataSettingsState
 import dev.sonata.android.ui.SonataTheme
@@ -32,7 +29,6 @@ import dev.sonata.android.ui.i18n.EnglishEcosystemStrings
 import dev.sonata.android.ui.i18n.EnglishSonataStrings
 import dev.sonata.android.ui.i18n.EnglishSourcesStrings
 import dev.sonata.android.ui.player.MusicVideoModePill
-import dev.sonata.android.ui.screens.ConnectSheet
 import dev.sonata.android.ui.screens.ServerDiagnosticState
 import dev.sonata.android.ui.screens.SettingsAppearanceBundle
 import dev.sonata.android.ui.screens.SettingsEcosystemBundle
@@ -54,7 +50,7 @@ import uniffi.sonata_android.AndroidStatsWindow
 
 /**
  * Compose UI instrumented test suite covering Sources Hub toggles & server diagnostics,
- * Listening Stats time-window switching, Sonata Connect LAN device & PIN pairing dialog,
+ * Listening Stats time-window switching,
  * Categorized Settings navigation/search filtering, and Now Playing Music/Video mode pill.
  */
 @RunWith(AndroidJUnit4::class)
@@ -205,73 +201,6 @@ class SonataComposeUiTest {
             ),
             selectedWindows,
         )
-    }
-
-    @Test
-    fun connectSheetRendersLanDeviceAndSixDigitPinPairingDialog() {
-        val beacon = ConnectBeacon(
-            deviceId = "dev_desktop_1",
-            deviceName = "Sonata Living Room",
-            platform = "Linux",
-            httpPort = 47890,
-            hostAddress = "192.168.1.42",
-        )
-        var requestedApprovalBeacon: ConnectBeacon? = null
-        var pairedResult: Pair<ConnectBeacon, String>? = null
-
-        composeRule.setContent {
-            var connectState by remember {
-                mutableStateOf(
-                    ConnectUiState(
-                        enabled = true,
-                        deviceName = "Sonata Android",
-                        discoveredDevices = listOf(beacon),
-                    ),
-                )
-            }
-            SonataTheme(darkTheme = true, appLanguage = AppLanguage.ENGLISH) {
-                ConnectSheet(
-                    connectState = connectState,
-                    hasLocalQueue = true,
-                    appLanguage = AppLanguage.ENGLISH,
-                    onToggleEnabled = {},
-                    onDeviceNameChange = {},
-                    onRefreshDiscovery = {},
-                    onRequestPairApproval = { target ->
-                        requestedApprovalBeacon = target
-                        connectState = connectState.copy(
-                            pendingPair = PendingPairState(beacon = target, requestId = "test-pair-req-1"),
-                        )
-                    },
-                    onCancelPairing = {
-                        connectState = connectState.copy(pendingPair = null)
-                    },
-                    onPairDevice = { target, pin -> pairedResult = target to pin },
-                    onConnectPaired = {},
-                    onDisconnect = {},
-                    onForgetDevice = {},
-                    onSendCommand = {},
-                    onTransferQueue = {},
-                    onDismiss = {},
-                )
-            }
-        }
-
-        composeRule.onNodeWithText("Sonata Living Room").assertIsDisplayed()
-        composeRule.onNodeWithText(EnglishEcosystemStrings.connectPairButton).performClick()
-
-        assertEquals(beacon, requestedApprovalBeacon)
-        composeRule.onNodeWithText(EnglishEcosystemStrings.connectWaitingApprovalTitle).assertIsDisplayed()
-        composeRule.onNodeWithText(EnglishEcosystemStrings.connectUsePinFallback).performClick()
-
-        // PIN AlertDialog opens with 6-digit input field and Pair confirmation button.
-        composeRule.onNodeWithText(EnglishEcosystemStrings.connectPairPinTitle).assertIsDisplayed()
-        composeRule.onNodeWithText("000000").performTextInput("123456")
-        composeRule.onAllNodesWithText(EnglishEcosystemStrings.connectPairButton)
-            .onLast()
-            .performClick()
-
-        assertEquals(beacon to "123456", pairedResult)
     }
 
     @Test

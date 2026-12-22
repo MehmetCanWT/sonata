@@ -6,7 +6,7 @@
 //! play counts and now-playing list. A listen waits in a backlog until its service takes it, so
 //! one made offline is sent once the service can be reached.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant, SystemTime};
 
 use futures::future::join_all;
@@ -61,6 +61,14 @@ struct Verdict {
     service: &'static str,
     session: String,
     refused: bool,
+}
+
+/// Live verification status of one scrobbling service's stored credentials.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScrobbleVerifyState {
+    Checking,
+    Ok(SharedString),
+    Err(SharedString),
 }
 
 /// One service's link as the settings screen sees it.
@@ -214,6 +222,7 @@ pub struct Scrobbling {
     io: Io,
     stats_db: Option<Arc<sonata_core::stats::StatsDb>>,
     rows: Vec<ScrobbleRow>,
+    verify_states: HashMap<String, ScrobbleVerifyState>,
     play: Option<Play>,
     current: Option<TrackId>,
     current_track: Option<Track>,
@@ -314,6 +323,7 @@ impl Scrobbling {
             io: io.clone(),
             stats_db,
             rows,
+            verify_states: HashMap::new(),
             play: None,
             current: None,
             current_track: None,
@@ -357,6 +367,100 @@ impl Scrobbling {
             .unwrap_or_default()
     }
 
+    /// Last credential verification result for `service`, if one was started.
+    pub fn verify_status(&self, service: &str) -> Option<&ScrobbleVerifyState> {
+        self.verify_states.get(service)
+    }
+
+    /// Verifies the stored credentials for `service` against its remote API without logging
+    /// or leaking any secrets.
+    pub fn verify_service(&mut self, service: &'static str, cx: &mut Context<Self>) {
+        if !matches!(service, "listenbrainz" | "lastfm") {
+            self.verify_states.insert(
+                service.to_string(),
+                ScrobbleVerifyState::Ok("Verification not supported".into()),
+            );
+            cx.notify();
+            return;
+        }
+
+        let account = self.account(service);
+        self.verify_states
+            .insert(service.to_string(), ScrobbleVerifyState::Checking);
+        cx.notify();
+
+        let expected_account = account.clone();
+        let checking = self.io.spawn(async move {
+            match service {
+                "listenbrainz" => {
+                    let cfg = sonata_core::scrobble::ListenBrainzConfig {
+                        enabled: true,
+                        token: account.session,
+                        username: account.name,
+                    };
+                    let client = if account.server.trim().is_empty() {
+                        sonata_core::scrobble::ScrobbleClient::new()
+                    } else {
+                        let base = account.server.trim().trim_end_matches('/');
+                        let submit_url = if base.ends_with("/1/submit-listens") {
+                            base.to_owned()
+                        } else if base.ends_with("/1") {
+                            format!("{base}/submit-listens")
+                        } else {
+                            format!("{base}/1/submit-listens")
+                        };
+                        sonata_core::scrobble::ScrobbleClient::with_endpoints(
+                            sonata_core::scrobble::DEFAULT_LASTFM_API_URL,
+                            submit_url,
+                        )
+                    };
+                    client.validate_listenbrainz(&cfg).await
+                }
+                "lastfm" => {
+                    let cfg = sonata_core::scrobble::LastFmConfig {
+                        enabled: true,
+                        api_key: account.key,
+                        api_secret: account.secret,
+                        session_key: account.session,
+                        username: account.name,
+                    };
+                    sonata_core::scrobble::ScrobbleClient::new()
+                        .validate_lastfm(&cfg)
+                        .await
+                }
+                _ => unreachable!(),
+            }
+        });
+
+        cx.spawn(async move |this, cx| {
+            let state = match checking.await {
+                Ok(res) if res.ok => {
+                    let user = res.username.trim();
+                    let message = if user.is_empty() {
+                        res.message
+                    } else {
+                        format!("Verified: {user}")
+                    };
+                    ScrobbleVerifyState::Ok(message.into())
+                }
+                Ok(res) => ScrobbleVerifyState::Err(res.message.into()),
+                Err(_) => ScrobbleVerifyState::Err("Verification failed".into()),
+            };
+            this.update(cx, |this, cx| {
+                if matches!(
+                    this.verify_states.get(service),
+                    Some(ScrobbleVerifyState::Checking)
+                ) && this.account(service) == expected_account
+                {
+                    this.verify_states.insert(service.to_string(), state);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Turns submissions to one service on or off. The link survives either way, and a service
     /// switched off stops showing the current track.
     pub fn set_enabled(&mut self, service: &str, enabled: bool, cx: &mut Context<Self>) {
@@ -397,6 +501,7 @@ impl Scrobbling {
                 match linked {
                     Ok(account) => {
                         let id = this.rows[index].id();
+                        this.verify_states.remove(id);
                         this.rows[index].hide();
                         this.rows[index].account = account;
                         this.rows[index].start(&this.wiring);
@@ -425,6 +530,7 @@ impl Scrobbling {
     /// first while the account can still sign the request. A link still running is dropped first.
     pub fn disconnect(&mut self, service: &str, cx: &mut Context<Self>) {
         self.stop();
+        self.verify_states.remove(service);
         scrobble::forget(service);
         if let Some(row) = self.rows.iter_mut().find(|row| row.id() == service) {
             row.hide();
@@ -668,6 +774,22 @@ impl Scrobbling {
                     .to_owned()
             };
             let track_id_str = track_id.to_string();
+            let clap_enabled = self.settings.read(cx).ai_clap_enabled();
+            let cache_db = if clap_enabled && cx.has_global::<crate::Sonata>() {
+                crate::Sonata::global(cx).cache_db.clone()
+            } else {
+                None
+            };
+            let taste_scope = if track_id.is_local() {
+                "local".to_owned()
+            } else {
+                self.session
+                    .read(cx)
+                    .provider_slug()
+                    .unwrap_or("local")
+                    .to_owned()
+            };
+            let io_taste = self.io.clone();
             self.io.spawn_blocking(move || {
                 if let Err(err) = stats_db.record_play_with_outcome_and_thumb(
                     &track_id_str,
@@ -684,6 +806,23 @@ impl Scrobbling {
                     track.cover.as_deref(),
                 ) {
                     log::debug!("scrobble: StatsDb record failed: {err}");
+                    return;
+                }
+                if clap_enabled
+                    && outcome != sonata_core::stats::PlayOutcome::Browsed
+                    && let Some(cache_db) = cache_db
+                {
+                    io_taste.spawn(async move {
+                        sonata_runtime::personal_mixes::update_desktop_taste_from_event(
+                            (*stats_db).clone(),
+                            Some((*cache_db).clone()),
+                            track_id_str,
+                            outcome.as_str(),
+                            local_hour,
+                            taste_scope,
+                        )
+                        .await;
+                    });
                 }
             });
         }

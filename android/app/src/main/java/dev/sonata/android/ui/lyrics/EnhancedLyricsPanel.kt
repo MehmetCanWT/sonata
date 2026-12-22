@@ -983,29 +983,7 @@ fun EnhancedLyricsPanel(
                     )
                 }
 
-                // Bottom-center subtle Sonata Verse v1 badge when plain lyrics were aligned offline
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = controlsVisible && lyricsAlignedByVerse,
-                    enter = fadeIn(tween(220)),
-                    exit = fadeOut(tween(260)),
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 16.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.14f))
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                    ) {
-                        Text(
-                            text = strings.lyricsVerseBadge,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                            color = Color.White.copy(alpha = 0.85f),
-                            maxLines = 1,
-                        )
-                    }
-                }
+                // Verse forced alignment removed; LRCLIB / synced .lrc only.
 
                 // Bottom-right floating Translate (文A) Liquid Glass circle
                 androidx.compose.animation.AnimatedVisibility(

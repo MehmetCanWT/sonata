@@ -44,7 +44,7 @@ exclude = [
 [workspace.package]
 version = "1.2.3"
 edition = "2024"
-license = "GPL-3.0-or-later"
+license = "MIT OR Apache-2.0"
 repository = "https://github.com/MehmetCanWT/sonata"
 
 [workspace.dependencies]
@@ -353,6 +353,14 @@ large_types_passed_by_value = "warn"
 [profile.release]
 lto = "thin"
 codegen-units = 8
+strip = "debuginfo"
+
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+opt-level = 2
+incremental = true
 strip = "debuginfo"
 
 [profile.dev]

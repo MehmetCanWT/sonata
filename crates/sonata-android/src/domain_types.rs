@@ -9,8 +9,8 @@
 use crate::media_types::{AndroidHomeCard, AndroidTrack};
 use serde::{Deserialize, Serialize};
 use sonata_core::automix::{
-    MotifAnalysis, SonataModelEntryStatus, SonataModelKind, SonataModelsStatus, TrackAnalysis,
-    TransitionKind, TransitionPlan,
+    ClapAnalysis, HfUpdateCheckResult, HfUpdateStatus, TrackAnalysis, TransitionKind,
+    TransitionPlan,
 };
 use sonata_core::mixes::{MixKind, MixReason, MixSnapshot, MixTrack, TimeBucket};
 use sonata_core::playlists::PersonalPlaylist;
@@ -18,9 +18,12 @@ use sonata_core::providers::servers::{
     ServerHealthReport, ServerKind, ServerLibrary, ServerProfile, ServerSearchResult,
     ServerSpeedTestReport,
 };
-use sonata_core::scrobble::{LastFmConfig, ListenBrainzConfig, ScrobbleConfig};
+use sonata_core::scrobble::{
+    LastFmConfig, ListenBrainzConfig, ScrobbleCheckResult, ScrobbleConfig,
+};
 use sonata_core::stats::{
-    AlbumStat, ArtistStat, MixExclusion, SourceStat, StatsSummary, StatsWindow, TrackStat,
+    AlbumStat, ArtistStat, MixExclusion, SourceStat, StatsSummary, StatsWindow,
+    TasteClusterSummary, TrackStat,
 };
 use std::path::PathBuf;
 
@@ -412,6 +415,25 @@ impl From<AndroidScrobbleConfig> for ScrobbleConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidScrobbleCheckResult {
+    pub ok: bool,
+    pub service: String,
+    pub username: String,
+    pub message: String,
+}
+
+impl From<ScrobbleCheckResult> for AndroidScrobbleCheckResult {
+    fn from(r: ScrobbleCheckResult) -> Self {
+        Self {
+            ok: r.ok,
+            service: r.service,
+            username: r.username,
+            message: r.message,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
 pub enum AndroidStatsWindow {
     Week,
@@ -562,9 +584,9 @@ pub struct AndroidSolvedCipher {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct AndroidModelAnalysisCounts {
-    pub motif_count: u64,
-    pub cadence_count: u64,
-    pub verse_count: u64,
+    pub analyzed_track_count: u64,
+    pub clap_count: u64,
+    pub discovery_candidate_count: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
@@ -624,139 +646,132 @@ impl From<AndroidTrackAnalysis> for TrackAnalysis {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, uniffi::Enum)]
-pub enum AndroidSonataModelKind {
-    Motif,
-    Cadence,
-    Verse,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidAnchorScore {
+    pub label: String,
+    pub score: f32,
 }
 
-impl From<SonataModelKind> for AndroidSonataModelKind {
-    fn from(k: SonataModelKind) -> Self {
-        match k {
-            SonataModelKind::Motif => Self::Motif,
-            SonataModelKind::Cadence => Self::Cadence,
-            SonataModelKind::Verse => Self::Verse,
-        }
-    }
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidClapAnalysis {
+    pub model_version: u32,
+    pub embedding: Vec<f32>,
+    pub top_anchors: Vec<AndroidAnchorScore>,
 }
 
-impl From<AndroidSonataModelKind> for SonataModelKind {
-    fn from(k: AndroidSonataModelKind) -> Self {
-        match k {
-            AndroidSonataModelKind::Motif => Self::Motif,
-            AndroidSonataModelKind::Cadence => Self::Cadence,
-            AndroidSonataModelKind::Verse => Self::Verse,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct AndroidSonataModelEntryStatus {
-    pub kind: AndroidSonataModelKind,
-    pub filename: String,
-    pub path: String,
-    pub verified: bool,
-    pub size_bytes: u64,
-    pub error: Option<String>,
-}
-
-impl From<SonataModelEntryStatus> for AndroidSonataModelEntryStatus {
-    fn from(e: SonataModelEntryStatus) -> Self {
+impl From<ClapAnalysis> for AndroidClapAnalysis {
+    fn from(c: ClapAnalysis) -> Self {
         Self {
-            kind: e.kind.into(),
-            filename: e.filename,
-            path: e.path.to_string_lossy().into_owned(),
-            verified: e.verified,
-            size_bytes: e.size_bytes,
-            error: e.error,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
-pub struct AndroidSonataModelsStatus {
-    pub models_dir: String,
-    pub all_verified: bool,
-    pub total_bytes: u64,
-    pub models: Vec<AndroidSonataModelEntryStatus>,
-}
-
-impl From<SonataModelsStatus> for AndroidSonataModelsStatus {
-    fn from(s: SonataModelsStatus) -> Self {
-        Self {
-            models_dir: s.models_dir.to_string_lossy().into_owned(),
-            all_verified: s.all_verified,
-            total_bytes: s.total_bytes,
-            models: s
-                .models
+            model_version: c.model_version,
+            embedding: c.embedding,
+            top_anchors: c
+                .top_anchors
                 .into_iter()
-                .map(AndroidSonataModelEntryStatus::from)
+                .map(|(label, score)| AndroidAnchorScore { label, score })
+                .collect(),
+        }
+    }
+}
+
+impl From<AndroidClapAnalysis> for ClapAnalysis {
+    fn from(c: AndroidClapAnalysis) -> Self {
+        Self {
+            model_version: c.model_version,
+            embedding: c.embedding,
+            top_anchors: c
+                .top_anchors
+                .into_iter()
+                .map(|a| (a.label, a.score))
                 .collect(),
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct AndroidMotifAnalysis {
-    pub model_version: u32,
-    pub embedding: Vec<f32>,
-    pub mood_scores: Vec<f32>,
-    pub genre_scores: Vec<f32>,
-}
-
-impl From<MotifAnalysis> for AndroidMotifAnalysis {
-    fn from(m: MotifAnalysis) -> Self {
-        Self {
-            model_version: m.model_version,
-            embedding: m.embedding,
-            mood_scores: m.mood_scores.to_vec(),
-            genre_scores: m.genre_scores,
-        }
-    }
-}
-
-impl TryFrom<AndroidMotifAnalysis> for MotifAnalysis {
-    type Error = crate::error::SonataAndroidError;
-
-    fn try_from(m: AndroidMotifAnalysis) -> Result<Self, Self::Error> {
-        if m.mood_scores.len() != 4 {
-            return Err(crate::error::SonataAndroidError::InvalidResponse {
-                provider: "sonata-motif".to_string(),
-                reason: format!(
-                    "mood_scores must have 4 elements, got {}",
-                    m.mood_scores.len()
-                ),
-            });
-        }
-        let mut mood_scores = [0.0f32; 4];
-        mood_scores.copy_from_slice(&m.mood_scores);
-        Ok(Self {
-            model_version: m.model_version,
-            embedding: m.embedding,
-            mood_scores,
-            genre_scores: m.genre_scores,
-        })
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct AndroidVerseMel {
+pub struct AndroidMelFeatures {
     pub frames: u32,
     pub n_mels: u32,
-    pub data: Vec<u8>,
+    pub sample_rate: u32,
+    pub data: Vec<f32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidHfModelStatus {
+    pub kind: String,
+    pub display_name: String,
+    pub license: String,
+    pub hf_repo: String,
+    pub hf_file_path: String,
+    pub filename: String,
+    pub installed: bool,
+    pub verified: bool,
+    pub revision_sha: Option<String>,
+    pub size_bytes: u64,
+    pub last_checked_unix: Option<i64>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidHfUpdateResult {
+    pub kind: String,
+    pub status: String,
+    pub installed_revision: Option<String>,
+    pub remote_revision: Option<String>,
+    pub size_bytes: u64,
+    pub message: String,
+}
+
+pub(crate) fn hf_update_status_key(status: HfUpdateStatus) -> &'static str {
+    match status {
+        HfUpdateStatus::UpToDate => "up_to_date",
+        HfUpdateStatus::Updated => "updated",
+        HfUpdateStatus::Installed => "installed",
+        HfUpdateStatus::SkippedCooldown => "skipped_cooldown",
+        HfUpdateStatus::Failed => "failed",
+    }
+}
+
+impl From<HfUpdateCheckResult> for AndroidHfUpdateResult {
+    fn from(r: HfUpdateCheckResult) -> Self {
+        Self {
+            kind: r.kind.as_key().to_string(),
+            status: hf_update_status_key(r.status).to_string(),
+            installed_revision: r.installed_revision,
+            remote_revision: r.remote_revision,
+            size_bytes: r.size_bytes,
+            message: r.message,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct AndroidCadenceDecoded {
-    pub bpm: Option<f64>,
-    pub beats_secs: Vec<f64>,
-    pub downbeats_secs: Vec<f64>,
-    pub vocal_activity: Vec<f32>,
-    pub intro_end_secs: Option<f64>,
-    pub outro_start_secs: Option<f64>,
-    pub loudness_rms_db: f64,
-    pub camelot_key: String,
+pub struct AndroidDiscoverySeed {
+    pub canonical_key: String,
+    pub title: String,
+    pub artist: String,
+    pub artist_key: String,
+    pub recording_mbid: Option<String>,
+    pub artist_mbid: Option<String>,
+    pub weight: f32,
+    pub cluster_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidDiscoveryCandidate {
+    pub candidate_key: String,
+    pub title: String,
+    pub artist: String,
+    pub artist_key: String,
+    pub recording_mbid: Option<String>,
+    pub artist_mbid: Option<String>,
+    pub source: String,
+    pub seed_key: Option<String>,
+    pub seed_cluster_id: Option<i64>,
+    pub collab_score: f32,
+    pub global_popularity: f32,
+    pub tags: Vec<String>,
+    pub resolved_track_id: Option<String>,
+    pub resolve_state: String,
 }
 
 pub(crate) fn f32_slice_to_le_bytes(samples: &[f32]) -> Vec<u8> {
@@ -914,6 +929,13 @@ pub enum AndroidMixReason {
     TimeOfDayFit {
         bucket: AndroidTimeBucket,
     },
+    DiscoveredFromSeed {
+        seed_title: String,
+    },
+    MoodClusterMatch {
+        mood_label: String,
+    },
+    ListenBrainzExplore,
     ColdStartRecentlyAdded,
 }
 
@@ -937,6 +959,9 @@ impl From<MixReason> for AndroidMixReason {
             MixReason::TimeOfDayFit { bucket } => Self::TimeOfDayFit {
                 bucket: bucket.into(),
             },
+            MixReason::DiscoveredFromSeed { seed_title } => Self::DiscoveredFromSeed { seed_title },
+            MixReason::MoodClusterMatch { mood_label } => Self::MoodClusterMatch { mood_label },
+            MixReason::ListenBrainzExplore => Self::ListenBrainzExplore,
             MixReason::ColdStartRecentlyAdded => Self::ColdStartRecentlyAdded,
         }
     }
@@ -971,7 +996,7 @@ pub struct AndroidPersonalMix {
     pub generated_at_unix: u64,
     pub is_personalized: bool,
     pub skipped_missing_count: u32,
-    pub used_motif_count: u32,
+    pub used_clap_count: u32,
     pub used_listening_events: u32,
     pub tracks: Vec<AndroidMixTrack>,
 }
@@ -987,7 +1012,7 @@ impl From<MixSnapshot> for AndroidPersonalMix {
             generated_at_unix: s.generated_at_unix,
             is_personalized: s.is_personalized,
             skipped_missing_count: s.skipped_missing_count,
-            used_motif_count: s.used_motif_count,
+            used_clap_count: s.used_clap_count,
             used_listening_events: s.used_listening_events,
             tracks: s.tracks.into_iter().map(AndroidMixTrack::from).collect(),
         }
@@ -995,20 +1020,24 @@ impl From<MixSnapshot> for AndroidPersonalMix {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct AndroidLabeledScore {
-    pub label: String,
-    pub score: f32,
+pub struct AndroidTasteClusterSummary {
+    pub cluster_count: u32,
+    pub total_samples: u64,
+    pub top_moods: Vec<AndroidAnchorScore>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
-pub struct AndroidUserTasteProfile {
-    pub scope: String,
-    pub model_version: u32,
-    pub mood_scores: Vec<f32>,
-    pub top_moods: Vec<AndroidLabeledScore>,
-    pub top_genres: Vec<AndroidLabeledScore>,
-    pub sample_count: u32,
-    pub updated_at_unix: u64,
+impl From<TasteClusterSummary> for AndroidTasteClusterSummary {
+    fn from(summary: TasteClusterSummary) -> Self {
+        Self {
+            cluster_count: summary.cluster_count,
+            total_samples: summary.total_samples,
+            top_moods: summary
+                .top_moods
+                .into_iter()
+                .map(|(label, score)| AndroidAnchorScore { label, score })
+                .collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]

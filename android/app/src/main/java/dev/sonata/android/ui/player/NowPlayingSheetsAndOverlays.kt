@@ -92,13 +92,12 @@ import kotlin.math.roundToInt
 
 /**
  * Clean 3-icon bottom bar `[Lyrics | Audio Output (broadcast waves) | Queue]` with soft luminous
- * active glow and centered `"<DisplayName>’s Phone"` / connected device label below.
+ * active glow and centered `"<DisplayName>’s Phone"` label below.
  */
 @Composable
 internal fun NowPlayingCleanBottomBar(
     showLyrics: Boolean,
     showQueue: Boolean,
-    connectDeviceName: String?,
     userDisplayName: String,
     compact: Boolean = false,
     activeAccentColor: Color = Color.White,
@@ -107,12 +106,11 @@ internal fun NowPlayingCleanBottomBar(
     onToggleQueue: () -> Unit,
 ) {
     val strings = LocalSonataStrings.current
-    val remoteConnected = !connectDeviceName.isNullOrBlank()
-    val deviceLabel = remember(connectDeviceName, userDisplayName, strings) {
-        when {
-            !connectDeviceName.isNullOrBlank() -> connectDeviceName
-            userDisplayName.isNotBlank() -> strings.audioOutput.usersPhone(userDisplayName.trim())
-            else -> strings.audioOutput.thisPhoneFallback
+    val deviceLabel = remember(userDisplayName, strings) {
+        if (userDisplayName.isNotBlank()) {
+            strings.audioOutput.usersPhone(userDisplayName.trim())
+        } else {
+            strings.audioOutput.thisPhoneFallback
         }
     }
 
@@ -141,14 +139,14 @@ internal fun NowPlayingCleanBottomBar(
             }
 
             GlowActionTile(
-                active = remoteConnected,
-                activeGlowColor = Color(0xFF34C759),
+                active = false,
+                activeGlowColor = activeAccentColor,
                 onClick = onOpenAudioOutput,
             ) {
                 Icon(
                     imageVector = AudioOutputBroadcastWavesIcon,
                     contentDescription = strings.audioOutput.title,
-                    tint = if (remoteConnected) Color(0xFF34C759) else Color.White.copy(alpha = 0.84f),
+                    tint = Color.White.copy(alpha = 0.84f),
                     modifier = Modifier.size(24.dp),
                 )
             }
@@ -175,7 +173,7 @@ internal fun NowPlayingCleanBottomBar(
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.Medium,
             ),
-            color = if (remoteConnected) Color(0xFF34C759).copy(alpha = 0.92f) else Color.White.copy(alpha = 0.62f),
+            color = Color.White.copy(alpha = 0.62f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
@@ -430,14 +428,12 @@ internal fun NowPlayingOverlays(
     sleepTimerRemaining: Int?,
     trackLyricOffsetMs: Long,
     audioPipelineSummary: String?,
-    connectDeviceName: String? = null,
     nowPlayingBackdrop: LayerBackdrop,
     forceDarkGlass: Boolean = true,
     showPlayerOptions: Boolean,
     showVideoWarningDialog: Boolean,
     showVideoQualityDialog: Boolean,
     onDismissOptions: () -> Unit,
-    onOpenConnectDevices: () -> Unit = {},
     onToggleStar: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onShareInApp: () -> Unit,
@@ -492,13 +488,11 @@ internal fun NowPlayingOverlays(
         romanizationEnabled = settings.lyricsRomanizationEnabled,
         translationEnabled = settings.lyricsTranslationEnabled,
         pipelineSummary = audioPipelineSummary,
-        connectDeviceName = connectDeviceName,
         activeLyricFontName = activeFontName,
         appLanguage = settings.appLanguage,
         backdrop = nowPlayingBackdrop,
         forceDarkGlass = forceDarkGlass,
         onDismiss = onDismissOptions,
-        onOpenConnectDevices = onOpenConnectDevices,
         onToggleLike = onToggleStar,
         onAddToPlaylist = onAddToPlaylist,
         onShareInApp = onShareInApp,

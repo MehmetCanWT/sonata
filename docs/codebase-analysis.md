@@ -8,8 +8,8 @@ Sonata is a four-crate root Cargo workspace paired with a standalone GPUI deskto
 
 | Component | Ownership |
 |---|---|
-| [`crates/sonata-core`](../crates/sonata-core) | Portable business logic: paths, authentication, providers, lyrics, metadata and media discovery, cache, playback coordination, playlists, scrobbling, statistics, Sonata Connect protocol types, redaction, and update models. It owns no UI, subprocess, or platform runtime integration. |
-| [`crates/sonata-runtime`](../crates/sonata-runtime) | Shared Desktop/TUI adapters: `mpv` playback, stream resolution, browser cookie extraction, configuration, downloads, telemetry, i18n, Discord, Sonata Connect hosting, image processing, and motion decoding. Platform-specific behavior stays behind this layer. |
+| [`crates/sonata-core`](../crates/sonata-core) | Portable business logic: paths, authentication, providers, lyrics, metadata and media discovery, cache, playback coordination, playlists, scrobbling, statistics, redaction, and update models. It owns no UI, subprocess, or platform runtime integration. |
+| [`crates/sonata-runtime`](../crates/sonata-runtime) | Shared Desktop/TUI adapters: `mpv` playback, stream resolution, browser cookie extraction, configuration, downloads, telemetry, i18n, Discord, image processing, and motion decoding. Platform-specific behavior stays behind this layer. |
 | [`crates/sonata-tui`](../crates/sonata-tui) | Ratatui terminal shell. `app/` adapts shared runtime state; `ui/` renders terminal views and input behavior. TUI-only artwork, lyrics presentation, and modal state remain local. |
 | [`crates/sonata-gpui`](../crates/sonata-gpui) | Standalone cross-platform GPU-accelerated GPUI desktop workspace (installed as `sonata-desktop`), with native windowing, system tray, MPRIS2, embedded ONNX models, and Fluent `i18n`. |
 | [`crates/sonata-android`](../crates/sonata-android) | Cancellable async UniFFI bridge over `sonata-core`. It converts portable Rust types into Kotlin-facing records and must never depend on `sonata-runtime`. |

@@ -3,28 +3,32 @@
 //! 1. **ONNX Runtime Backend**: `OrtAutomixBackend` dynamically probes `ORT_DYLIB_PATH`,
 //!    executable-adjacent directories, standard OS library paths, browser-bundled fallbacks, and
 //!    bare OS library names for `onnxruntime`, initializing a single process-wide `Environment`.
-//! 2. **PCM Window Decode**: `decode_audio_window_ffmpeg` and `decode_audio_16k_mono_ffmpeg` spawn
-//!    bounded `ffmpeg` pipelines using `resolve_distro_binary` and
-//!    `configure_background_std_command` yielding mono 22.05 kHz (Cadence/Motif) or 16 kHz (Verse)
-//!    `f32` PCM without wasteful stereo decoding overhead.
-//! 3. **Service & Fallback**: `AutomixService` wraps `SonataModelsOwner` (`Motif v2`,
-//!    `Cadence v1`, `Verse v1`) and `CacheDb`, saving both Cadence and Motif analyses keyed by
-//!    `track_id` and `canonical_key`, and falling back seamlessly to `PlainCrossfadeFallback` when
-//!    disabled, models are missing, or ONNX Runtime is unavailable.
+//! 2. **PCM Window Decode**: `decode_audio_window_ffmpeg`, `decode_audio_16k_mono_ffmpeg`, and
+//!    `decode_audio_clap_ffmpeg` spawn bounded `ffmpeg` pipelines yielding mono 22.05 kHz
+//!    (`BeatThis`), 16 kHz (`SileroVad`), or `CLAP_SAMPLE_RATE` (`ClapAudio`) `f32` PCM.
+//! 3. **Service & Fallback**: `AutomixService` wraps `SonataModelsOwner` (`ClapAudio`, `BeatThis`,
+//!    `SileroVad`) and `CacheDb`, cleaning up legacy `sonata_{motif,cadence,verse}_*.onnx` files
+//!    on startup and falling back gracefully to `PlainCrossfadeFallback` when models are absent.
 
 use crate::config::{configure_background_std_command, resolve_distro_binary};
 use crate::models::SonataModelsOwner;
 use ort::environment::Environment;
-use sonata_core::automix::dsp::{compute_rms_db, compute_sonata_mel_128, SONATA_MEL_SAMPLE_RATE};
+use sonata_core::automix::dsp::{
+    compute_clap_mel_64, compute_rms_db, compute_sonata_mel_128, detect_intro_outro_bounds,
+    CLAP_SAMPLE_RATE, SILERO_SAMPLE_RATE, SONATA_MEL_FPS, SONATA_MEL_SAMPLE_RATE,
+    VOCAL_ACTIVITY_HOP_SECS,
+};
 use sonata_core::automix::{
-    analyze_track_mel_with_cadence, cached_covers_window, cleanup_legacy_models,
-    ensure_sonata_models_from_dir, inspect_sonata_models_status, merge_track_analyses,
-    rebase_window_analysis, AutomixInferenceBackend, AutomixInferenceError, CadenceOutput,
-    MotifAnalysis, SonataModelKind, SonataModelsStatus, TrackAnalysis, TransitionPlan,
-    TransitionPlanner, TransitionPlannerInput, AUTOMIX_ANALYSIS_VERSION,
-    AUTOMIX_DECODE_WINDOW_SECS, CADENCE_MODEL_FILENAME, MOTIF_MODEL_VERSION,
+    cached_covers_window, inspect_sonata_models_status, merge_track_analyses,
+    rebase_window_analysis, AutomixInferenceBackend, AutomixInferenceError, BeatThisOutput,
+    ClapAnalysis, SileroVadOutput, SonataModelKind, SonataModelsStatus, TrackAnalysis,
+    TransitionPlan, TransitionPlanner, TransitionPlannerInput, AUTOMIX_ANALYSIS_VERSION,
+    AUTOMIX_DECODE_WINDOW_SECS, BEAT_THIS_MODEL_VERSION, CLAP_AUDIO_MODEL_VERSION,
 };
 use sonata_core::cache::CacheDb;
+use sonata_core::discovery::profile::{
+    cosine_similarity, decode_embedding_fp16, encode_embedding_fp16,
+};
 use sonata_core::player::RepeatMode;
 use sonata_core::providers::hifi::ResolvedStream;
 use sonata_core::providers::Track;
@@ -34,16 +38,21 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncReadExt as _;
 
 const FFMPEG_DECODE_TIMEOUT: Duration = Duration::from_secs(30);
 // 45s * 22050 Hz * 1 channel * 4 bytes = ~3.97 MiB; cap at 12 MiB as a safety guard.
 const MAX_FFMPEG_PCM_BYTES: usize = 12 * 1024 * 1024;
-// 600s * 16000 Hz * 1 channel * 4 bytes = ~36.6 MiB; cap at 48 MiB for Verse alignment.
-const MAX_VERSE_PCM_BYTES: usize = 48 * 1024 * 1024;
+// 45s * 48000 Hz * 1 channel * 4 bytes = ~8.64 MiB; cap at 16 MiB for CLAP audio embedding.
+const MAX_CLAP_PCM_BYTES: usize = 16 * 1024 * 1024;
+// 180s * 16000 Hz * 1 channel * 4 bytes = ~11.5 MiB; cap at 16 MiB for Silero VAD.
+const MAX_SILERO_PCM_BYTES: usize = 16 * 1024 * 1024;
 const MAX_FFMPEG_STDERR_BYTES: usize = 64 * 1024;
 const MAX_AUTOMIX_HTTP_FETCH_BYTES: usize = 64 * 1024 * 1024;
+const SILERO_CHUNK_SAMPLES: usize = 512;
+const BEAT_PEAK_THRESHOLD: f32 = 0.0;
+const MIN_BEAT_SPACING_SECS: f64 = 0.25;
 static AUTOMIX_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 struct AutomixTempFileGuard {
@@ -151,7 +160,7 @@ pub(crate) struct OrtRuntimeHandle {
 
 static ORT_RUNTIME: OnceLock<Result<OrtRuntimeHandle, String>> = OnceLock::new();
 
-/// Decoded bounded mono 22.05 kHz PCM window ready for Sonata Cadence v1 & Motif v2 inference.
+/// Decoded bounded mono 22.05 kHz PCM window ready for `BeatThis` inference.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DecodedAudioWindow {
     pub mono_22050: Vec<f32>,
@@ -298,34 +307,20 @@ pub(crate) fn ensure_ort_runtime() -> Result<&'static OrtRuntimeHandle, String> 
     result.as_ref().map_err(Clone::clone)
 }
 
-/// Locates bundled Sonata ONNX model directory (`SONATA_MODELS_DIR`, executable-adjacent paths,
-/// or development workspace `assets/models` fallback).
-pub fn resolve_bundled_models_dir() -> Option<PathBuf> {
+/// Returns the directory storing auto-updating Hugging Face ONNX models.
+/// Honors `SONATA_MODELS_DIR` when set and otherwise points at
+/// `~/.cache/sonata/automix_models/` on Linux.
+pub fn default_models_dir() -> PathBuf {
     if let Some(raw) = std::env::var_os("SONATA_MODELS_DIR") {
         let p = PathBuf::from(raw);
-        if p.is_dir() && p.join(CADENCE_MODEL_FILENAME).is_file() {
-            return Some(p);
+        if !p.as_os_str().is_empty() {
+            return p;
         }
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
-            for rel in ["models", "resources/models", "../share/sonata/models"] {
-                let candidate = exe_dir.join(rel);
-                if candidate.is_dir() && candidate.join(CADENCE_MODEL_FILENAME).is_file() {
-                    return Some(candidate);
-                }
-            }
-        }
-    }
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let candidate = manifest_dir.join("../sonata-gpui/assets/models");
-    if candidate.is_dir() && candidate.join(CADENCE_MODEL_FILENAME).is_file() {
-        return Some(candidate);
-    }
-    None
+    crate::config::AppConfig::cache_dir().join("automix_models")
 }
 
-/// ONNX Runtime inference backend strictly backed by [`SonataModelsOwner`] (`Cadence v1`).
+/// ONNX Runtime inference backend backed by [`SonataModelsOwner`] (`BeatThis` + `SileroVad`).
 #[derive(Clone)]
 pub struct OrtAutomixBackend {
     models_dir: PathBuf,
@@ -341,13 +336,13 @@ impl std::fmt::Debug for OrtAutomixBackend {
 }
 
 impl OrtAutomixBackend {
-    /// Creates a backend bound to `models_dir` (`CorePaths::automix_models_dir()`).
+    /// Creates a backend bound to `models_dir` (`~/.cache/sonata/automix_models`).
     pub fn new(models_dir: PathBuf) -> Self {
         let owner = SonataModelsOwner::new(&models_dir);
         Self { models_dir, owner }
     }
 
-    /// Returns the shared [`SonataModelsOwner`] for Motif/Cadence/Verse inference.
+    /// Returns the shared [`SonataModelsOwner`] for `ClapAudio`/`BeatThis`/`SileroVad` inference.
     pub fn owner(&self) -> &SonataModelsOwner {
         &self.owner
     }
@@ -357,9 +352,18 @@ impl OrtAutomixBackend {
         &self.models_dir
     }
 
-    /// Returns `true` when Sonata Cadence v1 is installed locally.
+    /// Returns `true` when the `BeatThis` model file is installed locally.
     pub fn models_ready(&self) -> bool {
-        self.models_dir.join(CADENCE_MODEL_FILENAME).is_file()
+        self.models_dir
+            .join(SonataModelKind::BeatThis.spec().filename)
+            .is_file()
+    }
+
+    /// Returns `true` when the `SileroVad` model file is installed locally.
+    pub fn silero_ready(&self) -> bool {
+        self.models_dir
+            .join(SonataModelKind::SileroVad.spec().filename)
+            .is_file()
     }
 }
 
@@ -368,27 +372,43 @@ impl AutomixInferenceBackend for OrtAutomixBackend {
         self.models_ready() && ensure_ort_runtime().is_ok()
     }
 
-    fn run_cadence(
+    fn run_beat_this(
         &self,
         mel: &[f32],
         frames: usize,
         n_mels: usize,
-    ) -> Result<CadenceOutput, AutomixInferenceError> {
+    ) -> Result<BeatThisOutput, AutomixInferenceError> {
         let expected_len = frames.saturating_mul(n_mels);
         if frames == 0 || n_mels != 128 || mel.len() != expected_len {
             return Err(AutomixInferenceError::invalid_input(format!(
-                "cadence mel length {} does not match [1, {frames}, {n_mels}]",
+                "BeatThis mel length {} does not match [1, {frames}, {n_mels}]",
                 mel.len()
             )));
         }
         if !self.models_ready() {
             return Err(AutomixInferenceError::unavailable(
-                "sonata_cadence_v2_fp16.onnx is not installed",
+                "BeatThis ONNX model is not installed",
             ));
         }
         self.owner
-            .infer_cadence(mel, frames)
-            .map_err(|err| AutomixInferenceError::inference_failed("cadence", err.to_string()))
+            .infer_beat_this(mel, frames)
+            .map_err(|err| AutomixInferenceError::inference_failed("beat_this", err.to_string()))
+    }
+
+    fn run_silero_vad(&self, pcm_16k: &[f32]) -> Result<SileroVadOutput, AutomixInferenceError> {
+        if pcm_16k.is_empty() {
+            return Err(AutomixInferenceError::invalid_input(
+                "Silero VAD requires non-empty 16 kHz mono PCM",
+            ));
+        }
+        if !self.silero_ready() {
+            return Err(AutomixInferenceError::unavailable(
+                "Silero VAD ONNX model is not installed",
+            ));
+        }
+        self.owner
+            .infer_silero_vad(pcm_16k)
+            .map_err(|err| AutomixInferenceError::inference_failed("silero_vad", err.to_string()))
     }
 }
 
@@ -520,89 +540,258 @@ async fn decode_mono_pcm_ffmpeg(
     Ok(mono)
 }
 
-/// Decodes a bounded mono 16 kHz `f32` PCM clip via `ffmpeg` for Sonata Verse v1 lyric alignment.
+/// Decodes a bounded mono 16 kHz `f32` PCM clip via `ffmpeg` for `SileroVad` vocal detection.
 pub async fn decode_audio_16k_mono_ffmpeg(
     url: &str,
     headers: &[(String, String)],
+    start_secs: f64,
     max_secs: f64,
 ) -> Result<Vec<f32>, String> {
     let window_secs = if max_secs.is_finite() && max_secs > 0.0 {
-        max_secs.clamp(1.0, 600.0)
+        max_secs.clamp(1.0, 180.0)
     } else {
-        60.0
+        AUTOMIX_DECODE_WINDOW_SECS
     };
     decode_mono_pcm_ffmpeg(
         url,
         headers,
-        16_000,
-        0.0,
+        SILERO_SAMPLE_RATE,
+        start_secs.max(0.0),
         window_secs,
-        MAX_VERSE_PCM_BYTES,
-        "Verse",
+        MAX_SILERO_PCM_BYTES,
+        "SileroVAD",
     )
     .await
+}
+
+/// Decodes a bounded mono `CLAP_SAMPLE_RATE` `f32` PCM clip via `ffmpeg` for `ClapAudio`.
+pub async fn decode_audio_clap_ffmpeg(
+    url: &str,
+    headers: &[(String, String)],
+    start_secs: f64,
+    max_secs: f64,
+) -> Result<Vec<f32>, String> {
+    let window_secs = if max_secs.is_finite() && max_secs > 0.0 {
+        max_secs.clamp(1.0, AUTOMIX_DECODE_WINDOW_SECS)
+    } else {
+        AUTOMIX_DECODE_WINDOW_SECS
+    };
+    decode_mono_pcm_ffmpeg(
+        url,
+        headers,
+        CLAP_SAMPLE_RATE,
+        start_secs.max(0.0),
+        window_secs,
+        MAX_CLAP_PCM_BYTES,
+        "CLAP",
+    )
+    .await
+}
+
+fn peak_pick_logits(logits: &[f32], fps: f64) -> Vec<f64> {
+    if logits.is_empty() || !fps.is_finite() || fps <= 0.0 {
+        return Vec::new();
+    }
+    let min_gap_frames = (MIN_BEAT_SPACING_SECS * fps).round().max(1.0) as usize;
+    let mut peaks = Vec::new();
+    let mut last_idx: Option<usize> = None;
+    for i in 0..logits.len() {
+        let val = logits[i];
+        if !val.is_finite() || val <= BEAT_PEAK_THRESHOLD {
+            continue;
+        }
+        let prev = i
+            .checked_sub(1)
+            .map(|p| logits[p])
+            .unwrap_or(f32::NEG_INFINITY);
+        let next = logits.get(i + 1).copied().unwrap_or(f32::NEG_INFINITY);
+        if val >= prev && val >= next {
+            if let Some(prev_idx) = last_idx {
+                if i - prev_idx < min_gap_frames {
+                    if val > logits[prev_idx] {
+                        if let Some(slot) = peaks.last_mut() {
+                            *slot = (i as f64) / fps;
+                        }
+                        last_idx = Some(i);
+                    }
+                    continue;
+                }
+            }
+            peaks.push((i as f64) / fps);
+            last_idx = Some(i);
+        }
+    }
+    peaks
+}
+
+fn estimate_bpm_from_beats(beats: &[f64]) -> Option<f64> {
+    if beats.len() < 2 {
+        return None;
+    }
+    let mut intervals: Vec<f64> = beats
+        .windows(2)
+        .map(|w| w[1] - w[0])
+        .filter(|&dt| dt.is_finite() && dt > 0.15 && dt < 2.5)
+        .collect();
+    if intervals.is_empty() {
+        return None;
+    }
+    intervals.sort_by(f64::total_cmp);
+    let median_dt = intervals[intervals.len() / 2];
+    let mut bpm = 60.0 / median_dt;
+    while bpm < 60.0 {
+        bpm *= 2.0;
+    }
+    while bpm > 180.0 {
+        bpm /= 2.0;
+    }
+    Some(bpm)
+}
+
+fn downsample_silero_to_hop_secs(chunk_probs: &[f32], hop_secs: f64) -> Vec<f32> {
+    if chunk_probs.is_empty() || !hop_secs.is_finite() || hop_secs <= 0.0 {
+        return Vec::new();
+    }
+    let chunk_dur = (SILERO_CHUNK_SAMPLES as f64) / f64::from(SILERO_SAMPLE_RATE);
+    let total_dur = (chunk_probs.len() as f64) * chunk_dur;
+    let bins = (total_dur / hop_secs).ceil().max(1.0) as usize;
+    let mut sums = vec![0.0_f32; bins];
+    let mut counts = vec![0usize; bins];
+    for (idx, &p) in chunk_probs.iter().enumerate() {
+        let t = (idx as f64) * chunk_dur;
+        let bin = ((t / hop_secs).floor() as usize).min(bins - 1);
+        sums[bin] += if p.is_finite() {
+            p.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        counts[bin] += 1;
+    }
+    sums.into_iter()
+        .zip(counts)
+        .map(|(s, c)| if c > 0 { s / (c as f32) } else { 0.0 })
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
 fn run_window_models_once<F>(
     track_id: &str,
     canonical_key: &str,
-    mono: &[f32],
+    mono_22k: &[f32],
+    mono_16k: Option<&[f32]>,
     window_duration_secs: f64,
-    need_motif: bool,
-    need_cadence: bool,
+    need_clap: bool,
+    need_automix: bool,
     cache_db: Option<&CacheDb>,
     backend: &dyn AutomixInferenceBackend,
-    infer_motif: F,
+    infer_clap: F,
 ) -> Option<TrackAnalysis>
 where
-    F: FnOnce(&[f32], usize) -> Result<MotifAnalysis, String>,
+    F: FnOnce() -> Result<ClapAnalysis, String>,
 {
-    let (mel, frames) = compute_sonata_mel_128(mono);
-    if frames == 0 {
-        return None;
-    }
-    if need_motif {
-        match infer_motif(&mel, frames) {
-            Ok(motif) => {
+    if need_clap {
+        match infer_clap() {
+            Ok(clap) => {
                 if let Some(db) = cache_db {
-                    db.set_motif_analysis_with_key(track_id, canonical_key, &motif);
+                    let fp16 = encode_embedding_fp16(&clap.embedding);
+                    let anchors_json =
+                        serde_json::to_string(&clap.top_anchors).unwrap_or_else(|_| "[]".into());
+                    let _ = db.upsert_clap_embedding(
+                        track_id,
+                        canonical_key,
+                        clap.model_version,
+                        &fp16,
+                        &anchors_json,
+                    );
                 }
             }
             Err(err) => {
                 tracing::debug!(
-                    event = "motif_inference_skipped",
+                    event = "clap_inference_skipped",
                     track_id = %track_id,
                     error = %err,
-                    "motif ONNX inference failed; continuing without aborting cadence"
+                    "CLAP ONNX inference unavailable or failed; continuing without aborting Automix"
                 );
             }
         }
     }
-    if !need_cadence {
+    if !need_automix {
         return None;
     }
-    let loudness_rms_db = compute_rms_db(mono);
-    match analyze_track_mel_with_cadence(
-        track_id,
-        mono,
-        &mel,
-        frames,
-        window_duration_secs,
-        loudness_rms_db,
-        backend,
-    ) {
-        Ok(raw) => Some(raw),
+
+    let (mel, frames) = compute_sonata_mel_128(mono_22k);
+    if frames == 0 {
+        return None;
+    }
+    let beat_out = match backend.run_beat_this(&mel, frames, 128) {
+        Ok(out) => out,
         Err(err) => {
             tracing::debug!(
-                event = "automix_inference_skipped",
+                event = "automix_beat_this_skipped",
                 track_id = %track_id,
                 error = %err,
-                "automix ONNX inference unavailable or failed; falling back"
+                "BeatThis ONNX inference unavailable or failed; falling back"
             );
-            None
+            return None;
         }
+    };
+
+    let beats = peak_pick_logits(&beat_out.beat_logits, SONATA_MEL_FPS);
+    let mut downbeats = peak_pick_logits(&beat_out.downbeat_logits, SONATA_MEL_FPS);
+    if downbeats.is_empty() && !beats.is_empty() {
+        downbeats = beats.iter().step_by(4).copied().collect();
     }
+    let bpm = estimate_bpm_from_beats(&beats);
+
+    let vocal_activity = if let Some(pcm_16k) = mono_16k {
+        match backend.run_silero_vad(pcm_16k) {
+            Ok(vad) => downsample_silero_to_hop_secs(&vad.vocal_activity, VOCAL_ACTIVITY_HOP_SECS),
+            Err(err) => {
+                tracing::debug!(
+                    event = "automix_silero_vad_skipped",
+                    track_id = %track_id,
+                    error = %err,
+                    "Silero VAD unavailable; continuing with BeatThis timestamps only"
+                );
+                Vec::new()
+            }
+        }
+    } else {
+        Vec::new()
+    };
+
+    let (intro_end_secs, outro_start_secs) = if vocal_activity.is_empty() {
+        (None, None)
+    } else {
+        detect_intro_outro_bounds(
+            mono_22k,
+            SONATA_MEL_SAMPLE_RATE,
+            &vocal_activity,
+            VOCAL_ACTIVITY_HOP_SECS,
+            window_duration_secs,
+        )
+    };
+    let loudness_rms_db = compute_rms_db(mono_22k);
+    let analyzed_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+
+    Some(TrackAnalysis {
+        track_id: track_id.to_string(),
+        analysis_version: AUTOMIX_ANALYSIS_VERSION,
+        duration_secs: window_duration_secs,
+        bpm,
+        beats,
+        downbeats,
+        vocal_activity,
+        intro_end_secs,
+        outro_start_secs,
+        loudness_rms_db,
+        camelot_key: None,
+        model_version: Some(beat_out.model_version),
+        analyzed_at,
+    })
 }
 
 /// Computes the bounded (`<= 45s`) `(window_start_secs, window_duration_secs)` for intro or outro
@@ -645,7 +834,7 @@ fn format_ffmpeg_headers(headers: &[(String, String)]) -> Result<Option<String>,
 }
 
 /// Decodes a bounded (`<= 45s`) mono 22.05 kHz audio window from a local path or stream URL via
-/// `ffmpeg` for Sonata Cadence v1 and Motif v2 inference.
+/// `ffmpeg` for `BeatThis` inference.
 pub async fn decode_audio_window_ffmpeg(
     url: &str,
     headers: &[(String, String)],
@@ -693,34 +882,13 @@ impl std::fmt::Debug for AutomixService {
 }
 
 impl AutomixService {
-    /// Creates an Automix service backed strictly by [`SonataModelsOwner`] and `CacheDb`.
-    /// Cleans up legacy model files and syncs bundled Sonata models when found.
+    /// Creates an Automix service backed by [`SonataModelsOwner`] and `CacheDb`.
     pub fn new(models_dir: PathBuf, cache_db: Option<CacheDb>) -> Self {
-        let _ = cleanup_legacy_models(&models_dir);
-        let effective_dir = if let Some(bundled) = resolve_bundled_models_dir() {
-            match ensure_sonata_models_from_dir(&bundled, &models_dir) {
-                Ok(status) if status.models.iter().any(|m| m.verified) => models_dir.clone(),
-                Ok(_) => {
-                    if inspect_sonata_models_status(&bundled, false)
-                        .models
-                        .iter()
-                        .any(|m| m.verified)
-                    {
-                        bundled
-                    } else {
-                        models_dir.clone()
-                    }
-                }
-                Err(_) => bundled,
-            }
-        } else {
-            models_dir.clone()
-        };
-        let backend_impl = OrtAutomixBackend::new(effective_dir.clone());
+        let backend_impl = OrtAutomixBackend::new(models_dir.clone());
         let owner = backend_impl.owner().clone();
         let backend = Arc::new(backend_impl);
         Self {
-            models_dir: effective_dir,
+            models_dir,
             owner,
             cache_db,
             backend,
@@ -742,32 +910,43 @@ impl AutomixService {
         }
     }
 
-    /// Returns the directory storing Sonata ONNX models.
+    /// Returns the directory storing auto-updating Hugging Face ONNX models.
     pub fn models_dir(&self) -> &Path {
         &self.models_dir
     }
 
-    /// Returns the shared [`SonataModelsOwner`] (`Motif v2`, `Cadence v1`, `Verse v1`).
+    /// Returns the shared [`SonataModelsOwner`] (`ClapAudio`, `BeatThis`, `SileroVad`).
     pub fn owner(&self) -> &SonataModelsOwner {
         &self.owner
     }
 
-    /// Returns `true` when Cadence v1 and ONNX Runtime are ready.
+    /// Returns `true` when `BeatThis` and ONNX Runtime are ready.
     pub fn is_available(&self) -> bool {
         self.backend.is_available()
     }
 
-    /// Returns verification status for all three Sonata ONNX models (`Motif v2`, `Cadence v1`, `Verse v1`).
+    /// Returns verification status for all three Hugging Face ONNX models.
     pub fn models_status(&self) -> SonataModelsStatus {
         inspect_sonata_models_status(&self.models_dir, false)
     }
 
-    /// Returns cached analysis counts as `(motif_count, cadence_count, verse_count)`.
-    pub fn cached_analysis_counts(&self) -> (u64, u64, u64) {
+    /// Returns the number of cached 512-D CLAP embeddings in SQLite.
+    pub fn cached_clap_count(&self) -> u64 {
         self.cache_db
             .as_ref()
-            .map(CacheDb::count_model_analyses)
-            .unwrap_or((0, 0, 0))
+            .and_then(|db| db.count_clap_embeddings().ok())
+            .unwrap_or(0)
+    }
+
+    /// Computes 512-D CLAP cosine similarity between two cached tracks, gracefully returning
+    /// `None` if CLAP embeddings are not yet cached for either track.
+    pub fn clap_similarity(&self, track_a: &str, track_b: &str) -> Option<f32> {
+        let db = self.cache_db.as_ref()?;
+        let emb_a = db.get_clap_embedding(track_a).ok()??;
+        let emb_b = db.get_clap_embedding(track_b).ok()??;
+        let vec_a = decode_embedding_fp16(&emb_a.embedding_fp16);
+        let vec_b = decode_embedding_fp16(&emb_b.embedding_fp16);
+        Some(cosine_similarity(&vec_a, &vec_b))
     }
 
     /// Reads a cached `TrackAnalysis` from SQLite on a blocking worker thread.
@@ -796,8 +975,8 @@ impl AutomixService {
         .await;
     }
 
-    /// Retrieves cached analysis or decodes a bounded `<= 45s` mono 22.05 kHz window and runs
-    /// Sonata Cadence v1 (plus Motif v2 when `motif_enabled` is true).
+    /// Retrieves cached analysis or decodes a bounded `<= 45s` window and runs `BeatThis` +
+    /// optional `SileroVad`.
     pub async fn analyze_or_load_track(
         &self,
         track_id: &str,
@@ -805,31 +984,34 @@ impl AutomixService {
         is_outro: bool,
         duration_secs: f64,
     ) -> Option<TrackAnalysis> {
-        self.analyze_or_load_track_with_motif(track_id, "", stream, is_outro, duration_secs, false)
+        self.analyze_or_load_track_with_clap(track_id, "", stream, is_outro, duration_secs, false)
             .await
     }
 
-    /// Retrieves cached analysis or decodes a bounded mono 22.05 kHz window, runs Cadence v1,
-    /// and optionally runs Motif v2 (persisting both with `canonical_key`).
-    pub async fn analyze_or_load_track_with_motif(
+    /// Retrieves cached analysis or runs `BeatThis` + `SileroVad`, plus `ClapAudio` (512-D
+    /// embedding) when `clap_enabled` is true and the CLAP model is installed.
+    pub async fn analyze_or_load_track_with_clap(
         &self,
         track_id: &str,
         canonical_key: &str,
         stream: &ResolvedStream,
         is_outro: bool,
         duration_secs: f64,
-        motif_enabled: bool,
+        clap_enabled: bool,
     ) -> Option<TrackAnalysis> {
         let cached = self.get_cached_analysis(track_id).await;
-        let cadence_cached = cached
+        let automix_cached = cached
             .as_ref()
             .is_some_and(|existing| cached_covers_window(existing, is_outro, duration_secs));
-        let need_motif = if motif_enabled && self.owner.is_model_available(SonataModelKind::Motif) {
+        let need_clap = if clap_enabled && self.owner.is_model_available(SonataModelKind::ClapAudio)
+        {
             if let Some(db) = self.cache_db.clone() {
                 let id = track_id.to_string();
                 tokio::task::spawn_blocking(move || {
-                    db.get_motif_analysis(&id)
-                        .is_none_or(|m| m.model_version != MOTIF_MODEL_VERSION)
+                    db.get_clap_embedding(&id)
+                        .ok()
+                        .flatten()
+                        .is_none_or(|c| c.model_version != CLAP_AUDIO_MODEL_VERSION)
                 })
                 .await
                 .unwrap_or(false)
@@ -839,17 +1021,19 @@ impl AutomixService {
         } else {
             false
         };
-        let need_cadence = !cadence_cached && self.backend.is_available();
+        let need_automix = !automix_cached && self.backend.is_available();
 
-        if !need_motif && !need_cadence {
+        if !need_clap && !need_automix {
             return cached;
         }
 
-        let window =
+        let (window_start, window_dur_req) = compute_analysis_window(duration_secs, is_outro);
+
+        let window = if need_automix {
             match decode_audio_window_ffmpeg(&stream.url, &stream.headers, is_outro, duration_secs)
                 .await
             {
-                Ok(w) => w,
+                Ok(w) => Some(w),
                 Err(err) => {
                     tracing::debug!(
                         event = "automix_decode_skipped",
@@ -857,37 +1041,71 @@ impl AutomixService {
                         error = %err,
                         "automix PCM window decode failed; falling back"
                     );
-                    return cached;
+                    None
                 }
-            };
+            }
+        } else {
+            None
+        };
+
+        let mono_16k = if need_automix && self.owner.is_model_available(SonataModelKind::SileroVad)
+        {
+            decode_audio_16k_mono_ffmpeg(&stream.url, &stream.headers, window_start, window_dur_req)
+                .await
+                .ok()
+        } else {
+            None
+        };
+
+        let clap_pcm = if need_clap {
+            decode_audio_clap_ffmpeg(&stream.url, &stream.headers, window_start, window_dur_req)
+                .await
+                .ok()
+        } else {
+            None
+        };
+
+        if window.is_none() && clap_pcm.is_none() {
+            return cached;
+        }
 
         let backend = Arc::clone(&self.backend);
         let owner = self.owner.clone();
         let cache_db = self.cache_db.clone();
         let id = track_id.to_string();
         let canon = canonical_key.to_string();
-        let window_start = window.window_start_secs;
-        let window_duration = window.window_duration_secs;
+        let window_duration = window
+            .as_ref()
+            .map(|w| w.window_duration_secs)
+            .unwrap_or(window_dur_req);
         let full_duration = if duration_secs.is_finite() && duration_secs > 0.0 {
             duration_secs
         } else {
             window_duration
         };
-        let mono = window.mono_22050;
+        let mono_22k = window.map(|w| w.mono_22050).unwrap_or_default();
+        let run_automix = !mono_22k.is_empty();
+        let run_clap = clap_pcm.is_some();
 
-        let cadence_result = tokio::task::spawn_blocking(move || {
+        let analysis_result = tokio::task::spawn_blocking(move || {
             run_window_models_once(
                 &id,
                 &canon,
-                &mono,
+                &mono_22k,
+                mono_16k.as_deref(),
                 window_duration,
-                need_motif,
-                need_cadence,
+                run_clap,
+                run_automix,
                 cache_db.as_ref(),
                 backend.as_ref(),
-                |mel, frames| {
+                || {
+                    let pcm = clap_pcm.ok_or_else(|| "CLAP PCM missing".to_string())?;
+                    let (mel, frames) = compute_clap_mel_64(&pcm);
+                    if frames == 0 {
+                        return Err("CLAP spectrogram has zero frames".to_string());
+                    }
                     owner
-                        .infer_motif(mel, frames)
+                        .infer_clap_audio(&mel, frames)
                         .map_err(|err| err.to_string())
                 },
             )
@@ -896,13 +1114,16 @@ impl AutomixService {
         .ok()
         .flatten();
 
-        let Some(raw) = cadence_result else {
+        let Some(raw) = analysis_result else {
             return cached;
         };
         let analysis = rebase_window_analysis(raw, window_start, full_duration);
 
         let final_analysis = match cached {
-            Some(existing) if existing.analysis_version == AUTOMIX_ANALYSIS_VERSION => {
+            Some(existing)
+                if existing.analysis_version == AUTOMIX_ANALYSIS_VERSION
+                    && existing.model_version == Some(BEAT_THIS_MODEL_VERSION) =>
+            {
                 merge_track_analyses(existing, analysis, is_outro)
             }
             _ => analysis,
@@ -918,7 +1139,7 @@ impl AutomixService {
     pub async fn plan_transition(
         &self,
         automix_enabled: bool,
-        motif_enabled: bool,
+        clap_enabled: bool,
         configured_crossfade_secs: u8,
         video_mode: bool,
         audio_exclusive: bool,
@@ -944,13 +1165,14 @@ impl AutomixService {
                         .as_ref()
                         .is_some_and(|c| cached_covers_window(c, true, outgoing_duration_secs))
                     {
-                        if motif_enabled && self.owner.is_model_available(SonataModelKind::Motif) {
+                        if clap_enabled && self.owner.is_model_available(SonataModelKind::ClapAudio)
+                        {
                             let svc = self.clone();
                             let tid = cur.id.clone();
                             let s = stream.clone();
                             tokio::spawn(async move {
                                 let _ = svc
-                                    .analyze_or_load_track_with_motif(
+                                    .analyze_or_load_track_with_clap(
                                         &tid,
                                         &canon,
                                         &s,
@@ -963,13 +1185,13 @@ impl AutomixService {
                         }
                         cached
                     } else {
-                        self.analyze_or_load_track_with_motif(
+                        self.analyze_or_load_track_with_clap(
                             &cur.id,
                             &canon,
                             stream,
                             true,
                             outgoing_duration_secs,
-                            motif_enabled,
+                            clap_enabled,
                         )
                         .await
                     }
@@ -986,13 +1208,14 @@ impl AutomixService {
                         .as_ref()
                         .is_some_and(|c| cached_covers_window(c, false, in_dur))
                     {
-                        if motif_enabled && self.owner.is_model_available(SonataModelKind::Motif) {
+                        if clap_enabled && self.owner.is_model_available(SonataModelKind::ClapAudio)
+                        {
                             let svc = self.clone();
                             let tid = nxt.id.clone();
                             let s = stream.clone();
                             tokio::spawn(async move {
                                 let _ = svc
-                                    .analyze_or_load_track_with_motif(
+                                    .analyze_or_load_track_with_clap(
                                         &tid, &canon, &s, false, in_dur, true,
                                     )
                                     .await;
@@ -1000,13 +1223,13 @@ impl AutomixService {
                         }
                         cached
                     } else {
-                        self.analyze_or_load_track_with_motif(
+                        self.analyze_or_load_track_with_clap(
                             &nxt.id,
                             &canon,
                             stream,
                             false,
                             in_dur,
-                            motif_enabled,
+                            clap_enabled,
                         )
                         .await
                     }
@@ -1042,9 +1265,9 @@ impl AutomixService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sonata_core::automix::TransitionKind;
+    use sonata_core::automix::{TransitionKind, CLAP_EMBEDDING_DIM, SILERO_VAD_MODEL_VERSION};
     use sonata_core::providers::ProviderSource;
-    use std::sync::atomic::AtomicU64;
+    use std::sync::atomic::{AtomicU64, AtomicUsize};
 
     static TEST_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -1102,8 +1325,8 @@ mod tests {
             intro_end_secs: Some(12.0),
             outro_start_secs: Some(160.0),
             loudness_rms_db: -11.0,
-            camelot_key: Some("8A".to_string()),
-            model_version: Some(1),
+            camelot_key: None,
+            model_version: Some(BEAT_THIS_MODEL_VERSION),
             analyzed_at: 1_700_000_000,
         }
     }
@@ -1113,13 +1336,19 @@ mod tests {
         let dir = temp_automix_dir("missing_models");
         let backend = OrtAutomixBackend::new(dir.clone());
         assert!(!backend.models_ready());
+        assert!(!backend.silero_ready());
         assert!(!backend.is_available());
 
         let mel = vec![0.0f32; 10 * 128];
         let err = backend
-            .run_cadence(&mel, 10, 128)
-            .expect_err("missing model must return error without panicking");
+            .run_beat_this(&mel, 10, 128)
+            .expect_err("missing BeatThis must return error without panicking");
         assert!(matches!(err, AutomixInferenceError::Unavailable { .. }));
+
+        let err_vad = backend
+            .run_silero_vad(&vec![0.0f32; SILERO_CHUNK_SAMPLES])
+            .expect_err("missing SileroVad must return error without panicking");
+        assert!(matches!(err_vad, AutomixInferenceError::Unavailable { .. }));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1137,7 +1366,7 @@ mod tests {
     async fn automix_service_plans_beat_aligned_from_cache_and_falls_back_gracefully() {
         let dir = temp_automix_dir("service_plan");
         let db = CacheDb::open_at(&dir.join("cache.db")).expect("open cache db");
-        let service = AutomixService::new(dir.join("models"), Some(db.clone()));
+        let service = AutomixService::new(dir.join("models"), Some(db));
 
         let t1 = test_track("test-track-1", "Album One");
         let t2 = test_track("test-track-2", "Album Two");
@@ -1217,142 +1446,150 @@ mod tests {
     }
 
     #[test]
-    fn run_window_models_once_isolates_motif_and_cadence_and_gates_motif() {
-        use std::sync::atomic::AtomicUsize;
-
-        struct StubCadence {
-            fail: bool,
-            calls: AtomicUsize,
+    fn run_window_models_once_isolates_clap_beat_this_and_silero() {
+        struct StubBackend {
+            fail_beat_this: bool,
+            fail_silero: bool,
+            beat_calls: AtomicUsize,
+            silero_calls: AtomicUsize,
         }
 
-        impl AutomixInferenceBackend for StubCadence {
+        impl AutomixInferenceBackend for StubBackend {
             fn is_available(&self) -> bool {
                 true
             }
 
-            fn run_cadence(
+            fn run_beat_this(
                 &self,
                 _mel: &[f32],
                 frames: usize,
                 _n_mels: usize,
-            ) -> Result<CadenceOutput, AutomixInferenceError> {
-                self.calls.fetch_add(1, Ordering::Relaxed);
-                if self.fail {
-                    return Err(AutomixInferenceError::inference_failed("cadence", "boom"));
+            ) -> Result<BeatThisOutput, AutomixInferenceError> {
+                self.beat_calls.fetch_add(1, Ordering::Relaxed);
+                if self.fail_beat_this {
+                    return Err(AutomixInferenceError::inference_failed("beat_this", "boom"));
                 }
-                let mut camelot_probs = [0.0f32; 24];
-                camelot_probs[7] = 0.9;
-                Ok(CadenceOutput {
-                    model_version: 2,
-                    vocal_activity: vec![0.1; frames],
-                    section_energy: vec![0.5; frames],
-                    camelot_probs,
-                    beat_logits: Vec::new(),
-                    downbeat_logits: Vec::new(),
-                    tempo_probs: Vec::new(),
-                    loudness_lufs: Vec::new(),
+                let mut beat_logits = vec![-2.0_f32; frames];
+                let mut downbeat_logits = vec![-2.0_f32; frames];
+                for i in (0..frames).step_by(25) {
+                    beat_logits[i] = 2.0;
+                    if (i / 25) % 4 == 0 {
+                        downbeat_logits[i] = 2.5;
+                    }
+                }
+                Ok(BeatThisOutput {
+                    model_version: BEAT_THIS_MODEL_VERSION,
+                    beat_logits,
+                    downbeat_logits,
+                })
+            }
+
+            fn run_silero_vad(
+                &self,
+                pcm_16k: &[f32],
+            ) -> Result<SileroVadOutput, AutomixInferenceError> {
+                self.silero_calls.fetch_add(1, Ordering::Relaxed);
+                if self.fail_silero {
+                    return Err(AutomixInferenceError::inference_failed(
+                        "silero_vad",
+                        "boom",
+                    ));
+                }
+                let chunks = pcm_16k.len().div_ceil(SILERO_CHUNK_SAMPLES);
+                Ok(SileroVadOutput {
+                    model_version: SILERO_VAD_MODEL_VERSION,
+                    vocal_activity: vec![0.4; chunks],
                 })
             }
         }
 
         let dir = temp_automix_dir("window_isolation");
         let db = CacheDb::open_at(&dir.join("cache.db")).expect("open cache db");
-        let mono = vec![0.1f32; 22_050 * 4];
-        let dummy_motif = MotifAnalysis {
-            model_version: MOTIF_MODEL_VERSION,
-            embedding: vec![1.0; 64],
-            mood_scores: [0.5; 4],
-            genre_scores: vec![0.1; 20],
+        let mono_22k = vec![0.1f32; 22_050 * 4];
+        let mono_16k = vec![0.1f32; 16_000 * 4];
+        let dummy_clap = ClapAnalysis {
+            model_version: CLAP_AUDIO_MODEL_VERSION,
+            embedding: vec![1.0 / (CLAP_EMBEDDING_DIM as f32).sqrt(); CLAP_EMBEDDING_DIM],
+            top_anchors: Vec::new(),
         };
 
-        // 1. motif disabled -> 0 Motif calls, Cadence runs.
-        let cad = StubCadence {
-            fail: false,
-            calls: AtomicUsize::new(0),
+        // 1. CLAP disabled -> 0 CLAP calls, BeatThis + Silero run.
+        let b1 = StubBackend {
+            fail_beat_this: false,
+            fail_silero: false,
+            beat_calls: AtomicUsize::new(0),
+            silero_calls: AtomicUsize::new(0),
         };
-        let mut motif_calls = 0usize;
+        let mut clap_calls = 0usize;
         let out = run_window_models_once(
             "t1",
             "t1|a",
-            &mono,
+            &mono_22k,
+            Some(&mono_16k),
             4.0,
             false,
             true,
             Some(&db),
-            &cad,
-            |_, _| {
-                motif_calls += 1;
-                Ok(dummy_motif.clone())
+            &b1,
+            || {
+                clap_calls += 1;
+                Ok(dummy_clap.clone())
             },
         );
-        assert_eq!(motif_calls, 0);
-        assert_eq!(cad.calls.load(Ordering::Relaxed), 1);
-        assert!(out.is_some());
-        assert!(db.get_motif_analysis("t1").is_none());
+        assert_eq!(clap_calls, 0);
+        assert_eq!(b1.beat_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(b1.silero_calls.load(Ordering::Relaxed), 1);
+        let analysis = out.expect("BeatThis analysis should succeed");
+        assert!(analysis.beats.len() >= 2);
+        assert!(!analysis.vocal_activity.is_empty());
+        assert!(db.get_clap_embedding("t1").unwrap().is_none());
 
-        // 2. Cadence cached (need_cadence = false), Motif enabled -> Motif runs, Cadence skipped.
-        let cad2 = StubCadence {
-            fail: false,
-            calls: AtomicUsize::new(0),
+        // 2. Silero fails -> BeatThis still succeeds with empty vocal_activity.
+        let b2 = StubBackend {
+            fail_beat_this: false,
+            fail_silero: true,
+            beat_calls: AtomicUsize::new(0),
+            silero_calls: AtomicUsize::new(0),
         };
         let out2 = run_window_models_once(
-            "t1",
-            "t1|a",
-            &mono,
-            4.0,
-            true,
-            false,
-            Some(&db),
-            &cad2,
-            |_, _| {
-                motif_calls += 1;
-                Ok(dummy_motif.clone())
-            },
-        );
-        assert_eq!(motif_calls, 1);
-        assert_eq!(cad2.calls.load(Ordering::Relaxed), 0);
-        assert!(out2.is_none());
-        assert!(db.get_motif_analysis("t1").is_some());
-
-        // 3. Motif fails -> Cadence still succeeds.
-        let cad3 = StubCadence {
-            fail: false,
-            calls: AtomicUsize::new(0),
-        };
-        let out3 = run_window_models_once(
             "t2",
             "t2|a",
-            &mono,
+            &mono_22k,
+            Some(&mono_16k),
             4.0,
             true,
             true,
             Some(&db),
-            &cad3,
-            |_, _| Err("motif boom".to_string()),
+            &b2,
+            || Ok(dummy_clap.clone()),
         );
-        assert_eq!(cad3.calls.load(Ordering::Relaxed), 1);
-        assert!(out3.is_some());
-        assert!(db.get_motif_analysis("t2").is_none());
+        assert!(out2
+            .expect("BeatThis succeeds without Silero")
+            .vocal_activity
+            .is_empty());
+        assert!(db.get_clap_embedding("t2").unwrap().is_some());
 
-        // 4. Cadence fails -> Motif is still persisted.
-        let cad4 = StubCadence {
-            fail: true,
-            calls: AtomicUsize::new(0),
+        // 3. BeatThis fails -> CLAP embedding is still persisted.
+        let b3 = StubBackend {
+            fail_beat_this: true,
+            fail_silero: false,
+            beat_calls: AtomicUsize::new(0),
+            silero_calls: AtomicUsize::new(0),
         };
-        let out4 = run_window_models_once(
+        let out3 = run_window_models_once(
             "t3",
             "t3|a",
-            &mono,
+            &mono_22k,
+            Some(&mono_16k),
             4.0,
             true,
             true,
             Some(&db),
-            &cad4,
-            |_, _| Ok(dummy_motif.clone()),
+            &b3,
+            || Ok(dummy_clap.clone()),
         );
-        assert_eq!(cad4.calls.load(Ordering::Relaxed), 1);
-        assert!(out4.is_none());
-        assert!(db.get_motif_analysis("t3").is_some());
+        assert!(out3.is_none());
+        assert!(db.get_clap_embedding("t3").unwrap().is_some());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -495,9 +495,6 @@ async fn main() -> Result<()> {
 
     app.start_background_init();
     app.flush_session_commands().await;
-    if app.connect_sync_needed {
-        app.sync_connect_server().await;
-    }
 
     let input_shutdown = Arc::new(AtomicBool::new(false));
     let input_shutdown_flag = Arc::clone(&input_shutdown);
@@ -712,21 +709,6 @@ async fn main() -> Result<()> {
                         app.export_now_playing();
                     }
                 }
-                Some(ccmd) = app::recv_connect_cmd(&mut app.connect_cmd_rx) => {
-                    app.handle_connect_command(ccmd);
-                    app.flush_session_commands().await;
-                    app.publish_connect_snapshot();
-                    if !draw_frame(&mut term_guard, &mut app) {
-                        break;
-                    }
-                    app.export_now_playing();
-                }
-                Ok(()) = app::recv_connect_pair_change(&mut app.connect_pair_rx) => {
-                    app.refresh_connect_pair_state();
-                    if !draw_frame(&mut term_guard, &mut app) {
-                        break;
-                    }
-                }
                 ev = term_rx.recv() => {
                     let Some(ev) = ev else {
                         app.should_quit = true;
@@ -751,10 +733,6 @@ async fn main() -> Result<()> {
                         let _ = term_guard.terminal_mut().clear();
                     }
                     app.flush_session_commands().await;
-                    if app.connect_sync_needed {
-                        app.sync_connect_server().await;
-                    }
-                    app.publish_connect_snapshot();
                     if !draw_frame(&mut term_guard, &mut app) {
                         break;
                     }
@@ -766,7 +744,6 @@ async fn main() -> Result<()> {
                         app.handle_session_event(more);
                     }
                     app.flush_session_commands().await;
-                    app.publish_connect_snapshot();
                     if !draw_frame(&mut term_guard, &mut app) {
                         break;
                     }
@@ -779,10 +756,6 @@ async fn main() -> Result<()> {
                         app.handle_app_event(more);
                     }
                     app.flush_session_commands().await;
-                    if app.connect_sync_needed {
-                        app.sync_connect_server().await;
-                    }
-                    app.publish_connect_snapshot();
                     if !draw_frame(&mut term_guard, &mut app) {
                         break;
                     }

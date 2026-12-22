@@ -131,10 +131,6 @@ android {
         buildConfig = true
     }
 
-    androidResources {
-        noCompress += "onnx"
-    }
-
     packaging {
         jniLibs {
             useLegacyPackaging = false

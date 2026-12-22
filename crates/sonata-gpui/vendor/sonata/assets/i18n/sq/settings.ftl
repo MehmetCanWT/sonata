@@ -102,7 +102,7 @@ settings-local-folder-count = { $count ->
    *[other] { $count } dosje
     }
 settings-local-folder-none = Ende asnjë dosje
-settings-license-short = GPL-3.0 ose më vonë
+settings-license-short = MIT OR Apache-2.0
 settings-theme = Tema
 settings-theme-detail = Zgjidh paletën e ngjyrave të aplikacionit
 settings-opacity = Tejdukshmëria
@@ -505,14 +505,14 @@ settings-version-detail = Ndërtimi i sonata që po ekzekuton
 # A nightly's version followed by the shortened hash of the commit it was built from.
 settings-version-commit = { $version } ({ $commit })
 settings-license = Licenca
-settings-license-detail = GNU General Public License version 3 ose më vonë
+settings-license-detail = MIT OR Apache-2.0
 settings-source = Kodi burimor
 settings-source-detail = Burimi përkatës për këtë ndërtim
 settings-team = Ekipi
 settings-role-lead-maintainer = Mirëmbajtës kryesor
 settings-role-maintainer = Mirëmbajtës
 settings-role-contributor = Kontribues
-settings-notice = Copyright © 2026 Sonata Contributors. Sonata vjen pa asnjë garanci. Është softuer i lirë, dhe mund ta rishpërndash sipas kushteve të GNU General Public License version 3 ose më vonë. Sonata është një klient jozyrtar.
+settings-notice = Copyright © 2026 Sonata Contributors. Sonata comes with absolutely no warranty. Dual-licensed under MIT OR Apache-2.0. Sonata is an unofficial client.
 
 # themes
 theme-system = Sistemi

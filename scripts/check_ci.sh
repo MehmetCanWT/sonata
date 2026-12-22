@@ -103,6 +103,10 @@ if [[ "${RUN_METADATA}" == "true" ]]; then
     echo "  (skipping desktop-file-validate: not installed locally)"
   fi
   ! grep -q "0000000000000000" packaging/flatpak/dev.sonata.Desktop.yml
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -m py_compile scripts/publish_sonata_models.py scripts/build_clap_anchors.py
+    python3 scripts/publish_sonata_models.py manifest >/dev/null
+  fi
 fi
 
 if [[ "${RUN_WEBSITE}" == "true" ]]; then

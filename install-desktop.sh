@@ -206,10 +206,6 @@ install_sonata_desktop() {
     )
 
     install -Dm755 "${tmp_dir}/sonata/crates/sonata-gpui/target/release/sonata" "${install_root}/bin/sonata-desktop"
-    if [ -d "${tmp_dir}/sonata/crates/sonata-gpui/assets/models" ]; then
-        mkdir -p "${install_root}/bin/models"
-        install -m644 "${tmp_dir}/sonata/crates/sonata-gpui/assets/models/"*.onnx "${install_root}/bin/models/"
-    fi
     install -Dm644 "${tmp_dir}/sonata/assets/sonata-desktop.svg" "${install_root}/share/icons/hicolor/scalable/apps/sonata-desktop.svg"
     for size in 16 22 24 32 48 64 128 256 512; do
         icon_src="${tmp_dir}/sonata/crates/sonata-gpui/vendor/sonata/assets/linux/icons/hicolor/${size}x${size}/apps/sonata.png"

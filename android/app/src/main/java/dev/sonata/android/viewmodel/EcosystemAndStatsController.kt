@@ -1,28 +1,15 @@
 /*
  * Domain controller owning Discord Rich Presence, Scrobbling, On-Device Listening Stats,
- * Sonata Connect remote mirroring, Android Auto media ID playback, Automix ONNX models,
+ * Android Auto media ID playback, Automix ONNX models,
  * and GitHub Releases APK updates (EcosystemStatsUiState + UpdateUiState).
  */
 package dev.sonata.android.viewmodel
 
 import android.app.Application
 import android.content.Context
-import android.media.AudioManager
 import android.util.Log
 import dev.sonata.android.ApkInstallLaunchResult
 import dev.sonata.android.ApkUpdater
-import dev.sonata.android.PlaybackClockState
-import dev.sonata.android.connect.AndroidConnectHost
-import dev.sonata.android.connect.ConnectBeacon
-import dev.sonata.android.connect.ConnectCommand
-import dev.sonata.android.connect.ConnectController
-import dev.sonata.android.connect.ConnectPlaybackRouter
-import dev.sonata.android.connect.ConnectStateSnapshot
-import dev.sonata.android.connect.ConnectTrackSnapshot
-import dev.sonata.android.connect.ConnectUiState
-import dev.sonata.android.connect.SharedPrefsConnectSecretStore
-import dev.sonata.android.connect.SonataConnectClient
-import dev.sonata.android.ui.wear.isWatchDevice
 import dev.sonata.android.data.AutomixGateway
 import dev.sonata.android.data.PersonalStatsGateway
 import dev.sonata.android.data.SonataPreferences
@@ -56,12 +43,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.sonata_android.AndroidModelAnalysisCounts
 import uniffi.sonata_android.AndroidScrobbleConfig
-import uniffi.sonata_android.AndroidSonataModelsStatus
 import uniffi.sonata_android.AndroidStatsSummary
 import uniffi.sonata_android.AndroidStatsWindow
 import uniffi.sonata_android.AndroidTrack
 import java.io.File
-import java.util.UUID
 
 internal class EcosystemAndStatsController(
     private val application: Application,
@@ -72,8 +57,7 @@ internal class EcosystemAndStatsController(
     private val libraryActionsPort: LibraryActionsPort,
     private val navigationPort: NavigationUiPort,
     private val autoDataProviderProvider: () -> LiveAutoDataProvider,
-    private val onHostCommand: (ConnectCommand) -> Unit = {},
-) : ConnectTelemetryPort {
+) : EcosystemTelemetryPort {
     private val prefs by prefsDelegate
     private val scope get() = env.scope
     private val ioDispatcher get() = env.ioDispatcher
@@ -86,36 +70,13 @@ internal class EcosystemAndStatsController(
     private fun engineUnavailableMessage(): String = env.engineAccess.engineUnavailableMessage()
     private fun stringsProvider(): SonataStrings = env.stringsProvider()
     private fun statusEmitter(message: String) = env.emitStatus(message)
-    private fun likedTrackIdsProvider(): Set<String> = slices.libraryState.value.likedTrackIds
     private suspend fun fetchTracksForCollectionAction(id: String) =
         libraryActionsPort.fetchTracksForCollectionAction(id)
     private fun putAutoPlaylistTracks(id: String, tracks: List<AndroidTrack>) =
         libraryActionsPort.putAutoPlaylistTracks(id, tracks)
     private fun onPlayTrack(track: AndroidTrack, queue: List<AndroidTrack>) =
         playbackActionsPort.playTrack(track, queue)
-    private fun onFetchLyrics(track: AndroidTrack) = playbackActionsPort.fetchLyricsInBackground(track)
-    private fun onPauseLocalPlaybackForConnect() = playbackActionsPort.pauseLocalPlaybackForConnect()
     private fun onShowStatsScreen(visible: Boolean) = navigationPort.setShowStatsScreen(visible)
-    private fun onShowConnectSheet(visible: Boolean) = navigationPort.setShowConnectSheet(visible)
-    private fun onApplyRemoteMirroredState(
-        isRemoteConnectActive: Boolean,
-        activeTrack: AndroidTrack?,
-        queue: List<AndroidTrack>,
-        queueIndex: Int,
-        isPlaying: Boolean,
-        streamBadge: String,
-    ) = playbackActionsPort.applyRemoteMirroredState(isRemoteConnectActive, activeTrack, queue, queueIndex, isPlaying, streamBadge)
-    private fun onApplyLocalRestoredState(
-        activeTrack: AndroidTrack?,
-        queue: List<AndroidTrack>,
-        queueIndex: Int,
-        streamBadge: String,
-    ) = playbackActionsPort.applyLocalRestoredState(activeTrack, queue, queueIndex, streamBadge)
-    private fun localControllerPositionProvider(): Long? =
-        runCatching { playbackActionsPort.mediaController()?.currentPosition?.coerceAtLeast(0L) }.getOrNull()
-    private fun localControllerDurationProvider(): Long? =
-        runCatching { playbackActionsPort.mediaController()?.duration?.coerceAtLeast(0L) }.getOrNull()
-    private fun onStageCrossfadeNextIfEligible() = playbackActionsPort.stageCrossfadeNextIfEligible()
 
     private val _ecosystemState = MutableStateFlow(EcosystemStatsUiState())
     val ecosystemState: StateFlow<EcosystemStatsUiState> = _ecosystemState.asStateFlow()
@@ -124,71 +85,6 @@ internal class EcosystemAndStatsController(
     val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
 
     override fun autoDataProvider(): LiveAutoDataProvider = autoDataProviderProvider()
-    override fun isRemotePlaying(): Boolean = connectController.state.value.remoteState?.isPlaying == true
-    override fun remotePeerName(): String = connectController.state.value.activePeer?.deviceName.orEmpty()
-    override suspend fun transferQueue(tracks: List<AndroidTrack>, startIndex: Int) {
-        connectController.transferQueue(
-            tracks = tracks,
-            startIndex = startIndex,
-            positionMs = 0L,
-            playWhenReady = true,
-        )
-    }
-    override suspend fun remoteNext() { connectPlaybackRouter.nextTrack {} }
-    override suspend fun remotePrev() { connectPlaybackRouter.prevTrack {} }
-    override suspend fun remoteTogglePlayPause(currentPlaying: Boolean) {
-        connectPlaybackRouter.togglePlayPause(currentPlaying) {}
-    }
-    override suspend fun remoteSeekTo(positionMs: Long) { connectPlaybackRouter.seekTo(positionMs) {} }
-    override suspend fun remotePause() { connectPlaybackRouter.pause() }
-
-    private val connectDeviceId: String by lazy {
-        prefs.getString("connect_device_id", null)?.takeIf { it.isNotBlank() }
-            ?: UUID.randomUUID().toString().also { id ->
-                prefs.edit().putString("connect_device_id", id).apply()
-            }
-    }
-
-    private val connectSecretStore: SharedPrefsConnectSecretStore by lazy {
-        SharedPrefsConnectSecretStore(application)
-    }
-
-    internal val connectController: ConnectController by lazy {
-        ConnectController(
-            client = SonataConnectClient(localDeviceIdProvider = { connectDeviceId }),
-            secretStore = connectSecretStore,
-            scope = scope,
-            deviceNameProvider = { preferences.state.value.connectDeviceName },
-            localDeviceIdProvider = { connectDeviceId },
-            autoConnectCompanion = isWatchDevice(application),
-            canAutoConnectCompanion = { !playbackStateFlow.value.isPlaying },
-            onCompanionAutoConnected = {
-                scope.launch(mainDispatcher) { onPauseLocalPlaybackForConnect() }
-            },
-        )
-    }
-
-    internal val connectHost: AndroidConnectHost by lazy {
-        AndroidConnectHost(
-            scope = scope,
-            deviceIdProvider = { connectDeviceId },
-            deviceNameProvider = { preferences.state.value.connectDeviceName },
-            platform = if (isWatchDevice(application)) "wear" else "android",
-            appVersionProvider = { _updateState.value.installedVersionName.ifBlank { "1.0.0" } },
-            secretStore = connectSecretStore,
-            stateSnapshotProvider = ::buildLocalConnectStateSnapshot,
-            onCommand = { cmd ->
-                scope.launch(mainDispatcher) { onHostCommand(cmd) }
-            },
-            ioDispatcher = ioDispatcher,
-        )
-    }
-
-    internal val connectPlaybackRouter: ConnectPlaybackRouter by lazy {
-        ConnectPlaybackRouter(connectController)
-    }
-
-    val connectState: StateFlow<ConnectUiState> get() = connectController.state
 
     internal val discordRpcClient = DiscordRpcClient(
         tokenRefresher = { refreshDiscordOAuthToken() },
@@ -218,141 +114,23 @@ internal class EcosystemAndStatsController(
         .map { !it.isNullOrBlank() }
         .stateIn(scope, SharingStarted.Eagerly, !preferences.discordToken.value.isNullOrBlank())
 
-    internal data class SavedLocalPlaybackState(
-        val activeTrack: AndroidTrack?,
-        val queue: List<AndroidTrack>,
-        val queueIndex: Int,
-        val streamBadge: String,
-        val positionMs: Long,
-        val durationMs: Long,
-    )
-
-    internal var savedLocalPlaybackForConnect: SavedLocalPlaybackState? = null
-    internal var pendingRemoteTransferTrackId: String? = null
-    internal var pendingRemoteTransferUntilMs: Long = 0L
-    internal var pendingRemoteQueueIds: List<String>? = null
-    internal var pendingRemoteQueueUntilMs: Long = 0L
-    internal var lastMirroredConnectTrackId: String? = null
-
     internal var statsLoadJob: Job? = null
     private var automixModelsJob: Job? = null
+    private var verifyListenBrainzJob: Job? = null
+    private var verifyLastFmJob: Job? = null
+    private var initialScrobbleVerified: Boolean = false
     private var isStatsScreenOpen: Boolean = false
     private var networkCallbackRegistered: Boolean = false
     private val networkCallback = object : android.net.ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: android.net.Network) {
             discordRpcClient.onNetworkAvailable()
+            scope.launch(mainDispatcher) {
+                retryFailedScrobbleVerificationsOnNetworkAvailable()
+            }
         }
     }
     internal var updateDownloadJob: Job? = null
     internal var dismissedUpdateVersion: String? = null
-
-    override fun isRemoteConnectActive(): Boolean = connectPlaybackRouter.isRemoteActive
-
-    fun ensureConnectDeviceIdInitialized() {
-        connectDeviceId
-    }
-
-    fun getLocalConnectDeviceId(): String = connectDeviceId
-
-    fun hasSavedCompanion(): Boolean = connectController.hasCompanionDevice()
-
-    fun ensureConnectHostPort(): Int {
-        if (!preferences.state.value.connectEnabled) {
-            preferences.setConnectEnabled(true)
-        }
-        connectController.setEnabled(true)
-        return connectHost.start()
-    }
-
-    fun applyConnectEnabledRuntime(enabled: Boolean) {
-        connectController.setEnabled(enabled)
-        if (enabled) {
-            connectHost.start()
-        } else {
-            connectHost.stop()
-        }
-    }
-
-    fun registerCompanionPeer(
-        peerDeviceId: String,
-        peerDeviceName: String,
-        sharedSecret: String,
-        peerHostAddress: String? = null,
-        peerConnectPort: Int = 0,
-        autoConnectNow: Boolean = false,
-    ) {
-        val cleanId = peerDeviceId.trim()
-        val cleanSecret = sharedSecret.trim()
-        if (cleanId.isEmpty() || cleanSecret.isEmpty()) return
-        val cleanName = peerDeviceName.trim().ifEmpty { SonataConnectClient.DEFAULT_DEVICE_NAME }
-        connectController.registerTrustedPeer(
-            deviceId = cleanId,
-            deviceName = cleanName,
-            sharedSecret = cleanSecret,
-            markAsCompanion = true,
-        )
-        if (!preferences.state.value.connectEnabled) {
-            preferences.setConnectEnabled(true)
-        }
-        applyConnectEnabledRuntime(true)
-        val cleanHost = peerHostAddress?.trim().orEmpty()
-        if (autoConnectNow && cleanHost.isNotEmpty() && peerConnectPort > 0) {
-            val beacon = ConnectBeacon(
-                deviceId = cleanId,
-                deviceName = cleanName,
-                platform = "android",
-                httpPort = peerConnectPort,
-                hostAddress = cleanHost,
-                protocolVersion = 1,
-            )
-            connectPairedDevice(beacon)
-        }
-    }
-
-    private fun buildLocalConnectStateSnapshot(): ConnectStateSnapshot {
-        val state = playbackStateFlow.value
-        val activeTrack = state.activeTrack?.let { t ->
-            ConnectTrackSnapshot(
-                id = t.id,
-                title = t.title,
-                artist = t.artist,
-                album = t.album,
-                durationSecs = t.durationSecs?.toLong() ?: (playbackClock.durationMs / 1000L),
-                thumbnailUrl = t.thumbnailUrl,
-            )
-        }
-        val queue = state.queue.map { t ->
-            ConnectTrackSnapshot(
-                id = t.id,
-                title = t.title,
-                artist = t.artist,
-                album = t.album,
-                durationSecs = t.durationSecs?.toLong() ?: 0L,
-                thumbnailUrl = t.thumbnailUrl,
-            )
-        }
-        val volume = runCatching {
-            val am = application.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            val max = am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 0
-            val cur = am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
-            if (max > 0) (cur.toFloat() / max.toFloat()).coerceIn(0f, 1f) else 1f
-        }.getOrDefault(1f)
-        val posMs = playbackClock.positionMs.coerceAtLeast(0L)
-        val durMs = playbackClock.durationMs.takeIf { it > 0L }
-            ?: ((state.activeTrack?.durationSecs?.toLong() ?: 0L) * 1000L)
-        return ConnectStateSnapshot(
-            deviceId = connectDeviceId,
-            deviceName = preferences.state.value.connectDeviceName.ifBlank { SonataConnectClient.DEFAULT_DEVICE_NAME },
-            isPlaying = state.isPlaying && !state.isRemoteConnectActive,
-            positionMs = posMs,
-            durationMs = durMs,
-            volume = volume,
-            activeTrack = activeTrack,
-            queue = queue,
-            queueIndex = state.queueIndex.coerceAtLeast(0),
-            timestampMs = System.currentTimeMillis(),
-        )
-    }
 
     fun applyInitialVisualAndStats(
         supports120Hz: Boolean,
@@ -372,6 +150,20 @@ internal class EcosystemAndStatsController(
             )
         }
         _updateState.update { it.copy(installedVersionName = installedVersionName) }
+        if (scrobbleConfig != null && !initialScrobbleVerified) {
+            initialScrobbleVerified = true
+            if (scrobbleConfig.listenbrainz.enabled && scrobbleConfig.listenbrainz.token.isNotBlank()) {
+                verifyListenBrainz(scrobbleConfig.listenbrainz.token, scrobbleConfig.listenbrainz.username)
+            }
+            if (scrobbleConfig.lastfm.enabled && scrobbleConfig.lastfm.apiKey.isNotBlank()) {
+                verifyLastFm(
+                    apiKey = scrobbleConfig.lastfm.apiKey,
+                    apiSecret = scrobbleConfig.lastfm.apiSecret,
+                    sessionKey = scrobbleConfig.lastfm.sessionKey,
+                    username = scrobbleConfig.lastfm.username,
+                )
+            }
+        }
     }
 
     fun syncPreferenceVisualFlags(liquidGlassEnabled: Boolean, fpsLimit: Int) {
@@ -384,7 +176,6 @@ internal class EcosystemAndStatsController(
     fun startObservers() {
         registerDiscordNetworkCallback()
         observeDiscordPresence()
-        observeConnectRemoteState()
     }
 
     private fun registerDiscordNetworkCallback() {
@@ -815,6 +606,124 @@ internal class EcosystemAndStatsController(
         }
     }
 
+    private fun retryFailedScrobbleVerificationsOnNetworkAvailable() {
+        val state = _ecosystemState.value
+        val cfg = state.scrobbleConfig
+        val lb = cfg.listenbrainz
+        if (lb.enabled && lb.token.isNotBlank()) {
+            val lbStatus = state.listenBrainzStatus
+            if (lbStatus !is ScrobbleConnectionStatus.Checking &&
+                (lbStatus is ScrobbleConnectionStatus.Error || lbStatus is ScrobbleConnectionStatus.Idle)
+            ) {
+                Log.i("SonataScrobble", "Network available; retrying ListenBrainz verification")
+                verifyListenBrainz(lb.token, lb.username)
+            }
+        }
+        val lfm = cfg.lastfm
+        if (lfm.enabled && lfm.apiKey.isNotBlank()) {
+            val lfmStatus = state.lastFmStatus
+            if (lfmStatus !is ScrobbleConnectionStatus.Checking &&
+                (lfmStatus is ScrobbleConnectionStatus.Error || lfmStatus is ScrobbleConnectionStatus.Idle)
+            ) {
+                Log.i("SonataScrobble", "Network available; retrying Last.fm verification")
+                verifyLastFm(
+                    apiKey = lfm.apiKey,
+                    apiSecret = lfm.apiSecret,
+                    sessionKey = lfm.sessionKey,
+                    username = lfm.username,
+                )
+            }
+        }
+    }
+
+    fun verifyListenBrainz(token: String, username: String) {
+        val cleanToken = token.trim()
+        val cleanUsername = username.trim()
+        verifyListenBrainzJob?.cancel()
+        _ecosystemState.update { it.copy(listenBrainzStatus = ScrobbleConnectionStatus.Checking) }
+        verifyListenBrainzJob = scope.launch(ioDispatcher) {
+            val engine = personalStatsProvider() ?: run {
+                val msg = engineUnavailableMessage()
+                Log.w("SonataScrobble", "verifyListenBrainz ok=false err=$msg")
+                _ecosystemState.update {
+                    it.copy(listenBrainzStatus = ScrobbleConnectionStatus.Error(msg))
+                }
+                return@launch
+            }
+            runSuspendCatching { engine.verifyListenBrainz(cleanToken, cleanUsername) }
+                .onSuccess { res ->
+                    val resolvedUsername = res.username.ifBlank { cleanUsername }
+                    val nextStatus = if (res.ok) {
+                        Log.i("SonataScrobble", "verifyListenBrainz ok=true user=$resolvedUsername")
+                        ScrobbleConnectionStatus.Connected(
+                            username = resolvedUsername,
+                            message = res.message,
+                        )
+                    } else {
+                        Log.w(
+                            "SonataScrobble",
+                            "verifyListenBrainz ok=false user=$resolvedUsername err=${res.message}",
+                        )
+                        ScrobbleConnectionStatus.Error(res.message)
+                    }
+                    _ecosystemState.update { it.copy(listenBrainzStatus = nextStatus) }
+                }
+                .onFailure { err ->
+                    val msg = err.message ?: "Request failed"
+                    Log.w("SonataScrobble", "verifyListenBrainz ok=false err=$msg")
+                    _ecosystemState.update {
+                        it.copy(listenBrainzStatus = ScrobbleConnectionStatus.Error(msg))
+                    }
+                }
+        }
+    }
+
+    fun verifyLastFm(apiKey: String, apiSecret: String, sessionKey: String, username: String) {
+        val cleanApiKey = apiKey.trim()
+        val cleanApiSecret = apiSecret.trim()
+        val cleanSessionKey = sessionKey.trim()
+        val cleanUsername = username.trim()
+        verifyLastFmJob?.cancel()
+        _ecosystemState.update { it.copy(lastFmStatus = ScrobbleConnectionStatus.Checking) }
+        verifyLastFmJob = scope.launch(ioDispatcher) {
+            val engine = personalStatsProvider() ?: run {
+                val msg = engineUnavailableMessage()
+                Log.w("SonataScrobble", "verifyLastFm ok=false err=$msg")
+                _ecosystemState.update {
+                    it.copy(lastFmStatus = ScrobbleConnectionStatus.Error(msg))
+                }
+                return@launch
+            }
+            runSuspendCatching {
+                engine.verifyLastFm(cleanApiKey, cleanApiSecret, cleanSessionKey, cleanUsername)
+            }
+                .onSuccess { res ->
+                    val resolvedUsername = res.username.ifBlank { cleanUsername }
+                    val nextStatus = if (res.ok) {
+                        Log.i("SonataScrobble", "verifyLastFm ok=true user=$resolvedUsername")
+                        ScrobbleConnectionStatus.Connected(
+                            username = resolvedUsername,
+                            message = res.message,
+                        )
+                    } else {
+                        Log.w(
+                            "SonataScrobble",
+                            "verifyLastFm ok=false user=$resolvedUsername err=${res.message}",
+                        )
+                        ScrobbleConnectionStatus.Error(res.message)
+                    }
+                    _ecosystemState.update { it.copy(lastFmStatus = nextStatus) }
+                }
+                .onFailure { err ->
+                    val msg = err.message ?: "Request failed"
+                    Log.w("SonataScrobble", "verifyLastFm ok=false err=$msg")
+                    _ecosystemState.update {
+                        it.copy(lastFmStatus = ScrobbleConnectionStatus.Error(msg))
+                    }
+                }
+        }
+    }
+
     fun saveScrobbleConfig(config: AndroidScrobbleConfig) {
         scope.launch(ioDispatcher) {
             val engine = personalStatsProvider() ?: run {
@@ -825,7 +734,36 @@ internal class EcosystemAndStatsController(
                 .onSuccess { saved ->
                     preferences.setLastFmEnabled(saved.lastfm.enabled)
                     preferences.setListenBrainzEnabled(saved.listenbrainz.enabled)
-                    _ecosystemState.update { it.copy(scrobbleConfig = saved) }
+                    _ecosystemState.update { cur ->
+                        cur.copy(
+                            scrobbleConfig = saved,
+                            lastFmStatus = if (!saved.lastfm.enabled || saved.lastfm.apiKey.isBlank()) {
+                                ScrobbleConnectionStatus.Idle
+                            } else {
+                                cur.lastFmStatus
+                            },
+                            listenBrainzStatus = if (!saved.listenbrainz.enabled || saved.listenbrainz.token.isBlank()) {
+                                ScrobbleConnectionStatus.Idle
+                            } else {
+                                cur.listenBrainzStatus
+                            },
+                        )
+                    }
+                    if (!saved.lastfm.enabled || saved.lastfm.apiKey.isBlank()) {
+                        verifyLastFmJob?.cancel()
+                    } else {
+                        verifyLastFm(
+                            apiKey = saved.lastfm.apiKey,
+                            apiSecret = saved.lastfm.apiSecret,
+                            sessionKey = saved.lastfm.sessionKey,
+                            username = saved.lastfm.username,
+                        )
+                    }
+                    if (!saved.listenbrainz.enabled || saved.listenbrainz.token.isBlank()) {
+                        verifyListenBrainzJob?.cancel()
+                    } else {
+                        verifyListenBrainz(saved.listenbrainz.token, saved.listenbrainz.username)
+                    }
                 }
                 .onFailure { err ->
                     Log.w("SonataScrobble", "Failed saving scrobble config: ${err.message}")
@@ -912,285 +850,19 @@ internal class EcosystemAndStatsController(
         automixModelsJob?.cancel()
         automixModelsJob = scope.launch(ioDispatcher) {
             val engine = automixProvider() ?: return@launch
-            val status = runSuspendCatching { engine.sonataModelsStatus(verifyHashes = false) }.getOrNull()
+            val status = runSuspendCatching { engine.getHfModelsStatus(verifyHashes = false) }.getOrNull()
             val counts = runSuspendCatching { engine.getModelAnalysisCounts() }.getOrNull()
-            if (status != null || counts != null) {
+            val clusterSummary = runSuspendCatching { engine.getTasteClusterSummary("global") }.getOrNull()
+            if (status != null || counts != null || clusterSummary != null) {
                 _ecosystemState.update { cur ->
                     cur.copy(
-                        sonataModelsStatus = status ?: cur.sonataModelsStatus,
+                        hfModelsStatus = status ?: cur.hfModelsStatus,
                         modelAnalysisCounts = counts ?: cur.modelAnalysisCounts,
+                        tasteClusterSummary = clusterSummary ?: cur.tasteClusterSummary,
                     )
                 }
             }
         }
-    }
-
-    private fun observeConnectRemoteState() {
-        scope.launch {
-            var wasRemoteConnected = false
-            connectController.state.collect { connectState ->
-                val peer = connectState.activePeer
-                if (peer != null) {
-                    if (!wasRemoteConnected) {
-                        wasRemoteConnected = true
-                        val current = playbackStateFlow.value
-                        savedLocalPlaybackForConnect = SavedLocalPlaybackState(
-                            activeTrack = current.activeTrack,
-                            queue = current.queue,
-                            queueIndex = current.queueIndex,
-                            streamBadge = current.streamBadge,
-                            positionMs = playbackClock.positionMs.coerceAtLeast(0L),
-                            durationMs = playbackClock.durationMs.coerceAtLeast(0L),
-                        )
-                        onPauseLocalPlaybackForConnect()
-                        onApplyRemoteMirroredState(
-                            true,
-                            current.activeTrack,
-                            current.queue,
-                            current.queueIndex,
-                            current.isPlaying,
-                            current.streamBadge,
-                        )
-                    }
-                    connectState.remoteState?.let { remote ->
-                        mirrorRemoteConnectSnapshot(peer, remote)
-                    }
-                } else if (wasRemoteConnected) {
-                    wasRemoteConnected = false
-                    pendingRemoteTransferTrackId = null
-                    pendingRemoteTransferUntilMs = 0L
-                    pendingRemoteQueueIds = null
-                    pendingRemoteQueueUntilMs = 0L
-                    lastMirroredConnectTrackId = null
-                    val saved = savedLocalPlaybackForConnect
-                    savedLocalPlaybackForConnect = null
-                    if (saved != null) {
-                        onApplyLocalRestoredState(
-                            saved.activeTrack,
-                            saved.queue,
-                            saved.queueIndex,
-                            saved.streamBadge,
-                        )
-                        val localPos = localControllerPositionProvider() ?: saved.positionMs
-                        val localDur = localControllerDurationProvider()?.takeIf { it > 0L } ?: saved.durationMs
-                        playbackClock.sync(positionMs = localPos, durationMs = localDur)
-                        saved.activeTrack?.let { onFetchLyrics(it) }
-                    } else {
-                        val cur = playbackStateFlow.value
-                        onApplyLocalRestoredState(cur.activeTrack, cur.queue, cur.queueIndex, cur.streamBadge)
-                    }
-                }
-            }
-        }
-    }
-
-    private fun mirrorRemoteConnectSnapshot(
-        peer: ConnectBeacon,
-        remote: ConnectStateSnapshot,
-    ) {
-        val nowMs = System.currentTimeMillis()
-        val pendingId = pendingRemoteTransferTrackId
-        val remoteTrackSnap = remote.activeTrack
-        if (pendingId != null && nowMs < pendingRemoteTransferUntilMs) {
-            if (remoteTrackSnap?.id == pendingId) {
-                pendingRemoteTransferTrackId = null
-                pendingRemoteTransferUntilMs = 0L
-            } else {
-                return
-            }
-        } else if (pendingId != null) {
-            pendingRemoteTransferTrackId = null
-            pendingRemoteTransferUntilMs = 0L
-        }
-
-        val currentUi = playbackStateFlow.value
-        val likedIds = likedTrackIdsProvider()
-        val pendingQueueIds = pendingRemoteQueueIds
-        val keepLocalPendingQueue = if (pendingQueueIds != null && nowMs < pendingRemoteQueueUntilMs) {
-            if (remote.queue.map { it.id } == pendingQueueIds) {
-                pendingRemoteQueueIds = null
-                pendingRemoteQueueUntilMs = 0L
-                false
-            } else {
-                true
-            }
-        } else {
-            if (pendingQueueIds != null) {
-                pendingRemoteQueueIds = null
-                pendingRemoteQueueUntilMs = 0L
-            }
-            false
-        }
-        if (remoteTrackSnap != null) {
-            val existingMatch = currentUi.queue.firstOrNull { it.id == remoteTrackSnap.id }
-                ?: currentUi.activeTrack?.takeIf { it.id == remoteTrackSnap.id }
-            val remoteTrack = remoteTrackSnap.toAndroidTrack(likedIds, existingMatch)
-            val mappedQueue = if (keepLocalPendingQueue && currentUi.queue.isNotEmpty()) {
-                currentUi.queue
-            } else if (remote.queue.isNotEmpty()) {
-                remote.queue.map { snap ->
-                    val match = currentUi.queue.firstOrNull { it.id == snap.id }
-                    snap.toAndroidTrack(likedIds, match)
-                }
-            } else if (currentUi.queue.any { it.id == remoteTrack.id }) {
-                currentUi.queue
-            } else {
-                listOf(remoteTrack)
-            }
-            val resolvedIndex = if (keepLocalPendingQueue && currentUi.queue.isNotEmpty()) {
-                currentUi.queueIndex.coerceIn(0, (mappedQueue.size - 1).coerceAtLeast(0))
-            } else if (remote.queue.isNotEmpty()) {
-                remote.queueIndex.coerceIn(0, (mappedQueue.size - 1).coerceAtLeast(0))
-            } else {
-                mappedQueue.indexOfFirst { it.id == remoteTrack.id }.coerceAtLeast(0)
-            }
-            val trackChanged = lastMirroredConnectTrackId != remoteTrack.id
-            lastMirroredConnectTrackId = remoteTrack.id
-            val durationMs = remote.durationMs.takeIf { it > 0L }
-                ?: ((remoteTrack.durationSecs?.toLong() ?: 0L) * 1000L)
-            if (trackChanged) {
-                playbackClock.resetForTrack(durationMs)
-                playbackClock.onSeek(remote.positionMs.coerceAtLeast(0L))
-                onFetchLyrics(remoteTrack)
-            } else {
-                playbackClock.sync(positionMs = remote.positionMs.coerceAtLeast(0L), durationMs = durationMs)
-            }
-            onApplyRemoteMirroredState(
-                true,
-                remoteTrack,
-                mappedQueue,
-                resolvedIndex,
-                remote.isPlaying,
-                peer.deviceName,
-            )
-        } else {
-            onApplyRemoteMirroredState(
-                true,
-                currentUi.activeTrack,
-                currentUi.queue,
-                currentUi.queueIndex,
-                false,
-                peer.deviceName,
-            )
-        }
-    }
-
-    private fun ConnectTrackSnapshot.toAndroidTrack(
-        likedIds: Set<String>,
-        existing: AndroidTrack?,
-    ): AndroidTrack = AndroidTrack(
-        id = id,
-        title = title.ifBlank { existing?.title.orEmpty() },
-        artist = artist.ifBlank { existing?.artist.orEmpty() },
-        album = album.ifBlank { existing?.album.orEmpty() },
-        durationSecs = durationSecs.takeIf { it > 0L }?.toULong() ?: existing?.durationSecs,
-        thumbnailUrl = thumbnailUrl?.takeIf { it.isNotBlank() } ?: existing?.thumbnailUrl,
-        liked = id in likedIds || existing?.liked == true,
-        albumId = existing?.albumId,
-        isExplicit = existing?.isExplicit ?: false,
-    )
-
-    fun openConnectSheet() {
-        onShowConnectSheet(true)
-        if (preferences.state.value.connectEnabled) {
-            connectController.ensureDiscoveryRunning()
-        }
-    }
-
-    fun dismissConnectSheet() {
-        onShowConnectSheet(false)
-    }
-
-    fun setConnectEnabled(enabled: Boolean) {
-        preferences.setConnectEnabled(enabled)
-        applyConnectEnabledRuntime(enabled)
-    }
-
-    fun setConnectDeviceName(name: String) {
-        preferences.setConnectDeviceName(name)
-        connectController.updateDeviceName(preferences.state.value.connectDeviceName)
-    }
-
-    fun refreshConnectDiscovery() {
-        if (!preferences.state.value.connectEnabled) {
-            preferences.setConnectEnabled(true)
-        }
-        connectHost.start()
-        connectController.refreshDiscovery()
-    }
-
-    fun requestPairConnectDevice(beacon: ConnectBeacon) = connectController.startInteractivePairing(beacon)
-    fun cancelConnectPairing() = connectController.cancelPairing()
-    fun clearConnectError() = connectController.clearPairingError()
-
-    fun pairConnectDevice(beacon: ConnectBeacon, pin: String) {
-        scope.launch(ioDispatcher) {
-            if (connectController.pairAndConnect(beacon, pin)) {
-                withContext(mainDispatcher) { onPauseLocalPlaybackForConnect() }
-            }
-        }
-    }
-
-    fun connectPairedDevice(beacon: ConnectBeacon) {
-        scope.launch(ioDispatcher) {
-            connectPlaybackRouter.connectToDevice(beacon) {
-                scope.launch(mainDispatcher) { onPauseLocalPlaybackForConnect() }
-            }
-        }
-    }
-
-    fun disconnectConnectDevice() = connectPlaybackRouter.disconnectToLocal()
-    fun forgetConnectDevice(deviceId: String) = connectController.forgetDevice(deviceId)
-
-    fun sendConnectCommand(command: ConnectCommand) {
-        scope.launch(ioDispatcher) { connectController.sendCommand(command) }
-    }
-
-    fun setConnectRemoteVolume(volume: Float) {
-        scope.launch(ioDispatcher) { connectPlaybackRouter.setVolume(volume) }
-    }
-
-    override fun syncRemoteQueueIfConnected(
-        updatedQueue: List<AndroidTrack>,
-        queueIndex: Int,
-        playWhenReady: Boolean,
-    ) {
-        if (!isRemoteConnectActive() || updatedQueue.isEmpty()) return
-        val clampedIndex = queueIndex.coerceIn(0, updatedQueue.lastIndex)
-        val posMs = playbackClock.positionMs.coerceAtLeast(0L)
-        pendingRemoteQueueIds = updatedQueue.map { it.id }
-        pendingRemoteQueueUntilMs = System.currentTimeMillis() + 3_500L
-        scope.launch(ioDispatcher) {
-            connectPlaybackRouter.syncUpdatedQueue(
-                tracks = updatedQueue,
-                currentIndex = clampedIndex,
-                positionMs = posMs,
-                playWhenReady = playWhenReady,
-            )
-        }
-    }
-
-    fun transferQueueToConnectDevice() {
-        val state = playbackStateFlow.value
-        val queue = state.queue
-        if (queue.isEmpty()) return
-        val startIndex = state.queueIndex.coerceAtLeast(0)
-        val posMs = playbackClock.positionMs.coerceAtLeast(0L)
-        val isPlaying = state.isPlaying
-        scope.launch(ioDispatcher) {
-            connectController.transferQueue(
-                tracks = queue,
-                startIndex = startIndex,
-                positionMs = posMs,
-                playWhenReady = isPlaying,
-            )
-        }
-    }
-
-    override fun markPendingRemoteTransfer(trackId: String) {
-        pendingRemoteTransferTrackId = trackId
-        pendingRemoteTransferUntilMs = System.currentTimeMillis() + 3_500L
-        lastMirroredConnectTrackId = trackId
     }
 
     fun onCleared() {
@@ -1199,10 +871,12 @@ internal class EcosystemAndStatsController(
         statsLoadJob = null
         automixModelsJob?.cancel()
         automixModelsJob = null
+        verifyListenBrainzJob?.cancel()
+        verifyListenBrainzJob = null
+        verifyLastFmJob?.cancel()
+        verifyLastFmJob = null
         updateDownloadJob?.cancel()
         updateDownloadJob = null
-        connectHost.stop()
-        connectController.close()
         discordRpcClient.disconnect()
     }
 }

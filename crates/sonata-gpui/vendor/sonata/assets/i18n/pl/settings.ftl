@@ -103,7 +103,7 @@ settings-local-folder-count = { $count ->
    *[other] { $count } folderów
     }
 settings-local-folder-none = Brak folderów
-settings-license-short = GPL-3.0 lub nowsza
+settings-license-short = MIT OR Apache-2.0
 settings-theme = Motyw
 settings-theme-detail = Paleta kolorów aplikacji
 settings-opacity = Krycie
@@ -509,14 +509,14 @@ settings-version-detail = Wydanie sonaty, które jest teraz uruchomione
 # A nightly's version followed by the shortened hash of the commit it was built from.
 settings-version-commit = { $version } ({ $commit })
 settings-license = Licencja
-settings-license-detail = GNU General Public License w wersji 3 lub nowszej
+settings-license-detail = MIT OR Apache-2.0
 settings-source = Kod źródłowy
 settings-source-detail = Kod źródłowy odpowiadający temu wydaniu
 settings-team = Zespół
 settings-role-lead-maintainer = Główny developer
 settings-role-maintainer = Developer
 settings-role-contributor = Współtwórca
-settings-notice = Copyright © 2026 Sonata Contributors. Sonata jest dostarczana bez żadnej gwarancji. To wolne oprogramowanie, które możesz rozpowszechniać na warunkach GNU General Public License w wersji 3 lub nowszej. Sonata jest nieoficjalnym klientem.
+settings-notice = Copyright © 2026 Sonata Contributors. Sonata comes with absolutely no warranty. Dual-licensed under MIT OR Apache-2.0. Sonata is an unofficial client.
 
 # themes
 theme-system = Systemowy

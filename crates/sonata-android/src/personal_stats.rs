@@ -6,18 +6,29 @@
 //!    and local file ReplayGain tag extraction.
 
 use crate::domain_types::{
-    AndroidDeduplicateResult, AndroidMixExclusion, AndroidPersonalMix, AndroidPersonalPlaylist,
-    AndroidScrobbleConfig, AndroidStatsSummary, AndroidStatsWindow,
+    AndroidDeduplicateResult, AndroidDiscoveryCandidate, AndroidDiscoverySeed, AndroidMixExclusion,
+    AndroidPersonalMix, AndroidPersonalPlaylist, AndroidScrobbleCheckResult, AndroidScrobbleConfig,
+    AndroidStatsSummary, AndroidStatsWindow,
 };
 use crate::error::SonataAndroidError;
 use crate::media_types::{AndroidReplayGain, AndroidTrack};
 use crate::{run_blocking, SonataAndroidEngine};
+use sonata_core::automix::ClapAnalysis;
+use sonata_core::discovery::{
+    profile::{
+        decode_embedding_fp16, update_bandit_reward, update_taste_cluster_for_event,
+        BanditFeatures, BanditStateRecord, ClusterUpdateInput, TIME_BUCKET_ALL,
+    },
+    select_discovery_seeds, sync_discovery_candidates, DiscoverySyncConfig,
+};
 use sonata_core::error::CoreError;
 use sonata_core::mixes::{AcousticHint, MixBuildInput, MixEngine, DEFAULT_MIX_TRACK_LIMIT};
 use sonata_core::providers::local::parse_replaygain_tags;
 use sonata_core::providers::Track;
-use sonata_core::scrobble::{ScrobbleConfig, ScrobbleTrack};
-use sonata_core::stats::{canonical_track_key, PlayOutcome, StatsDb, StatsWindow};
+use sonata_core::scrobble::{LastFmConfig, ListenBrainzConfig, ScrobbleConfig, ScrobbleTrack};
+use sonata_core::stats::{
+    canonical_track_key, PlayOutcome, ProviderTrackMapRecord, StatsDb, StatsWindow,
+};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -241,6 +252,38 @@ impl SonataAndroidEngine {
         Ok(())
     }
 
+    /// Verifies a ListenBrainz token against `/1/validate-token` without modifying saved config.
+    pub async fn verify_listenbrainz(
+        &self,
+        token: String,
+        username: String,
+    ) -> AndroidScrobbleCheckResult {
+        let cfg = ListenBrainzConfig {
+            enabled: true,
+            token: token.trim().to_string(),
+            username: username.trim().to_string(),
+        };
+        AndroidScrobbleCheckResult::from(self.scrobble_client.validate_listenbrainz(&cfg).await)
+    }
+
+    /// Verifies Last.fm credentials via `user.getInfo` without modifying saved config.
+    pub async fn verify_lastfm(
+        &self,
+        api_key: String,
+        api_secret: String,
+        session_key: String,
+        username: String,
+    ) -> AndroidScrobbleCheckResult {
+        let cfg = LastFmConfig {
+            enabled: true,
+            api_key: api_key.trim().to_string(),
+            api_secret: api_secret.trim().to_string(),
+            session_key: session_key.trim().to_string(),
+            username: username.trim().to_string(),
+        };
+        AndroidScrobbleCheckResult::from(self.scrobble_client.validate_lastfm(&cfg).await)
+    }
+
     /// Records a single on-device listening event into SQLite `stats.db` via `spawn_blocking`.
     pub async fn record_listening_stat(
         &self,
@@ -353,7 +396,7 @@ impl SonataAndroidEngine {
         local_hour: Option<u8>,
         force_refresh: bool,
         scope_key: String,
-        motif_enabled: bool,
+        clap_enabled: bool,
     ) -> Result<Vec<AndroidPersonalMix>, SonataAndroidError> {
         let stats_db = Arc::clone(&self.stats_db);
         let paths = self.paths.clone();
@@ -377,14 +420,15 @@ impl SonataAndroidEngine {
                 disliked_track_ids: disliked_set,
                 acoustic_by_track_id: hints.acoustic_by_id,
                 acoustic_by_canonical_key: hints.acoustic_by_key,
-                motif_by_track_id: hints.motifs_by_id,
-                motif_by_canonical_key: hints.motifs_by_key,
+                clap_by_track_id: hints.clap_by_id,
+                clap_by_canonical_key: hints.clap_by_key,
                 cover_url_by_track_id,
                 local_hour,
                 now_unix: None,
                 track_limit: DEFAULT_MIX_TRACK_LIMIT,
                 scope_key,
-                motif_enabled,
+                clap_enabled,
+                discovery_enabled: true,
             };
             MixEngine::new(&db)
                 .generate_all(&input, force_refresh)
@@ -404,7 +448,7 @@ impl SonataAndroidEngine {
         disliked_track_ids: Vec<String>,
         local_hour: Option<u8>,
         scope_key: String,
-        motif_enabled: bool,
+        clap_enabled: bool,
     ) -> Result<Option<AndroidPersonalMix>, SonataAndroidError> {
         let stats_db = Arc::clone(&self.stats_db);
         let paths = self.paths.clone();
@@ -428,14 +472,15 @@ impl SonataAndroidEngine {
                 disliked_track_ids: disliked_set,
                 acoustic_by_track_id: hints.acoustic_by_id,
                 acoustic_by_canonical_key: hints.acoustic_by_key,
-                motif_by_track_id: hints.motifs_by_id,
-                motif_by_canonical_key: hints.motifs_by_key,
+                clap_by_track_id: hints.clap_by_id,
+                clap_by_canonical_key: hints.clap_by_key,
                 cover_url_by_track_id,
                 local_hour,
                 now_unix: None,
                 track_limit: DEFAULT_MIX_TRACK_LIMIT,
                 scope_key,
-                motif_enabled,
+                clap_enabled,
+                discovery_enabled: true,
             };
             MixEngine::new(&db)
                 .refresh_one(&mix_id, &input)
@@ -526,6 +571,268 @@ impl SonataAndroidEngine {
         .await
     }
 
+    /// Selects top discovery seed tracks from local listening history and taste clusters.
+    pub async fn get_discovery_seeds(
+        &self,
+        max_seeds: u32,
+    ) -> Result<Vec<AndroidDiscoverySeed>, SonataAndroidError> {
+        let stats_db = Arc::clone(&self.stats_db);
+        let paths = self.paths.clone();
+        run_blocking("Discovery seeds select", move || {
+            let db = Self::open_or_get_stats_db_blocking(&stats_db, &paths)?;
+            let seeds = select_discovery_seeds(&db, max_seeds as usize)
+                .map_err(SonataAndroidError::from)?;
+            Ok::<_, SonataAndroidError>(
+                seeds
+                    .into_iter()
+                    .map(|s| AndroidDiscoverySeed {
+                        canonical_key: s.canonical_key,
+                        title: s.title,
+                        artist: s.artist,
+                        artist_key: s.artist_key,
+                        recording_mbid: None,
+                        artist_mbid: None,
+                        weight: s.weight,
+                        cluster_id: s.cluster_id.map(i64::from),
+                    })
+                    .collect(),
+            )
+        })
+        .await
+    }
+
+    /// Runs remote discovery candidate sync (ListenBrainz / Last.fm similarity) and persists results.
+    pub async fn sync_discovery_candidates(
+        &self,
+        _force: bool,
+        max_seeds: u32,
+        max_candidates: u32,
+    ) -> Result<u32, SonataAndroidError> {
+        let scrobble_cfg = {
+            let _guard = self.scrobble_lock.lock().await;
+            self.load_scrobble_config_internal().await?
+        };
+        let stats_db = Arc::clone(&self.stats_db);
+        let paths = self.paths.clone();
+        let db = run_blocking("Discovery stats DB open", move || {
+            Self::open_or_get_stats_db_blocking(&stats_db, &paths)
+        })
+        .await?;
+        let Some(cache_db) = self.cache_db.clone() else {
+            return Ok(0);
+        };
+        let max_s = (max_seeds as usize).max(1);
+        let max_per_seed = ((max_candidates as usize) / max_s).clamp(1, 50);
+        let cfg = DiscoverySyncConfig {
+            max_seeds: max_s,
+            max_candidates_per_seed: max_per_seed,
+            lastfm_api_key: (!scrobble_cfg.lastfm.api_key.trim().is_empty())
+                .then(|| scrobble_cfg.lastfm.api_key.clone()),
+            listenbrainz_username: (!scrobble_cfg.listenbrainz.username.trim().is_empty())
+                .then(|| scrobble_cfg.listenbrainz.username.clone()),
+            listenbrainz_token: (!scrobble_cfg.listenbrainz.token.trim().is_empty())
+                .then(|| scrobble_cfg.listenbrainz.token.clone()),
+            offline_only: false,
+        };
+        let now_unix = Self::current_unix_secs() as i64;
+        let report = sync_discovery_candidates(&self.http, &db, &cache_db, &cfg, now_unix)
+            .await
+            .map_err(|err| {
+                scrub_android_err(
+                    SonataAndroidError::from(err),
+                    &[
+                        cfg.lastfm_api_key.as_deref().unwrap_or(""),
+                        cfg.listenbrainz_token.as_deref().unwrap_or(""),
+                    ],
+                )
+            })?;
+        Ok(u32::try_from(report.candidates_stored).unwrap_or(u32::MAX))
+    }
+
+    /// Lists pending (unresolved) discovery candidates from `stats.db`.
+    pub async fn list_pending_discovery_candidates(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<AndroidDiscoveryCandidate>, SonataAndroidError> {
+        let stats_db = Arc::clone(&self.stats_db);
+        let paths = self.paths.clone();
+        run_blocking("Discovery candidates list", move || {
+            let db = Self::open_or_get_stats_db_blocking(&stats_db, &paths)?;
+            let now_unix = Self::current_unix_secs() as i64;
+            let items = db
+                .list_discovery_candidates(Some("pending"), now_unix, limit as usize)
+                .map_err(SonataAndroidError::from)?;
+            Ok::<_, SonataAndroidError>(
+                items
+                    .into_iter()
+                    .map(|c| AndroidDiscoveryCandidate {
+                        candidate_key: c.candidate_key,
+                        title: c.title,
+                        artist: c.artist,
+                        artist_key: c.artist_key,
+                        recording_mbid: c.recording_mbid,
+                        artist_mbid: c.artist_mbid,
+                        source: c.source,
+                        seed_key: c.seed_key,
+                        seed_cluster_id: c.seed_cluster_id.map(i64::from),
+                        collab_score: c.collab_score,
+                        global_popularity: c.global_popularity,
+                        tags: c.tags,
+                        resolved_track_id: c.resolved_track_id,
+                        resolve_state: c.resolve_state,
+                    })
+                    .collect(),
+            )
+        })
+        .await
+    }
+
+    /// Marks a discovery candidate as resolved to a concrete provider track ID.
+    pub async fn mark_discovery_candidate_resolved(
+        &self,
+        candidate_key: String,
+        provider_track_id: String,
+        provider: String,
+    ) -> Result<(), SonataAndroidError> {
+        let stats_db = Arc::clone(&self.stats_db);
+        let paths = self.paths.clone();
+        let resolved_provider = {
+            let trimmed = provider.trim();
+            if trimmed.is_empty() {
+                self.catalog.active_provider().as_key().to_string()
+            } else {
+                trimmed.to_string()
+            }
+        };
+        let now_unix = Self::current_unix_secs() as i64;
+        run_blocking("Discovery candidate resolve", move || {
+            let db = Self::open_or_get_stats_db_blocking(&stats_db, &paths)?;
+            db.mark_discovery_candidate_resolved(&candidate_key, &provider_track_id)
+                .map_err(SonataAndroidError::from)?;
+            let _ = db.upsert_provider_track_map(&ProviderTrackMapRecord {
+                canonical_key: candidate_key.trim().to_string(),
+                provider_scope: resolved_provider,
+                track_id: provider_track_id.trim().to_string(),
+                recording_mbid: None,
+                artist_mbid: None,
+                duration_secs: None,
+                confidence: 1.0,
+                verified_at_unix: now_unix,
+            });
+            Ok::<(), SonataAndroidError>(())
+        })
+        .await
+    }
+
+    /// Marks a discovery candidate as not found on active providers.
+    pub async fn mark_discovery_candidate_not_found(
+        &self,
+        candidate_key: String,
+    ) -> Result<(), SonataAndroidError> {
+        let stats_db = Arc::clone(&self.stats_db);
+        let paths = self.paths.clone();
+        run_blocking("Discovery candidate not found", move || {
+            let db = Self::open_or_get_stats_db_blocking(&stats_db, &paths)?;
+            db.mark_discovery_candidate_not_found(&candidate_key)
+                .map_err(SonataAndroidError::from)
+        })
+        .await
+    }
+
+    /// Records a mix impression/exposure for diversity cooldown and bandit attribution.
+    pub async fn record_mix_exposure(
+        &self,
+        mix_id: String,
+        _track_id: String,
+        canonical_key: String,
+        exposure_kind: String,
+    ) -> Result<(), SonataAndroidError> {
+        let stats_db = Arc::clone(&self.stats_db);
+        let paths = self.paths.clone();
+        run_blocking("Mix exposure record", move || {
+            let db = Self::open_or_get_stats_db_blocking(&stats_db, &paths)?;
+            let now_unix = Self::current_unix_secs() as i64;
+            db.record_mix_exposure(&canonical_key, &mix_id, now_unix, &exposure_kind)
+                .map_err(SonataAndroidError::from)
+        })
+        .await
+    }
+
+    /// Updates online CLAP taste clusters using the cached embedding for `track_id` and playback outcome.
+    pub async fn update_taste_cluster_from_event(
+        &self,
+        track_id: String,
+        outcome: String,
+        _played_secs: u64,
+    ) -> Result<(), SonataAndroidError> {
+        let stats_db = Arc::clone(&self.stats_db);
+        let paths = self.paths.clone();
+        let cache_db = self.cache_db.clone();
+        run_blocking("Taste cluster update", move || {
+            let Some(cache) = cache_db else {
+                return Ok::<(), SonataAndroidError>(());
+            };
+            let Some(clap) = cache
+                .get_clap_embedding(&track_id)
+                .map_err(SonataAndroidError::from)?
+            else {
+                return Ok::<(), SonataAndroidError>(());
+            };
+            let db = Self::open_or_get_stats_db_blocking(&stats_db, &paths)?;
+            let signal_weight = match outcome.trim().to_ascii_lowercase().as_str() {
+                "completed" | "liked" => 1.0_f32,
+                "partial" => 0.4_f32,
+                "early_skip" | "earlyskip" | "disliked" => -0.8_f32,
+                _ => return Ok(()),
+            };
+            let emb = decode_embedding_fp16(&clap.embedding_fp16);
+            let now_unix = Self::current_unix_secs() as i64;
+            let mut clusters = db
+                .list_taste_clusters("global", Some(TIME_BUCKET_ALL))
+                .map_err(SonataAndroidError::from)?;
+            let input = ClusterUpdateInput {
+                scope: "global",
+                time_bucket: TIME_BUCKET_ALL,
+                model_version: clap.model_version,
+                embedding: &emb,
+                anchors: &clap.anchor_scores,
+                energy: None,
+                bpm: None,
+                signal_weight,
+                now_unix,
+            };
+            if let Some(updated) = update_taste_cluster_for_event(&mut clusters, &input) {
+                db.upsert_taste_cluster(&updated)
+                    .map_err(SonataAndroidError::from)?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Applies a contextual bandit reward update for `cluster_id`.
+    pub async fn update_mix_bandit_reward(
+        &self,
+        cluster_id: i64,
+        reward: f32,
+    ) -> Result<(), SonataAndroidError> {
+        let stats_db = Arc::clone(&self.stats_db);
+        let paths = self.paths.clone();
+        run_blocking("Mix bandit reward update", move || {
+            let db = Self::open_or_get_stats_db_blocking(&stats_db, &paths)?;
+            let bucket_key = format!("cluster:{cluster_id}");
+            let now_unix = Self::current_unix_secs() as i64;
+            let mut state = db
+                .get_mix_bandit_state(&bucket_key)
+                .map_err(SonataAndroidError::from)?
+                .unwrap_or_else(|| BanditStateRecord::default_for_bucket(&bucket_key, now_unix));
+            update_bandit_reward(&mut state, BanditFeatures::default(), reward, now_unix);
+            db.upsert_mix_bandit_state(&state)
+                .map_err(SonataAndroidError::from)
+        })
+        .await
+    }
+
     /// Reads ReplayGain (or RFC 7845 Opus R128) loudness and peak tags from a local audio file.
     pub async fn read_replaygain_tags(&self, file_path: String) -> Option<AndroidReplayGain> {
         let trimmed = file_path.trim();
@@ -540,6 +847,58 @@ impl SonataAndroidEngine {
         .await
         .ok()
         .flatten()
+    }
+}
+
+fn scrub_android_err(err: SonataAndroidError, secrets: &[&str]) -> SonataAndroidError {
+    let scrub = |raw: String| -> String {
+        let mut cleaned = sonata_core::redaction::sensitive_text(&raw);
+        for secret in secrets {
+            let s = secret.trim();
+            if !s.is_empty() && cleaned.contains(s) {
+                cleaned = cleaned.replace(s, "[redacted]");
+            }
+        }
+        cleaned
+    };
+    match err {
+        SonataAndroidError::AuthRequired { reason } => SonataAndroidError::AuthRequired {
+            reason: scrub(reason),
+        },
+        SonataAndroidError::RateLimited {
+            retry_after_secs,
+            reason,
+        } => SonataAndroidError::RateLimited {
+            retry_after_secs,
+            reason: scrub(reason),
+        },
+        SonataAndroidError::Offline { reason } => SonataAndroidError::Offline {
+            reason: scrub(reason),
+        },
+        SonataAndroidError::Timeout { reason } => SonataAndroidError::Timeout {
+            reason: scrub(reason),
+        },
+        SonataAndroidError::Cancelled { reason } => SonataAndroidError::Cancelled {
+            reason: scrub(reason),
+        },
+        SonataAndroidError::NotFound { reason } => SonataAndroidError::NotFound {
+            reason: scrub(reason),
+        },
+        SonataAndroidError::InvalidResponse { provider, reason } => {
+            SonataAndroidError::InvalidResponse {
+                provider,
+                reason: scrub(reason),
+            }
+        }
+        SonataAndroidError::Cache { reason } => SonataAndroidError::Cache {
+            reason: scrub(reason),
+        },
+        SonataAndroidError::Io { reason } => SonataAndroidError::Io {
+            reason: scrub(reason),
+        },
+        SonataAndroidError::Internal { reason } => SonataAndroidError::Internal {
+            reason: scrub(reason),
+        },
     }
 }
 
@@ -560,8 +919,8 @@ fn to_acoustic_hint(ana: &sonata_core::automix::TrackAnalysis) -> AcousticHint {
 struct MixModelHints {
     acoustic_by_id: HashMap<String, AcousticHint>,
     acoustic_by_key: HashMap<String, AcousticHint>,
-    motifs_by_id: HashMap<String, sonata_core::automix::MotifAnalysis>,
-    motifs_by_key: HashMap<String, sonata_core::automix::MotifAnalysis>,
+    clap_by_id: HashMap<String, ClapAnalysis>,
+    clap_by_key: HashMap<String, ClapAnalysis>,
 }
 
 fn load_mix_model_hints(
@@ -600,8 +959,25 @@ fn load_mix_model_hints(
     ids.dedup();
     let canonical_keys: Vec<String> = canonical_set.into_iter().collect();
 
-    let motifs_by_id = cache.get_motif_analyses_for_ids(&ids);
-    let motifs_by_key = cache.get_motif_analyses_by_canonical_keys(&canonical_keys);
+    let mut clap_by_id = HashMap::new();
+    let mut clap_by_key = HashMap::new();
+    if let Ok(rows) = cache.list_clap_embeddings(4_000) {
+        let id_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let key_set: HashSet<&str> = canonical_keys.iter().map(String::as_str).collect();
+        for row in rows {
+            let ana = ClapAnalysis {
+                model_version: row.model_version,
+                embedding: decode_embedding_fp16(&row.embedding_fp16),
+                top_anchors: row.anchor_scores,
+            };
+            if id_set.contains(row.track_id.as_str()) {
+                clap_by_id.insert(row.track_id.clone(), ana.clone());
+            }
+            if !row.canonical_key.is_empty() && key_set.contains(row.canonical_key.as_str()) {
+                clap_by_key.entry(row.canonical_key).or_insert(ana);
+            }
+        }
+    }
     let analyses_by_id = cache.get_track_analyses_for_ids(&ids);
     let analyses_by_key = cache.get_track_analyses_by_canonical_keys(&canonical_keys);
 
@@ -617,7 +993,7 @@ fn load_mix_model_hints(
     MixModelHints {
         acoustic_by_id,
         acoustic_by_key,
-        motifs_by_id,
-        motifs_by_key,
+        clap_by_id,
+        clap_by_key,
     }
 }

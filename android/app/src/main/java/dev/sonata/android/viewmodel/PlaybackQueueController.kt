@@ -108,7 +108,6 @@ import uniffi.sonata_android.AndroidLyricsProviderResult
 import uniffi.sonata_android.AndroidLyricsSyncKind
 import uniffi.sonata_android.AndroidResolvedStream
 import uniffi.sonata_android.AndroidServerProfile
-import uniffi.sonata_android.AndroidSonataModelKind
 import uniffi.sonata_android.AndroidTrack
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -123,7 +122,7 @@ internal class PlaybackQueueController(
     private val sourcesPort: SourcesPort,
     private val libraryActionsPort: LibraryActionsPort,
     private val searchExplorePort: SearchExplorePort,
-    private val connectTelemetryPort: ConnectTelemetryPort,
+    private val ecosystemTelemetryPort: EcosystemTelemetryPort,
     private val videoModePort: VideoModePort,
     private val navigationPort: NavigationUiPort,
     private val autoDataProviderProvider: () -> LiveAutoDataProvider,
@@ -161,7 +160,7 @@ internal class PlaybackQueueController(
     private fun onRateLimitError(err: Throwable) = searchExplorePort.handleRateLimitIfNeeded(err)
     private fun onPlayAutoMediaId(mediaId: String) {
         if (!mediaId.startsWith(SonataAutoBrowser.ROW_PREFIX)) {
-            connectTelemetryPort.playAutoMediaId(mediaId)
+            ecosystemTelemetryPort.playAutoMediaId(mediaId)
             return
         }
         val selection = audioCoordinator.autoBrowser.resolveSelection(mediaId) ?: return
@@ -175,27 +174,13 @@ internal class PlaybackQueueController(
             )
         }
     }
-    private fun isRemoteConnectActive(): Boolean = connectTelemetryPort.isRemoteConnectActive()
-    private fun isRemotePlaying(): Boolean = connectTelemetryPort.isRemotePlaying()
-    private fun remotePeerNameProvider(): String = connectTelemetryPort.remotePeerName()
-    private suspend fun onRemoteTransferQueue(queue: List<AndroidTrack>, index: Int) =
-        connectTelemetryPort.transferQueue(queue, index)
-    private suspend fun onRemoteNext() = connectTelemetryPort.remoteNext()
-    private suspend fun onRemotePrev() = connectTelemetryPort.remotePrev()
-    private suspend fun onRemoteTogglePlayPause(current: Boolean) = connectTelemetryPort.remoteTogglePlayPause(current)
-    private suspend fun onRemoteSeekTo(pos: Long) = connectTelemetryPort.remoteSeekTo(pos)
-    private suspend fun onRemotePause() = connectTelemetryPort.remotePause()
-    private fun onMarkPendingRemoteTransfer(trackId: String) = connectTelemetryPort.markPendingRemoteTransfer(trackId)
-    private fun onSyncRemoteQueueIfConnected(queue: List<AndroidTrack>, index: Int, play: Boolean) =
-        connectTelemetryPort.syncRemoteQueueIfConnected(queue, index, play)
-    private fun onNotifyDiscordSeek() = connectTelemetryPort.notifyDiscordSeek()
-    private fun onDispatchScrobbleNowPlaying(track: AndroidTrack) = connectTelemetryPort.dispatchScrobbleNowPlaying(track)
+    private fun onNotifyDiscordSeek() = ecosystemTelemetryPort.notifyDiscordSeek()
+    private fun onDispatchScrobbleNowPlaying(track: AndroidTrack) = ecosystemTelemetryPort.dispatchScrobbleNowPlaying(track)
     private fun onDispatchScrobbleSubmit(track: AndroidTrack, ts: ULong) =
-        connectTelemetryPort.dispatchScrobbleSubmit(track, ts)
+        ecosystemTelemetryPort.dispatchScrobbleSubmit(track, ts)
     internal var onDispatchPlayOutcome: ((AndroidTrack, String, ULong, ULong?, Boolean) -> Unit)? = null
-    internal var onAnalysisSaved: ((AndroidSonataModelKind) -> Unit)? = null
-    private var motifAnalysisJob: Job? = null
-    private var verseAlignJob: Job? = null
+    internal var onAnalysisSaved: ((String) -> Unit)? = null
+    private var clapAnalysisJob: Job? = null
 
     private fun onDispatchRecordListeningStat(
         track: AndroidTrack,
@@ -208,7 +193,7 @@ internal class PlaybackQueueController(
         if (outcomeHandler != null) {
             outcomeHandler(track, src, secs, at, manualSelect)
         } else {
-            connectTelemetryPort.dispatchRecordListeningStat(track, src, secs, at)
+            ecosystemTelemetryPort.dispatchRecordListeningStat(track, src, secs, at)
         }
     }
 
@@ -222,18 +207,18 @@ internal class PlaybackQueueController(
         )
     }
 
-    internal fun triggerBackgroundMotifAnalysisForActiveTrack() {
+    internal fun triggerBackgroundClapAnalysisForActiveTrack() {
         val active = _playbackState.value.activeTrack ?: return
-        triggerBackgroundMotifAnalysis(active, playbackGeneration.current)
+        triggerBackgroundClapAnalysis(active, playbackGeneration.current)
     }
 
-    private fun triggerBackgroundMotifAnalysis(track: AndroidTrack, generation: Long) {
-        if (!preferences.state.value.motifEnabled || track.id.isBlank()) return
-        motifAnalysisJob?.cancel()
-        motifAnalysisJob = scope.launch(ioDispatcher) {
+    private fun triggerBackgroundClapAnalysis(track: AndroidTrack, generation: Long) {
+        if (!preferences.state.value.clapEnabled || track.id.isBlank()) return
+        clapAnalysisJob?.cancel()
+        clapAnalysisJob = scope.launch(ioDispatcher) {
             delay(2_500L)
             if (!isActive || !isGenerationActive(generation, track.id)) return@launch
-            if (!preferences.state.value.motifEnabled) return@launch
+            if (!preferences.state.value.clapEnabled) return@launch
             val automix = automixProvider() ?: return@launch
             val activeStream = currentOutgoingResolvedStream?.takeIf { it.first == track.id }?.second
             val cachedStream = getCachedStream(track.id)
@@ -249,14 +234,14 @@ internal class PlaybackQueueController(
                 dev.sonata.android.playback.AndroidAutomixEngine(
                     gateway = automix,
                     onAnalysisSaved = onAnalysisSaved,
-                ).analyzeTrackMotifIfNeeded(
+                ).analyzeTrackClapIfNeeded(
                     context = application,
                     track = track,
                     localUri = source.uri,
                     localPath = source.path,
                     streamUrl = source.path.takeIf { it.startsWith("http", ignoreCase = true) },
                     headers = source.headers,
-                    motifEnabled = true,
+                    clapEnabled = true,
                 )
             }
         }
@@ -955,17 +940,6 @@ internal class PlaybackQueueController(
         audioCoordinator.stopMusicOnClose = state.stopMusicOnClose
     }
 
-    override fun pauseLocalPlaybackForConnect() {
-        orchestrator.cancelPlaybackExecutionJobs()
-        autoplayJob?.cancel()
-        autoplayPrefetchJob?.cancel()
-        speculativePrefetchJob?.cancel()
-        replayGainJob?.cancel()
-        cancelCrossfadeJobsAndAudio()
-        videoModePort.cancelPendingVideoSwitch()
-        runCatching { controller?.pause() }
-    }
-
     override fun cancelCrossfadeJobsAndAudio() {
         crossfadeStageJob?.cancel()
         crossfadeStageJob = null
@@ -973,49 +947,6 @@ internal class PlaybackQueueController(
         clearPendingRepeatReshuffle()
         audioCoordinator.cancelActiveCrossfade()
         audioCoordinator.stageCrossfadeNext(null, null, false)
-    }
-
-    override fun applyRemoteMirroredState(
-        isRemoteConnectActive: Boolean,
-        activeTrack: AndroidTrack?,
-        queue: List<AndroidTrack>,
-        queueIndex: Int,
-        isPlaying: Boolean,
-        streamBadge: String,
-    ) {
-        _playbackState.update {
-            it.copy(
-                isRemoteConnectActive = isRemoteConnectActive,
-                activeTrack = activeTrack,
-                queue = queue,
-                queueIndex = queueIndex,
-                isPlaying = isPlaying,
-                isBuffering = false,
-                isUpgradingQuality = false,
-                streamBadge = streamBadge,
-            )
-        }
-    }
-
-    override fun applyLocalRestoredState(
-        activeTrack: AndroidTrack?,
-        queue: List<AndroidTrack>,
-        queueIndex: Int,
-        streamBadge: String,
-    ) {
-        _playbackState.update {
-            it.copy(
-                isRemoteConnectActive = false,
-                activeTrack = activeTrack,
-                queue = queue,
-                queueIndex = queueIndex,
-                streamBadge = streamBadge,
-                isPlaying = false,
-                isBuffering = false,
-                isUpgradingQuality = false,
-            )
-        }
-        schedulePersistPlaybackSession()
     }
 
     override fun updateShuffleAndQueueFromLibrary(
@@ -1360,106 +1291,6 @@ internal class PlaybackQueueController(
             )
         }
         schedulePersistPlaybackSession()
-        alignCurrentLyricsWithVerseIfNeeded()
-    }
-
-    fun alignCurrentLyricsWithVerseIfNeeded() {
-        val track = _playbackState.value.activeTrack ?: return
-        val lines = _lyricsState.value.lyrics
-        if (lines.isEmpty() || !lines.all { it.timeSecs < 0.0 }) return
-        if (!preferences.state.value.verseEnabled) return
-        val generation = playbackGeneration.current
-        verseAlignJob?.cancel()
-        verseAlignJob = scope.launch(ioDispatcher) {
-            alignLyricsWithVerseIfNeeded(track = track, generation = generation, activeLines = lines)
-        }
-    }
-
-    private suspend fun alignLyricsWithVerseIfNeeded(
-        track: AndroidTrack,
-        generation: Long,
-        activeLines: List<AndroidLyricLine>,
-    ) {
-        if (!preferences.state.value.verseEnabled) return
-        val plainLines = activeLines.map { it.text }.filter { it.isNotBlank() }
-        val isPlainOnly = activeLines.isNotEmpty() && activeLines.all { it.timeSecs < 0.0 }
-        if (!isPlainOnly || plainLines.isEmpty()) return
-        val automix = automixProvider() ?: return
-        val cachedAligned = runSuspendCatching {
-            automix.getCachedVerseAlignment(track.id, plainLines)
-        }.getOrNull()
-        val aligned = if (!cachedAligned.isNullOrEmpty()) {
-            cachedAligned
-        } else {
-            val models = runSuspendCatching {
-                automix.sonataModelsStatus(verifyHashes = false)
-            }.getOrNull()
-            val verseFile = models?.verifiedFileFor(AndroidSonataModelKind.VERSE) ?: return
-            val activeStream = currentOutgoingResolvedStream?.takeIf { it.first == track.id }?.second
-            val cachedStream = getCachedStream(track.id)
-            val resolvedMaxSecs = (track.durationSecs?.toDouble() ?: 300.0).coerceIn(30.0, 600.0)
-            val source = SonataAudioSourceResolver.resolve(
-                context = application,
-                trackId = track.id,
-                offlineDownloadUri = downloadManager.localUriFor(track.id),
-                localContentUri = resolveLocalContentUri(track.id),
-                activeStream = activeStream,
-                cachedStream = cachedStream,
-                servers = serversProvider(),
-            ) ?: return
-            source.use { src ->
-                val pcm16k = dev.sonata.android.playback.MediaCodecAutomixPcmDecoder()
-                    .decodeMono16kFullTrack(
-                        context = application,
-                        mediaUri = src.uri,
-                        mediaPath = src.path,
-                        maxSecs = resolvedMaxSecs,
-                        headers = src.headers,
-                    )
-                if (pcm16k == null || pcm16k.isEmpty() || !currentCoroutineContext().isActive || !isGenerationActive(generation, track.id)) {
-                    return@use null
-                }
-                val mel16k = runSuspendCatching {
-                    val bytes = java.nio.ByteBuffer.allocate(pcm16k.size * 4)
-                        .order(java.nio.ByteOrder.LITTLE_ENDIAN)
-                        .apply { asFloatBuffer().put(pcm16k) }
-                        .array()
-                    automix.computeVerseMel16k(bytes)
-                }.getOrNull()
-                if (mel16k == null || mel16k.frames == 0u || !currentCoroutineContext().isActive || !isGenerationActive(generation, track.id)) {
-                    return@use null
-                }
-                val inferred = runSuspendCatching {
-                    dev.sonata.android.playback.SonataOnnxModelOwner.shared
-                        .runVerseChunked(verseFile, mel16k)
-                }.getOrNull()
-                if (inferred == null || inferred.outFrames <= 0 || !currentCoroutineContext().isActive || !isGenerationActive(generation, track.id)) {
-                    return@use null
-                }
-                runSuspendCatching {
-                    automix.alignAndCacheVerseLyrics(
-                        trackId = track.id,
-                        plainLines = plainLines,
-                        logProbs = inferred.logProbs,
-                        frames = inferred.outFrames.toUInt(),
-                        offsetSecs = 0.0,
-                    )
-                }.onSuccess { result ->
-                    if (result.isNotEmpty()) {
-                        onAnalysisSaved?.invoke(AndroidSonataModelKind.VERSE)
-                    }
-                }.getOrNull()
-            }
-        }
-        if (!aligned.isNullOrEmpty() && currentCoroutineContext().isActive && isGenerationActive(generation, track.id)) {
-            _lyricsState.update { state ->
-                if (state.trackId == track.id && state.lyrics.all { it.timeSecs < 0.0 }) {
-                    state.copy(lyrics = aligned, lyricsAlignedByVerse = true)
-                } else {
-                    state
-                }
-            }
-        }
     }
 
     override fun fetchLyricsInBackground(track: AndroidTrack) {
@@ -1522,15 +1353,6 @@ internal class PlaybackQueueController(
                 }
                 pendingRestoredResumePosition = null
                 schedulePersistPlaybackSession()
-
-                // Run Sonata Verse v1 forced alignment ONLY for plain/untimed lyrics when enabled;
-                // never overwrite trusted LRC/TTML timestamps. User lyric offset is applied
-                // at display time after alignment.
-                alignLyricsWithVerseIfNeeded(
-                    track = track,
-                    generation = generation,
-                    activeLines = activeLines,
-                )
             }
         }
     }
@@ -1745,10 +1567,8 @@ internal class PlaybackQueueController(
                 },
                 onCrossfadeCommitted = { trackId -> handleCrossfadeCommitted(trackId) },
                 onExternalSeek = { positionMs ->
-                    if (!isRemoteConnectActive()) {
-                        playbackClock.onSeek(positionMs.coerceAtLeast(0L))
-                        onNotifyDiscordSeek()
-                    }
+                    playbackClock.onSeek(positionMs.coerceAtLeast(0L))
+                    onNotifyDiscordSeek()
                 },
                 onFlushPlaybackSession = { trackId, positionMs ->
                     val activeId = _playbackState.value.activeTrack?.id
@@ -2035,7 +1855,6 @@ internal class PlaybackQueueController(
 
     private fun createPlayerListener(ctrl: MediaController): Player.Listener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            if (isRemoteConnectActive()) return
             val state = _playbackState.value
             val activeId = state.activeTrack?.id
             val matchesActive = activeId != null && ctrl.currentMediaItem?.mediaId == activeId
@@ -2058,7 +1877,6 @@ internal class PlaybackQueueController(
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
-            if (isRemoteConnectActive()) return
             val state = _playbackState.value
             val activeTrack = state.activeTrack
             val activeId = activeTrack?.id
@@ -2103,7 +1921,7 @@ internal class PlaybackQueueController(
                     }
                     if (lyricsFetchedForTrackId != activeId || durationShifted) {
                         fetchLyricsInBackground(trackWithDuration)
-                        triggerBackgroundMotifAnalysis(trackWithDuration, playbackGeneration.current)
+                        triggerBackgroundClapAnalysis(trackWithDuration, playbackGeneration.current)
                     }
                     val transitionsEnabled = effectiveTransitionConfig(preferences.state.value).first
                     if (readyDurationMs > 0L && transitionsEnabled && (crossfadeStagedTargetKey == null || durationShifted)) {
@@ -2133,7 +1951,6 @@ internal class PlaybackQueueController(
             newPosition: Player.PositionInfo,
             reason: Int,
         ) {
-            if (isRemoteConnectActive()) return
             if (reason == Player.DISCONTINUITY_REASON_SEEK) {
                 val activeId = _playbackState.value.activeTrack?.id
                 if (activeId != null && ctrl.currentMediaItem?.mediaId == activeId) {
@@ -2182,23 +1999,12 @@ internal class PlaybackQueueController(
                     if (!activelyPlaying) return@collectLatest
                     var lastTickMs = SystemClock.elapsedRealtime()
                     while (isActive) {
+                        val nowMs = SystemClock.elapsedRealtime()
+                        val deltaMs = (nowMs - lastTickMs).coerceAtLeast(0L)
+                        lastTickMs = nowMs
                         val ctrl = controller
                         val activeTrack = _playbackState.value.activeTrack
                         val activeId = activeTrack?.id
-                        val nowMs = SystemClock.elapsedRealtime()
-                        val deltaMs = (nowMs - lastTickMs).coerceIn(0L, 1_000L)
-                        lastTickMs = nowMs
-                        if (isRemoteConnectActive()) {
-                            if (isRemotePlaying()) {
-                                val dur = playbackClock.durationMs
-                                val nextPos = (playbackClock.positionMs + deltaMs).let { pos ->
-                                    if (dur > 0L) pos.coerceAtMost(dur) else pos
-                                }
-                                playbackClock.sync(positionMs = nextPos, durationMs = dur)
-                            }
-                            delay(200L)
-                            continue
-                        }
                         if (ctrl != null &&
                             activeTrack != null &&
                             activeId != null &&
@@ -2709,46 +2515,6 @@ internal class PlaybackQueueController(
             manualSelect = true,
         )?.let { prev ->
             dispatchFinalizedOutcome(prev)
-        }
-
-        if (isRemoteConnectActive()) {
-            pauseLocalPlaybackForConnect()
-            onMarkPendingRemoteTransfer(track.id)
-            val peerName = remotePeerNameProvider()
-            _playbackState.update {
-                it.copy(
-                    queue = updatedQueue,
-                    originalQueue = updatedOriginalQueue,
-                    queueIndex = updatedIndex,
-                    activeTrack = track,
-                    isRemoteConnectActive = true,
-                    isPlaying = true,
-                    isBuffering = true,
-                    isUpgradingQuality = false,
-                    streamBadge = peerName,
-                )
-            }
-            _lyricsState.update {
-                it.copy(
-                    lyrics = emptyList(),
-                    lyricsLoading = true,
-                    lyricsUnavailable = false,
-                    trackId = track.id,
-                    lyricsProviders = emptyList(),
-                    activeLyricsProviderId = null,
-                    isLoadingLyricsProviders = true,
-                )
-            }
-            val remoteDurMs = (track.durationSecs?.toLong() ?: 0L) * 1000L
-            playbackClock.resetForTrack(remoteDurMs)
-            if (initialPositionMs > 0L) playbackClock.sync(positionMs = initialPositionMs, durationMs = remoteDurMs)
-            schedulePersistPlaybackSession(overridePositionMs = initialPositionMs)
-            fetchLyricsInBackground(track, generation)
-            scope.launch(ioDispatcher) {
-                onRecordLastPlayed(track)
-                onRemoteTransferQueue(updatedQueue, updatedIndex)
-            }
-            return
         }
 
         _playbackState.update {
@@ -3360,10 +3126,6 @@ internal class PlaybackQueueController(
     }
 
     fun nextTrack() {
-        if (isRemoteConnectActive()) {
-            scope.launch(ioDispatcher) { onRemoteNext() }
-            return
-        }
         val personalOnly = preferences.state.value.personalOnlyMode
         val state = _playbackState.value
         val activeQueue = if (personalOnly) state.queue.filter { isPersonalTrackId(it.id) } else state.queue
@@ -3412,10 +3174,6 @@ internal class PlaybackQueueController(
     }
 
     fun prevTrack() {
-        if (isRemoteConnectActive()) {
-            scope.launch(ioDispatcher) { onRemotePrev() }
-            return
-        }
         val personalOnly = preferences.state.value.personalOnlyMode
         val state = _playbackState.value
         val activeQueue = if (personalOnly) state.queue.filter { isPersonalTrackId(it.id) } else state.queue
@@ -3522,8 +3280,7 @@ internal class PlaybackQueueController(
         val state = _playbackState.value
         val activeTrack = state.activeTrack
         val (transitionsEnabled, _) = effectiveTransitionConfig(currentSettings)
-        if (isRemoteConnectActive() ||
-            !transitionsEnabled ||
+        if (!transitionsEnabled ||
             state.repeatMode == Player.REPEAT_MODE_ONE ||
             activeTrack == null ||
             sleepAtEndOfTrack
@@ -3786,7 +3543,7 @@ internal class PlaybackQueueController(
                 incomingStreamUrl = incomingSource?.path?.takeIf { it.startsWith("http", ignoreCase = true) },
                 outgoingHeaders = outgoingSource?.headers.orEmpty(),
                 incomingHeaders = incomingSource?.headers.orEmpty(),
-                motifEnabled = settingsSnapshot.motifEnabled,
+                clapEnabled = settingsSnapshot.clapEnabled,
             )
         } finally {
             outgoingSource?.close()
@@ -3998,7 +3755,7 @@ internal class PlaybackQueueController(
             ) {
                 fetchLyricsInBackground(committedTrack, generation)
             }
-            triggerBackgroundMotifAnalysis(committedTrack, generation)
+            triggerBackgroundClapAnalysis(committedTrack, generation)
             if (!personalOnly) {
                 resolveCanvasForTrack(committedTrack, generation)
                 onProbeMusicVideoForTrack(committedTrack, generation)
@@ -4091,9 +3848,6 @@ internal class PlaybackQueueController(
         clearPendingRepeatReshuffle()
         schedulePersistPlaybackSession()
         stageCrossfadeNextIfEligible()
-        if (mutated.queue.isNotEmpty() && mutated.queueIndex in mutated.queue.indices) {
-            onSyncRemoteQueueIfConnected(mutated.queue, mutated.queueIndex, current.isPlaying)
-        }
     }
 
     fun toggleAutoplay() {
@@ -4104,12 +3858,6 @@ internal class PlaybackQueueController(
     }
 
     fun togglePlayPause() {
-        if (isRemoteConnectActive()) {
-            val currentPlaying = isRemotePlaying()
-            _playbackState.update { it.copy(isPlaying = !currentPlaying) }
-            scope.launch(ioDispatcher) { onRemoteTogglePlayPause(currentPlaying) }
-            return
-        }
         val ctrl = controller
         val state = _playbackState.value
         val active = state.activeTrack
@@ -4140,11 +3888,6 @@ internal class PlaybackQueueController(
 
     fun seekTo(positionMs: Long) {
         val clamped = positionMs.coerceAtLeast(0L)
-        if (isRemoteConnectActive()) {
-            playbackClock.onSeek(clamped)
-            scope.launch(ioDispatcher) { onRemoteSeekTo(clamped) }
-            return
-        }
         runCatching { controller?.seekTo(clamped) }
         playbackClock.onSeek(clamped)
         onNotifyDiscordSeek()
@@ -4207,7 +3950,7 @@ internal class PlaybackQueueController(
                     _sleepTimerRemainingMinutes.value = remaining
                 }
                 if (isActive) {
-                    if (preferences.state.value.sleepTimerFadeOut && !isRemoteConnectActive()) {
+                    if (preferences.state.value.sleepTimerFadeOut) {
                         delay(50_000L)
                         val steps = 20
                         for (step in 1..steps) {
@@ -4222,13 +3965,8 @@ internal class PlaybackQueueController(
                 }
                 if (isActive) {
                     scrobbleAndStatsTracker.finalizeActiveOutcome()?.let { dispatchFinalizedOutcome(it) }
-                    if (isRemoteConnectActive()) {
-                        withContext(ioDispatcher) { onRemotePause() }
-                        _playbackState.update { it.copy(isPlaying = false) }
-                    } else {
-                        withContext(mainDispatcher) { controller?.pause() }
-                        pausedByTimer = true
-                    }
+                    withContext(mainDispatcher) { controller?.pause() }
+                    pausedByTimer = true
                     _sleepTimerRemainingMinutes.value = null
                     statusEmitter(stringsProvider().sleepTimerPaused)
                 }
@@ -4254,10 +3992,8 @@ internal class PlaybackQueueController(
 
     fun onCleared() {
         scrobbleAndStatsTracker.finalizeActiveOutcome()?.let { dispatchFinalizedOutcome(it) }
-        motifAnalysisJob?.cancel()
-        motifAnalysisJob = null
-        verseAlignJob?.cancel()
-        verseAlignJob = null
+        clapAnalysisJob?.cancel()
+        clapAnalysisJob = null
         val activeCtrl = controller
         val activeId = _playbackState.value.activeTrack?.id
         val finalPos = if (activeCtrl != null && activeId != null && activeCtrl.currentMediaItem?.mediaId == activeId) {

@@ -1,8 +1,8 @@
 //! Modal dialogs and popup overlays for the Sonata terminal UI.
 //!
-//! 1. **Dispatcher (`render`)**: Routes `ActiveModal` variants and Connect pairing prompts to domain submodules.
+//! 1. **Dispatcher (`render`)**: Routes `ActiveModal` variants to domain submodules.
 //! 2. **Shared Geometry (`sized_popup`)**: Computes terminal-clamped centered modal rectangles.
-//! 3. **Submodules**: Separates general/library dialogs, settings, audio DSP/pipeline, remote servers, and stats/Connect/scrobbling.
+//! 3. **Submodules**: Separates general/library dialogs, settings, audio DSP/pipeline, remote servers, and stats/scrobbling.
 
 mod audio;
 mod ecosystem;
@@ -224,7 +224,7 @@ fn record_text_action(
     }
 }
 
-/// Renders the currently active modal dialog (if any) and any pending Connect pairing prompt.
+/// Renders the currently active modal dialog (if any).
 pub(crate) fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let modal = app.modal.clone();
     match &modal {
@@ -276,23 +276,11 @@ pub(crate) fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         ActiveModal::ListenBrainzConfig(form) => {
             ecosystem::render_listenbrainz_form(frame, area, app, form)
         }
-        ActiveModal::ConnectManager(selected) => {
-            ecosystem::render_connect_manager(frame, area, app, *selected)
-        }
         ActiveModal::Equalizer { selected_band } => {
             audio::render_equalizer(frame, area, app, *selected_band)
         }
         ActiveModal::AudioPipeline => audio::render_audio_pipeline(frame, area, app),
         ActiveModal::Help => general::render_help(frame, area, app),
-    }
-
-    if let Some(pending) = app.connect_pending_pair.clone() {
-        if matches!(
-            app.modal,
-            ActiveModal::None | ActiveModal::ConnectManager(_)
-        ) {
-            ecosystem::render_connect_pair_prompt(frame, area, app, &pending);
-        }
     }
 }
 

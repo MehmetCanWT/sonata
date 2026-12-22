@@ -21,7 +21,7 @@ Sonata provides an official GPUI desktop + Ratatui TUI Flatpak definition (`dev.
 |---|---|
 | `--share=ipc`, `--socket=wayland`, `--socket=fallback-x11`, `--device=dri` | Hardware-accelerated GPUI rendering on Wayland and X11 |
 | `--socket=pulseaudio`, `--filesystem=xdg-run/pipewire-0:ro` | Low-latency audio output via PipeWire / PulseAudio |
-| `--share=network` | YouTube Music, self-hosted Jellyfin/Subsonic/WebDAV/SMB, lyrics, scrobbling, and Sonata Connect LAN handoff |
+| `--share=network` | YouTube Music, self-hosted Jellyfin/Subsonic/WebDAV/SMB, lyrics, and scrobbling |
 | `--own-name=org.mpris.MediaPlayer2.sonata` | MPRIS2 lockscreen & media-key controls |
 | `--talk-name=org.freedesktop.Notifications` | Desktop track/status notifications |
 | `--talk-name=org.kde.StatusNotifierWatcher` | System tray (`StatusNotifierItem`) integration |

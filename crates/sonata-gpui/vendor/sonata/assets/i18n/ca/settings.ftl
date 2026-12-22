@@ -102,7 +102,7 @@ settings-local-folder-count = { $count ->
    *[other] { $count } carpetes
     }
 settings-local-folder-none = Encara no hi ha cap carpeta
-settings-license-short = GPL-3.0 o posterior
+settings-license-short = MIT OR Apache-2.0
 settings-theme = Tema
 settings-theme-detail = Tria la paleta de colors de l'aplicació
 settings-opacity = Opacitat
@@ -508,7 +508,7 @@ settings-version-detail = Versió de Sonata que s'està executant
 # A nightly's version followed by the shortened hash of the commit it was built from.
 settings-version-commit = { $version } ({ $commit })
 settings-license = Llicència
-settings-license-detail = Llicència Pública General de GNU, versió 3 o posterior
+settings-license-detail = MIT OR Apache-2.0
 settings-source = Codi font
 settings-source-detail = Codi font corresponent a aquesta compilació
 settings-team = Fet amb ❤️ per
@@ -519,7 +519,7 @@ settings-team-others = { $count ->
     [one] i { $count } col·laborador més
    *[other] i { $count } col·laboradors més
 }
-settings-notice = Copyright © 2026, col·laboradors de Sonata. Sonata es proporciona sense cap garantia. És programari lliure i el pots redistribuir d'acord amb les condicions de la Llicència Pública General de GNU, versió 3 o posterior. Sonata és una aplicació no oficial.
+settings-notice = Copyright © 2026 Sonata Contributors. Sonata comes with absolutely no warranty. Dual-licensed under MIT OR Apache-2.0. Sonata is an unofficial client.
 
 # themes
 theme-system = Del sistema

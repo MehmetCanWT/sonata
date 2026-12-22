@@ -138,7 +138,6 @@ pub(super) fn handle_global_key(app: &mut App, key: KeyEvent) {
                 selected: 0,
             });
         }
-        KeyCode::Char('C') => app.modal = ActiveModal::ConnectManager(0),
         KeyCode::Char('m') => app.toggle_mini_mode(),
         KeyCode::Char('R') => app.refresh_account(),
         _ => {}

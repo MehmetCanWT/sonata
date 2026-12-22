@@ -72,11 +72,11 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.sonata.android.AudioOutputDeviceInfo
-import dev.sonata.android.connect.ConnectUiState
 import dev.sonata.android.data.CarLyricsStyle
 import dev.sonata.android.data.LocalAudioTrack
 import dev.sonata.android.playback.SonataAutoBrowser
 import dev.sonata.android.viewmodel.ExtensionSessionCoordinator
+import dev.sonata.android.viewmodel.ScrobbleConnectionStatus
 import dev.sonata.android.data.LosslessUpgradeStatus
 import dev.sonata.android.data.SmartSyncStatus
 import dev.sonata.android.data.SonataDownloadManager
@@ -98,7 +98,6 @@ import dev.sonata.android.ui.rememberSafeTopInset
 import dev.sonata.android.ui.screens.settings.AccountCategoryContent
 import dev.sonata.android.ui.screens.settings.AndroidAutoCategoryContent
 import dev.sonata.android.ui.screens.settings.AppearanceCategoryContent
-import dev.sonata.android.ui.screens.settings.ConnectCategoryContent
 import dev.sonata.android.ui.screens.settings.ContentPreferencesCategoryContent
 import dev.sonata.android.ui.screens.settings.DiscordCategoryContent
 import dev.sonata.android.ui.screens.settings.DownloadsCategoryContent
@@ -134,7 +133,7 @@ import uniffi.sonata_android.AndroidModelAnalysisCounts
 import uniffi.sonata_android.AndroidProviderAccountStatus
 import uniffi.sonata_android.AndroidScrobbleConfig
 import uniffi.sonata_android.AndroidServerProfile
-import uniffi.sonata_android.AndroidSonataModelsStatus
+import uniffi.sonata_android.AndroidHfModelStatus
 import uniffi.sonata_android.AndroidStatsSummary
 import uniffi.sonata_android.AndroidTrack
 import uniffi.sonata_android.AndroidUpdateInfo
@@ -228,8 +227,12 @@ data class SettingsPlaybackBundle(
     val activeOutputDevice: AudioOutputDeviceInfo = AudioPipelineCoordinator.shared.activeOutputDevice.value,
     val onOpenEqualizerStudio: () -> Unit = {},
     val onOpenAudioPipeline: () -> Unit = {},
-    val sonataModelsStatus: AndroidSonataModelsStatus? = null,
+    val hfModelsStatus: List<AndroidHfModelStatus> = emptyList(),
     val modelAnalysisCounts: AndroidModelAnalysisCounts? = null,
+    val hfModelsSyncing: Boolean = false,
+    val hfModelsMessage: String? = null,
+    val onSyncHfModels: (Boolean) -> Unit = {},
+    val onDownloadHfModel: (String) -> Unit = {},
 )
 
 @Immutable
@@ -303,9 +306,11 @@ data class SettingsEcosystemBundle(
         lastfm = AndroidLastFmConfig(false, "", "", "", ""),
         listenbrainz = AndroidListenBrainzConfig(false, "", ""),
     ),
+    val lastFmStatus: ScrobbleConnectionStatus = ScrobbleConnectionStatus.Idle,
+    val listenBrainzStatus: ScrobbleConnectionStatus = ScrobbleConnectionStatus.Idle,
     val onSaveScrobbleConfig: (AndroidScrobbleConfig) -> Unit = {},
-    val connectState: ConnectUiState = ConnectUiState(),
-    val onOpenConnect: () -> Unit = {},
+    val onTestLastFm: (apiKey: String, apiSecret: String, sessionKey: String, username: String) -> Unit = { _, _, _, _ -> },
+    val onTestListenBrainz: (token: String, username: String) -> Unit = { _, _ -> },
     val statsSummary: AndroidStatsSummary? = null,
     val onOpenStats: () -> Unit = {},
     val onOpenWatchSync: (() -> Unit)? = null,
@@ -324,7 +329,6 @@ internal enum class SettingsSectionId {
     DOWNLOADS,
     PLAYBACK,
     AI_MODELS,
-    CONNECT,
     SCROBBLING,
     CONTENT_PREFERENCES,
     APPEARANCE,
@@ -356,7 +360,6 @@ internal object SettingsCategoryRegistry {
         SettingsCategory.EXTENSIONS to listOf(SettingsSectionId.EXTENSIONS),
         SettingsCategory.DOWNLOADS to listOf(SettingsSectionId.DOWNLOADS, SettingsSectionId.STORAGE),
         SettingsCategory.INTEGRATIONS to listOf(
-            SettingsSectionId.CONNECT,
             SettingsSectionId.DISCORD,
             SettingsSectionId.SCROBBLING,
         ),
@@ -424,9 +427,9 @@ internal object SettingsCategoryRegistry {
         SearchEntry(
             SettingsSectionId.AI_MODELS,
             arrayOf(
-                "AI", "Models", "Model", "ONNX", "Cadence", "Motif", "Verse",
-                "Automix", "Smart Mix", "Lyrics", "Yapay Zeka", "Söz",
-                "Модели", "ИИ", "Автомикс", "Миксы", "Текст",
+                "AI", "Models", "Model", "ONNX", "CLAP", "Beat This", "Silero", "VAD",
+                "Hugging Face", "Discovery", "Automix", "Smart Mix", "Yapay Zeka",
+                "Модели", "ИИ", "Автомикс", "Миксы",
             ),
         ),
         SearchEntry(
@@ -435,13 +438,6 @@ internal object SettingsCategoryRegistry {
                 "Android Auto", "Car", "Automotive", "Araç", "Araba", "Авто",
                 "Lyrics", "Karaoke", "Shuffle", "DJ", "Bluetooth", "Steering", "Direksiyon",
                 "DHU", "Head unit", "Screen on", "Grid", "Izgara",
-            ),
-        ),
-        SearchEntry(
-            SettingsSectionId.CONNECT,
-            arrayOf(
-                "Connect", "Sonata Connect", "LAN", "PIN", "Transfer",
-                "Aktar", "Передать", "Pair", "Eşleştir",
             ),
         ),
         SearchEntry(
@@ -949,7 +945,6 @@ private fun SettingsRootCategoryList(
         else -> srcStrings.localTracksCount(sources.localTrackCount)
     }
     val integrationsValue = when {
-        ecosystem.connectState.activePeer != null -> ecosystem.connectState.activePeer.deviceName
         ecosystem.discordConnected -> strings.connectedStatus
         ecosystem.scrobbleConfig.lastfm.enabled || ecosystem.scrobbleConfig.listenbrainz.enabled ->
             strings.connectedStatus
@@ -981,11 +976,10 @@ private fun SettingsRootCategoryList(
         }
         else -> "Android Auto"
     }
-    val wearStatusValue = when {
-        connectedWearNodeNames.isNotEmpty() -> connectedWearNodeNames.first()
-        ecosystem.connectState.pairedDeviceIds.isNotEmpty() ->
-            strings.settingsV2.wearPairedCount(ecosystem.connectState.pairedDeviceIds.size)
-        else -> null
+    val wearStatusValue = if (connectedWearNodeNames.isNotEmpty()) {
+        connectedWearNodeNames.first()
+    } else {
+        null
     }
     val coreCategories = listOf(
         SettingsCategory.APPEARANCE,
@@ -1249,8 +1243,10 @@ private fun RenderSettingsSection(
 
         SettingsSectionId.AI_MODELS -> SettingsAiModelsSection(
             settings = settings,
-            modelsStatus = playback.sonataModelsStatus,
+            hfModelsStatus = playback.hfModelsStatus,
             analysisCounts = playback.modelAnalysisCounts,
+            hfModelsSyncing = playback.hfModelsSyncing,
+            hfModelsMessage = playback.hfModelsMessage,
             search = search,
             cardBg = cardBg,
             dividerColor = dividerColor,
@@ -1258,18 +1254,8 @@ private fun RenderSettingsSection(
             secondaryText = secondaryText,
             accentTint = accentTint,
             onUpdateSettings = onUpdateSettings,
-        )
-
-        SettingsSectionId.CONNECT -> ConnectCategoryContent(
-            settings = settings,
-            eco = ecoStrings,
-            connectState = ecosystem.connectState,
-            cardBg = cardBg,
-            dividerColor = dividerColor,
-            primaryText = primaryText,
-            secondaryText = secondaryText,
-            onUpdateSettings = onUpdateSettings,
-            onOpenConnect = ecosystem.onOpenConnect,
+            onSyncHfModels = playback.onSyncHfModels,
+            onDownloadHfModel = playback.onDownloadHfModel,
         )
 
         SettingsSectionId.ANDROID_AUTO -> AndroidAutoCategoryContent(
@@ -1290,12 +1276,16 @@ private fun RenderSettingsSection(
         SettingsSectionId.SCROBBLING -> ScrobblingCategoryContent(
             eco = ecoStrings,
             scrobbleConfig = ecosystem.scrobbleConfig,
+            lastFmStatus = ecosystem.lastFmStatus,
+            listenBrainzStatus = ecosystem.listenBrainzStatus,
             cardBg = cardBg,
             dividerColor = dividerColor,
             primaryText = primaryText,
             secondaryText = secondaryText,
             accentTint = accentTint,
             onSaveScrobbleConfig = ecosystem.onSaveScrobbleConfig,
+            onTestLastFm = ecosystem.onTestLastFm,
+            onTestListenBrainz = ecosystem.onTestListenBrainz,
         )
 
         SettingsSectionId.CONTENT_PREFERENCES -> ContentPreferencesCategoryContent(
@@ -1410,8 +1400,6 @@ private fun RenderSettingsSection(
             strings = strings,
             wearStrings = wearStrings,
             connectedWearNodeNames = connectedWearNodeNames,
-            pairedDevicesCount = ecosystem.connectState.pairedDeviceIds.size,
-            activePeerName = ecosystem.connectState.activePeer?.deviceName,
             cardBg = cardBg,
             dividerColor = dividerColor,
             primaryText = primaryText,
@@ -1427,8 +1415,6 @@ private fun WearOsCategoryContent(
     strings: SonataStrings,
     wearStrings: WearStrings,
     connectedWearNodeNames: List<String>,
-    pairedDevicesCount: Int,
-    activePeerName: String?,
     cardBg: Color,
     dividerColor: Color,
     primaryText: Color,
@@ -1436,21 +1422,12 @@ private fun WearOsCategoryContent(
     accentTint: Color,
     onOpenWatchSync: (() -> Unit)?,
 ) {
-    val statusDetail = when {
-        connectedWearNodeNames.isNotEmpty() ->
-            strings.settingsV2.wearDataLayerActive(connectedWearNodeNames.joinToString(", "))
-        !activePeerName.isNullOrBlank() ->
-            strings.settingsV2.wearDataLayerActive(activePeerName)
-        pairedDevicesCount > 0 ->
-            strings.settingsV2.wearPairedCount(pairedDevicesCount)
-        else ->
-            strings.settingsV2.wearNotPaired
+    val statusDetail = if (connectedWearNodeNames.isNotEmpty()) {
+        strings.settingsV2.wearDataLayerActive(connectedWearNodeNames.joinToString(", "))
+    } else {
+        strings.settingsV2.wearNotPaired
     }
-    val statusValue = when {
-        connectedWearNodeNames.isNotEmpty() -> connectedWearNodeNames.first()
-        pairedDevicesCount > 0 -> pairedDevicesCount.toString()
-        else -> null
-    }
+    val statusValue = connectedWearNodeNames.firstOrNull()
     SettingsGroup(
         cardBg = cardBg,
         dividerColor = dividerColor,

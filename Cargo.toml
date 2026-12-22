@@ -14,7 +14,7 @@ default-members = ["crates/sonata-tui"]
 [workspace.package]
 version = "1.2.3"
 edition = "2021"
-license = "GPL-3.0-only"
+license = "MIT OR Apache-2.0"
 repository = "https://github.com/MehmetCanWT/sonata"
 
 [workspace.dependencies]

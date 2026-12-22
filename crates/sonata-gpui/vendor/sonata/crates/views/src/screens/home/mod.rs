@@ -1,3 +1,5 @@
+mod mixes;
+
 use std::rc::Rc;
 
 use crate::chrome::Chrome;
@@ -210,6 +212,13 @@ impl Render for HomeView {
         let picks = Lazy::new("home-quick-picks", move |_, cx| {
             view.update(cx, |this, cx| this.quick_picks(available, cx))
         });
+        let show_mixes = {
+            let home = self.home.read(cx);
+            !home.personal_mixes().is_empty()
+                || home.mixes_loading()
+                || home.discovery_sync_inflight()
+        };
+        let mixes_section = show_mixes.then(|| mixes::render_section(self, available, cx));
         let sections = self.home.read(cx).sections();
         let feeding = self.home.read(cx).is_feeding();
         let width = self.width.get();
@@ -230,6 +239,7 @@ impl Render for HomeView {
                     .flex()
                     .flex_col()
                     .gap_8()
+                    .when_some(mixes_section, |this, section| this.child(section))
                     .child(ui::held("home-quick-picks", picks))
                     .children(shelves),
             )

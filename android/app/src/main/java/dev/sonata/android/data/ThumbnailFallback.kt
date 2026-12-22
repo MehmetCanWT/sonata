@@ -12,10 +12,12 @@ import coil3.request.ImageResult
 import coil3.request.SuccessResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -42,6 +44,15 @@ object SonataThumbnailInterceptor : Interceptor {
     private const val MAX_MEMO_ENTRIES = 4096
     private const val DEEZER_EMPTY_MD5 = "d41d8cd98f00b204e9800998ecf8427e"
     private const val ITUNES_SYNTHETIC_SCHEME = "sonata-itunes://"
+    private val VALID_ARTWORK_SCHEMES = arrayOf(
+        "http://",
+        "https://",
+        "content://",
+        "file://",
+        "android.resource://",
+        ITUNES_SYNTHETIC_SCHEME,
+    )
+    private val fallbackScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     internal data class TrackArtHint(
         val title: String,
@@ -99,8 +110,33 @@ object SonataThumbnailInterceptor : Interceptor {
         "mqdefault.jpg",
     )
 
+    private val ITUNES_SIZE_REGEX = Regex(
+        "/\\d+x\\d+(bb|cc)(?=\\.[a-zA-Z0-9]+(?:[?#]|$))",
+        RegexOption.IGNORE_CASE,
+    )
+
+    fun isUsableArtworkUrl(raw: String?): Boolean {
+        val trimmed = raw?.trim() ?: return false
+        if (trimmed.isEmpty()) return false
+        val lower = trimmed.lowercase(Locale.ROOT)
+        if (lower == "none" ||
+            lower == "null" ||
+            lower == "n/a" ||
+            lower == "undefined" ||
+            lower == "about:blank"
+        ) {
+            return false
+        }
+        if (lower.contains(DEEZER_EMPTY_MD5) || lower.contains("/images/cover//")) {
+            return false
+        }
+        return VALID_ARTWORK_SCHEMES.any { scheme ->
+            lower.startsWith(scheme) && lower.length > scheme.length
+        }
+    }
+
     fun registerTrackHint(track: AndroidTrack) {
-        val rawUrl = track.thumbnailUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val rawUrl = track.thumbnailUrl?.trim()?.takeIf(::isUsableArtworkUrl) ?: return
         val hint = buildTrackHint(track) ?: return
         registerUrlHint(rawUrl, hint)
     }
@@ -112,7 +148,7 @@ object SonataThumbnailInterceptor : Interceptor {
     }
 
     fun registerCardHint(card: AndroidHomeCard) {
-        val rawUrl = card.thumbnailUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val rawUrl = card.thumbnailUrl?.trim()?.takeIf(::isUsableArtworkUrl) ?: return
         val hint = buildCardHint(card) ?: return
         registerUrlHint(rawUrl, hint)
     }
@@ -124,15 +160,10 @@ object SonataThumbnailInterceptor : Interceptor {
     }
 
     /**
-     * Returns the track's URL when present, or a synthetic `sonata-itunes://` URI
-     * so tracks with missing metadata covers on any platform still resolve via iTunes.
+     * Builds and caches a synthetic `sonata-itunes://track/...` URI even when [track.thumbnailUrl]
+     * is non-empty, allowing screens such as Now Playing to force Apple Music / iTunes fallback.
      */
-    fun effectiveCoverUrl(track: AndroidTrack): String? {
-        val raw = track.thumbnailUrl?.trim()?.takeIf { it.isNotEmpty() }
-        if (raw != null) {
-            registerTrackHint(track)
-            return raw
-        }
+    fun syntheticFallbackUrlFor(track: AndroidTrack): String? {
         val hint = buildTrackHint(track) ?: return null
         val synth = buildSyntheticUrl(artist = hint.artist, title = hint.title, isAlbum = false)
         putBounded(syntheticHints, synth, hint)
@@ -140,11 +171,24 @@ object SonataThumbnailInterceptor : Interceptor {
     }
 
     /**
-     * Returns the home/catalog card's URL when present, or a synthetic `sonata-itunes://` URI
+     * Returns the track's URL when usable, or a synthetic `sonata-itunes://` URI
+     * so tracks with missing or placeholder metadata covers still resolve via iTunes.
+     */
+    fun effectiveCoverUrl(track: AndroidTrack): String? {
+        val raw = track.thumbnailUrl?.trim()?.takeIf(::isUsableArtworkUrl)
+        if (raw != null) {
+            registerTrackHint(track)
+            return raw
+        }
+        return syntheticFallbackUrlFor(track)
+    }
+
+    /**
+     * Returns the home/catalog card's URL when usable, or a synthetic `sonata-itunes://` URI
      * when its underlying track/album metadata allows resolving an iTunes cover.
      */
     fun effectiveCardCoverUrl(card: AndroidHomeCard): String? {
-        val raw = card.thumbnailUrl?.trim()?.takeIf { it.isNotEmpty() }
+        val raw = card.thumbnailUrl?.trim()?.takeIf(::isUsableArtworkUrl)
         if (raw != null) {
             registerCardHint(card)
             return raw
@@ -305,9 +349,7 @@ object SonataThumbnailInterceptor : Interceptor {
         val memoized = failedFallbacks[normalized]
         val initialUrl = memoized ?: normalized
         val isSyntheticItunes = initialUrl.startsWith(ITUNES_SYNTHETIC_SCHEME, ignoreCase = true)
-        val isKnownPlaceholderUrl = isSyntheticItunes ||
-            initialUrl.contains(DEEZER_EMPTY_MD5, ignoreCase = true) ||
-            initialUrl.contains("/images/cover//", ignoreCase = true)
+        val isKnownPlaceholderUrl = isSyntheticItunes || !isUsableArtworkUrl(initialUrl)
 
         var initialResult: ImageResult? = null
         if (!isKnownPlaceholderUrl) {
@@ -318,40 +360,43 @@ object SonataThumbnailInterceptor : Interceptor {
             }
             initialResult = chain.withRequest(initialReq).proceed()
 
-            // Self-heal stale disk cache entries if Deezer previously stored its empty gray icon.
-            if (initialResult is SuccessResult &&
-                initialUrl.contains("dzcdn.net/images/cover/", ignoreCase = true) &&
-                !verifiedHealthyDzcdn.containsKey(initialUrl)
-            ) {
-                val diskHit = initialResult.dataSource == DataSource.DISK
-                val bmp = (initialResult.image as? BitmapImage)?.bitmap
-                if (diskHit && bmp != null && isDeezerPlaceholderBitmap(bmp)) {
-                    runCatching {
-                        val loader = SingletonImageLoader.get(chain.request.context)
-                        loader.diskCache?.remove(initialUrl)
-                        loader.diskCache?.remove(originalData)
-                        chain.request.memoryCacheKey?.let { key ->
-                            loader.memoryCache?.remove(coil3.memory.MemoryCache.Key(key))
+            // Reject null/tiny bitmaps, YouTube 120x90 deleted stubs, and Deezer gray placeholders
+            // on both DISK and NETWORK responses.
+            if (initialResult is SuccessResult) {
+                val isDzcdn = initialUrl.contains("dzcdn.net/images/cover/", ignoreCase = true)
+                val checkDeezerPixels = isDzcdn && !verifiedHealthyDzcdn.containsKey(initialUrl)
+                val badReason = isPlaceholderSuccess(initialUrl, initialResult, checkDeezerPixels)
+                if (badReason != null) {
+                    val diskHit = initialResult.dataSource == DataSource.DISK
+                    val isDeezerStub = badReason == DEEZER_PLACEHOLDER_REASON
+                    if (diskHit) {
+                        evictCachedEntry(chain, initialUrl, originalData)
+                        if (isDeezerStub) {
+                            val networkVerifyReq = chain.request.newBuilder()
+                                .data(initialUrl)
+                                .diskCachePolicy(CachePolicy.DISABLED)
+                                .memoryCachePolicy(CachePolicy.DISABLED)
+                                .build()
+                            val verifiedResult = chain.withRequest(networkVerifyReq).proceed()
+                            if (verifiedResult is SuccessResult &&
+                                isPlaceholderSuccess(initialUrl, verifiedResult, checkDeezerPixels = true) == null
+                            ) {
+                                putBounded(verifiedHealthyDzcdn, initialUrl, true)
+                                return verifiedResult
+                            }
                         }
                     }
-                    val networkVerifyReq = chain.request.newBuilder()
-                        .data(initialUrl)
-                        .diskCachePolicy(CachePolicy.DISABLED)
-                        .memoryCachePolicy(CachePolicy.DISABLED)
-                        .build()
-                    val verifiedResult = chain.withRequest(networkVerifyReq).proceed()
-                    if (verifiedResult is SuccessResult) {
-                        putBounded(verifiedHealthyDzcdn, initialUrl, true)
-                        return verifiedResult
-                    }
-                    initialResult = verifiedResult
+                    initialResult = ErrorResult(
+                        image = null,
+                        request = initialReq,
+                        throwable = IllegalStateException(badReason),
+                    )
                 } else {
-                    putBounded(verifiedHealthyDzcdn, initialUrl, true)
+                    if (isDzcdn) {
+                        putBounded(verifiedHealthyDzcdn, initialUrl, true)
+                    }
+                    return initialResult
                 }
-            }
-
-            if (initialResult is SuccessResult) {
-                return initialResult
             }
         }
 
@@ -360,16 +405,19 @@ object SonataThumbnailInterceptor : Interceptor {
         for (fallbackUrl in candidates) {
             val fallbackReq = chain.request.newBuilder().data(fallbackUrl).build()
             val nextResult = chain.withRequest(fallbackReq).proceed()
-            if (nextResult is SuccessResult) {
+            if (nextResult is SuccessResult &&
+                isPlaceholderSuccess(fallbackUrl, nextResult, checkDeezerPixels = false) == null
+            ) {
                 putBounded(failedFallbacks, normalized, fallbackUrl)
                 return nextResult
             }
         }
 
-        // 2. Multi-API fallback (Rust core / Deezer -> iTunes -> MusicBrainz/CAA) only on missing/failed cover
+        // 2. Multi-API fallback (Rust core / Deezer <-> iTunes) only on missing/failed cover
         val hint = findHint(originalData) ?: findHint(normalized)
         if (hint != null) {
-            val fallbackUrl = resolveFallbackCoverCached(hint)
+            val failedFromDeezer = initialUrl.contains("dzcdn.net", ignoreCase = true)
+            val fallbackUrl = resolveFallbackCoverCached(hint, failedFromDeezer = failedFromDeezer)
             if (fallbackUrl != null && fallbackUrl != initialUrl) {
                 val fallbackReq = chain.request.newBuilder().data(fallbackUrl).build()
                 val nextResult = chain.withRequest(fallbackReq).proceed()
@@ -380,15 +428,48 @@ object SonataThumbnailInterceptor : Interceptor {
             }
         }
 
-        return initialResult ?: if (isKnownPlaceholderUrl) {
-            ErrorResult(
-                image = null,
-                request = chain.request,
-                throwable = IllegalStateException("Artwork placeholder or unresolved fallback cover: $initialUrl"),
-            )
-        } else {
-            chain.proceed()
+        return initialResult ?: ErrorResult(
+            image = null,
+            request = chain.request,
+            throwable = IllegalStateException("Artwork placeholder or unresolved fallback cover: $initialUrl"),
+        )
+    }
+
+    private const val DEEZER_PLACEHOLDER_REASON = "Deezer empty placeholder bitmap"
+
+    private fun evictCachedEntry(chain: Interceptor.Chain, initialUrl: String, originalData: String) {
+        runCatching {
+            val loader = SingletonImageLoader.get(chain.request.context)
+            loader.diskCache?.remove(initialUrl)
+            loader.diskCache?.remove(originalData)
+            chain.request.memoryCacheKey?.let { key ->
+                loader.memoryCache?.remove(coil3.memory.MemoryCache.Key(key))
+            }
         }
+    }
+
+    private fun isPlaceholderSuccess(
+        url: String,
+        result: SuccessResult,
+        checkDeezerPixels: Boolean,
+    ): String? {
+        val img: coil3.Image? = result.image
+        if (img == null) return "Null artwork image"
+        val bmp = (img as? BitmapImage)?.bitmap
+        val w = bmp?.width ?: img.width
+        val h = bmp?.height ?: img.height
+        if (w <= 4 || h <= 4) return "Tiny/blank artwork bitmap (${w}x${h})"
+        val isYtHost = url.contains("ytimg.com", ignoreCase = true) ||
+            url.contains("img.youtube.com", ignoreCase = true)
+        if (isYtHost && w == 120 && h == 90) return "YouTube 120x90 placeholder stub"
+        if (checkDeezerPixels &&
+            url.contains("dzcdn.net/images/cover/", ignoreCase = true) &&
+            bmp != null &&
+            isDeezerPlaceholderBitmap(bmp)
+        ) {
+            return DEEZER_PLACEHOLDER_REASON
+        }
+        return null
     }
 
     internal fun findHint(url: String): TrackArtHint? =
@@ -464,7 +545,10 @@ object SonataThumbnailInterceptor : Interceptor {
         return resolveFallbackCoverCached(hint)
     }
 
-    private suspend fun resolveFallbackCoverCached(hint: TrackArtHint): String? {
+    private suspend fun resolveFallbackCoverCached(
+        hint: TrackArtHint,
+        failedFromDeezer: Boolean = false,
+    ): String? {
         val cacheKey = buildString {
             append(if (hint.isAlbumCard) "a|" else "s|")
             append(normWords(hint.artist))
@@ -477,9 +561,12 @@ object SonataThumbnailInterceptor : Interceptor {
                 append(normWords(stripModifiers(hint.album)))
             }
         }
-        appleCovers[cacheKey]?.let { return it }
+        val cached = appleCovers[cacheKey]
+        if (cached != null && !(failedFromDeezer && cached.contains("dzcdn.net", ignoreCase = true))) {
+            return cached
+        }
         val negUntil = negativeLookups[cacheKey]
-        if (negUntil != null && System.currentTimeMillis() < negUntil) return null
+        if (!failedFromDeezer && negUntil != null && System.currentTimeMillis() < negUntil) return null
 
         val existing = inFlightFallbacks[cacheKey]
         if (existing != null) return existing.await()
@@ -488,42 +575,54 @@ object SonataThumbnailInterceptor : Interceptor {
         val prev = inFlightFallbacks.putIfAbsent(cacheKey, created)
         if (prev != null) return prev.await()
 
-        return try {
-            val sawTransient = AtomicBoolean(false)
-            val resolved = appleRequests.withPermit {
-                val rustUrl = rustFallbackResolver?.let { resolver ->
-                    try {
-                        resolver(hint)
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (err: Exception) {
-                        if (err is IOException) sawTransient.set(true)
+        // Decouple network lookup from caller scope so fast-scroll cancellations do not poison shared waiters.
+        fallbackScope.launch {
+            try {
+                val sawTransient = AtomicBoolean(false)
+                val resolved = appleRequests.withPermit {
+                    val rustUrl = if (!failedFromDeezer) {
+                        rustFallbackResolver?.let { resolver ->
+                            try {
+                                resolver(hint)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (err: Exception) {
+                                if (err is IOException) sawTransient.set(true)
+                                null
+                            }
+                        }
+                    } else {
                         null
                     }
-                }
-                rustUrl?.takeIf { it.isNotBlank() && !it.contains(DEEZER_EMPTY_MD5, ignoreCase = true) }
-                    ?: withContext(Dispatchers.IO) {
+                    rustUrl?.trim()?.takeIf {
+                        isUsableArtworkUrl(it) &&
+                            !it.startsWith(ITUNES_SYNTHETIC_SCHEME, ignoreCase = true)
+                    } ?: run {
                         val onTransient = { sawTransient.set(true) }
-                        queryDeezerCover(hint, onTransient) ?: queryItunesCover(hint, onTransient)
+                        if (failedFromDeezer) {
+                            queryItunesCover(hint, onTransient) ?: queryDeezerCover(hint, onTransient)
+                        } else {
+                            queryDeezerCover(hint, onTransient) ?: queryItunesCover(hint, onTransient)
+                        }
                     }
+                }
+                if (resolved != null) {
+                    putBounded(appleCovers, cacheKey, resolved)
+                    negativeLookups.remove(cacheKey)
+                } else if (!sawTransient.get()) {
+                    putBounded(negativeLookups, cacheKey, System.currentTimeMillis() + NEGATIVE_TTL_MS)
+                }
+                created.complete(resolved)
+            } catch (cancelled: CancellationException) {
+                created.complete(null)
+                throw cancelled
+            } catch (_: Exception) {
+                created.complete(null)
+            } finally {
+                inFlightFallbacks.remove(cacheKey, created)
             }
-            if (resolved != null) {
-                putBounded(appleCovers, cacheKey, resolved)
-                negativeLookups.remove(cacheKey)
-            } else if (!sawTransient.get()) {
-                putBounded(negativeLookups, cacheKey, System.currentTimeMillis() + NEGATIVE_TTL_MS)
-            }
-            created.complete(resolved)
-            resolved
-        } catch (cancelled: CancellationException) {
-            created.complete(null)
-            throw cancelled
-        } catch (_: Exception) {
-            created.complete(null)
-            null
-        } finally {
-            inFlightFallbacks.remove(cacheKey, created)
         }
+        return created.await()
     }
 
     private fun extractDeezerTrackId(trackId: String): String? {
@@ -534,9 +633,7 @@ object SonataThumbnailInterceptor : Interceptor {
 
     private fun extractDeezerCoverUrl(artObj: JSONObject): String? {
         val rawCover = artObj.optString("cover_xl").ifBlank { artObj.optString("cover_big") }.trim()
-        return if (rawCover.startsWith("https://") &&
-            !rawCover.contains(DEEZER_EMPTY_MD5, ignoreCase = true)
-        ) {
+        return if (rawCover.startsWith("https://", ignoreCase = true) && isUsableArtworkUrl(rawCover)) {
             rawCover.replace("e-cdns-images.dzcdn.net", "cdn-images.dzcdn.net")
         } else {
             null
@@ -759,8 +856,11 @@ object SonataThumbnailInterceptor : Interceptor {
 
     internal fun isAppleArtwork(url: String): Boolean {
         val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return false
-        return uri.scheme == "https" && uri.userInfo == null &&
-            uri.host?.endsWith(".mzstatic.com", ignoreCase = true) == true
+        val host = uri.host ?: return false
+        return uri.scheme.equals("https", ignoreCase = true) &&
+            uri.userInfo == null &&
+            (host.equals("mzstatic.com", ignoreCase = true) ||
+                host.endsWith(".mzstatic.com", ignoreCase = true))
     }
 
     internal fun matchesAppleCandidate(
@@ -787,8 +887,18 @@ object SonataThumbnailInterceptor : Interceptor {
     }
 
     private fun upscaleItunesArtwork(url: String): String {
-        val https = if (url.startsWith("http://")) url.replaceFirst("http://", "https://") else url
-        return https.replace("100x100bb", "1200x1200bb")
+        val https = if (url.startsWith("http://", ignoreCase = true)) {
+            "https://" + url.substring("http://".length)
+        } else {
+            url
+        }
+        return if (https.contains("100x100bb", ignoreCase = true)) {
+            https.replace("100x100bb", "1200x1200bb", ignoreCase = true)
+        } else if (ITUNES_SIZE_REGEX.containsMatchIn(https)) {
+            ITUNES_SIZE_REGEX.replaceFirst(https, "/1200x1200$1")
+        } else {
+            https
+        }
     }
 
     internal fun stripModifiers(title: String): String =

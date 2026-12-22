@@ -83,24 +83,16 @@ import dev.sonata.android.ui.sonataThemeAccent
 import kotlinx.coroutines.delay
 import uniffi.sonata_android.AndroidLyricLine
 
-private val ConnectPillGreen = Color(0xFF34C759)
-
 @Composable
 internal fun NowPlayingTopHandleAndModeBar(
     topHandleStripHeight: Dp,
     showModePill: Boolean,
     videoModeEnabled: Boolean,
     videoLoading: Boolean,
-    connectDeviceName: String? = null,
-    onOpenConnectDevices: () -> Unit = {},
     onDismiss: () -> Unit,
     onSelectMusic: () -> Unit,
     onSelectVideo: () -> Unit,
 ) {
-    val extras = LocalNowPlayingExtras.current
-    val eco = remember(extras.settings.appLanguage) {
-        ecosystemStrings(extras.settings.appLanguage)
-    }
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -116,43 +108,6 @@ internal fun NowPlayingTopHandleAndModeBar(
                 .background(Color.White.copy(alpha = 0.45f))
                 .clickable(onClick = onDismiss),
         )
-    }
-
-    if (!connectDeviceName.isNullOrBlank()) {
-        Spacer(Modifier.height(4.dp))
-        Row(
-            modifier = Modifier
-                .adaptiveLiquidGlass(
-                    shape = CapsulePillShape,
-                    surfaceTint = ConnectPillGreen.copy(alpha = 0.22f),
-                    fallbackColor = ConnectPillGreen.copy(alpha = 0.20f),
-                )
-                .clip(CapsulePillShape)
-                .clickable(onClick = onOpenConnectDevices)
-                .padding(horizontal = 12.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(ConnectPillGreen),
-            )
-            Icon(
-                imageVector = SonataIcons.Wifi,
-                contentDescription = eco.connectDevicesTitle,
-                tint = ConnectPillGreen,
-                modifier = Modifier.size(14.dp),
-            )
-            Text(
-                text = eco.connectPlayingOn(connectDeviceName),
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
     }
 
     if (showModePill) {
@@ -180,10 +135,6 @@ internal fun NowPlayingActionRowBlock(
     onOpenSettings: () -> Unit,
 ) {
     val extras = LocalNowPlayingExtras.current
-    val eco = remember(extras.settings.appLanguage) {
-        ecosystemStrings(extras.settings.appLanguage)
-    }
-    val remoteConnected = !extras.connectDeviceName.isNullOrBlank()
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -275,18 +226,6 @@ internal fun NowPlayingActionRowBlock(
                     modifier = Modifier.size(23.dp),
                 )
             }
-        }
-
-        ActionCutoutTile(
-            active = remoteConnected,
-            onClick = extras.onOpenConnectDevices,
-        ) {
-            Icon(
-                imageVector = SonataIcons.Wifi,
-                contentDescription = eco.connectDevicesTitle,
-                tint = if (remoteConnected) ConnectPillGreen else Color.White,
-                modifier = Modifier.size(22.dp),
-            )
         }
 
         ActionCutoutTile(
@@ -545,43 +484,6 @@ internal fun NowPlayingScrubberAndTransportBlock(
                 modifier = Modifier
                     .size(sideIconSize)
                     .graphicsLayer { scaleY = 0.85f },
-            )
-        }
-    }
-
-    val extras = LocalNowPlayingExtras.current
-    val remoteVolume = extras.connectRemoteVolume
-    if (!extras.connectDeviceName.isNullOrBlank() && remoteVolume != null) {
-        val eco = remember(extras.settings.appLanguage) {
-            ecosystemStrings(extras.settings.appLanguage)
-        }
-        var volumeDraft by remember(remoteVolume) {
-            mutableFloatStateOf(remoteVolume.coerceIn(0f, 1f))
-        }
-        Spacer(Modifier.height(if (compactTransport) 4.dp else 8.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(
-                imageVector = SonataIcons.GraphicEq,
-                contentDescription = eco.connectRemoteVolume,
-                tint = ConnectPillGreen,
-                modifier = Modifier.size(16.dp),
-            )
-            Slider(
-                value = volumeDraft,
-                onValueChange = { volumeDraft = it },
-                onValueChangeFinished = { extras.onSetConnectVolume(volumeDraft) },
-                modifier = Modifier
-                    .weight(1f)
-                    .height(28.dp),
-                colors = SliderDefaults.colors(
-                    thumbColor = Color.White,
-                    activeTrackColor = ConnectPillGreen,
-                    inactiveTrackColor = Color.White.copy(alpha = 0.24f),
-                ),
             )
         }
     }

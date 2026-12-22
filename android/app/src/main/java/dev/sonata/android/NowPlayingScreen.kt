@@ -117,6 +117,7 @@ import dev.sonata.android.data.CanvasMedia
 import dev.sonata.android.data.DesignTheme
 import dev.sonata.android.data.PlayerBackdropMode
 import dev.sonata.android.data.SonataSettingsState
+import dev.sonata.android.data.SonataThumbnailInterceptor
 import dev.sonata.android.data.rememberResolvedLyricFont
 import dev.sonata.android.ui.lyrics.EnhancedLyricsPanel
 import dev.sonata.android.ui.lyrics.LyricShareLineItem
@@ -153,10 +154,7 @@ internal data class NowPlayingExtras(
     val sleepTimerRemaining: Int? = null,
     val activeLyricsSource: String = "",
     val trackLyricOffsetMs: Long = 0L,
-    val connectDeviceName: String? = null,
-    val connectRemoteVolume: Float? = null,
-    val onOpenConnectDevices: () -> Unit = {},
-    val onSetConnectVolume: (Float) -> Unit = {},
+    val onOpenAudioOutput: () -> Unit = {},
     val onDownloadTrack: () -> Unit = {},
     val onOpenAudioControls: () -> Unit = {},
     val onOpenSleepTimer: () -> Unit = {},
@@ -196,10 +194,7 @@ internal fun NowPlayingScreen(
     trackLyricOffsetMs: Long,
     clock: PlaybackClockState,
     mixingState: MixingVisualState = MixingVisualState(),
-    connectDeviceName: String? = null,
-    connectRemoteVolume: Float? = null,
-    onOpenConnectDevices: () -> Unit = {},
-    onSetConnectVolume: (Float) -> Unit = {},
+    onOpenAudioOutput: () -> Unit = {},
     onToggleLyrics: () -> Unit,
     onToggleStar: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -254,8 +249,6 @@ internal fun NowPlayingScreen(
         sleepTimerRemaining,
         activeLyricsSource,
         trackLyricOffsetMs,
-        connectDeviceName,
-        connectRemoteVolume,
     ) {
         NowPlayingExtras(
             trackId = track.id,
@@ -266,10 +259,7 @@ internal fun NowPlayingScreen(
             sleepTimerRemaining = sleepTimerRemaining,
             activeLyricsSource = activeLyricsSource,
             trackLyricOffsetMs = trackLyricOffsetMs,
-            connectDeviceName = connectDeviceName,
-            connectRemoteVolume = connectRemoteVolume,
-            onOpenConnectDevices = onOpenConnectDevices,
-            onSetConnectVolume = onSetConnectVolume,
+            onOpenAudioOutput = onOpenAudioOutput,
             onDownloadTrack = onDownloadTrack,
             onOpenAudioControls = onOpenAudioControls,
             onOpenSleepTimer = onOpenSleepTimer,
@@ -302,8 +292,7 @@ internal fun NowPlayingScreen(
                 trackLyricOffsetMs = trackLyricOffsetMs,
                 clock = clock,
                 mixingState = mixingState,
-                connectDeviceName = connectDeviceName,
-                onOpenConnectDevices = onOpenConnectDevices,
+                onOpenAudioOutput = onOpenAudioOutput,
                 onToggleLyrics = onToggleLyrics,
                 onToggleStar = onToggleStar,
                 onTogglePlayPause = onTogglePlayPause,
@@ -355,8 +344,7 @@ internal fun NowPlayingScreen(
                 trackLyricOffsetMs = trackLyricOffsetMs,
                 clock = clock,
                 mixingState = mixingState,
-                connectDeviceName = connectDeviceName,
-                onOpenConnectDevices = onOpenConnectDevices,
+                onOpenAudioOutput = onOpenAudioOutput,
                 onToggleLyrics = onToggleLyrics,
                 onToggleStar = onToggleStar,
                 onTogglePlayPause = onTogglePlayPause,
@@ -516,10 +504,32 @@ internal fun NowPlayingScreen(
             }
         }
     }
-    val heroUrl = remember(track.id, track.thumbnailUrl) { track.effectiveArtworkAt(PLAYER_ART_PX) }
-    val heroPlaceholderKey = remember(track.id, track.thumbnailUrl) {
-        artworkMemoryCacheKey(track.effectiveArtworkAt(CARD_ART_PX), 360, 360)
-            ?: artworkMemoryCacheKey(track.effectiveArtworkAt(ROW_ART_PX), ROW_ART_PX, ROW_ART_PX)
+    val primaryHeroUrl = remember(track.id, track.thumbnailUrl) { track.effectiveArtworkAt(PLAYER_ART_PX) }
+    val syntheticFallbackUrl = remember(track.id, track.thumbnailUrl) {
+        SonataThumbnailInterceptor.syntheticFallbackUrlFor(track)
+    }
+    var fallbackStage by remember(track.id, track.thumbnailUrl) { mutableIntStateOf(0) }
+    val onArtworkError: () -> Unit = remember(primaryHeroUrl, syntheticFallbackUrl) {
+        {
+            fallbackStage = when (fallbackStage) {
+                0 -> if (syntheticFallbackUrl != null && syntheticFallbackUrl != primaryHeroUrl) 1 else 2
+                1 -> 2
+                else -> 2
+            }
+        }
+    }
+    val heroUrl = when (fallbackStage) {
+        0 -> primaryHeroUrl
+        1 -> syntheticFallbackUrl
+        else -> null
+    }
+    val heroPlaceholderKey = remember(track.id, track.thumbnailUrl, fallbackStage) {
+        if (fallbackStage == 0) {
+            artworkMemoryCacheKey(track.effectiveArtworkAt(CARD_ART_PX), 360, 360)
+                ?: artworkMemoryCacheKey(track.effectiveArtworkAt(ROW_ART_PX), ROW_ART_PX, ROW_ART_PX)
+        } else {
+            null
+        }
     }
     val heroRequest = rememberArtworkRequest(heroUrl, 1024, 1024, placeholderKey = heroPlaceholderKey)
     val hasArtwork = heroRequest != null
@@ -679,6 +689,7 @@ internal fun NowPlayingScreen(
                         model = heroRequest,
                         contentDescription = track.title,
                         contentScale = ContentScale.Crop,
+                        onError = { onArtworkError() },
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else {
@@ -755,8 +766,6 @@ internal fun NowPlayingScreen(
                 showModePill = videoState.musicVideoCandidate != null || videoState.videoModeEnabled,
                 videoModeEnabled = videoState.videoModeEnabled,
                 videoLoading = videoState.videoLoading,
-                connectDeviceName = connectDeviceName,
-                onOpenConnectDevices = onOpenConnectDevices,
                 onDismiss = onDismiss,
                 onSelectMusic = onDisableVideoMode,
                 onSelectVideo = {
@@ -790,8 +799,10 @@ internal fun NowPlayingScreen(
                     showQueue = showQueue,
                     isLiked = isLiked,
                     elevatedColor = palette.elevated,
+                    washColor = palette.wash,
                     heroRequest = heroRequest,
                     hasArtwork = hasArtwork,
+                    onArtworkError = onArtworkError,
                     coverScale = coverScale,
                     smoothClockMs = effectiveLyricClockMs,
                     screenWidth = screenWidth,
@@ -843,7 +854,7 @@ internal fun NowPlayingScreen(
                         isSelectingLyricsToShare = false
                         selectedShareLines = chosen
                     },
-                    onOpenAudioOutput = onOpenConnectDevices,
+                    onOpenAudioOutput = onOpenAudioOutput,
                     onOpenLyricsProviderPicker = { showLyricsProviderPicker = true },
                     modifier = Modifier.weight(1f),
                 )
@@ -859,8 +870,10 @@ internal fun NowPlayingScreen(
                     panelOpen = panelOpen,
                     isLiked = isLiked,
                     elevatedColor = palette.elevated,
+                    washColor = palette.wash,
                     heroRequest = heroRequest,
                     hasArtwork = hasArtwork,
+                    onArtworkError = onArtworkError,
                     coverScale = coverScale,
                     smoothClockMs = effectiveLyricClockMs,
                     playerMaxWidth = playerMaxWidth,
@@ -918,7 +931,7 @@ internal fun NowPlayingScreen(
                         isSelectingLyricsToShare = false
                         selectedShareLines = chosen
                     },
-                    onOpenAudioOutput = onOpenConnectDevices,
+                    onOpenAudioOutput = onOpenAudioOutput,
                     onOpenLyricsProviderPicker = { showLyricsProviderPicker = true },
                     modifier = Modifier.weight(1f),
                 )
@@ -939,13 +952,11 @@ internal fun NowPlayingScreen(
             sleepTimerRemaining = sleepTimerRemaining,
             trackLyricOffsetMs = trackLyricOffsetMs,
             audioPipelineSummary = audioPipelineSummary,
-            connectDeviceName = connectDeviceName,
             nowPlayingBackdrop = nowPlayingBackdrop,
             showPlayerOptions = showPlayerOptions,
             showVideoWarningDialog = showVideoWarningDialog,
             showVideoQualityDialog = showVideoQualityDialog,
             onDismissOptions = { showPlayerOptions = false },
-            onOpenConnectDevices = onOpenConnectDevices,
             onToggleStar = onToggleStar,
             onAddToPlaylist = onAddToPlaylist,
             onShareInApp = onShareInApp,
@@ -1065,7 +1076,7 @@ internal fun MixingStatusPill(
                     .padding(horizontal = 6.dp, vertical = 2.dp),
             ) {
                 Text(
-                    text = strings.mixingCadenceBadge,
+                    text = strings.mixingBeatThisBadge,
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                     color = Color.White.copy(alpha = 0.92f),
                     maxLines = 1,
@@ -1118,8 +1129,10 @@ internal fun NowPlayingLandscapeLayout(
     showQueue: Boolean,
     isLiked: Boolean,
     elevatedColor: Color,
+    washColor: Color = elevatedColor,
     heroRequest: coil3.request.ImageRequest?,
     hasArtwork: Boolean,
+    onArtworkError: () -> Unit = {},
     coverScale: Float,
     smoothClockMs: State<Long>,
     screenWidth: Dp,
@@ -1234,15 +1247,23 @@ internal fun NowPlayingLandscapeLayout(
                             model = heroRequest,
                             contentDescription = track.title,
                             contentScale = ContentScale.Crop,
+                            onError = { onArtworkError() },
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else {
-                        Icon(
-                            imageVector = SonataIcons.MusicNote,
-                            contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.45f),
-                            modifier = Modifier.size(84.dp),
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(washColor),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = SonataIcons.MusicNote,
+                                contentDescription = null,
+                                tint = Color.White.copy(alpha = 0.45f),
+                                modifier = Modifier.size(84.dp),
+                            )
+                        }
                     }
                     if (extras.settings.animatedArtwork &&
                         extras.currentCanvas != null &&
@@ -1295,7 +1316,6 @@ internal fun NowPlayingLandscapeLayout(
                 NowPlayingCleanBottomBar(
                     showLyrics = lyricsState.showLyrics,
                     showQueue = showQueue,
-                    connectDeviceName = landscapeExtras.connectDeviceName,
                     userDisplayName = landscapeExtras.settings.userDisplayName,
                     compact = activePane != 0 || compactLandscape,
                     onToggleLyrics = onToggleLyrics,
@@ -1525,8 +1545,10 @@ internal fun NowPlayingPortraitLayout(
     panelOpen: Boolean,
     isLiked: Boolean,
     elevatedColor: Color,
+    washColor: Color = elevatedColor,
     heroRequest: coil3.request.ImageRequest?,
     hasArtwork: Boolean,
+    onArtworkError: () -> Unit = {},
     coverScale: Float,
     smoothClockMs: State<Long>,
     playerMaxWidth: Dp,
@@ -1806,15 +1828,23 @@ internal fun NowPlayingPortraitLayout(
                                             model = heroRequest,
                                             contentDescription = track.title,
                                             contentScale = ContentScale.Crop,
+                                            onError = { onArtworkError() },
                                             modifier = Modifier.fillMaxSize(),
                                         )
                                     } else {
-                                        Icon(
-                                            imageVector = SonataIcons.MusicNote,
-                                            contentDescription = null,
-                                            tint = Color.White.copy(alpha = 0.45f),
-                                            modifier = Modifier.size(84.dp),
-                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(washColor),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = SonataIcons.MusicNote,
+                                                contentDescription = null,
+                                                tint = Color.White.copy(alpha = 0.45f),
+                                                modifier = Modifier.size(84.dp),
+                                            )
+                                        }
                                     }
                                     if (portraitExtras.settings.animatedArtwork &&
                                         portraitExtras.currentCanvas != null &&
@@ -1942,7 +1972,6 @@ internal fun NowPlayingPortraitLayout(
                     NowPlayingCleanBottomBar(
                         showLyrics = lyricsState.showLyrics,
                         showQueue = showQueue,
-                        connectDeviceName = portraitBottomExtras.connectDeviceName,
                         userDisplayName = portraitBottomExtras.settings.userDisplayName,
                         compact = panelOpen,
                         onToggleLyrics = onToggleLyrics,

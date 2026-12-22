@@ -8,7 +8,7 @@ These Terms of Service ("Terms") govern your use of **Sonata** — including the
 
 ## 1. Open-Source License & Acceptance
 
-Sonata is free and open-source software under the [GNU General Public License, version 3 only](../LICENSE) (GPL-3.0-only). These terms do not limit the rights granted by that license. Third-party components retain their own licenses. See the [notices](THIRD_PARTY_NOTICES.md).
+Sonata is free and open-source software dual-licensed under the [MIT License](../LICENSE-MIT) or the [Apache License, Version 2.0](../LICENSE-APACHE) (`MIT OR Apache-2.0`). These terms do not limit the rights granted by those licenses. Third-party components retain their own licenses. See the [notices](THIRD_PARTY_NOTICES.md).
 
 ## 2. Independent Third-Party Client
 

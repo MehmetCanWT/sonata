@@ -27,6 +27,8 @@ pub const DEFAULT_LISTENBRAINZ_API_URL: &str = "https://api.listenbrainz.org/1/s
 pub const SCROBBLE_THRESHOLD_SECS: u64 = 40;
 
 const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(10);
+const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+const VALIDATE_RETRY_DELAY: Duration = Duration::from_millis(400);
 const MAX_SCROBBLE_RESPONSE_BYTES: usize = 512 * 1024;
 
 /// Last.fm scrobbling account configuration.
@@ -150,6 +152,15 @@ pub struct ScrobbleTrack {
     pub artist: String,
     pub album: String,
     pub duration_secs: Option<u64>,
+}
+
+/// Result of verifying Last.fm or ListenBrainz account credentials.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScrobbleCheckResult {
+    pub ok: bool,
+    pub service: String,
+    pub username: String,
+    pub message: String,
 }
 
 impl ScrobbleTrack {
@@ -356,7 +367,7 @@ impl ScrobbleClient {
     pub fn new() -> Self {
         let http = crate::providers::http_client_builder()
             .timeout(DEFAULT_HTTP_TIMEOUT)
-            .connect_timeout(Duration::from_secs(5))
+            .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
             .user_agent(crate::SONATA_USER_AGENT)
             .build()
             .unwrap_or_else(|_| {
@@ -538,6 +549,340 @@ impl ScrobbleClient {
             &body,
         ))
     }
+
+    /// Validates a ListenBrainz user token against `/1/validate-token`.
+    pub async fn validate_listenbrainz(&self, cfg: &ListenBrainzConfig) -> ScrobbleCheckResult {
+        let token = cfg.token.trim();
+        let configured_user = cfg.username.trim();
+        if token.is_empty() {
+            return ScrobbleCheckResult {
+                ok: false,
+                service: "listenbrainz".to_string(),
+                username: configured_user.to_string(),
+                message: "ListenBrainz token is empty".to_string(),
+            };
+        }
+
+        let url = listenbrainz_validate_url(&self.listenbrainz_url);
+        let resp = match send_validation_request(|| {
+            self.http
+                .get(&url)
+                .header("Authorization", format!("Token {token}"))
+        })
+        .await
+        {
+            Ok(resp) => resp,
+            Err(err) => {
+                let msg = CoreError::from_reqwest("listenbrainz", &err).to_string();
+                return ScrobbleCheckResult {
+                    ok: false,
+                    service: "listenbrainz".to_string(),
+                    username: configured_user.to_string(),
+                    message: scrub_secret_message(&msg, &[token]),
+                };
+            }
+        };
+
+        let status = resp.status();
+        let body =
+            match read_response_text_limited(resp, MAX_SCROBBLE_RESPONSE_BYTES, "listenbrainz")
+                .await
+            {
+                Ok(body) => body,
+                Err(err) => {
+                    return ScrobbleCheckResult {
+                        ok: false,
+                        service: "listenbrainz".to_string(),
+                        username: configured_user.to_string(),
+                        message: scrub_secret_message(&err.to_string(), &[token]),
+                    };
+                }
+            };
+
+        if !status.is_success() {
+            let err = map_scrobble_http_status("listenbrainz", status.as_u16(), &body);
+            return ScrobbleCheckResult {
+                ok: false,
+                service: "listenbrainz".to_string(),
+                username: configured_user.to_string(),
+                message: scrub_secret_message(&err.to_string(), &[token]),
+            };
+        }
+
+        let mut result = parse_listenbrainz_validate_json(&body, configured_user);
+        if !result.ok {
+            result.message = scrub_secret_message(&result.message, &[token]);
+        }
+        result
+    }
+
+    /// Validates Last.fm credentials via `user.getInfo` (signed when `session_key` and
+    /// `api_secret` are provided, otherwise unsigned by `username`).
+    pub async fn validate_lastfm(&self, cfg: &LastFmConfig) -> ScrobbleCheckResult {
+        let api_key = cfg.api_key.trim();
+        let api_secret = cfg.api_secret.trim();
+        let session_key = cfg.session_key.trim();
+        let username = cfg.username.trim();
+        if api_key.is_empty() {
+            return ScrobbleCheckResult {
+                ok: false,
+                service: "lastfm".to_string(),
+                username: username.to_string(),
+                message: "Last.fm API key is empty".to_string(),
+            };
+        }
+
+        let mut params = BTreeMap::new();
+        params.insert("method".to_string(), "user.getInfo".to_string());
+        params.insert("api_key".to_string(), api_key.to_string());
+
+        let api_sig = if !session_key.is_empty() && !api_secret.is_empty() {
+            params.insert("sk".to_string(), session_key.to_string());
+            let sig = compute_lastfm_api_sig(&params, api_secret);
+            params.insert("api_sig".to_string(), sig.clone());
+            Some(sig)
+        } else if !username.is_empty() {
+            params.insert("user".to_string(), username.to_string());
+            None
+        } else {
+            return ScrobbleCheckResult {
+                ok: false,
+                service: "lastfm".to_string(),
+                username: String::new(),
+                message: "Provide a Last.fm username or a session key with API secret".to_string(),
+            };
+        };
+        params.insert("format".to_string(), "json".to_string());
+
+        let secrets = [
+            api_key,
+            api_secret,
+            session_key,
+            api_sig.as_deref().unwrap_or(""),
+        ];
+        let query_params: Vec<(String, String)> = params.into_iter().collect();
+
+        let resp =
+            match send_validation_request(|| self.http.get(&self.lastfm_url).query(&query_params))
+                .await
+            {
+                Ok(resp) => resp,
+                Err(err) => {
+                    let msg = CoreError::from_reqwest("lastfm", &err).to_string();
+                    return ScrobbleCheckResult {
+                        ok: false,
+                        service: "lastfm".to_string(),
+                        username: username.to_string(),
+                        message: scrub_secret_message(&msg, &secrets),
+                    };
+                }
+            };
+
+        let status = resp.status();
+        let body =
+            match read_response_text_limited(resp, MAX_SCROBBLE_RESPONSE_BYTES, "lastfm").await {
+                Ok(body) => body,
+                Err(err) => {
+                    return ScrobbleCheckResult {
+                        ok: false,
+                        service: "lastfm".to_string(),
+                        username: username.to_string(),
+                        message: scrub_secret_message(&err.to_string(), &secrets),
+                    };
+                }
+            };
+
+        if !status.is_success() {
+            if let Ok(json) = serde_json::from_str::<Value>(&body) {
+                if json.get("error").is_some() {
+                    let mut result = parse_lastfm_user_info_json(&body, username);
+                    result.message = scrub_secret_message(&result.message, &secrets);
+                    return result;
+                }
+            }
+            let err = map_scrobble_http_status("lastfm", status.as_u16(), &body);
+            return ScrobbleCheckResult {
+                ok: false,
+                service: "lastfm".to_string(),
+                username: username.to_string(),
+                message: scrub_secret_message(&err.to_string(), &secrets),
+            };
+        }
+
+        let mut result = parse_lastfm_user_info_json(&body, username);
+        if !result.ok {
+            result.message = scrub_secret_message(&result.message, &secrets);
+        }
+        result
+    }
+}
+
+fn is_transient_transport_error(err: &reqwest::Error) -> bool {
+    err.is_timeout() || err.is_connect() || err.is_request()
+}
+
+async fn send_validation_request(
+    build: impl Fn() -> reqwest::RequestBuilder,
+) -> Result<reqwest::Response, reqwest::Error> {
+    match build().send().await {
+        Ok(resp) => Ok(resp),
+        Err(err) if is_transient_transport_error(&err) => {
+            tokio::time::sleep(VALIDATE_RETRY_DELAY).await;
+            build().send().await
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn listenbrainz_validate_url(submit_url: &str) -> String {
+    let trimmed = submit_url.trim().trim_end_matches('/');
+    if let Some(base) = trimmed.strip_suffix("/submit-listens") {
+        format!("{base}/validate-token")
+    } else {
+        "https://api.listenbrainz.org/1/validate-token".to_string()
+    }
+}
+
+/// Parses a ListenBrainz `/1/validate-token` JSON response.
+pub fn parse_listenbrainz_validate_json(
+    body: &str,
+    configured_username: &str,
+) -> ScrobbleCheckResult {
+    let cfg_user = configured_username.trim();
+    let json: Value = match serde_json::from_str(body) {
+        Ok(value) => value,
+        Err(err) => {
+            return ScrobbleCheckResult {
+                ok: false,
+                service: "listenbrainz".to_string(),
+                username: cfg_user.to_string(),
+                message: format!(
+                    "Invalid ListenBrainz response: {}",
+                    sensitive_text(&err.to_string())
+                ),
+            };
+        }
+    };
+
+    let valid = json.get("valid").and_then(Value::as_bool).unwrap_or(false);
+    let resolved_user = json
+        .get("user_name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("");
+
+    if valid {
+        let username = if !resolved_user.is_empty() {
+            resolved_user.to_string()
+        } else {
+            cfg_user.to_string()
+        };
+        let message = if !cfg_user.is_empty()
+            && !resolved_user.is_empty()
+            && !cfg_user.eq_ignore_ascii_case(resolved_user)
+        {
+            format!("Token valid (resolved username: {resolved_user})")
+        } else {
+            "Token valid".to_string()
+        };
+        ScrobbleCheckResult {
+            ok: true,
+            service: "listenbrainz".to_string(),
+            username,
+            message,
+        }
+    } else {
+        let message = json
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(sensitive_text)
+            .unwrap_or_else(|| "Invalid ListenBrainz token".to_string());
+        ScrobbleCheckResult {
+            ok: false,
+            service: "listenbrainz".to_string(),
+            username: cfg_user.to_string(),
+            message,
+        }
+    }
+}
+
+/// Parses a Last.fm `user.getInfo` JSON response.
+pub fn parse_lastfm_user_info_json(body: &str, fallback_username: &str) -> ScrobbleCheckResult {
+    let fallback = fallback_username.trim();
+    let json: Value = match serde_json::from_str(body) {
+        Ok(value) => value,
+        Err(err) => {
+            return ScrobbleCheckResult {
+                ok: false,
+                service: "lastfm".to_string(),
+                username: fallback.to_string(),
+                message: format!(
+                    "Invalid Last.fm response: {}",
+                    sensitive_text(&err.to_string())
+                ),
+            };
+        }
+    };
+
+    if let Some(err_val) = json.get("error") {
+        let code = err_val
+            .as_u64()
+            .map(|c| c.to_string())
+            .or_else(|| err_val.as_str().map(str::to_string));
+        let msg = json
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(sensitive_text)
+            .unwrap_or_else(|| "Last.fm API error".to_string());
+        let message = match code {
+            Some(c) if !c.is_empty() => format!("Last.fm error {c}: {msg}"),
+            _ => msg,
+        };
+        return ScrobbleCheckResult {
+            ok: false,
+            service: "lastfm".to_string(),
+            username: fallback.to_string(),
+            message,
+        };
+    }
+
+    if let Some(name) = json
+        .get("user")
+        .and_then(|u| u.get("name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        ScrobbleCheckResult {
+            ok: true,
+            service: "lastfm".to_string(),
+            username: name.to_string(),
+            message: "Connected".to_string(),
+        }
+    } else {
+        ScrobbleCheckResult {
+            ok: false,
+            service: "lastfm".to_string(),
+            username: fallback.to_string(),
+            message: "Last.fm response did not include user profile".to_string(),
+        }
+    }
+}
+
+fn scrub_secret_message(raw: &str, secrets: &[&str]) -> String {
+    let mut cleaned = sensitive_text(raw);
+    for secret in secrets {
+        let s = secret.trim();
+        if !s.is_empty() && cleaned.contains(s) {
+            cleaned = cleaned.replace(s, "[redacted]");
+        }
+    }
+    cleaned
 }
 
 fn map_scrobble_http_status(provider: &str, status: u16, body: &str) -> CoreError {
@@ -819,5 +1164,53 @@ mod tests {
             .expect_err("oversized Last.fm body should be rejected");
         assert!(err.to_string().contains("byte limit"));
         let _ = server.await;
+    }
+
+    #[test]
+    fn lb_token_ok() {
+        let body = r#"{"valid":true,"user_name":"dj_sonic","message":"Token valid."}"#;
+        let same = parse_listenbrainz_validate_json(body, "DJ_SONIC");
+        assert!(same.ok);
+        assert_eq!(same.service, "listenbrainz");
+        assert_eq!(same.username, "dj_sonic");
+        assert_eq!(same.message, "Token valid");
+
+        let diff = parse_listenbrainz_validate_json(body, "wrong_nick");
+        assert!(diff.ok);
+        assert_eq!(diff.username, "dj_sonic");
+        assert!(diff.message.contains("dj_sonic"));
+    }
+
+    #[test]
+    fn lb_token_bad() {
+        let body = r#"{"valid":false,"message":"Invalid token"}"#;
+        let bad = parse_listenbrainz_validate_json(body, "dj_sonic");
+        assert!(!bad.ok);
+        assert_eq!(bad.service, "listenbrainz");
+        assert_eq!(bad.message, "Invalid token");
+
+        let garbage = parse_listenbrainz_validate_json("not json", "dj_sonic");
+        assert!(!garbage.ok);
+        assert!(garbage.message.contains("Invalid ListenBrainz response"));
+    }
+
+    #[test]
+    fn lfm_info_ok() {
+        let body = r#"{"user":{"name":"vinyl_nerd","playcount":"420"}}"#;
+        let ok = parse_lastfm_user_info_json(body, "fallback");
+        assert!(ok.ok);
+        assert_eq!(ok.service, "lastfm");
+        assert_eq!(ok.username, "vinyl_nerd");
+        assert_eq!(ok.message, "Connected");
+    }
+
+    #[test]
+    fn lfm_info_err() {
+        let body = r#"{"error":10,"message":"Invalid API key - You must be granted a valid key"}"#;
+        let err = parse_lastfm_user_info_json(body, "vinyl_nerd");
+        assert!(!err.ok);
+        assert_eq!(err.service, "lastfm");
+        assert!(err.message.contains("10"));
+        assert!(err.message.contains("Invalid API key"));
     }
 }

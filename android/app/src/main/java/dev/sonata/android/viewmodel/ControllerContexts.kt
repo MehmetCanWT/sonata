@@ -79,7 +79,6 @@ internal interface NavigationUiPort {
     fun dismissLoginSheet()
     fun setShowServersSheet(visible: Boolean)
     fun setShowStatsScreen(visible: Boolean)
-    fun setShowConnectSheet(visible: Boolean)
     fun navigateToSearchTab()
     fun requestExtensionVerification(
         extensionId: String,
@@ -130,20 +129,9 @@ internal interface VideoModePort {
     fun startDirectVideoMode(track: AndroidTrack, generation: Long, onFallbackToAudio: () -> Unit)
 }
 
-internal interface ConnectTelemetryPort {
+internal interface EcosystemTelemetryPort {
     fun autoDataProvider(): LiveAutoDataProvider
     fun playAutoMediaId(mediaId: String)
-    fun isRemoteConnectActive(): Boolean
-    fun isRemotePlaying(): Boolean
-    fun remotePeerName(): String
-    suspend fun transferQueue(tracks: List<AndroidTrack>, startIndex: Int)
-    suspend fun remoteNext()
-    suspend fun remotePrev()
-    suspend fun remoteTogglePlayPause(currentPlaying: Boolean)
-    suspend fun remoteSeekTo(positionMs: Long)
-    suspend fun remotePause()
-    fun markPendingRemoteTransfer(trackId: String)
-    fun syncRemoteQueueIfConnected(updatedQueue: List<AndroidTrack>, queueIndex: Int, playWhenReady: Boolean)
     fun notifyDiscordSeek()
     fun dispatchScrobbleNowPlaying(track: AndroidTrack)
     fun dispatchScrobbleSubmit(track: AndroidTrack, timestampUnix: ULong)
@@ -202,21 +190,6 @@ internal interface PlaybackActionsPort {
     fun ensureFallbackActiveTrackFromHome(firstTracks: List<AndroidTrack>)
     fun scheduleWarmupAndPrefetchFromHome(displayShelves: List<AndroidHomeShelf>)
     fun fetchLyricsInBackground(track: AndroidTrack)
-    fun pauseLocalPlaybackForConnect()
-    fun applyRemoteMirroredState(
-        isRemoteConnectActive: Boolean,
-        activeTrack: AndroidTrack?,
-        queue: List<AndroidTrack>,
-        queueIndex: Int,
-        isPlaying: Boolean,
-        streamBadge: String,
-    )
-    fun applyLocalRestoredState(
-        activeTrack: AndroidTrack?,
-        queue: List<AndroidTrack>,
-        queueIndex: Int,
-        streamBadge: String,
-    )
 }
 
 internal interface LibraryActionsPort {

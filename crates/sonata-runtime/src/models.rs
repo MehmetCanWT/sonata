@@ -1,44 +1,83 @@
-//! Shared ONNX Runtime owner for the 3-model Sonata family (`Motif v2`, `Cadence v1`, `Verse v1`).
+//! Shared ONNX Runtime owner for the auto-updating 3-model Hugging Face Sonata stack
+//! (`ClapAudio`, `BeatThis`, `SileroVad`).
 //!
-//! Holds one lazily loaded cached `Session` per model with strict input/output shape checks.
-//! Inference runs cleanly on blocking threads without stalling playback or async executors.
+//! 1. **Lazy Sessions**: Holds one lazily loaded cached `Session` per model plus an optional
+//!    [`ClapAnchorBank`] for zero-shot mood/genre/instrument anchor scoring.
+//! 2. **Metadata-Driven I/O**: Inspects `session.inputs()` and `session.outputs()` with sensible
+//!    fallbacks so auto-updated Hugging Face model revisions keep working across minor tensor
+//!    naming or Silero v4/v5 differences.
+//! 3. **Auto-Update Sync**: Calls `sonata_core::automix::hf_updater` and automatically unloads
+//!    cached sessions whenever a newer model revision is installed.
 
 use anyhow::{ensure, Context as _, Result};
 use ort::session::builder::GraphOptimizationLevel;
-use ort::session::Session;
+use ort::session::{Session, SessionInputValue, SessionInputs};
 use ort::value::Tensor;
+use sonata_core::automix::dsp::{CLAP_N_MELS, SILERO_SAMPLE_RATE};
+use sonata_core::automix::hf_updater::{download_or_update_model, sync_all_hf_models};
 use sonata_core::automix::{
-    cleanup_legacy_models, inspect_sonata_models_status, CadenceOutput, MotifAnalysis,
-    SonataModelKind, SonataModelsStatus, CADENCE_MODEL_VERSION, MOTIF_MODEL_VERSION, VERSE_VOCAB,
+    inspect_sonata_models_status, BeatThisOutput, ClapAnalysis, ClapAnchorBank,
+    HfUpdateCheckResult, HfUpdateStatus, SileroVadOutput, SonataModelKind, SonataModelsStatus,
+    BEAT_THIS_MODEL_VERSION, CLAP_AUDIO_MODEL_VERSION, CLAP_EMBEDDING_DIM,
+    SILERO_VAD_MODEL_VERSION,
 };
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 const ORT_INTRA_THREADS: usize = 2;
-const VERSE_CHUNK_FRAMES: usize = 2_000;
+const BEAT_THIS_N_MELS: usize = 128;
+const BEAT_THIS_CHUNK_FRAMES: usize = 1_500;
+const SILERO_CHUNK_SAMPLES: usize = 512;
+const SILERO_V5_CONTEXT_SAMPLES: usize = 64;
+const SILERO_V5_STATE_DIM: usize = 128;
+const SILERO_V4_STATE_DIM: usize = 64;
+const CLAP_TOP_ANCHORS: usize = 8;
 
-/// Shared session owner for `Motif v2`, `Cadence v1`, and `Verse v1`.
+/// Shared session owner for `ClapAudio`, `BeatThis`, and `SileroVad`.
 /// Reuses the single process-wide ONNX Runtime environment owned by `crate::automix`.
 #[derive(Clone)]
 pub struct SonataModelsOwner {
     models_dir: PathBuf,
-    motif: Arc<Mutex<Option<Session>>>,
-    cadence: Arc<Mutex<Option<Session>>>,
-    verse: Arc<Mutex<Option<Session>>>,
+    clap_audio: Arc<Mutex<Option<Session>>>,
+    beat_this: Arc<Mutex<Option<Session>>>,
+    silero_vad: Arc<Mutex<Option<Session>>>,
+    clap_anchor_bank: Arc<Mutex<Option<ClapAnchorBank>>>,
 }
 
 impl SonataModelsOwner {
     pub fn new(models_dir: impl Into<PathBuf>) -> Self {
         Self {
             models_dir: models_dir.into(),
-            motif: Arc::new(Mutex::new(None)),
-            cadence: Arc::new(Mutex::new(None)),
-            verse: Arc::new(Mutex::new(None)),
+            clap_audio: Arc::new(Mutex::new(None)),
+            beat_this: Arc::new(Mutex::new(None)),
+            silero_vad: Arc::new(Mutex::new(None)),
+            clap_anchor_bank: Arc::new(Mutex::new(None)),
         }
     }
 
     pub fn models_dir(&self) -> &Path {
         &self.models_dir
+    }
+
+    /// Installs or clears the optional [`ClapAnchorBank`] used to populate `top_anchors`.
+    pub fn set_clap_anchor_bank(&self, bank: Option<ClapAnchorBank>) {
+        if let Ok(mut guard) = self.clap_anchor_bank.lock() {
+            *guard = bank;
+        }
+    }
+
+    /// Loads a [`ClapAnchorBank`] from raw embedding and label bytes and attaches it to this owner.
+    pub fn load_clap_anchor_bank_from_bytes(
+        &self,
+        embeddings_bytes: &[u8],
+        labels_bytes: &[u8],
+    ) -> Result<()> {
+        let labels_str = std::str::from_utf8(labels_bytes)
+            .map_err(|err| anyhow::anyhow!("CLAP anchor labels must be valid UTF-8: {err}"))?;
+        let bank = ClapAnchorBank::load_from_bytes(embeddings_bytes, labels_str)
+            .map_err(|err| anyhow::anyhow!("cannot load CLAP anchor bank: {err}"))?;
+        self.set_clap_anchor_bank(Some(bank));
+        Ok(())
     }
 
     /// Reports verification status of all three Sonata ONNX models inside `models_dir`.
@@ -58,16 +97,43 @@ impl SonataModelsOwner {
             .map(Path::to_path_buf)
     }
 
-    /// Removes legacy Automix model files if present.
-    pub fn cleanup_legacy(dir: &Path) -> Result<Vec<String>> {
-        cleanup_legacy_models(dir).map_err(|err| anyhow::anyhow!("{err}"))
+    /// Synchronizes all three models against Hugging Face, unloading cached sessions for any
+    /// model whose installed revision was updated.
+    pub async fn sync_hf_models(
+        &self,
+        client: &reqwest::Client,
+        force: bool,
+    ) -> Vec<HfUpdateCheckResult> {
+        let results = sync_all_hf_models(client, &self.models_dir, force).await;
+        for res in &results {
+            if res.status == HfUpdateStatus::Updated {
+                self.unload(res.kind);
+            }
+        }
+        results
+    }
+
+    /// Ensures a single model is installed/checked on Hugging Face, unloading its cached session
+    /// if a newer revision replaced the on-disk file.
+    pub async fn ensure_model(
+        &self,
+        client: &reqwest::Client,
+        kind: SonataModelKind,
+    ) -> Result<HfUpdateCheckResult> {
+        let res = download_or_update_model(client, &self.models_dir, kind, false)
+            .await
+            .map_err(|err| anyhow::anyhow!("model sync failed for {}: {err}", kind.as_key()))?;
+        if res.status == HfUpdateStatus::Updated {
+            self.unload(kind);
+        }
+        Ok(res)
     }
 
     fn slot(&self, kind: SonataModelKind) -> &Arc<Mutex<Option<Session>>> {
         match kind {
-            SonataModelKind::Motif => &self.motif,
-            SonataModelKind::Cadence => &self.cadence,
-            SonataModelKind::Verse => &self.verse,
+            SonataModelKind::ClapAudio => &self.clap_audio,
+            SonataModelKind::BeatThis => &self.beat_this,
+            SonataModelKind::SileroVad => &self.silero_vad,
         }
     }
 
@@ -96,13 +162,10 @@ impl SonataModelsOwner {
             )
         })?;
         ensure!(
-            meta.file_type().is_file()
-                && !meta.file_type().is_symlink()
-                && meta.len() == spec.size_bytes,
-            "model file invalid for {}: {} (expected {} bytes, got {})",
+            meta.file_type().is_file() && !meta.file_type().is_symlink() && meta.len() > 0,
+            "model file invalid for {}: {} (expected non-empty regular file, got {} bytes)",
             spec.display_name,
             path.display(),
-            spec.size_bytes,
             meta.len()
         );
         let runtime =
@@ -123,272 +186,555 @@ impl SonataModelsOwner {
         Ok(())
     }
 
-    /// Runs Motif v2 on a blocking worker thread.
-    pub async fn infer_motif_blocking(
+    /// Runs `ClapAudio` inference on a blocking worker thread.
+    pub async fn infer_clap_audio_blocking(
         &self,
         mel: Vec<f32>,
         frames: usize,
-    ) -> Result<MotifAnalysis> {
+    ) -> Result<ClapAnalysis> {
         let owner = self.clone();
-        tokio::task::spawn_blocking(move || owner.infer_motif(&mel, frames))
+        tokio::task::spawn_blocking(move || owner.infer_clap_audio(&mel, frames))
             .await
-            .context("motif inference task panicked")?
+            .context("CLAP audio inference task panicked")?
     }
 
-    /// Runs Cadence v1 on a blocking worker thread.
-    pub async fn infer_cadence_blocking(
+    /// Runs `BeatThis` inference on a blocking worker thread.
+    pub async fn infer_beat_this_blocking(
         &self,
         mel: Vec<f32>,
         frames: usize,
-    ) -> Result<CadenceOutput> {
+    ) -> Result<BeatThisOutput> {
         let owner = self.clone();
-        tokio::task::spawn_blocking(move || owner.infer_cadence(&mel, frames))
+        tokio::task::spawn_blocking(move || owner.infer_beat_this(&mel, frames))
             .await
-            .context("cadence inference task panicked")?
+            .context("BeatThis inference task panicked")?
     }
 
-    /// Runs Verse v1 on a blocking worker thread.
-    pub async fn infer_verse_blocking(
-        &self,
-        mel_16k: Vec<f32>,
-        frames: usize,
-    ) -> Result<(Vec<f32>, usize)> {
+    /// Runs `SileroVad` inference on a blocking worker thread.
+    pub async fn infer_silero_vad_blocking(&self, pcm_16k: Vec<f32>) -> Result<SileroVadOutput> {
         let owner = self.clone();
-        tokio::task::spawn_blocking(move || owner.infer_verse(&mel_16k, frames))
+        tokio::task::spawn_blocking(move || owner.infer_silero_vad(&pcm_16k))
             .await
-            .context("verse inference task panicked")?
+            .context("Silero VAD inference task panicked")?
     }
 
-    /// Runs Sonata Verse v1 in 2000-frame (20s at 100 fps) windows and concatenates `[out_frames, 29]`
-    /// `log_probs` cleanly across long tracks.
-    pub fn infer_verse_chunked(
-        &self,
-        mel_16k: &[f32],
-        total_frames: usize,
-    ) -> Result<(Vec<f32>, usize)> {
-        ensure!(total_frames > 0, "verse mel_16k requires frames > 0");
+    /// Runs `ClapAudio` on a row-major `[frames, 64]` Mel spectrogram and returns an L2-normalized
+    /// 512-D embedding plus optional anchor scores.
+    pub fn infer_clap_audio(&self, mel: &[f32], frames: usize) -> Result<ClapAnalysis> {
+        ensure!(frames > 0, "CLAP mel requires frames > 0");
         ensure!(
-            mel_16k.len() == total_frames * 80,
-            "verse mel_16k shape mismatch: expected {}, got {}",
-            total_frames * 80,
-            mel_16k.len()
-        );
-        if total_frames <= VERSE_CHUNK_FRAMES {
-            return self.infer_verse(mel_16k, total_frames);
-        }
-        let mut combined_probs = Vec::new();
-        let mut combined_frames = 0usize;
-        let mut start = 0usize;
-        while start < total_frames {
-            let chunk_frames = (total_frames - start).min(VERSE_CHUNK_FRAMES);
-            let slice = &mel_16k[start * 80..(start + chunk_frames) * 80];
-            // Avoid 1-frame Conv1d subsampling collapse by skipping an orphan trailing frame.
-            if chunk_frames < 2 && combined_frames > 0 {
-                break;
-            }
-            let (probs, out_frames) = self.infer_verse(slice, chunk_frames)?;
-            combined_probs.extend_from_slice(&probs);
-            combined_frames += out_frames;
-            start += chunk_frames;
-        }
-        Ok((combined_probs, combined_frames))
-    }
-
-    /// Runs chunked Verse v1 inference on a blocking worker thread.
-    pub async fn infer_verse_chunked_blocking(
-        &self,
-        mel_16k: Vec<f32>,
-        total_frames: usize,
-    ) -> Result<(Vec<f32>, usize)> {
-        let owner = self.clone();
-        tokio::task::spawn_blocking(move || owner.infer_verse_chunked(&mel_16k, total_frames))
-            .await
-            .context("chunked verse inference task panicked")?
-    }
-
-    /// Runs Sonata Motif v2 on a `[1, frames, 128]` row-major Slaney Mel spectrogram.
-    pub fn infer_motif(&self, mel: &[f32], frames: usize) -> Result<MotifAnalysis> {
-        ensure!(frames > 0, "motif mel requires frames > 0");
-        ensure!(
-            mel.len() == frames * 128,
-            "motif mel shape mismatch: expected {}, got {}",
-            frames * 128,
+            mel.len() == frames * CLAP_N_MELS,
+            "CLAP mel shape mismatch: expected {}, got {}",
+            frames * CLAP_N_MELS,
             mel.len()
         );
         if self
-            .motif
+            .clap_audio
             .lock()
-            .map_err(|_| anyhow::anyhow!("lock poisoned"))?
+            .map_err(|_| anyhow::anyhow!("CLAP session lock poisoned"))?
             .is_none()
         {
-            self.load_session(SonataModelKind::Motif)?;
+            self.load_session(SonataModelKind::ClapAudio)?;
         }
         let mut guard = self
-            .motif
+            .clap_audio
             .lock()
-            .map_err(|_| anyhow::anyhow!("motif session lock poisoned"))?;
-        let session = guard.as_mut().context("motif session missing")?;
-        let input = Tensor::from_array(([1usize, frames, 128usize], mel.to_vec()))
-            .context("cannot construct motif input tensor")?;
-        let outputs = session
-            .run(ort::inputs!["mel" => input])
-            .context("motif inference failed")?;
+            .map_err(|_| anyhow::anyhow!("CLAP session lock poisoned"))?;
+        let session = guard.as_mut().context("CLAP session missing")?;
 
-        let (_, emb_slice) = outputs[0]
+        let input_name = find_input_name(session, &["input_features", "mel", "audio_features"], 0)?;
+        let output_name = find_output_name(
+            session,
+            &["audio_embeds", "pooler_output", "embedding", "embeddings"],
+            0,
+        )?;
+        let input_shape = session
+            .inputs()
+            .iter()
+            .find(|i| i.name() == input_name)
+            .and_then(|i| i.dtype().tensor_shape())
+            .map(|s| s.to_vec())
+            .unwrap_or_else(|| vec![1, 1, -1, CLAP_N_MELS as i64]);
+
+        let (tensor_shape, tensor_data) = build_clap_input_tensor(&input_shape, mel, frames);
+        let input_tensor = Tensor::from_array((tensor_shape, tensor_data))
+            .context("cannot construct CLAP input tensor")?;
+        let inputs = SessionInputs::from(vec![(input_name, SessionInputValue::from(input_tensor))]);
+        let outputs = session.run(inputs).context("CLAP inference failed")?;
+
+        let out_val = outputs
+            .get(&output_name)
+            .or_else(|| (outputs.len() > 0).then(|| &outputs[0]))
+            .context("CLAP output tensor missing")?;
+        let (_, emb_slice) = out_val
             .try_extract_tensor::<f32>()
-            .context("invalid motif embedding tensor")?;
-        let (_, mood_slice) = outputs[1]
-            .try_extract_tensor::<f32>()
-            .context("invalid motif mood tensor")?;
-        let (_, genre_slice) = outputs[2]
-            .try_extract_tensor::<f32>()
-            .context("invalid motif genre tensor")?;
+            .context("invalid CLAP audio_embeds tensor")?;
         ensure!(
-            emb_slice.len() == 64,
-            "motif embedding must have 64 elements"
+            emb_slice.len() >= CLAP_EMBEDDING_DIM,
+            "CLAP embedding must have at least {} elements, got {}",
+            CLAP_EMBEDDING_DIM,
+            emb_slice.len()
         );
-        ensure!(
-            mood_slice.len() == 4,
-            "motif mood_scores must have 4 elements"
-        );
-        ensure!(
-            genre_slice.len() == 20,
-            "motif genre_scores must have 20 elements"
-        );
-        let mut mood_scores = [0.0_f32; 4];
-        mood_scores.copy_from_slice(mood_slice);
-        Ok(MotifAnalysis {
-            model_version: MOTIF_MODEL_VERSION,
-            embedding: emb_slice.to_vec(),
-            mood_scores,
-            genre_scores: genre_slice.to_vec(),
+        let mut embedding = emb_slice[..CLAP_EMBEDDING_DIM].to_vec();
+        l2_normalize_in_place(&mut embedding);
+
+        let top_anchors = self
+            .clap_anchor_bank
+            .lock()
+            .ok()
+            .and_then(|g| {
+                g.as_ref()
+                    .map(|bank| bank.score(&embedding, CLAP_TOP_ANCHORS))
+            })
+            .unwrap_or_default();
+
+        Ok(ClapAnalysis {
+            model_version: CLAP_AUDIO_MODEL_VERSION,
+            embedding,
+            top_anchors,
         })
     }
 
-    /// Runs Sonata Cadence v2 on a `[1, frames, 128]` row-major Slaney Mel spectrogram.
-    pub fn infer_cadence(&self, mel: &[f32], frames: usize) -> Result<CadenceOutput> {
-        ensure!(frames > 0, "cadence mel requires frames > 0");
+    /// Runs `BeatThis` on a row-major `[frames, 128]` Mel spectrogram, chunking tracks longer than
+    /// 1500 frames cleanly into sequential windows.
+    pub fn infer_beat_this(&self, mel: &[f32], frames: usize) -> Result<BeatThisOutput> {
+        ensure!(frames > 0, "BeatThis mel requires frames > 0");
         ensure!(
-            mel.len() == frames * 128,
-            "cadence mel shape mismatch: expected {}, got {}",
-            frames * 128,
+            mel.len() == frames * BEAT_THIS_N_MELS,
+            "BeatThis mel shape mismatch: expected {}, got {}",
+            frames * BEAT_THIS_N_MELS,
             mel.len()
         );
         if self
-            .cadence
+            .beat_this
             .lock()
-            .map_err(|_| anyhow::anyhow!("lock poisoned"))?
+            .map_err(|_| anyhow::anyhow!("BeatThis session lock poisoned"))?
             .is_none()
         {
-            self.load_session(SonataModelKind::Cadence)?;
+            self.load_session(SonataModelKind::BeatThis)?;
         }
         let mut guard = self
-            .cadence
+            .beat_this
             .lock()
-            .map_err(|_| anyhow::anyhow!("cadence session lock poisoned"))?;
-        let session = guard.as_mut().context("cadence session missing")?;
-        let input = Tensor::from_array(([1usize, frames, 128usize], mel.to_vec()))
-            .context("cannot construct cadence input tensor")?;
-        let outputs = session
-            .run(ort::inputs!["mel" => input])
-            .context("cadence inference failed")?;
+            .map_err(|_| anyhow::anyhow!("BeatThis session lock poisoned"))?;
+        let session = guard.as_mut().context("BeatThis session missing")?;
 
-        let (_, vocal_slice) = outputs[0]
-            .try_extract_tensor::<f32>()
-            .context("invalid cadence vocal_activity tensor")?;
-        let (_, energy_slice) = outputs[1]
-            .try_extract_tensor::<f32>()
-            .context("invalid cadence section_energy tensor")?;
-        let (_, camelot_slice) = outputs[2]
-            .try_extract_tensor::<f32>()
-            .context("invalid cadence camelot_probs tensor")?;
+        let input_name = find_input_name(
+            session,
+            &["input_spectrogram", "spect", "mel", "spectrogram"],
+            0,
+        )?;
+        let beat_out_name = find_output_name(session, &["beat", "beat_logits", "beats"], 0)?;
+        let downbeat_out_name =
+            find_output_name(session, &["downbeat", "downbeat_logits", "downbeats"], 1).ok();
+
+        let mut beat_logits = Vec::with_capacity(frames);
+        let mut downbeat_logits = Vec::with_capacity(frames);
+        let mut start = 0usize;
+        while start < frames {
+            let win_frames = (frames - start).min(BEAT_THIS_CHUNK_FRAMES);
+            let slice = &mel[start * BEAT_THIS_N_MELS..(start + win_frames) * BEAT_THIS_N_MELS];
+            let input_tensor =
+                Tensor::from_array(([1usize, win_frames, BEAT_THIS_N_MELS], slice.to_vec()))
+                    .context("cannot construct BeatThis input tensor")?;
+            let inputs = SessionInputs::from(vec![(
+                input_name.clone(),
+                SessionInputValue::from(input_tensor),
+            )]);
+            let outputs = session.run(inputs).context("BeatThis inference failed")?;
+
+            let beat_val = outputs
+                .get(&beat_out_name)
+                .or_else(|| (outputs.len() > 0).then(|| &outputs[0]))
+                .context("BeatThis beat output tensor missing")?;
+            let (beat_shape, beat_slice) = beat_val
+                .try_extract_tensor::<f32>()
+                .context("invalid BeatThis beat tensor")?;
+
+            if let Some(ref db_name) = downbeat_out_name {
+                let db_val = outputs
+                    .get(db_name)
+                    .or_else(|| (outputs.len() >= 2).then(|| &outputs[1]))
+                    .context("BeatThis downbeat output tensor missing")?;
+                let (_, db_slice) = db_val
+                    .try_extract_tensor::<f32>()
+                    .context("invalid BeatThis downbeat tensor")?;
+                beat_logits.extend_from_slice(beat_slice);
+                downbeat_logits.extend_from_slice(db_slice);
+            } else if beat_shape.len() == 3 && beat_shape[2] == 2 {
+                // Combined [1, T, 2] revision fallback: channel 0 = beat, channel 1 = downbeat.
+                for pair in beat_slice.as_chunks::<2>().0 {
+                    beat_logits.push(pair[0]);
+                    downbeat_logits.push(pair[1]);
+                }
+            } else {
+                anyhow::bail!("BeatThis model missing downbeat output tensor");
+            }
+
+            start += win_frames;
+        }
+
         ensure!(
-            camelot_slice.len() == 24,
-            "cadence camelot_probs must have 24 elements"
+            !beat_logits.is_empty() && beat_logits.len() == downbeat_logits.len(),
+            "BeatThis output length mismatch: beat={}, downbeat={}",
+            beat_logits.len(),
+            downbeat_logits.len()
         );
-        let mut camelot_probs = [0.0_f32; 24];
-        camelot_probs.copy_from_slice(camelot_slice);
-        let (beat_logits, downbeat_logits, tempo_probs, loudness_lufs) = if outputs.len() >= 7 {
-            let (_, beat_slice) = outputs[3]
-                .try_extract_tensor::<f32>()
-                .context("invalid cadence beat_logits tensor")?;
-            let (_, downbeat_slice) = outputs[4]
-                .try_extract_tensor::<f32>()
-                .context("invalid cadence downbeat_logits tensor")?;
-            let (_, tempo_slice) = outputs[5]
-                .try_extract_tensor::<f32>()
-                .context("invalid cadence tempo_probs tensor")?;
-            let (_, lufs_slice) = outputs[6]
-                .try_extract_tensor::<f32>()
-                .context("invalid cadence loudness_lufs tensor")?;
-            ensure!(
-                tempo_slice.len() == 181,
-                "cadence tempo_probs must have 181 elements"
-            );
-            (
-                beat_slice.to_vec(),
-                downbeat_slice.to_vec(),
-                tempo_slice.to_vec(),
-                lufs_slice.to_vec(),
-            )
-        } else {
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new())
-        };
-        Ok(CadenceOutput {
-            model_version: CADENCE_MODEL_VERSION,
-            vocal_activity: vocal_slice.to_vec(),
-            section_energy: energy_slice.to_vec(),
-            camelot_probs,
+
+        Ok(BeatThisOutput {
+            model_version: BEAT_THIS_MODEL_VERSION,
             beat_logits,
             downbeat_logits,
-            tempo_probs,
-            loudness_lufs,
         })
     }
 
-    /// Runs Sonata Verse v1 on a `[1, frames, 80]` 16 kHz Slaney Mel spectrogram.
-    /// Returns `(log_probs, out_frames)` over the 29-token Romanized CTC vocabulary.
-    pub fn infer_verse(&self, mel_16k: &[f32], frames: usize) -> Result<(Vec<f32>, usize)> {
-        ensure!(frames > 0, "verse mel_16k requires frames > 0");
-        ensure!(
-            mel_16k.len() == frames * 80,
-            "verse mel_16k shape mismatch: expected {}, got {}",
-            frames * 80,
-            mel_16k.len()
-        );
+    /// Runs `SileroVad` on mono 16 kHz PCM samples in 512-sample chunks, automatically adapting to
+    /// Silero v5 (`576`-sample context window + single `state` `[2, 1, 128]`) or v4 (`512`-sample
+    /// chunk + split `h`/`c` `[2, 1, 64]`) based on session input metadata.
+    pub fn infer_silero_vad(&self, pcm_16k: &[f32]) -> Result<SileroVadOutput> {
+        ensure!(!pcm_16k.is_empty(), "Silero VAD requires non-empty PCM");
         if self
-            .verse
+            .silero_vad
             .lock()
-            .map_err(|_| anyhow::anyhow!("lock poisoned"))?
+            .map_err(|_| anyhow::anyhow!("Silero VAD session lock poisoned"))?
             .is_none()
         {
-            self.load_session(SonataModelKind::Verse)?;
+            self.load_session(SonataModelKind::SileroVad)?;
         }
         let mut guard = self
-            .verse
+            .silero_vad
             .lock()
-            .map_err(|_| anyhow::anyhow!("verse session lock poisoned"))?;
-        let session = guard.as_mut().context("verse session missing")?;
-        let input = Tensor::from_array(([1usize, frames, 80usize], mel_16k.to_vec()))
-            .context("cannot construct verse input tensor")?;
-        let outputs = session
-            .run(ort::inputs!["mel_16k" => input])
-            .context("verse inference failed")?;
+            .map_err(|_| anyhow::anyhow!("Silero VAD session lock poisoned"))?;
+        let session = guard.as_mut().context("Silero VAD session missing")?;
 
-        let (shape, probs) = outputs[0]
-            .try_extract_tensor::<f32>()
-            .context("invalid verse log_probs tensor")?;
-        let vocab = VERSE_VOCAB.len();
-        ensure!(
-            shape.len() == 3 && shape[2] as usize == vocab,
-            "unexpected verse output shape: {shape:?}"
-        );
-        let out_frames = shape[1].max(0) as usize;
-        ensure!(
-            probs.len() == out_frames * vocab,
-            "verse output length mismatch"
-        );
-        Ok((probs.to_vec(), out_frames))
+        let meta = inspect_silero_io(session)?;
+        let num_chunks = pcm_16k.len().div_ceil(SILERO_CHUNK_SAMPLES);
+        let mut vocal_activity = Vec::with_capacity(num_chunks);
+
+        let mut prev_context = vec![0.0_f32; SILERO_V5_CONTEXT_SAMPLES];
+        let mut state_v5 = vec![0.0_f32; 2 * meta.state_dim];
+        let mut state_h = vec![0.0_f32; 2 * meta.state_dim];
+        let mut state_c = vec![0.0_f32; 2 * meta.state_dim];
+
+        for chunk_idx in 0..num_chunks {
+            let start = chunk_idx * SILERO_CHUNK_SAMPLES;
+            let end = (start + SILERO_CHUNK_SAMPLES).min(pcm_16k.len());
+            let mut chunk = vec![0.0_f32; SILERO_CHUNK_SAMPLES];
+            for (dst, &src) in chunk.iter_mut().zip(&pcm_16k[start..end]) {
+                *dst = if src.is_finite() { src } else { 0.0 };
+            }
+
+            let audio_buf = if meta.uses_context_window {
+                let mut windowed =
+                    Vec::with_capacity(SILERO_V5_CONTEXT_SAMPLES + SILERO_CHUNK_SAMPLES);
+                windowed.extend_from_slice(&prev_context);
+                windowed.extend_from_slice(&chunk);
+                prev_context
+                    .copy_from_slice(&chunk[SILERO_CHUNK_SAMPLES - SILERO_V5_CONTEXT_SAMPLES..]);
+                windowed
+            } else {
+                chunk
+            };
+            let audio_len = audio_buf.len();
+            let audio_tensor = Tensor::from_array(([1usize, audio_len], audio_buf))
+                .context("cannot construct Silero input tensor")?;
+
+            let mut input_pairs: Vec<(String, SessionInputValue<'_>)> = vec![(
+                meta.audio_input.clone(),
+                SessionInputValue::from(audio_tensor),
+            )];
+
+            if meta.is_v5_unified_state {
+                let state_tensor =
+                    Tensor::from_array(([2usize, 1usize, meta.state_dim], state_v5.clone()))
+                        .context("cannot construct Silero state tensor")?;
+                input_pairs.push((
+                    meta.state_input.clone(),
+                    SessionInputValue::from(state_tensor),
+                ));
+            } else {
+                let h_tensor =
+                    Tensor::from_array(([2usize, 1usize, meta.state_dim], state_h.clone()))
+                        .context("cannot construct Silero h tensor")?;
+                let c_tensor =
+                    Tensor::from_array(([2usize, 1usize, meta.state_dim], state_c.clone()))
+                        .context("cannot construct Silero c tensor")?;
+                input_pairs.push((meta.state_input.clone(), SessionInputValue::from(h_tensor)));
+                if let Some(ref c_name) = meta.c_input {
+                    input_pairs.push((c_name.clone(), SessionInputValue::from(c_tensor)));
+                }
+            }
+
+            if let Some(ref sr_name) = meta.sr_input {
+                let sr_shape = if meta.sr_is_scalar {
+                    Vec::<usize>::new()
+                } else {
+                    vec![1usize]
+                };
+                let sr_tensor = Tensor::from_array((sr_shape, vec![i64::from(SILERO_SAMPLE_RATE)]))
+                    .context("cannot construct Silero sr tensor")?;
+                input_pairs.push((sr_name.clone(), SessionInputValue::from(sr_tensor)));
+            }
+
+            let outputs = session
+                .run(SessionInputs::from(input_pairs))
+                .context("Silero VAD inference failed")?;
+
+            let out_val = outputs
+                .get(&meta.prob_output)
+                .or_else(|| (outputs.len() > 0).then(|| &outputs[0]))
+                .context("Silero output tensor missing")?;
+            let (_, prob_slice) = out_val
+                .try_extract_tensor::<f32>()
+                .context("invalid Silero output tensor")?;
+            let prob = prob_slice.first().copied().unwrap_or(0.0);
+            vocal_activity.push(if prob.is_finite() {
+                prob.clamp(0.0, 1.0)
+            } else {
+                0.0
+            });
+
+            if meta.is_v5_unified_state {
+                let state_out_val = outputs
+                    .get(&meta.state_output)
+                    .or_else(|| (outputs.len() >= 2).then(|| &outputs[1]))
+                    .context("Silero stateN output tensor missing")?;
+                let (_, next_state) = state_out_val
+                    .try_extract_tensor::<f32>()
+                    .context("invalid Silero stateN tensor")?;
+                if next_state.len() == state_v5.len() {
+                    state_v5.copy_from_slice(next_state);
+                }
+            } else {
+                let hn_val = outputs
+                    .get(&meta.state_output)
+                    .or_else(|| (outputs.len() >= 2).then(|| &outputs[1]))
+                    .context("Silero hn output tensor missing")?;
+                let (_, next_h) = hn_val
+                    .try_extract_tensor::<f32>()
+                    .context("invalid Silero hn tensor")?;
+                if next_h.len() == state_h.len() {
+                    state_h.copy_from_slice(next_h);
+                }
+                if let Some(ref cn_name) = meta.cn_output {
+                    let cn_val = outputs
+                        .get(cn_name)
+                        .or_else(|| (outputs.len() >= 3).then(|| &outputs[2]))
+                        .context("Silero cn output tensor missing")?;
+                    let (_, next_c) = cn_val
+                        .try_extract_tensor::<f32>()
+                        .context("invalid Silero cn tensor")?;
+                    if next_c.len() == state_c.len() {
+                        state_c.copy_from_slice(next_c);
+                    }
+                }
+            }
+        }
+
+        Ok(SileroVadOutput {
+            model_version: SILERO_VAD_MODEL_VERSION,
+            vocal_activity,
+        })
+    }
+}
+
+struct SileroIoMeta {
+    audio_input: String,
+    state_input: String,
+    c_input: Option<String>,
+    sr_input: Option<String>,
+    sr_is_scalar: bool,
+    prob_output: String,
+    state_output: String,
+    cn_output: Option<String>,
+    is_v5_unified_state: bool,
+    uses_context_window: bool,
+    state_dim: usize,
+}
+
+fn inspect_silero_io(session: &Session) -> Result<SileroIoMeta> {
+    let audio_input = find_input_name(session, &["input", "audio", "waveform"], 0)?;
+    let audio_last_dim = session
+        .inputs()
+        .iter()
+        .find(|i| i.name() == audio_input)
+        .and_then(|i| i.dtype().tensor_shape())
+        .and_then(|s| s.last().copied());
+
+    let sr_input = session
+        .inputs()
+        .iter()
+        .find(|i| {
+            let name = i.name().to_ascii_lowercase();
+            name == "sr" || name == "sample_rate"
+        })
+        .map(|i| i.name().to_string());
+    let sr_is_scalar = sr_input.as_deref().is_some_and(|name| {
+        session
+            .inputs()
+            .iter()
+            .find(|i| i.name() == name)
+            .and_then(|i| i.dtype().tensor_shape())
+            .is_some_and(|s| s.is_empty())
+    });
+
+    let c_input = session
+        .inputs()
+        .iter()
+        .find(|i| i.name().eq_ignore_ascii_case("c"))
+        .map(|i| i.name().to_string());
+    let is_v5_unified_state = c_input.is_none();
+
+    let state_input = if is_v5_unified_state {
+        find_input_name(session, &["state", "h"], 1)?
+    } else {
+        find_input_name(session, &["h", "state"], 1)?
+    };
+    let state_dim_from_meta = session
+        .inputs()
+        .iter()
+        .find(|i| i.name() == state_input)
+        .and_then(|i| i.dtype().tensor_shape())
+        .and_then(|s| s.last().copied())
+        .filter(|&d| d > 0)
+        .map(|d| d as usize);
+    let state_dim = state_dim_from_meta.unwrap_or(if is_v5_unified_state {
+        SILERO_V5_STATE_DIM
+    } else {
+        SILERO_V4_STATE_DIM
+    });
+    let uses_context_window = match audio_last_dim {
+        Some(576) => true,
+        Some(512) => false,
+        _ => is_v5_unified_state && state_dim >= SILERO_V5_STATE_DIM,
+    };
+
+    let prob_output = find_output_name(session, &["output", "prob", "speech_probs"], 0)?;
+    let cn_output = if is_v5_unified_state {
+        None
+    } else {
+        session
+            .outputs()
+            .iter()
+            .find(|o| o.name().eq_ignore_ascii_case("cn"))
+            .map(|o| o.name().to_string())
+    };
+    let state_output = if is_v5_unified_state {
+        find_output_name(session, &["stateN", "state_n", "new_state", "state"], 1)?
+    } else {
+        find_output_name(session, &["hn", "h_n"], 1)?
+    };
+
+    Ok(SileroIoMeta {
+        audio_input,
+        state_input,
+        c_input,
+        sr_input,
+        sr_is_scalar,
+        prob_output,
+        state_output,
+        cn_output,
+        is_v5_unified_state,
+        uses_context_window,
+        state_dim,
+    })
+}
+
+fn find_input_name(session: &Session, preferred: &[&str], fallback_idx: usize) -> Result<String> {
+    let inputs = session.inputs();
+    for cand in preferred {
+        if let Some(outlet) = inputs.iter().find(|i| i.name() == *cand) {
+            return Ok(outlet.name().to_string());
+        }
+    }
+    for cand in preferred {
+        if let Some(outlet) = inputs.iter().find(|i| i.name().eq_ignore_ascii_case(cand)) {
+            return Ok(outlet.name().to_string());
+        }
+    }
+    inputs
+        .get(fallback_idx)
+        .map(|i| i.name().to_string())
+        .with_context(|| {
+            format!("missing ONNX input (preferred: {preferred:?}, idx {fallback_idx})")
+        })
+}
+
+fn find_output_name(session: &Session, preferred: &[&str], fallback_idx: usize) -> Result<String> {
+    let outputs = session.outputs();
+    for cand in preferred {
+        if let Some(outlet) = outputs.iter().find(|o| o.name() == *cand) {
+            return Ok(outlet.name().to_string());
+        }
+    }
+    for cand in preferred {
+        if let Some(outlet) = outputs.iter().find(|o| o.name().eq_ignore_ascii_case(cand)) {
+            return Ok(outlet.name().to_string());
+        }
+    }
+    outputs
+        .get(fallback_idx)
+        .map(|o| o.name().to_string())
+        .with_context(|| {
+            format!("missing ONNX output (preferred: {preferred:?}, idx {fallback_idx})")
+        })
+}
+
+fn build_clap_input_tensor(shape: &[i64], mel: &[f32], frames: usize) -> (Vec<usize>, Vec<f32>) {
+    let rank = shape.len();
+    let freq_second_to_last =
+        rank >= 2 && shape[rank - 2] == CLAP_N_MELS as i64 && shape[rank - 1] != CLAP_N_MELS as i64;
+    let fixed_frames = if freq_second_to_last {
+        let d = shape[rank - 1];
+        (d > 0).then_some(d as usize)
+    } else if rank >= 2 {
+        let d = shape[rank - 2];
+        (d > 0).then_some(d as usize)
+    } else {
+        None
+    };
+    let target_frames = fixed_frames.unwrap_or(frames);
+
+    let data = if freq_second_to_last {
+        let mut out = vec![0.0_f32; CLAP_N_MELS * target_frames];
+        let copy_frames = frames.min(target_frames);
+        for t in 0..copy_frames {
+            for f in 0..CLAP_N_MELS {
+                out[f * target_frames + t] = mel[t * CLAP_N_MELS + f];
+            }
+        }
+        out
+    } else if target_frames == frames {
+        mel.to_vec()
+    } else {
+        let mut out = vec![0.0_f32; target_frames * CLAP_N_MELS];
+        let copy_elems = frames.min(target_frames) * CLAP_N_MELS;
+        out[..copy_elems].copy_from_slice(&mel[..copy_elems]);
+        out
+    };
+
+    let tensor_shape = if rank == 3 {
+        if freq_second_to_last {
+            vec![1usize, CLAP_N_MELS, target_frames]
+        } else {
+            vec![1usize, target_frames, CLAP_N_MELS]
+        }
+    } else if freq_second_to_last {
+        vec![1usize, 1usize, CLAP_N_MELS, target_frames]
+    } else {
+        vec![1usize, 1usize, target_frames, CLAP_N_MELS]
+    };
+    (tensor_shape, data)
+}
+
+fn l2_normalize_in_place(vec: &mut [f32]) {
+    let norm_sq: f64 = vec.iter().map(|&v| f64::from(v) * f64::from(v)).sum();
+    let norm = norm_sq.sqrt();
+    if norm > 1e-12 && norm.is_finite() {
+        let inv = (1.0 / norm) as f32;
+        for v in vec.iter_mut() {
+            *v *= inv;
+        }
     }
 }
 
@@ -398,19 +744,22 @@ mod tests {
 
     #[test]
     fn rejects_invalid_tensor_shapes_and_missing_models() {
-        let missing = std::env::temp_dir().join("sonata_models_nonexistent_dir_xyz");
+        let missing = std::env::temp_dir().join("sonata_models_nonexistent_dir_hf_xyz");
         let owner = SonataModelsOwner::new(&missing);
         assert!(!owner.status(false).all_verified);
 
-        assert!(owner.infer_motif(&[0.0; 10], 1).is_err());
-        assert!(owner.infer_motif(&[0.0; 128], 0).is_err());
-        assert!(owner.infer_motif(&[0.0; 128], 1).is_err());
+        assert!(owner.infer_clap_audio(&[0.0; 10], 1).is_err());
+        assert!(owner.infer_clap_audio(&[0.0; CLAP_N_MELS], 0).is_err());
+        assert!(owner.infer_clap_audio(&[0.0; CLAP_N_MELS], 1).is_err());
 
-        assert!(owner.infer_cadence(&[0.0; 10], 1).is_err());
-        assert!(owner.infer_cadence(&[0.0; 128], 1).is_err());
+        assert!(owner.infer_beat_this(&[0.0; 10], 1).is_err());
+        assert!(owner.infer_beat_this(&[0.0; BEAT_THIS_N_MELS], 0).is_err());
+        assert!(owner.infer_beat_this(&[0.0; BEAT_THIS_N_MELS], 1).is_err());
 
-        assert!(owner.infer_verse(&[0.0; 10], 1).is_err());
-        assert!(owner.infer_verse(&[0.0; 80], 1).is_err());
+        assert!(owner.infer_silero_vad(&[]).is_err());
+        assert!(owner
+            .infer_silero_vad(&[0.0; SILERO_CHUNK_SAMPLES])
+            .is_err());
         owner.unload_all();
     }
 
@@ -418,24 +767,24 @@ mod tests {
     fn per_model_status_and_paths_are_isolated() {
         let cases = [
             (
-                SonataModelKind::Motif,
-                SonataModelKind::Cadence,
-                SonataModelKind::Verse,
+                SonataModelKind::ClapAudio,
+                SonataModelKind::BeatThis,
+                SonataModelKind::SileroVad,
             ),
             (
-                SonataModelKind::Cadence,
-                SonataModelKind::Motif,
-                SonataModelKind::Verse,
+                SonataModelKind::BeatThis,
+                SonataModelKind::ClapAudio,
+                SonataModelKind::SileroVad,
             ),
             (
-                SonataModelKind::Verse,
-                SonataModelKind::Motif,
-                SonataModelKind::Cadence,
+                SonataModelKind::SileroVad,
+                SonataModelKind::ClapAudio,
+                SonataModelKind::BeatThis,
             ),
         ];
         for (idx, (missing, present_a, present_b)) in cases.into_iter().enumerate() {
             let dir = std::env::temp_dir().join(format!(
-                "sonata_models_isolation_{}_{}_{}",
+                "sonata_models_hf_isolation_{}_{}_{}",
                 std::process::id(),
                 idx,
                 missing.as_key()
@@ -445,7 +794,12 @@ mod tests {
             for kind in [present_a, present_b] {
                 let spec = kind.spec();
                 let f = std::fs::File::create(dir.join(spec.filename)).unwrap();
-                f.set_len(spec.size_bytes).unwrap();
+                let target_len = if spec.default_size_bytes > 0 {
+                    spec.default_size_bytes
+                } else {
+                    1_024
+                };
+                f.set_len(target_len).unwrap();
             }
 
             let owner = SonataModelsOwner::new(&dir);
@@ -470,223 +824,33 @@ mod tests {
     }
 
     #[test]
-    fn verifies_all_three_bundled_sonata_onnx_models_if_present() {
-        let Some(bundled) = crate::automix::resolve_bundled_models_dir() else {
-            return;
-        };
-        let owner = SonataModelsOwner::new(bundled);
-        let status = owner.status(true);
-        assert!(
-            status.all_verified,
-            "bundled models failed sha256: {status:?}"
-        );
-        assert_eq!(status.models.len(), 3);
+    fn clap_input_tensor_builder_adapts_layout_and_fixed_frames() {
+        let mel: Vec<f32> = (0..(2 * CLAP_N_MELS)).map(|i| i as f32).collect();
+
+        // Standard [1, 1, 1001, 64] pads cleanly.
+        let (shape, data) = build_clap_input_tensor(&[1, 1, 4, CLAP_N_MELS as i64], &mel, 2);
+        assert_eq!(shape, vec![1, 1, 4, CLAP_N_MELS]);
+        assert_eq!(data.len(), 4 * CLAP_N_MELS);
+        assert_eq!(&data[..mel.len()], mel.as_slice());
+        assert!(data[mel.len()..].iter().all(|&v| v == 0.0));
+
+        // Transposed [1, 1, 64, T] layout.
+        let (t_shape, t_data) = build_clap_input_tensor(&[1, 1, CLAP_N_MELS as i64, -1], &mel, 2);
+        assert_eq!(t_shape, vec![1, 1, CLAP_N_MELS, 2]);
+        assert_eq!(t_data[0], 0.0);
+        assert_eq!(t_data[1], CLAP_N_MELS as f32);
+        assert_eq!(t_data[2], 1.0);
     }
 
     #[test]
-    fn real_onnx_parity_motif_cadence_verse_and_alignment() {
-        use sonata_core::automix::dsp::{compute_sonata_mel_128, compute_verse_mel_16k};
-        use sonata_core::lyrics::align::align_plain_lyrics_with_verse;
-        use std::f64::consts::PI;
+    fn l2_normalize_unit_length_and_zero_safe() {
+        let mut v = vec![3.0_f32, 4.0_f32];
+        l2_normalize_in_place(&mut v);
+        let norm: f32 = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+        assert!((norm - 1.0).abs() < 1e-5);
 
-        let Some(bundled) = crate::automix::resolve_bundled_models_dir() else {
-            eprintln!("[SKIP] bundled Sonata ONNX models dir not found");
-            return;
-        };
-        if let Err(err) = crate::automix::ensure_ort_runtime() {
-            eprintln!("[SKIP] compatible ONNX Runtime dylib unavailable on host: {err}");
-            return;
-        }
-
-        let owner = SonataModelsOwner::new(bundled);
-        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let artifacts = repo_root.join("scripts/colab/artifacts");
-
-        // Helper for cosine similarity and MAE.
-        let mae = |a: &[f32], b: &[f32]| -> f32 {
-            assert_eq!(a.len(), b.len());
-            a.iter()
-                .zip(b.iter())
-                .map(|(x, y)| (x - y).abs())
-                .sum::<f32>()
-                / (a.len().max(1) as f32)
-        };
-        let cosine = |a: &[f32], b: &[f32]| -> f32 {
-            assert_eq!(a.len(), b.len());
-            let mut dot = 0.0f64;
-            let mut na = 0.0f64;
-            let mut nb = 0.0f64;
-            for (&x, &y) in a.iter().zip(b.iter()) {
-                dot += f64::from(x) * f64::from(y);
-                na += f64::from(x) * f64::from(x);
-                nb += f64::from(y) * f64::from(y);
-            }
-            (dot / (na * nb).sqrt().max(1e-12)) as f32
-        };
-
-        // 1. Motif v2 & Cadence v1: 440 Hz sine, 30s, amp=0.25 at 22050 Hz.
-        let pcm_22k: Vec<f32> = (0..(22_050 * 30))
-            .map(|i| (0.25 * (2.0 * PI * 440.0 * (i as f64) / 22_050.0).sin()) as f32)
-            .collect();
-        let (mel_128, frames_128) = compute_sonata_mel_128(&pcm_22k);
-        assert_eq!(frames_128, 1501);
-
-        let motif_parity: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(artifacts.join("motif_v2/sonata_motif_v2_parity.json"))
-                .expect("read motif parity json"),
-        )
-        .expect("parse motif parity json");
-        let parse_f32_arr = |v: &serde_json::Value| -> Vec<f32> {
-            v.as_array()
-                .expect("json array")
-                .iter()
-                .map(|x| x.as_f64().expect("json number") as f32)
-                .collect()
-        };
-        let mel_ref_128 = parse_f32_arr(&motif_parity["mel_first_frame_16"]);
-        let mel_128_mae = mae(&mel_128[..16], &mel_ref_128);
-        eprintln!("[PARITY] motif_v2 mel_first_frame_16 MAE={mel_128_mae:.6}");
-        assert!(mel_128_mae < 1e-3, "motif mel MAE too high: {mel_128_mae}");
-
-        // Match Colab parity script: slice to exact CLIP_FRAMES = 1500 frames.
-        let clip_frames_128 = 1500usize;
-        let motif = owner
-            .infer_motif(&mel_128[..clip_frames_128 * 128], clip_frames_128)
-            .expect("motif_v2 inference succeeds");
-        let ref_emb = parse_f32_arr(&motif_parity["sine_embedding"]);
-        let ref_mood = parse_f32_arr(&motif_parity["sine_mood_scores"]);
-        let ref_genre = parse_f32_arr(&motif_parity["sine_genre_scores"]);
-        let motif_cos = cosine(&motif.embedding, &ref_emb);
-        let motif_mood_mae = mae(&motif.mood_scores, &ref_mood);
-        let motif_genre_mae = mae(&motif.genre_scores, &ref_genre);
-        let motif_norm: f32 = motif.embedding.iter().map(|v| v * v).sum::<f32>().sqrt();
-        eprintln!(
-            "[PARITY] motif_v2 norm={motif_norm:.6} emb_cos={motif_cos:.6} mood_MAE={motif_mood_mae:.6} genre_MAE={motif_genre_mae:.6}"
-        );
-        eprintln!(
-            "[PARITY] motif_v2 got_emb[..4]={:?} ref_emb[..4]={:?}",
-            &motif.embedding[..4],
-            &ref_emb[..4]
-        );
-        eprintln!(
-            "[PARITY] motif_v2 got_mood={:?} ref_mood={:?}",
-            motif.mood_scores, ref_mood
-        );
-
-        let cadence_parity: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(artifacts.join("cadence_v2/sonata_cadence_v2_parity.json"))
-                .expect("read cadence v2 parity json"),
-        )
-        .expect("parse cadence v2 parity json");
-        let cadence = owner
-            .infer_cadence(&mel_128[..clip_frames_128 * 128], clip_frames_128)
-            .expect("cadence_v2 inference succeeds");
-        let ref_vocal = parse_f32_arr(&cadence_parity["sine_vocal_activity_first_32"]);
-        let ref_energy = parse_f32_arr(&cadence_parity["sine_section_energy_first_32"]);
-        let ref_camelot = parse_f32_arr(&cadence_parity["sine_camelot_probs"]);
-        let ref_beats = parse_f32_arr(&cadence_parity["sine_beat_logits_first_32"]);
-        let ref_downbeats = parse_f32_arr(&cadence_parity["sine_downbeat_logits_first_32"]);
-        let ref_lufs = parse_f32_arr(&cadence_parity["sine_loudness_lufs_first_32"]);
-        let ref_top_bpm = cadence_parity["sine_tempo_probs_top5"][0]["bpm"]
-            .as_u64()
-            .unwrap() as usize;
-        let cad_vocal_mae = mae(&cadence.vocal_activity[..32], &ref_vocal);
-        let cad_energy_mae = mae(&cadence.section_energy[..32], &ref_energy);
-        let cad_camelot_mae = mae(&cadence.camelot_probs, &ref_camelot);
-        let cad_beat_mae = mae(&cadence.beat_logits[..32], &ref_beats);
-        let cad_db_mae = mae(&cadence.downbeat_logits[..32], &ref_downbeats);
-        let cad_lufs_mae = mae(&cadence.loudness_lufs[..32], &ref_lufs);
-        let got_top_bpm = 40
-            + cadence
-                .tempo_probs
-                .iter()
-                .enumerate()
-                .max_by(|a, b| a.1.total_cmp(b.1))
-                .map(|(i, _)| i)
-                .unwrap();
-        let ref_top = ref_camelot
-            .iter()
-            .enumerate()
-            .max_by(|a, b| a.1.total_cmp(b.1))
-            .map(|(i, _)| i)
-            .unwrap();
-        eprintln!(
-            "[PARITY] cadence_v2 vocal_MAE={cad_vocal_mae:.6} energy_MAE={cad_energy_mae:.6} camelot_MAE={cad_camelot_mae:.6} beat_MAE={cad_beat_mae:.6} db_MAE={cad_db_mae:.6} lufs_MAE={cad_lufs_mae:.6} top_key={} (ref_top={}) top_bpm={got_top_bpm} (ref_bpm={ref_top_bpm})",
-            cadence.top_camelot_key(),
-            sonata_core::automix::CAMELOT_LABELS[ref_top]
-        );
-
-        // 2. Verse v1: 440 Hz sine, 20s, amp=0.25 at 16000 Hz (also tests chunked >2000 frames).
-        let pcm_16k: Vec<f32> = (0..(16_000 * 20))
-            .map(|i| (0.25 * (2.0 * PI * 440.0 * (i as f64) / 16_000.0).sin()) as f32)
-            .collect();
-        let (mel_80, frames_80) = compute_verse_mel_16k(&pcm_16k);
-        assert_eq!(frames_80, 2001);
-
-        let verse_parity: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(artifacts.join("verse_v1/sonata_verse_v1_parity.json"))
-                .expect("read verse parity json"),
-        )
-        .expect("parse verse parity json");
-        let mel_ref_80 = parse_f32_arr(&verse_parity["mel_first_frame_16"]);
-        let mel_80_mae = mae(&mel_80[..16], &mel_ref_80);
-        eprintln!("[PARITY] verse_v1 mel_first_frame_16 MAE={mel_80_mae:.6}");
-
-        let (verse_probs, out_frames) = owner
-            .infer_verse_chunked(&mel_80, frames_80)
-            .expect("verse_v1 chunked inference succeeds");
-        let ref_out_frames = verse_parity["output_shape"][0].as_u64().unwrap() as usize;
-        let ref_lp = parse_f32_arr(&verse_parity["first_frame_log_probs"]);
-        let verse_lp_mae = mae(&verse_probs[..29], &ref_lp);
-        eprintln!("[PARITY] verse_v1 out_frames={out_frames} (ref={ref_out_frames}) first_frame_log_probs MAE={verse_lp_mae:.6}");
-        eprintln!(
-            "[PARITY] verse_v1 got_lp[..6]={:?} ref_lp[..6]={:?}",
-            &verse_probs[..6],
-            &ref_lp[..6]
-        );
-
-        // End-to-end align_plain_lyrics_with_verse on real Verse output.
-        let aligned = align_plain_lyrics_with_verse(
-            &["hello world".to_string(), "sonata verse".to_string()],
-            &verse_probs,
-            out_frames,
-            sonata_core::automix::VERSE_OUTPUT_FPS,
-            0.0,
-        )
-        .expect("align_plain_lyrics_with_verse succeeds on real Verse output");
-        assert_eq!(aligned.len(), 2);
-        assert_eq!(aligned[0].words.len(), 2);
-        assert!(aligned[0].time_secs <= aligned[1].time_secs);
-        eprintln!(
-            "[PARITY] verse_v1 align_plain_lyrics_with_verse lines={} t0={:.2}s t1={:.2}s",
-            aligned.len(),
-            aligned[0].time_secs,
-            aligned[1].time_secs
-        );
-
-        // Cross-runtime FP16/Q8 CPU tolerances (Level3 Conv/BN/Transformer fusion differs slightly
-        // across ONNX Runtime CPU builds).
-        assert!(motif_cos > 0.99, "motif embedding cosine={motif_cos}");
-        assert!(motif_mood_mae < 0.01, "motif mood MAE={motif_mood_mae}");
-        assert!(motif_genre_mae < 0.02, "motif genre MAE={motif_genre_mae}");
-        assert!(cad_vocal_mae < 0.05, "cadence vocal MAE={cad_vocal_mae}");
-        assert!(cad_energy_mae < 0.02, "cadence energy MAE={cad_energy_mae}");
-        assert!(
-            cad_camelot_mae < 0.01,
-            "cadence camelot MAE={cad_camelot_mae}"
-        );
-        assert!(cad_beat_mae < 0.2, "cadence beat logits MAE={cad_beat_mae}");
-        assert!(cad_db_mae < 0.2, "cadence downbeat logits MAE={cad_db_mae}");
-        assert!(cad_lufs_mae < 0.25, "cadence lufs MAE={cad_lufs_mae}");
-        assert_eq!(got_top_bpm, ref_top_bpm);
-        assert_eq!(cadence.top_camelot_index(), ref_top);
-        assert!(mel_80_mae < 1e-3, "verse mel MAE too high: {mel_80_mae}");
-        assert_eq!(out_frames, ref_out_frames);
-        assert!(
-            verse_lp_mae < 0.02,
-            "verse first frame log_probs MAE={verse_lp_mae}"
-        );
-
-        owner.unload_all();
+        let mut zero = vec![0.0_f32; 4];
+        l2_normalize_in_place(&mut zero);
+        assert!(zero.iter().all(|&x| x == 0.0));
     }
 }

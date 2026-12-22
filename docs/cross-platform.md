@@ -17,11 +17,11 @@ Enforced automatically by [`scripts/check_boundaries.sh`](../scripts/check_bound
 - **Explicit stream policy (`ResolverProfile`)**: [`crates/sonata-core/src/providers/profile.rs`](../crates/sonata-core/src/providers/profile.rs) parameterizes `FastStartMode` (`BoundedRange` vs `DirectUrl`), `UpgradeDelivery` (`CacheBeforeReturn` vs `ReturnRemoteStream`), `StreamFallbackMode` (`InnerTubeOnly` vs `ExternalTool`), `bootstrap_timeout`, `jiosaavn_enabled`, and `cache_limit_bytes`.
 - **Portable pure-Rust subsystems**:
   - **Providers**: YouTube Music InnerTube (`providers/ytmusic/`), Spotify GraphQL/embed (`providers/spotify/`), JioSaavn DES-ECB (`providers/jiosaavn.rs`), Hi-Fi `TVHTML5` + zero-AST `base.js` cipher hook (`providers/hifi/`), and self-hosted Subsonic/Jellyfin/SMB (`providers/servers/`).
-  - **Storage & State**: SQLite WAL metadata cache (`cache.rs`, `cache/media.rs`), `StatsStore` (`stats.rs`), `ScrobbleClient` (`scrobble.rs`), `ConnectMessage` + HMAC-SHA1 PIN pairing (`connect.rs`), `MotionMedia` discovery (`motion.rs`), multi-provider word-synced lyrics (`lyrics/`), `PlaybackCoordinator` / `PlaybackGeneration` / `PlaybackTaskSet` / `NextTrackPrecache` (`player/`), `redaction.rs`, and `updater.rs`.
+  - **Storage & State**: SQLite WAL metadata cache (`cache.rs`, `cache/media.rs`), `StatsStore` (`stats.rs`), `ScrobbleClient` (`scrobble.rs`), `MotionMedia` discovery (`motion.rs`), multi-provider word-synced lyrics (`lyrics/`), `PlaybackCoordinator` / `PlaybackGeneration` / `PlaybackTaskSet` / `NextTrackPrecache` (`player/`), `redaction.rs`, and `updater.rs`.
 
 ## 2. Thin `sonata-runtime` Platform Shim Plan
 
-`crates/sonata-runtime` already isolates OS-specific integrations behind clean traits and focused modules (`PlaybackAudioDriver`, `PlaybackStreamSource`, `auth/browser.rs`, `config.rs`, `discord.rs`, `connect.rs`). Extending desktop/TUI support to macOS and Windows requires adding `#[cfg(target_os = ...)]` backend shims in `sonata-runtime` and platform integration hooks in `crates/sonata-gpui` while leaving `sonata-core` untouched.
+`crates/sonata-runtime` already isolates OS-specific integrations behind clean traits and focused modules (`PlaybackAudioDriver`, `PlaybackStreamSource`, `auth/browser.rs`, `config.rs`, `discord.rs`). Extending desktop/TUI support to macOS and Windows requires adding `#[cfg(target_os = ...)]` backend shims in `sonata-runtime` and platform integration hooks in `crates/sonata-gpui` while leaving `sonata-core` untouched.
 
 ### 2.1 Shared Trait Seams in `sonata-runtime`
 

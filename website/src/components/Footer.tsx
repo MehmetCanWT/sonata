@@ -14,7 +14,7 @@ export function Footer({ t, userStats }: FooterProps) {
   const legalLinks = [
     { label: t.footer.links.privacy, href: `${REPO}/blob/main/docs/PRIVACY.md` },
     { label: t.footer.links.terms, href: `${REPO}/blob/main/docs/TERMS.md` },
-    { label: t.footer.links.license, href: `${REPO}/blob/main/LICENSE` },
+    { label: t.footer.links.license, href: `${REPO}#license` },
     { label: t.footer.links.localGuide, href: `${REPO}/blob/main/docs/local-and-cloud-sources.md` },
     { label: t.footer.links.integrations, href: `${REPO}/blob/main/docs/integrations.md` },
     { label: t.footer.links.architecture, href: `${REPO}/blob/main/docs/architecture.md` },

@@ -1,9 +1,8 @@
 /*
  * Sleek frosted translucent Audio Output sheet for Sonata Android.
  *
- * Shows the active phone output device, Google Cast (via SonataPlatformBridge) and
- * Sonata Connect session controls, live AudioManager media volume slider, and live
- * Audio Pipeline summary card opening AudioPipelineModal.
+ * Shows the active phone output device, Google Cast (via SonataPlatformBridge),
+ * live AudioManager media volume slider, and live Audio Pipeline summary card opening AudioPipelineModal.
  */
 package dev.sonata.android.ui.player
 
@@ -74,8 +73,6 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.sonata.android.AudioOutputDeviceInfo
 import dev.sonata.android.OutputDeviceKind
-import dev.sonata.android.connect.ConnectBeacon
-import dev.sonata.android.connect.ConnectUiState
 import dev.sonata.android.data.AppLanguage
 import dev.sonata.android.data.AudioPipelineInfo
 import dev.sonata.android.data.SonataPlatformBridgeHolder
@@ -91,7 +88,7 @@ private const val ACTION_VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
 
 /**
  * Sleek frosted translucent bottom sheet for selecting audio output routes, adjusting media
- * volume, browsing Google Cast / Sonata Connect sessions, and inspecting the live Audio Pipeline.
+ * volume, browsing Google Cast sessions, and inspecting the live Audio Pipeline.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -99,12 +96,7 @@ fun AudioOutputSheet(
     userDisplayName: String,
     activeOutputDevice: AudioOutputDeviceInfo,
     audioPipelineInfo: AudioPipelineInfo,
-    connectState: ConnectUiState,
     appLanguage: AppLanguage = AppLanguage.SYSTEM,
-    onOpenConnectSheet: () -> Unit,
-    onConnectPaired: (ConnectBeacon) -> Unit = {},
-    onDisconnectConnect: () -> Unit = {},
-    onSetConnectVolume: ((Float) -> Unit)? = null,
     onOpenAudioPipeline: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -112,7 +104,6 @@ fun AudioOutputSheet(
     val themeTokens = LocalLunariaColors.current
     val strings = LocalSonataStrings.current
     val outStrings = strings.audioOutput
-    val eco = remember(appLanguage) { ecosystemStrings(appLanguage) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val platformBridge = remember(context) {
@@ -121,11 +112,10 @@ fun AudioOutputSheet(
     val castState by platformBridge.castState.collectAsStateWithLifecycle()
 
     val isCastActive = castState.activeSession?.isConnected == true
-    val isConnectActive = connectState.activePeer != null
-    val isLocalActive = !isCastActive && !isConnectActive
+    val isLocalActive = !isCastActive
 
     var castSectionExpanded by remember {
-        mutableStateOf(isCastActive || isConnectActive || castState.routes.isNotEmpty())
+        mutableStateOf(isCastActive || castState.routes.isNotEmpty())
     }
 
     DisposableEffect(platformBridge, castSectionExpanded) {
@@ -190,14 +180,13 @@ fun AudioOutputSheet(
     }
 
     val remoteCastVol = castState.activeSession?.volume?.coerceIn(0f, 1f)
-    val remoteConnectVol = connectState.remoteState?.volume?.coerceIn(0f, 1f)
     var sliderFraction by remember { mutableFloatStateOf(localVolumeFraction) }
-    LaunchedEffect(localVolumeFraction, remoteCastVol, remoteConnectVol, isCastActive, isConnectActive) {
+    LaunchedEffect(localVolumeFraction, remoteCastVol, isCastActive) {
         if (!isDraggingVolume) {
-            sliderFraction = when {
-                isCastActive && remoteCastVol != null -> remoteCastVol
-                isConnectActive && remoteConnectVol != null -> remoteConnectVol
-                else -> localVolumeFraction
+            sliderFraction = if (isCastActive && remoteCastVol != null) {
+                remoteCastVol
+            } else {
+                localVolumeFraction
             }
         }
     }
@@ -205,19 +194,17 @@ fun AudioOutputSheet(
     fun applyVolumeFraction(fraction: Float) {
         val clamped = fraction.coerceIn(0f, 1f)
         sliderFraction = clamped
-        when {
-            isCastActive -> platformBridge.setCastVolume(clamped)
-            isConnectActive && onSetConnectVolume != null -> onSetConnectVolume(clamped)
-            audioManager != null -> {
-                val targetStep = (clamped * maxMusicVol).roundToInt().coerceIn(0, maxMusicVol)
-                val currentStep = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-                if (targetStep != currentStep) {
-                    runCatching {
-                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetStep, 0)
-                    }
+        if (isCastActive) {
+            platformBridge.setCastVolume(clamped)
+        } else if (audioManager != null) {
+            val targetStep = (clamped * maxMusicVol).roundToInt().coerceIn(0, maxMusicVol)
+            val currentStep = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            if (targetStep != currentStep) {
+                runCatching {
+                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetStep, 0)
                 }
-                localVolumeFraction = clamped
             }
+            localVolumeFraction = clamped
         }
     }
 
@@ -291,7 +278,6 @@ fun AudioOutputSheet(
                     )
                     .clickable(enabled = !isLocalActive) {
                         if (isCastActive) platformBridge.disconnectCastSession()
-                        if (isConnectActive) onDisconnectConnect()
                     }
                     .padding(horizontal = 14.dp, vertical = 13.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -342,18 +328,15 @@ fun AudioOutputSheet(
                 }
             }
 
-            // Card 2: Cast & Sonata Connect
-            val hasExpandableContent = platformBridge.isCastSupported ||
-                connectState.discoveredDevices.isNotEmpty() ||
-                isConnectActive
-            val castCardSubtitle = when {
-                isCastActive -> outStrings.castingTo(castState.activeSession?.deviceName.orEmpty())
-                isConnectActive -> eco.connectPlayingOn(connectState.activePeer?.deviceName.orEmpty())
-                platformBridge.isCastSupported -> outStrings.castAndConnectHint
-                else -> outStrings.connectOnlyHint
+            // Card 2: Google Cast (shown when Cast is supported on this build)
+            if (platformBridge.isCastSupported) {
+            val castCardSubtitle = if (isCastActive) {
+                outStrings.castingTo(castState.activeSession?.deviceName.orEmpty())
+            } else {
+                outStrings.castDevicesTitle
             }
             val chevronRotation by animateFloatAsState(
-                targetValue = if (castSectionExpanded && hasExpandableContent) 90f else 0f,
+                targetValue = if (castSectionExpanded) 90f else 0f,
                 animationSpec = tween(180),
                 label = "castChevronRotation",
             )
@@ -362,10 +345,10 @@ fun AudioOutputSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(cardShape)
-                    .background(if (isCastActive || isConnectActive) activeCardBg else cardBg)
+                    .background(if (isCastActive) activeCardBg else cardBg)
                     .border(
-                        width = if (isCastActive || isConnectActive) 1.dp else 0.6.dp,
-                        color = if (isCastActive || isConnectActive) {
+                        width = if (isCastActive) 1.dp else 0.6.dp,
+                        color = if (isCastActive) {
                             activeAccent.copy(alpha = 0.40f)
                         } else {
                             cardBorder
@@ -377,12 +360,7 @@ fun AudioOutputSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
-                            if (hasExpandableContent) {
-                                castSectionExpanded = !castSectionExpanded
-                            } else {
-                                onDismiss()
-                                onOpenConnectSheet()
-                            }
+                            castSectionExpanded = !castSectionExpanded
                         }
                         .padding(horizontal = 14.dp, vertical = 13.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -393,7 +371,7 @@ fun AudioOutputSheet(
                             .size(42.dp)
                             .clip(CircleShape)
                             .background(
-                                if (isCastActive || isConnectActive) {
+                                if (isCastActive) {
                                     activeAccent.copy(alpha = 0.16f)
                                 } else {
                                     iconCircleBg
@@ -402,9 +380,9 @@ fun AudioOutputSheet(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = if (platformBridge.isCastSupported) CastGlyph else SonataRadioWavesIcon,
+                            imageVector = CastGlyph,
                             contentDescription = null,
-                            tint = if (isCastActive || isConnectActive) activeAccent else themeTokens.onSurfacePrimary,
+                            tint = if (isCastActive) activeAccent else themeTokens.onSurfacePrimary,
                             modifier = Modifier.size(21.dp),
                         )
                     }
@@ -414,7 +392,7 @@ fun AudioOutputSheet(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Text(
-                            text = outStrings.castAndConnect,
+                            text = outStrings.castDevicesTitle,
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontSize = 15.5.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -426,7 +404,7 @@ fun AudioOutputSheet(
                         Text(
                             text = castCardSubtitle,
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
-                            color = if (isCastActive || isConnectActive) {
+                            color = if (isCastActive) {
                                 activeAccent.copy(alpha = 0.88f)
                             } else {
                                 themeTokens.onSurfaceSecondary
@@ -447,7 +425,7 @@ fun AudioOutputSheet(
                 }
 
                 AnimatedVisibility(
-                    visible = castSectionExpanded && hasExpandableContent,
+                    visible = castSectionExpanded,
                     enter = expandVertically(tween(200)) + fadeIn(tween(180)),
                     exit = shrinkVertically(tween(180)) + fadeOut(tween(130)),
                 ) {
@@ -463,155 +441,59 @@ fun AudioOutputSheet(
                             modifier = Modifier.padding(bottom = 4.dp),
                         )
 
-                        if (platformBridge.isCastSupported) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 2.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = outStrings.castDevicesTitle,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = themeTokens.onSurfaceSecondary,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                if (castState.isDiscovering) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(13.dp),
-                                        strokeWidth = 1.8.dp,
-                                        color = activeAccent,
-                                    )
-                                }
-                            }
-
-                            if (castState.routes.isEmpty()) {
-                                Text(
-                                    text = if (castState.isDiscovering) {
-                                        outStrings.castScanning
-                                    } else {
-                                        outStrings.castNoDevices
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = themeTokens.onSurfaceSecondary,
-                                    modifier = Modifier.padding(vertical = 4.dp),
-                                )
-                            } else {
-                                castState.routes.forEach { route ->
-                                    val routeActive = route.isSelected ||
-                                        castState.activeSession?.routeId == route.id
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(
-                                                if (routeActive) {
-                                                    activeAccent.copy(alpha = 0.12f)
-                                                } else {
-                                                    themeTokens.onSurfacePrimary.copy(alpha = 0.04f)
-                                                },
-                                            )
-                                            .clickable {
-                                                if (routeActive) {
-                                                    platformBridge.disconnectCastSession()
-                                                } else {
-                                                    platformBridge.selectCastRoute(route.id)
-                                                }
-                                            }
-                                            .padding(horizontal = 10.dp, vertical = 9.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = CastGlyph,
-                                            contentDescription = null,
-                                            tint = if (routeActive) activeAccent else themeTokens.onSurfaceSecondary,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = route.name,
-                                                style = MaterialTheme.typography.bodyMedium.copy(
-                                                    fontWeight = if (routeActive) FontWeight.SemiBold else FontWeight.Medium,
-                                                ),
-                                                color = themeTokens.onSurfacePrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            if (route.description.isNotBlank()) {
-                                                Text(
-                                                    text = route.description,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = themeTokens.onSurfaceSecondary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-                                        }
-                                        when {
-                                            route.isConnecting -> CircularProgressIndicator(
-                                                modifier = Modifier.size(16.dp),
-                                                strokeWidth = 2.dp,
-                                                color = activeAccent,
-                                            )
-                                            routeActive -> ActiveCheckBadge(accent = activeAccent)
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (isCastActive) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(themeTokens.onSurfacePrimary.copy(alpha = 0.05f))
-                                        .clickable { platformBridge.disconnectCastSession() }
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = outStrings.castDisconnect,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = themeTokens.onSurfacePrimary,
-                                        fontWeight = FontWeight.Medium,
-                                    )
-                                }
-                            }
-                        }
-
-                        if (connectState.discoveredDevices.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Text(
-                                text = eco.connectTitle,
+                                text = outStrings.castDevicesTitle,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = themeTokens.onSurfaceSecondary,
                                 fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(top = 4.dp),
                             )
-                            connectState.discoveredDevices.forEach { peer ->
-                                val isActivePeer = connectState.activePeer?.deviceId == peer.deviceId
-                                val isPaired = peer.deviceId in connectState.pairedDeviceIds
+                            if (castState.isDiscovering) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(13.dp),
+                                    strokeWidth = 1.8.dp,
+                                    color = activeAccent,
+                                )
+                            }
+                        }
+
+                        if (castState.routes.isEmpty()) {
+                            Text(
+                                text = if (castState.isDiscovering) {
+                                    outStrings.castScanning
+                                } else {
+                                    outStrings.castNoDevices
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = themeTokens.onSurfaceSecondary,
+                                modifier = Modifier.padding(vertical = 4.dp),
+                            )
+                        } else {
+                            castState.routes.forEach { route ->
+                                val routeActive = route.isSelected ||
+                                    castState.activeSession?.routeId == route.id
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(
-                                            if (isActivePeer) {
+                                            if (routeActive) {
                                                 activeAccent.copy(alpha = 0.12f)
                                             } else {
                                                 themeTokens.onSurfacePrimary.copy(alpha = 0.04f)
                                             },
                                         )
                                         .clickable {
-                                            when {
-                                                isActivePeer -> onDisconnectConnect()
-                                                isPaired -> onConnectPaired(peer)
-                                                else -> {
-                                                    onDismiss()
-                                                    onOpenConnectSheet()
-                                                }
+                                            if (routeActive) {
+                                                platformBridge.disconnectCastSession()
+                                            } else {
+                                                platformBridge.selectCastRoute(route.id)
                                             }
                                         }
                                         .padding(horizontal = 10.dp, vertical = 9.dp),
@@ -619,62 +501,65 @@ fun AudioOutputSheet(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     Icon(
-                                        imageVector = SonataRadioWavesIcon,
+                                        imageVector = CastGlyph,
                                         contentDescription = null,
-                                        tint = if (isActivePeer) activeAccent else themeTokens.onSurfaceSecondary,
+                                        tint = if (routeActive) activeAccent else themeTokens.onSurfaceSecondary,
                                         modifier = Modifier.size(18.dp),
                                     )
-                                    Text(
-                                        text = peer.deviceName,
-                                        style = MaterialTheme.typography.bodyMedium.copy(
-                                            fontWeight = if (isActivePeer) FontWeight.SemiBold else FontWeight.Medium,
-                                        ),
-                                        color = themeTokens.onSurfacePrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    if (isActivePeer) {
-                                        ActiveCheckBadge(accent = activeAccent)
-                                    } else {
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = if (isPaired) eco.connectPairedBadge else eco.connectPairButton,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = themeTokens.onSurfaceSecondary,
+                                            text = route.name,
+                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                fontWeight = if (routeActive) FontWeight.SemiBold else FontWeight.Medium,
+                                            ),
+                                            color = themeTokens.onSurfacePrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
+                                        if (route.description.isNotBlank()) {
+                                            Text(
+                                                text = route.description,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = themeTokens.onSurfaceSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    when {
+                                        route.isConnecting -> CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = activeAccent,
+                                        )
+                                        routeActive -> ActiveCheckBadge(accent = activeAccent)
                                     }
                                 }
                             }
                         }
 
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(themeTokens.onSurfacePrimary.copy(alpha = 0.05f))
-                                .clickable {
-                                    onDismiss()
-                                    onOpenConnectSheet()
-                                }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = outStrings.manageConnect,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = themeTokens.onSurfacePrimary,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            Icon(
-                                imageVector = SonataIcons.ChevronRight,
-                                contentDescription = null,
-                                tint = themeTokens.onSurfaceSecondary,
-                                modifier = Modifier.size(16.dp),
-                            )
+                        if (isCastActive) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(themeTokens.onSurfacePrimary.copy(alpha = 0.05f))
+                                    .clickable { platformBridge.disconnectCastSession() }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = outStrings.castDisconnect,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = themeTokens.onSurfacePrimary,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
                         }
                     }
                 }
+            }
             }
 
             // Card 3: Sleek Horizontal Media Volume Slider Row

@@ -4,8 +4,6 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.os.Process
-import dev.sonata.android.connect.SharedPrefsConnectSecretStore
-import dev.sonata.android.connect.SonataConnectCrypto
 import dev.sonata.android.data.AndroidKeyStoreSecretCipher
 import dev.sonata.android.data.SonataPreferences
 import org.junit.Assert.assertEquals
@@ -125,22 +123,8 @@ class SecurityHardeningTest {
     }
 
     @Test
-    fun connectSecretStoreAndDiscordPrefsEncryptAndMigrateLegacyPlaintext() {
+    fun discordPrefsEncryptAndMigrateLegacyPlaintext() {
         val ctx = FakePrefsContext()
-        val store = SharedPrefsConnectSecretStore(ctx)
-        store.saveSecret("desktop-1", "test-connect-token-1")
-
-        val rawStored = ctx.stores["sonata_connect_secrets"]!!.backing["secret_desktop-1"] as String
-        assertTrue(rawStored.startsWith(AndroidKeyStoreSecretCipher.ENCRYPTED_PREFIX))
-        assertFalse(rawStored.contains("test-connect-token-1"))
-        assertEquals("test-connect-token-1", store.getSecret("desktop-1"))
-
-        // Legacy plaintext migration on read
-        ctx.stores["sonata_connect_secrets"]!!.backing["secret_legacy"] = "legacy-plain-secret"
-        assertEquals("legacy-plain-secret", store.getSecret("legacy"))
-        val migratedRaw = ctx.stores["sonata_connect_secrets"]!!.backing["secret_legacy"] as String
-        assertTrue(migratedRaw.startsWith(AndroidKeyStoreSecretCipher.ENCRYPTED_PREFIX))
-
         val prefs = SonataPreferences(ctx)
         prefs.setDiscordToken("test-discord-token-1")
         val deadlineMs = System.currentTimeMillis() + 2_000L
@@ -160,53 +144,6 @@ class SecurityHardeningTest {
         assertEquals("legacy-discord-token-1", migratedPrefs.getDiscordToken())
         val migratedDiscordRaw = ctx.stores["sonata_discord_auth"]!!.backing["discord_session_credential"] as String
         assertTrue(migratedDiscordRaw.startsWith(AndroidKeyStoreSecretCipher.ENCRYPTED_PREFIX))
-    }
-
-    @Test
-    fun canonicalConnectRequestSigningBindsMethodPathTimestampAndNonce() {
-        val nonce = SonataConnectCrypto.generateNonce()
-        assertEquals(32, nonce.length)
-        val sig = SonataConnectCrypto.signRequest(
-            secret = "test-secret-1",
-            method = "POST",
-            path = "/connect/command",
-            timestamp = "1700000000",
-            nonce = nonce,
-            body = """{"command":"pause"}""",
-        )
-        assertTrue(
-            SonataConnectCrypto.verifyRequestSignature(
-                secret = "test-secret-1",
-                method = "post",
-                path = "/connect/command",
-                timestamp = "1700000000",
-                nonce = nonce,
-                body = """{"command":"pause"}""",
-                signatureHex = sig,
-            ),
-        )
-        assertFalse(
-            SonataConnectCrypto.verifyRequestSignature(
-                secret = "test-secret-1",
-                method = "GET",
-                path = "/connect/command",
-                timestamp = "1700000000",
-                nonce = nonce,
-                body = """{"command":"pause"}""",
-                signatureHex = sig,
-            ),
-        )
-        assertFalse(
-            SonataConnectCrypto.verifyRequestSignature(
-                secret = "test-secret-1",
-                method = "POST",
-                path = "/connect/state",
-                timestamp = "1700000000",
-                nonce = nonce,
-                body = """{"command":"pause"}""",
-                signatureHex = sig,
-            ),
-        )
     }
 
     @Test

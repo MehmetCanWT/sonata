@@ -5,7 +5,7 @@ pkgrel=1
 pkgdesc="Rust terminal music player for YouTube Music and Spotify"
 arch=('x86_64' 'aarch64')
 url="https://github.com/MehmetCanWT/sonata"
-license=('GPL-3.0-only')
+license=('MIT' 'Apache-2.0')
 depends=('mpv' 'yt-dlp' 'ffmpeg' 'nodejs')
 makedepends=('cargo' 'pkgconf')
 optdepends=(
@@ -35,6 +35,7 @@ check() {
 package() {
     cd "$pkgname-$pkgver"
     install -Dm0755 "target/release/sonata" "$pkgdir/usr/bin/sonata"
-    install -Dm0644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm0644 LICENSE-MIT "$pkgdir/usr/share/licenses/$pkgname/LICENSE-MIT"
+    install -Dm0644 LICENSE-APACHE "$pkgdir/usr/share/licenses/$pkgname/LICENSE-APACHE"
     install -Dm0644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
 }

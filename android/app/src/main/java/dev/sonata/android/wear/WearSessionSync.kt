@@ -1,4 +1,4 @@
-package dev.sonata.android.connect
+package dev.sonata.android.wear
 
 import android.content.Context
 import android.os.Build
@@ -54,6 +54,34 @@ const val WEAR_SYNC_MAX_ATTEMPTS = 5
 const val WEAR_SYNC_DATA_LAYER_OFFER_PATH = "/sonata/wear_sync/offer"
 const val WEAR_SYNC_DATA_LAYER_CLAIM_PATH = "/sonata/wear_sync/claim"
 const val WEAR_SYNC_DATA_LAYER_RESPONSE_PATH = "/sonata/wear_sync/claim_response"
+private const val WEAR_SYNC_DEFAULT_DEVICE_NAME = "Sonata Android"
+
+internal fun isSafeWearLanPeerHost(host: String): Boolean {
+    val trimmed = host.trim().removePrefix("[").removeSuffix("]").substringBefore('%')
+    if (trimmed.isEmpty()) return false
+    val isIpLiteral = trimmed.all { it in '0'..'9' || it == '.' } ||
+        (trimmed.contains(':') && trimmed.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.' })
+    if (!isIpLiteral) return false
+    val addr = runCatching { InetAddress.getByName(trimmed) }.getOrNull() ?: return false
+    if (addr.isAnyLocalAddress || addr.isMulticastAddress) return false
+    val bytes = addr.address
+    if (bytes.size == 4) {
+        val b0 = bytes[0].toInt() and 0xFF
+        val b1 = bytes[1].toInt() and 0xFF
+        val b2 = bytes[2].toInt() and 0xFF
+        val b3 = bytes[3].toInt() and 0xFF
+        if (b0 == 169 && b1 == 254 && b2 == 169 && b3 == 254) return false
+        return addr.isLoopbackAddress || addr.isSiteLocalAddress || addr.isLinkLocalAddress
+    }
+    if (bytes.size == 16) {
+        if (addr.isLoopbackAddress || addr.isLinkLocalAddress || addr.isSiteLocalAddress) {
+            return true
+        }
+        val first = bytes[0].toInt() and 0xFF
+        return (first and 0xFE) == 0xFC
+    }
+    return false
+}
 
 enum class WearSyncError {
     INVALID_PIN,
@@ -75,10 +103,6 @@ data class WearSyncSenderBeacon(
 
 data class WearSyncClaimResult(
     val cookieHeader: String,
-    val connectSecret: String? = null,
-    val peerDeviceId: String? = null,
-    val peerDeviceName: String? = null,
-    val peerConnectPort: Int = 0,
     val peerHostAddress: String = "",
 )
 
@@ -190,7 +214,7 @@ internal fun resolveLocalLanIpv4(): String {
                 val addr = addrs.nextElement()
                 if (addr is Inet4Address && !addr.isLoopbackAddress) {
                     val ip = addr.hostAddress.orEmpty()
-                    if (SonataConnectClient.isSafeLanPeerHost(ip)) {
+                    if (isSafeWearLanPeerHost(ip)) {
                         candidates += ip
                     }
                 }
@@ -224,10 +248,7 @@ class WearSessionSyncServer(
 
     fun start(
         cookieHeader: String,
-        deviceName: String = Build.MODEL?.takeIf { it.isNotBlank() } ?: SonataConnectClient.DEFAULT_DEVICE_NAME,
-        hostDeviceId: String = "",
-        hostConnectPort: Int = 0,
-        onPeerPaired: ((peerDeviceId: String, peerDeviceName: String, sharedSecret: String) -> Unit)? = null,
+        deviceName: String = Build.MODEL?.takeIf { it.isNotBlank() } ?: WEAR_SYNC_DEFAULT_DEVICE_NAME,
         bindAddress: InetAddress? = null,
         broadcastDiscovery: Boolean = true,
         platformBridge: SonataPlatformBridge? = null,
@@ -293,10 +314,6 @@ class WearSessionSyncServer(
                         key = key,
                         saltHex = saltHex,
                         cookieHeader = cleanCookie,
-                        hostDeviceId = hostDeviceId.trim(),
-                        hostDeviceName = deviceName.trim(),
-                        hostConnectPort = hostConnectPort,
-                        onPeerPaired = onPeerPaired,
                         failedAttempts = failedAttempts,
                         claimed = claimed,
                     )
@@ -376,10 +393,6 @@ class WearSessionSyncServer(
                         key = key,
                         saltHex = saltHex,
                         cookieHeader = cleanCookie,
-                        hostDeviceId = hostDeviceId.trim(),
-                        hostDeviceName = deviceName.trim(),
-                        hostConnectPort = hostConnectPort,
-                        onPeerPaired = onPeerPaired,
                         failedAttempts = failedAttempts,
                         claimed = claimed,
                     )
@@ -448,17 +461,13 @@ class WearSessionSyncServer(
         key: ByteArray,
         saltHex: String,
         cookieHeader: String,
-        hostDeviceId: String,
-        hostDeviceName: String,
-        hostConnectPort: Int,
-        onPeerPaired: ((peerDeviceId: String, peerDeviceName: String, sharedSecret: String) -> Unit)?,
         failedAttempts: AtomicInteger,
         claimed: AtomicBoolean,
     ) {
         client.use { socket ->
             socket.soTimeout = 4_000
             val remoteIp = socket.inetAddress?.hostAddress.orEmpty()
-            if (!SonataConnectClient.isSafeLanPeerHost(remoteIp)) {
+            if (!isSafeWearLanPeerHost(remoteIp)) {
                 writeHttpJson(socket, 403, """{"error":"forbidden"}""")
                 return
             }
@@ -470,7 +479,7 @@ class WearSessionSyncServer(
                 val body = JSONObject().apply {
                     put("proto", WEAR_SYNC_PROTOCOL_ID)
                     put("salt", saltHex)
-                    put("device_name", Build.MODEL?.takeIf { it.isNotBlank() } ?: SonataConnectClient.DEFAULT_DEVICE_NAME)
+                    put("device_name", Build.MODEL?.takeIf { it.isNotBlank() } ?: WEAR_SYNC_DEFAULT_DEVICE_NAME)
                 }.toString()
                 writeHttpJson(socket, 200, body)
                 return
@@ -492,10 +501,6 @@ class WearSessionSyncServer(
                 key = key,
                 saltHex = saltHex,
                 cookieHeader = cookieHeader,
-                hostDeviceId = hostDeviceId,
-                hostDeviceName = hostDeviceName,
-                hostConnectPort = hostConnectPort,
-                onPeerPaired = onPeerPaired,
                 failedAttempts = failedAttempts,
                 claimed = claimed,
             )
@@ -516,10 +521,6 @@ class WearSessionSyncServer(
         key: ByteArray,
         saltHex: String,
         cookieHeader: String,
-        hostDeviceId: String,
-        hostDeviceName: String,
-        hostConnectPort: Int,
-        onPeerPaired: ((peerDeviceId: String, peerDeviceName: String, sharedSecret: String) -> Unit)?,
         failedAttempts: AtomicInteger,
         claimed: AtomicBoolean,
     ): Pair<Int, String> {
@@ -545,24 +546,8 @@ class WearSessionSyncServer(
         if (!claimed.compareAndSet(false, true)) {
             return 410 to """{"error":"already_claimed"}"""
         }
-        val peerDeviceId = reqJson.optString("device_id", "").trim()
-        val peerDeviceName = reqJson.optString("device_name", "").trim().ifBlank { "Wear OS Watch" }
-        val connectSecret = if (hostDeviceId.isNotEmpty() && peerDeviceId.isNotEmpty()) {
-            WearSessionSyncCrypto.generateRandomHex(32)
-        } else {
-            ""
-        }
-        if (connectSecret.isNotEmpty()) {
-            onPeerPaired?.invoke(peerDeviceId, peerDeviceName, connectSecret)
-        }
         val encryptedEnvelope = JSONObject().apply {
             put("cookie", cookieHeader)
-            if (connectSecret.isNotEmpty()) {
-                put("connect_secret", connectSecret)
-                put("device_id", hostDeviceId)
-                put("device_name", hostDeviceName)
-                put("connect_port", hostConnectPort)
-            }
         }.toString()
         val (ivB64, ctB64) = WearSessionSyncCrypto.encryptPayload(
             key = key,
@@ -742,7 +727,7 @@ class WearSessionSyncClient(
                         continue
                     }
                     val senderIp = packet.address?.hostAddress.orEmpty()
-                    if (!SonataConnectClient.isSafeLanPeerHost(senderIp)) continue
+                    if (!isSafeWearLanPeerHost(senderIp)) continue
                     val raw = String(packet.data, 0, packet.length, Charsets.UTF_8)
                     val obj = runCatching { JSONObject(raw) }.getOrNull() ?: continue
                     if (obj.optString("proto") != WEAR_SYNC_PROTOCOL_ID) continue
@@ -773,7 +758,7 @@ class WearSessionSyncClient(
 
     suspend fun fetchSenderInfo(hostAddress: String, port: Int): Result<WearSyncSenderBeacon> =
         withContext(ioDispatcher) {
-            if (!SonataConnectClient.isSafeLanPeerHost(hostAddress) || port !in 1..65535) {
+            if (!isSafeWearLanPeerHost(hostAddress) || port !in 1..65535) {
                 return@withContext Result.failure(WearSyncException(WearSyncError.UNREACHABLE))
             }
             val formattedHost = if (hostAddress.contains(':') && !hostAddress.startsWith("[")) {
@@ -819,12 +804,10 @@ class WearSessionSyncClient(
     suspend fun claimSession(
         beacon: WearSyncSenderBeacon,
         pin: String,
-        localDeviceId: String = "",
-        localDeviceName: String = "",
     ): Result<WearSyncClaimResult> = withContext(ioDispatcher) {
         val nodeId = beacon.wearNodeId?.trim()?.takeIf { it.isNotEmpty() }
         val bridge = platformBridge?.takeIf { it.isWearDataLayerSupported }
-        if ((nodeId == null || bridge == null) && (!SonataConnectClient.isSafeLanPeerHost(beacon.hostAddress) || beacon.port !in 1..65535)) {
+        if ((nodeId == null || bridge == null) && (!isSafeWearLanPeerHost(beacon.hostAddress) || beacon.port !in 1..65535)) {
             return@withContext Result.failure(WearSyncException(WearSyncError.UNREACHABLE))
         }
         val cleanPin = pin.filter(Char::isDigit)
@@ -838,8 +821,6 @@ class WearSessionSyncClient(
             val payload = JSONObject().apply {
                 put("nonce", nonce)
                 put("proof", proof)
-                if (localDeviceId.isNotBlank()) put("device_id", localDeviceId.trim())
-                if (localDeviceName.isNotBlank()) put("device_name", localDeviceName.trim())
             }.toString()
 
             if (nodeId != null && bridge != null) {
@@ -872,7 +853,7 @@ class WearSessionSyncClient(
                         }
                     }
                 }
-                if (!SonataConnectClient.isSafeLanPeerHost(beacon.hostAddress) || beacon.port !in 1..65535) {
+                if (!isSafeWearLanPeerHost(beacon.hostAddress) || beacon.port !in 1..65535) {
                     return@withContext Result.failure(WearSyncException(WearSyncError.UNREACHABLE))
                 }
             }
@@ -941,10 +922,6 @@ class WearSessionSyncClient(
             if (cookie.isEmpty()) return@runCatching null
             WearSyncClaimResult(
                 cookieHeader = cookie,
-                connectSecret = env.optString("connect_secret", "").trim().takeIf { it.isNotEmpty() },
-                peerDeviceId = env.optString("device_id", "").trim().takeIf { it.isNotEmpty() },
-                peerDeviceName = env.optString("device_name", "").trim().takeIf { it.isNotEmpty() },
-                peerConnectPort = env.optInt("connect_port", 0),
                 peerHostAddress = peerHostAddress,
             )
         }.getOrNull() ?: WearSyncClaimResult(

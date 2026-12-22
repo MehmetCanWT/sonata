@@ -159,39 +159,7 @@ fn main() -> ExitCode {
                 None
             }
         };
-        let exe_models_dir = std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent().map(|p| p.join("models")))
-            .filter(|p| p.is_dir());
-        let bundled_models_dir = exe_models_dir
-            .or_else(|| {
-                let rel = std::path::PathBuf::from(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/../../../../assets/models"
-                ));
-                rel.is_dir().then_some(rel)
-            })
-            .or_else(sonata_runtime::automix::resolve_bundled_models_dir);
-        let target_models_dir = core_paths.automix_models_dir();
-        if let Ok(removed) =
-            sonata_runtime::models::SonataModelsOwner::cleanup_legacy(&target_models_dir)
-            && !removed.is_empty()
-        {
-            log::info!("models: removed legacy model files: {}", removed.join(", "));
-        }
-        let models_dir = if let Some(bundled) = bundled_models_dir {
-            match sonata_core::automix::ensure_sonata_models_from_dir(&bundled, &target_models_dir)
-            {
-                Ok(status) if status.all_verified => target_models_dir,
-                Ok(_) => bundled,
-                Err(err) => {
-                    log::warn!("models: bundled sync failed ({err}); using bundled dir directly");
-                    bundled
-                }
-            }
-        } else {
-            target_models_dir
-        };
+        let models_dir = core_paths.automix_models_dir();
         let sonata_models = Arc::new(sonata_runtime::models::SonataModelsOwner::new(models_dir));
         let model_status = sonata_models.status(true);
         log::info!(

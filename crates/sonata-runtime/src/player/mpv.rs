@@ -1400,7 +1400,7 @@ impl MpvController {
                     .unwrap_or_else(|| format!("sonata-mpv-{pid}{suffix}.sock"));
                 let mut created_dir: Option<PathBuf> = None;
                 for _ in 0..8 {
-                    let req = sonata_core::connect::generate_request_id();
+                    let req = sonata_core::auth::generate_random_hex_id();
                     let short: String = req
                         .chars()
                         .filter(|c| c.is_ascii_alphanumeric())

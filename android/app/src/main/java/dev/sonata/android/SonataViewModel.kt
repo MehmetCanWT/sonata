@@ -18,9 +18,6 @@ import androidx.annotation.OptIn
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.util.UnstableApi
-import dev.sonata.android.connect.ConnectBeacon
-import dev.sonata.android.connect.ConnectCommand
-import dev.sonata.android.connect.ConnectUiState
 import dev.sonata.android.data.AppLanguage
 import dev.sonata.android.data.ActiveDownload
 import dev.sonata.android.data.ActiveUserCounter
@@ -33,6 +30,7 @@ import dev.sonata.android.data.DownloadedTrackRecord
 import dev.sonata.android.data.ExtensionSessionKeepAliveScheduler
 import dev.sonata.android.data.LocalMusicReaction
 import dev.sonata.android.data.NativeSonataEngineGateway
+import dev.sonata.android.data.PendingDiscoveryRef
 import dev.sonata.android.data.SettingsReactions
 import dev.sonata.android.data.SmbClient
 import dev.sonata.android.data.SmbProfileRegistry
@@ -67,7 +65,7 @@ import dev.sonata.android.viewmodel.AppNavigationUiState
 import dev.sonata.android.viewmodel.AuthAndEngineController
 import dev.sonata.android.viewmodel.AuthUiState
 import dev.sonata.android.viewmodel.CollectionDetailUiState
-import dev.sonata.android.viewmodel.ConnectTelemetryPort
+import dev.sonata.android.viewmodel.EcosystemTelemetryPort
 import dev.sonata.android.viewmodel.CoreControllerEnv
 import dev.sonata.android.viewmodel.DownloadsController
 import dev.sonata.android.viewmodel.DownloadsPort
@@ -75,7 +73,7 @@ import dev.sonata.android.viewmodel.EcosystemAndStatsController
 import dev.sonata.android.viewmodel.EcosystemStatsUiState
 import dev.sonata.android.viewmodel.ExtensionSessionCoordinator
 import dev.sonata.android.viewmodel.HomeExploreUiState
-import dev.sonata.android.viewmodel.LazyConnectTelemetryPort
+import dev.sonata.android.viewmodel.LazyEcosystemTelemetryPort
 import dev.sonata.android.viewmodel.LazyDownloadsPort
 import dev.sonata.android.viewmodel.LazyLibraryActionsPort
 import dev.sonata.android.viewmodel.LazyPlaybackActionsPort
@@ -199,10 +197,6 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             _navigationState.update { it.copy(showStatsScreen = visible) }
         }
 
-        override fun setShowConnectSheet(visible: Boolean) {
-            _navigationState.update { it.copy(showConnectSheet = visible) }
-        }
-
         override fun navigateToSearchTab() {
             _navigationState.update { it.copy(activeTab = AndroidTab.Search) }
         }
@@ -275,7 +269,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     private val lazyStreamCachePort: StreamCachePort = LazyStreamCachePort { playbackController }
     private val lazyDownloadsPort: DownloadsPort = LazyDownloadsPort { downloadsController }
     private val lazyVideoModePort: VideoModePort = LazyVideoModePort { videoRadioController }
-    private val lazyConnectTelemetryPort: ConnectTelemetryPort = LazyConnectTelemetryPort { ecosystemController }
+    private val lazyEcosystemTelemetryPort: EcosystemTelemetryPort = LazyEcosystemTelemetryPort { ecosystemController }
     private val lazyPlaybackActionsPort: PlaybackActionsPort = LazyPlaybackActionsPort { playbackController }
     private val lazyLibraryActionsPort: LibraryActionsPort = LazyLibraryActionsPort { libraryController }
     private val lazySearchExplorePort: SearchExplorePort = LazySearchExplorePort { searchExploreController }
@@ -314,7 +308,6 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             libraryActionsPort = lazyLibraryActionsPort,
             navigationPort = navigationPort,
             autoDataProviderProvider = { autoDataProvider },
-            onHostCommand = ::handleIncomingConnectHostCommand,
         )
     }
 
@@ -345,7 +338,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             downloadsPort = lazyDownloadsPort,
             playbackActionsPort = lazyPlaybackActionsPort,
             searchExplorePort = lazySearchExplorePort,
-            connectTelemetryPort = lazyConnectTelemetryPort,
+            ecosystemTelemetryPort = lazyEcosystemTelemetryPort,
         ).also { controller ->
             controller.onLikedTracksLoaded = { likedTracks ->
                 onLikedTracksBatchLoaded(likedTracks)
@@ -375,12 +368,15 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             sourcesPort = lazySourcesPort,
             libraryActionsPort = lazyLibraryActionsPort,
             searchExplorePort = lazySearchExplorePort,
-            connectTelemetryPort = lazyConnectTelemetryPort,
+            ecosystemTelemetryPort = lazyEcosystemTelemetryPort,
             videoModePort = lazyVideoModePort,
             navigationPort = navigationPort,
             autoDataProviderProvider = { autoDataProvider },
         ).also { controller ->
-            controller.onDispatchPlayOutcome = ecosystemController::dispatchRecordPlayOutcome
+            controller.onDispatchPlayOutcome = { track, sourceTag, playedSecs, playedAtUnix, manualSelect ->
+                ecosystemController.dispatchRecordPlayOutcome(track, sourceTag, playedSecs, playedAtUnix, manualSelect)
+                onFinalizedPlaybackOutcome(track, playedSecs)
+            }
             controller.onAnalysisSaved = { _ -> scheduleDebouncedModelsStatusRefresh() }
         }
     }
@@ -484,7 +480,6 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     val sleepTimerRemainingMinutes: StateFlow<Int?> get() = playbackController.sleepTimerRemainingMinutes
     val activeLyricsSource: StateFlow<String> get() = playbackController.activeLyricsSource
     val lastPlayedTracks: StateFlow<List<AndroidTrack>> get() = libraryController.lastPlayedTracks
-    val connectState: StateFlow<ConnectUiState> get() = ecosystemController.connectState
     val discordStatus: StateFlow<DiscordRpcStatus> get() = ecosystemController.discordStatus
     val discordConnected: StateFlow<Boolean> get() = ecosystemController.discordConnected
 
@@ -641,13 +636,6 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             SmbClient.initCacheDir(application.cacheDir)
             val loadedSettings = preferences.ensureLoadedState()
             preferences.hasDiscordToken()
-            ecosystemController.ensureConnectDeviceIdInitialized()
-            val shouldEnableConnect = loadedSettings.connectEnabled || ecosystemController.hasSavedCompanion()
-            if (shouldEnableConnect && !loadedSettings.connectEnabled) {
-                ecosystemController.setConnectEnabled(true)
-            } else {
-                ecosystemController.applyConnectEnabledRuntime(shouldEnableConnect)
-            }
         }
         observePreferences(supports120Hz)
         observeOutputDeviceAutoEq()
@@ -884,13 +872,13 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                     isPlaying = state.isPlaying,
                     hasNext = state.hasNext,
                     hasPrevious = state.hasPreviousInQueue,
-                    positionMs = if (state.isRemoteConnectActive) seconds * 1_000L else 0L,
-                    durationMs = if (state.isRemoteConnectActive) duration else (track?.durationSecs?.toLong() ?: 0L) * 1_000L,
+                    positionMs = 0L,
+                    durationMs = (track?.durationSecs?.toLong() ?: 0L) * 1_000L,
                     isLiked = track?.id?.let(likedIds::contains) == true,
                     shuffleEnabled = state.shuffleEnabled,
                     repeatMode = state.repeatMode,
                 )
-                Triple(snapshot, state.isRemoteConnectActive, seek.takeIf { state.isRemoteConnectActive })
+                Triple(snapshot, false, null as Long?)
             }.distinctUntilChanged().collect { (snapshot, useAppClock, appSeek) ->
                 SonataWidgetUpdater.onPlaybackStateChanged(
                     getApplication(),
@@ -1128,12 +1116,6 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 else nav.copy(personalOnlyMode = prefsState.personalOnlyMode)
             }
         }
-        if (reactions.applyConnectEnabled) {
-            ecosystemController.applyConnectEnabledRuntime(prefsState.connectEnabled)
-        }
-        if (reactions.updateConnectDeviceName) {
-            ecosystemController.connectController.updateDeviceName(prefsState.connectDeviceName)
-        }
         when (reactions.localMusicAction) {
             LocalMusicReaction.RESCAN -> serversController.scanLocalMusic()
             LocalMusicReaction.CLEAR -> serversController.clearLocalTrackCaches()
@@ -1182,16 +1164,20 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 searchExploreController.refreshRadioRateLimited(forceManual = true)
             }
         }
-        if (reactions.motifTurnedOn) {
-            playbackController.triggerBackgroundMotifAnalysisForActiveTrack()
+        if (reactions.clapTurnedOn) {
+            playbackController.triggerBackgroundClapAnalysisForActiveTrack()
             loadPersonalMixes(forceRefresh = true)
-            startMotifWarmUpIfNeeded()
-        } else if (!prefsState.motifEnabled) {
-            motifWarmUpJob?.cancel()
-            motifWarmUpJob = null
+            startClapWarmUpIfNeeded()
+        } else if (!prefsState.clapEnabled) {
+            clapWarmUpJob?.cancel()
+            clapWarmUpJob = null
         }
-        if (reactions.verseTurnedOn) {
-            playbackController.alignCurrentLyricsWithVerseIfNeeded()
+        if (reactions.discoveryTurnedOn) {
+            scheduleDiscoveryCandidateSync(force = true)
+            loadPersonalMixes(forceRefresh = true)
+        }
+        if (reactions.hfAutoUpdateTurnedOn && isOnWifi()) {
+            syncHfModels(force = false)
         }
     }
 
@@ -1261,13 +1247,28 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 CanvasResolver.attachGateway(engine)
                 authEngineController.markEngineReady(activeDeferred, engine)
                 viewModelScope.launch(Dispatchers.IO) {
-                    dev.sonata.android.playback.SonataEmbeddedModelsInstaller.ensureInstalled(
-                        context = application,
+                    val initialStatus = dev.sonata.android.playback.SonataHfModelsManager.refreshStatus(
                         gateway = engine,
+                        verifyHashes = false,
                     )
-                    ecosystemController.refreshSonataModelsStatus()
-                    if (preferences.state.value.motifEnabled) {
-                        startMotifWarmUpIfNeeded()
+                    _hfModelsStatus.value = initialStatus
+                    if (preferences.state.value.hfAutoUpdateModels && isOnWifi()) {
+                        val results = dev.sonata.android.playback.SonataHfModelsManager.syncAndUnloadUpdated(
+                            gateway = engine,
+                            force = false,
+                        )
+                        if (results.any { it.status == dev.sonata.android.playback.HF_STATUS_UPDATED || it.status == dev.sonata.android.playback.HF_STATUS_INSTALLED }) {
+                            _hfModelsStatus.value = dev.sonata.android.playback.SonataHfModelsManager.refreshStatus(
+                                gateway = engine,
+                                verifyHashes = true,
+                            )
+                        }
+                    }
+                    if (preferences.state.value.clapEnabled) {
+                        startClapWarmUpIfNeeded()
+                    }
+                    if (preferences.state.value.discoveryEnabled && isOnWifi()) {
+                        scheduleDiscoveryCandidateSync(force = false)
                     }
                 }
                 val syncGateways = SmartSyncGateways.from(engine)
@@ -1561,9 +1562,22 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         if (track != null) {
             val nowDisliked = trackId in libraryController.libraryState.value.dislikedTrackIds
             viewModelScope.launch(Dispatchers.IO) {
-                val engine = authEngineController.requirePersonalStatsOrNull() ?: return@launch
-                runSuspendCatching {
-                    engine.syncTrackFeedback(track.id, track.title, track.artist, nowLiked, nowDisliked)
+                val engine = authEngineController.requirePersonalStatsOrNull()
+                if (engine != null) {
+                    runSuspendCatching {
+                        engine.syncTrackFeedback(track.id, track.title, track.artist, nowLiked, nowDisliked)
+                    }
+                }
+                if (nowLiked) {
+                    val automix = authEngineController.requireAutomixOrNull() ?: return@launch
+                    if (preferences.state.value.clapEnabled) {
+                        runSuspendCatching {
+                            automix.updateTasteClusterFromEvent(track.id, "liked", 0uL)
+                        }
+                    }
+                    trackMixClusterIds[track.id]?.let { clusterId ->
+                        runSuspendCatching { automix.updateMixBanditReward(clusterId, 1.0f) }
+                    }
                 }
             }
         }
@@ -1575,9 +1589,17 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         val nowDisliked = !wasDisliked
         val nowLiked = if (nowDisliked) false else (track.id in libraryController.libraryState.value.likedTrackIds)
         viewModelScope.launch(Dispatchers.IO) {
-            val engine = authEngineController.requirePersonalStatsOrNull() ?: return@launch
-            runSuspendCatching {
-                engine.syncTrackFeedback(track.id, track.title, track.artist, nowLiked, nowDisliked)
+            val engine = authEngineController.requirePersonalStatsOrNull()
+            if (engine != null) {
+                runSuspendCatching {
+                    engine.syncTrackFeedback(track.id, track.title, track.artist, nowLiked, nowDisliked)
+                }
+            }
+            if (nowDisliked && preferences.state.value.clapEnabled) {
+                val automix = authEngineController.requireAutomixOrNull() ?: return@launch
+                runSuspendCatching {
+                    automix.updateTasteClusterFromEvent(track.id, "disliked", 0uL)
+                }
             }
         }
     }
@@ -1768,7 +1790,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 .toUByte()
             val dislikedIds = libraryController.libraryState.value.dislikedTrackIds.toList()
             val scopeKey = "${authEngineController.authState.value.activeProvider.name}:${preferences.state.value.personalOnlyMode}"
-            val motifEnabled = preferences.state.value.motifEnabled
+            val clapEnabled = preferences.state.value.clapEnabled
             val mixes = runSuspendCatching {
                 engine.getPersonalMixes(
                     candidates = candidates,
@@ -1777,9 +1799,10 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                     localHour = hour,
                     forceRefresh = forceRefresh,
                     scopeKey = scopeKey,
-                    motifEnabled = motifEnabled,
+                    clapEnabled = clapEnabled,
                 )
             }.getOrElse { _personalMixesState.value.mixes }
+            recordMixExposuresAsync(mixes)
             val exclusions = runSuspendCatching { engine.listMixExclusions() }
                 .getOrElse { _personalMixesState.value.exclusions }
             val paused = runSuspendCatching { engine.isMixHistoryPaused() }
@@ -1810,7 +1833,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 .toUByte()
             val dislikedIds = libraryController.libraryState.value.dislikedTrackIds.toList()
             val scopeKey = "${authEngineController.authState.value.activeProvider.name}:${preferences.state.value.personalOnlyMode}"
-            val motifEnabled = preferences.state.value.motifEnabled
+            val clapEnabled = preferences.state.value.clapEnabled
             val updated = runSuspendCatching {
                 engine.refreshPersonalMix(
                     mixId = mixId,
@@ -1819,9 +1842,12 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                     dislikedTrackIds = dislikedIds,
                     localHour = hour,
                     scopeKey = scopeKey,
-                    motifEnabled = motifEnabled,
+                    clapEnabled = clapEnabled,
                 )
             }.getOrNull()
+            if (updated != null) {
+                recordMixExposuresAsync(listOf(updated))
+            }
             _personalMixesState.update { state ->
                 val nextMixes = if (updated != null) {
                     state.mixes.map { if (it.id == mixId) updated else it }
@@ -1875,6 +1901,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun enqueuePersonalMix(mix: uniffi.sonata_android.AndroidPersonalMix) {
+        rememberMixTrackClusters(mix)
         val tracks = mix.tracks.map { it.track }
         if (tracks.isEmpty()) return
         val mixStrings = dev.sonata.android.ui.i18n.mixUiStrings(preferences.state.value.appLanguage)
@@ -1883,6 +1910,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun playPersonalMixNow(mix: uniffi.sonata_android.AndroidPersonalMix) {
+        rememberMixTrackClusters(mix)
         val tracks = mix.tracks.map { it.track }
         if (tracks.isEmpty()) return
         playTrack(tracks.first(), tracks)
@@ -1979,7 +2007,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     fun selectVideoQuality(preference: VideoQualityPreference, explicitHeight: Int? = null) = videoRadioController.selectVideoQuality(preference, explicitHeight)
     fun disableVideoMode() = videoRadioController.disableVideoMode()
 
-    // Ecosystem, Stats, Connect, Automix & Updater
+    // Ecosystem, Stats, Automix & Updater
     fun startDiscordOAuth(context: android.content.Context) = ecosystemController.startDiscordOAuth(context)
     fun handleDiscordOAuthCallback(uri: android.net.Uri?) = ecosystemController.handleDiscordOAuthCallback(uri)
     fun saveDiscordToken(token: String) = ecosystemController.saveDiscordToken(token)
@@ -1989,13 +2017,260 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     private val likedTracksBackfilledThisSession = AtomicBoolean(false)
     private val coldStartMixRefreshDone = AtomicBoolean(false)
     private var modelsRefreshJob: Job? = null
-    private var motifWarmUpJob: Job? = null
+    private var clapWarmUpJob: Job? = null
+    private var discoverySyncJob: Job? = null
+
+    private val _hfModelsStatus = kotlinx.coroutines.flow.MutableStateFlow<List<uniffi.sonata_android.AndroidHfModelStatus>>(emptyList())
+    val hfModelsStatus: kotlinx.coroutines.flow.StateFlow<List<uniffi.sonata_android.AndroidHfModelStatus>> = _hfModelsStatus
+
+    private val _hfModelsSyncing = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val hfModelsSyncing: kotlinx.coroutines.flow.StateFlow<Boolean> = _hfModelsSyncing
+
+    private val _hfModelsMessage = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    val hfModelsMessage: kotlinx.coroutines.flow.StateFlow<String?> = _hfModelsMessage
+
+    private fun isOnWifi(): Boolean {
+        val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE)
+            as? android.net.ConnectivityManager ?: return false
+        val activeNetwork = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(activeNetwork) ?: return false
+        return caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+    }
+
+    fun refreshHfModelsStatus(verifyHashes: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val automix = authEngineController.requireAutomixOrNull() ?: return@launch
+            _hfModelsStatus.value = dev.sonata.android.playback.SonataHfModelsManager.refreshStatus(
+                gateway = automix,
+                verifyHashes = verifyHashes,
+            )
+        }
+    }
+
+    fun syncHfModels(force: Boolean = true) {
+        if (_hfModelsSyncing.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val automix = authEngineController.requireAutomixOrNull() ?: return@launch
+            _hfModelsSyncing.value = true
+            _hfModelsMessage.value = null
+            try {
+                val results = dev.sonata.android.playback.SonataHfModelsManager.syncAndUnloadUpdated(
+                    gateway = automix,
+                    force = force,
+                )
+                val updatedCount = results.count {
+                    it.status == dev.sonata.android.playback.HF_STATUS_UPDATED ||
+                        it.status == dev.sonata.android.playback.HF_STATUS_INSTALLED
+                }
+                val failed = results.firstOrNull { it.status == dev.sonata.android.playback.HF_STATUS_FAILED }
+                _hfModelsStatus.value = dev.sonata.android.playback.SonataHfModelsManager.refreshStatus(
+                    gateway = automix,
+                    verifyHashes = updatedCount > 0,
+                )
+                _hfModelsMessage.value = when {
+                    failed != null -> failed.message.ifBlank { "Update failed for ${failed.kind}" }
+                    updatedCount > 0 -> "Updated $updatedCount model(s)"
+                    results.any { it.status == dev.sonata.android.playback.HF_STATUS_SKIPPED_COOLDOWN } -> "Checked recently"
+                    else -> "All models up to date"
+                }
+            } finally {
+                _hfModelsSyncing.value = false
+            }
+        }
+    }
+
+    fun downloadOrUpdateHfModel(kind: String, force: Boolean = true) {
+        if (_hfModelsSyncing.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val automix = authEngineController.requireAutomixOrNull() ?: return@launch
+            _hfModelsSyncing.value = true
+            try {
+                val result = dev.sonata.android.playback.SonataHfModelsManager.downloadOrUpdateAndUnload(
+                    gateway = automix,
+                    kind = kind,
+                    force = force,
+                )
+                _hfModelsStatus.value = dev.sonata.android.playback.SonataHfModelsManager.refreshStatus(
+                    gateway = automix,
+                    verifyHashes = result != null && result.status != dev.sonata.android.playback.HF_STATUS_FAILED,
+                )
+                _hfModelsMessage.value = result?.message?.takeIf { it.isNotBlank() }
+            } finally {
+                _hfModelsSyncing.value = false
+            }
+        }
+    }
+
+    private val trackMixClusterIds = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    private fun rememberMixTrackClusters(mix: uniffi.sonata_android.AndroidPersonalMix) {
+        for (entry in mix.tracks) {
+            val clusterId = entry.clusterId?.toLong()
+            if (clusterId != null && entry.track.id.isNotBlank()) {
+                trackMixClusterIds[entry.track.id] = clusterId
+            }
+        }
+    }
+
+    private fun classifyPlaybackOutcome(durationSecs: ULong?, playedSecs: ULong): String? {
+        val played = playedSecs.toLong()
+        if (played < 3L) return null
+        val duration = durationSecs?.toLong()?.takeIf { it > 0L }
+        return if (duration != null) {
+            val ratio = played.toDouble() / duration.toDouble()
+            when {
+                ratio >= 0.80 -> "completed"
+                played >= 40L || ratio >= 0.45 -> "partial"
+                played < 20L || ratio < 0.25 -> "early_skip"
+                else -> "partial"
+            }
+        } else {
+            when {
+                played >= 120L -> "completed"
+                played >= 40L -> "partial"
+                played < 20L -> "early_skip"
+                else -> "partial"
+            }
+        }
+    }
+
+    private fun onFinalizedPlaybackOutcome(track: AndroidTrack, playedSecs: ULong) {
+        val outcome = classifyPlaybackOutcome(track.durationSecs, playedSecs) ?: return
+        val clapEnabled = preferences.state.value.clapEnabled
+        val clusterId = trackMixClusterIds[track.id]
+        val banditReward = when (outcome) {
+            "completed" -> 1.0f
+            "early_skip" -> -0.8f
+            else -> null
+        }
+        if (!clapEnabled && (clusterId == null || banditReward == null)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val automix = authEngineController.requireAutomixOrNull() ?: return@launch
+            if (clapEnabled) {
+                runSuspendCatching {
+                    automix.updateTasteClusterFromEvent(track.id, outcome, playedSecs)
+                }
+            }
+            if (clusterId != null && banditReward != null) {
+                runSuspendCatching {
+                    automix.updateMixBanditReward(clusterId, banditReward)
+                }
+            }
+        }
+    }
+
+    private fun normalizeDiscoveryMatchText(raw: String): String =
+        raw.lowercase(Locale.ROOT)
+            .replace(Regex("\\s*[\\[(](official\\s*(music\\s*)?video|official\\s*audio|lyric\\s*video|official\\s*lyric\\s*video)[\\])]"), " ")
+            .replace(Regex("[^\\p{L}\\p{N}\\s]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+    private fun matchesDiscoveryCandidate(item: PendingDiscoveryRef, track: AndroidTrack): Boolean {
+        val expectedTitle = normalizeDiscoveryMatchText(item.title)
+        val actualTitle = normalizeDiscoveryMatchText(track.title)
+        if (expectedTitle.isEmpty() || actualTitle.isEmpty()) return false
+        val titleMatch = actualTitle == expectedTitle ||
+            actualTitle.contains(expectedTitle) ||
+            expectedTitle.contains(actualTitle)
+        if (!titleMatch) return false
+
+        val expectedArtist = normalizeDiscoveryMatchText(
+            item.artist.substringBefore(',').substringBefore('&').substringBefore(" feat.").substringBefore(" ft."),
+        )
+        if (expectedArtist.isEmpty()) return true
+        val actualArtist = normalizeDiscoveryMatchText(track.artist)
+        return actualArtist == expectedArtist ||
+            actualArtist.contains(expectedArtist) ||
+            expectedArtist.contains(actualArtist)
+    }
+
+    private val recordedMixExposures = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    private fun recordMixExposuresAsync(mixes: List<uniffi.sonata_android.AndroidPersonalMix>) {
+        if (mixes.isEmpty()) return
+        for (mix in mixes) {
+            rememberMixTrackClusters(mix)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val automix = authEngineController.requireAutomixOrNull() ?: return@launch
+            for (mix in mixes) {
+                val newEntries = ArrayList<Pair<String, String>>()
+                for (entry in mix.tracks) {
+                    val track = entry.track
+                    if (track.id.isBlank()) continue
+                    val sessionKey = "${mix.id}:${track.id}"
+                    if (!recordedMixExposures.add(sessionKey)) continue
+                    val canonKey = runSuspendCatching {
+                        automix.canonicalTrackKey(track.title, track.artist)
+                    }.getOrDefault(track.id).ifBlank { track.id }
+                    newEntries.add(track.id to canonKey)
+                }
+                if (newEntries.isNotEmpty()) {
+                    runSuspendCatching { automix.recordMixExposureEntries(mix.id, newEntries) }
+                        .onFailure {
+                            for ((trackId, _) in newEntries) {
+                                recordedMixExposures.remove("${mix.id}:$trackId")
+                            }
+                        }
+                }
+            }
+        }
+    }
+
+    private fun scheduleDiscoveryCandidateSync(force: Boolean = false) {
+        if (!preferences.state.value.discoveryEnabled || preferences.state.value.personalOnlyMode) return
+        if (!force && !isOnWifi()) return
+        if (discoverySyncJob?.isActive == true) return
+        discoverySyncJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(if (force) 500L else 6_000L)
+            val automix = authEngineController.requireAutomixOrNull() ?: return@launch
+            val catalog = authEngineController.requireCatalogAuthOrNull() ?: return@launch
+            val addedCount = runSuspendCatching {
+                automix.syncDiscoveryCandidates(emptyList(), source = "discovery")
+            }.onSuccess { count ->
+                Log.i("SonataDiscovery", "Synced discovery candidates: added=$count force=$force")
+            }.onFailure { err ->
+                Log.w("SonataDiscovery", "Discovery candidate sync failed: ${err.message}")
+            }.getOrDefault(0u)
+
+            val pending = runSuspendCatching { automix.listPendingDiscoveryItems(limit = 20u) }
+                .onFailure { err ->
+                    Log.w("SonataDiscovery", "Listing pending discovery candidates failed: ${err.message}")
+                }
+                .getOrDefault(emptyList())
+            var resolvedCount = 0
+            for (item in pending) {
+                val query = "${item.artist} ${item.title}".trim()
+                if (query.isEmpty()) {
+                    runSuspendCatching { automix.markDiscoveryCandidateResolved(item.candidateKey, null) }
+                    continue
+                }
+                val searchResult = runSuspendCatching { catalog.searchSongs(query) }
+                if (searchResult.isSuccess) {
+                    val matchedId = searchResult.getOrNull()
+                        ?.firstOrNull { matchesDiscoveryCandidate(item, it) }
+                        ?.id
+                    runSuspendCatching { automix.markDiscoveryCandidateResolved(item.candidateKey, matchedId) }
+                        .onSuccess {
+                            if (!matchedId.isNullOrBlank()) resolvedCount += 1
+                        }
+                }
+            }
+            if (pending.isNotEmpty()) {
+                Log.i("SonataDiscovery", "Resolved discovery candidates: resolved=$resolvedCount/${pending.size}")
+            }
+            if (addedCount > 0u || resolvedCount > 0) {
+                loadPersonalMixes(forceRefresh = false)
+            }
+        }
+    }
 
     private fun scheduleDebouncedModelsStatusRefresh() {
         modelsRefreshJob?.cancel()
         modelsRefreshJob = viewModelScope.launch(Dispatchers.IO) {
             delay(1_000L)
-            ecosystemController.refreshSonataModelsStatus()
+            refreshHfModelsStatus(verifyHashes = false)
         }
     }
 
@@ -2014,15 +2289,15 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         if (coldStartMixRefreshDone.compareAndSet(false, true)) {
             loadPersonalMixes(forceRefresh = false)
         }
-        if (preferences.state.value.motifEnabled) {
-            startMotifWarmUpIfNeeded()
+        if (preferences.state.value.clapEnabled) {
+            startClapWarmUpIfNeeded()
         }
     }
 
-    private fun startMotifWarmUpIfNeeded() {
-        if (!preferences.state.value.motifEnabled) return
-        if (motifWarmUpJob?.isActive == true) return
-        motifWarmUpJob = viewModelScope.launch(Dispatchers.Default) {
+    private fun startClapWarmUpIfNeeded() {
+        if (!preferences.state.value.clapEnabled) return
+        if (clapWarmUpJob?.isActive == true) return
+        clapWarmUpJob = viewModelScope.launch(Dispatchers.Default) {
             delay(4_000L)
             val automix = authEngineController.requireAutomixOrNull() ?: return@launch
             val pb = playbackState.value
@@ -2040,17 +2315,21 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             val candidates = (upcomingQueue + offlineLikedAndHistory)
                 .filter { it.id.isNotBlank() }
                 .distinctBy { it.id }
-            if (candidates.isEmpty()) return@launch
+            if (candidates.isEmpty()) {
+                Log.i("SonataClapWarmUp", "Skipping CLAP warm-up: no local/offline/queued sources")
+                return@launch
+            }
 
             val engine = dev.sonata.android.playback.AndroidAutomixEngine(
                 gateway = automix,
                 onAnalysisSaved = { _ -> scheduleDebouncedModelsStatusRefresh() },
             )
             val serversSnap = serversController.serversState.value.servers
+            var resolvedSources = 0
             for (track in candidates) {
-                if (!preferences.state.value.motifEnabled) break
-                val existing = runSuspendCatching { automix.getCachedMotifAnalysis(track.id) }.getOrNull()
-                if (existing != null && existing.modelVersion == dev.sonata.android.playback.MOTIF_MODEL_VERSION) {
+                if (!preferences.state.value.clapEnabled) break
+                val existing = runSuspendCatching { automix.getClapEmbedding(track.id) }.getOrNull()
+                if (existing != null && existing.modelVersion == dev.sonata.android.playback.CLAP_MODEL_VERSION) {
                     continue
                 }
                 val source = dev.sonata.android.playback.SonataAudioSourceResolver.resolve(
@@ -2062,23 +2341,27 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                     servers = serversSnap,
                     allowNetworkStreamFallback = false,
                 ) ?: continue
+                resolvedSources += 1
                 source.use { src ->
-                    engine.analyzeTrackMotifIfNeeded(
+                    engine.analyzeTrackClapIfNeeded(
                         context = getApplication(),
                         track = track,
                         localUri = src.uri,
                         localPath = src.path,
                         streamUrl = null,
                         headers = src.headers,
-                        motifEnabled = preferences.state.value.motifEnabled,
+                        clapEnabled = preferences.state.value.clapEnabled,
                     )
                 }
                 delay(750L)
             }
+            if (resolvedSources == 0) {
+                Log.i("SonataClapWarmUp", "Skipping CLAP warm-up: ${candidates.size} candidate(s) had no local/cached source")
+            }
         }
     }
 
-    fun refreshSonataModelsStatus() = ecosystemController.refreshSonataModelsStatus()
+    fun refreshSonataModelsStatus() = refreshHfModelsStatus(verifyHashes = false)
     fun checkpointStatsDb() = ecosystemController.checkpointStatsDb()
     fun checkForUpdates(autoPopup: Boolean = true, isManual: Boolean = true) = ecosystemController.checkForUpdates(autoPopup, isManual)
     fun openUpdateDialog() = ecosystemController.openUpdateDialog()
@@ -2090,43 +2373,10 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     fun selectStatsWindow(window: AndroidStatsWindow) = ecosystemController.selectStatsWindow(window)
     fun refreshListeningStats(window: AndroidStatsWindow = ecosystemController.ecosystemState.value.statsWindow) = ecosystemController.refreshListeningStats(window)
     fun saveScrobbleConfig(config: AndroidScrobbleConfig) = ecosystemController.saveScrobbleConfig(config)
-    fun openConnectSheet() = ecosystemController.openConnectSheet()
-    fun dismissConnectSheet() = ecosystemController.dismissConnectSheet()
-    fun setConnectEnabled(enabled: Boolean) = ecosystemController.setConnectEnabled(enabled)
-    fun setConnectDeviceName(name: String) = ecosystemController.setConnectDeviceName(name)
-    fun refreshConnectDiscovery() = ecosystemController.refreshConnectDiscovery()
-    fun requestPairConnectDevice(beacon: ConnectBeacon) = ecosystemController.requestPairConnectDevice(beacon)
-    fun cancelConnectPairing() = ecosystemController.cancelConnectPairing()
-    fun clearConnectError() = ecosystemController.clearConnectError()
-    fun pairConnectDevice(beacon: ConnectBeacon, pin: String) = ecosystemController.pairConnectDevice(beacon, pin)
-    fun connectPairedDevice(beacon: ConnectBeacon) = ecosystemController.connectPairedDevice(beacon)
-    fun disconnectConnectDevice() = ecosystemController.disconnectConnectDevice()
-    fun forgetConnectDevice(deviceId: String) = ecosystemController.forgetConnectDevice(deviceId)
-    fun sendConnectCommand(command: ConnectCommand) = ecosystemController.sendConnectCommand(command)
-    fun setConnectRemoteVolume(volume: Float) = ecosystemController.setConnectRemoteVolume(volume)
-    fun transferQueueToConnectDevice() = ecosystemController.transferQueueToConnectDevice()
+    fun verifyListenBrainz(token: String, username: String) = ecosystemController.verifyListenBrainz(token, username)
+    fun verifyLastFm(apiKey: String, apiSecret: String, sessionKey: String, username: String) = ecosystemController.verifyLastFm(apiKey, apiSecret, sessionKey, username)
 
     @Volatile private var lastWearCacheRefreshMs: Long = 0L
-
-    fun getLocalConnectDeviceId(): String = ecosystemController.getLocalConnectDeviceId()
-
-    fun prepareWatchSyncHostPort(): Int = ecosystemController.ensureConnectHostPort()
-
-    fun registerCompanionPeer(
-        peerDeviceId: String,
-        peerDeviceName: String,
-        sharedSecret: String,
-        peerHostAddress: String? = null,
-        peerConnectPort: Int = 0,
-        autoConnectNow: Boolean = false,
-    ) = ecosystemController.registerCompanionPeer(
-        peerDeviceId = peerDeviceId,
-        peerDeviceName = peerDeviceName,
-        sharedSecret = sharedSecret,
-        peerHostAddress = peerHostAddress,
-        peerConnectPort = peerConnectPort,
-        autoConnectNow = autoConnectNow,
-    )
 
     fun refreshAllCachesAfterSync(force: Boolean = true) {
         val nowMs = System.currentTimeMillis()
@@ -2138,88 +2388,10 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun refreshWearCachesIfStale(maxAgeMs: Long = WEAR_CACHE_STALE_MS) {
-        if (preferences.state.value.connectEnabled || ecosystemController.hasSavedCompanion()) {
-            ecosystemController.connectController.ensureDiscoveryRunning()
-        }
         if (!authState.value.signedIn) return
         val nowMs = System.currentTimeMillis()
         if (nowMs - lastWearCacheRefreshMs < maxAgeMs) return
         refreshAllCachesAfterSync(force = true)
-    }
-
-    private fun handleIncomingConnectHostCommand(cmd: ConnectCommand) {
-        // Never relay an incoming LAN host command back out through a remote Connect peer.
-        if (ecosystemController.isRemoteConnectActive()) {
-            ecosystemController.disconnectConnectDevice()
-        }
-        when (cmd) {
-            is ConnectCommand.Play -> {
-                if (!playbackController.playbackState.value.isPlaying) {
-                    playbackController.togglePlayPause()
-                }
-            }
-            is ConnectCommand.Pause -> {
-                if (playbackController.playbackState.value.isPlaying) {
-                    playbackController.togglePlayPause()
-                }
-            }
-            is ConnectCommand.Next -> playbackController.nextTrack()
-            is ConnectCommand.Prev -> playbackController.prevTrack()
-            is ConnectCommand.SeekAbsolute -> playbackController.seekTo(cmd.positionMs)
-            is ConnectCommand.SetVolume -> {
-                runCatching {
-                    val am = getApplication<Application>().getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-                    val max = am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 0
-                    if (am != null && max > 0) {
-                        val target = (cmd.volume.coerceIn(0f, 1f) * max).roundToInt().coerceIn(0, max)
-                        am.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
-                    }
-                }
-            }
-            is ConnectCommand.TransferQueue -> {
-                if (cmd.tracks.isEmpty()) return
-                val likedIds = libraryController.libraryState.value.likedTrackIds
-                val tracks = cmd.tracks.map { snap ->
-                    AndroidTrack(
-                        id = snap.id,
-                        title = snap.title,
-                        artist = snap.artist,
-                        album = snap.album,
-                        durationSecs = snap.durationSecs.takeIf { it > 0L }?.toULong(),
-                        thumbnailUrl = snap.thumbnailUrl,
-                        liked = snap.id in likedIds,
-                        albumId = null,
-                        isExplicit = false,
-                    )
-                }
-                val startIdx = cmd.startIndex.coerceIn(0, tracks.lastIndex)
-                playbackController.playTrack(
-                    track = tracks[startIdx],
-                    queueList = tracks,
-                    preserveOrder = true,
-                    explicitQueueIndex = startIdx,
-                )
-                if (cmd.positionMs > 0L) {
-                    viewModelScope.launch {
-                        delay(350L)
-                        if (!ecosystemController.isRemoteConnectActive()) {
-                            playbackController.seekTo(cmd.positionMs)
-                        }
-                    }
-                }
-                if (!cmd.playWhenReady) {
-                    viewModelScope.launch {
-                        delay(420L)
-                        if (!ecosystemController.isRemoteConnectActive() &&
-                            playbackController.playbackState.value.isPlaying
-                        ) {
-                            playbackController.togglePlayPause()
-                        }
-                    }
-                }
-            }
-            else -> Unit
-        }
     }
 
     override fun onCleared() {
@@ -2232,8 +2404,10 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         attachedSyncGateways = null
         modelsRefreshJob?.cancel()
         modelsRefreshJob = null
-        motifWarmUpJob?.cancel()
-        motifWarmUpJob = null
+        clapWarmUpJob?.cancel()
+        clapWarmUpJob = null
+        discoverySyncJob?.cancel()
+        discoverySyncJob = null
         CanvasResolver.detachGateway()
         playbackController.onCleared()
         videoRadioController.onCleared()

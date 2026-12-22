@@ -1268,20 +1268,11 @@ async fn automix_specs_status_cache_dsp_and_transition_plan_roundtrip() {
     )
     .expect("engine init");
 
-    let status = engine.sonata_models_status(false).await;
-    assert!(!status.all_verified);
-    assert_eq!(status.models.len(), 3);
-
-    let legacy_file = std::path::Path::new(&status.models_dir).join("beat_this_final0_q8.onnx");
-    std::fs::create_dir_all(&status.models_dir).expect("create models dir");
-    std::fs::write(&legacy_file, b"legacy").expect("write legacy file");
-    let removed = engine
-        .cleanup_legacy_automix_models()
+    let hf_status = engine
+        .get_hf_models_status(false)
         .await
-        .expect("cleanup legacy models");
-    assert!(removed
-        .iter()
-        .any(|p| p.contains("beat_this_final0_q8.onnx")));
+        .expect("hf models status");
+    assert_eq!(hf_status.len(), 3);
 
     let analysis = AndroidTrackAnalysis {
         track_id: "test-track-1".to_string(),
@@ -1295,7 +1286,7 @@ async fn automix_specs_status_cache_dsp_and_transition_plan_roundtrip() {
         outro_start_secs: Some(164.0),
         loudness_rms_db: -11.5,
         camelot_key: Some("8A".to_string()),
-        model_version: Some(1),
+        model_version: Some(core_automix::BEAT_THIS_MODEL_VERSION),
         analyzed_at: 1_700_000_000,
     };
     engine
@@ -1308,25 +1299,40 @@ async fn automix_specs_status_cache_dsp_and_transition_plan_roundtrip() {
         .expect("cached analysis exists");
     assert_eq!(loaded, analysis);
 
-    let motif = AndroidMotifAnalysis {
-        model_version: core_automix::MOTIF_MODEL_VERSION,
-        embedding: vec![0.125; 64],
-        mood_scores: vec![0.4, 0.3, 0.2, 0.1],
-        genre_scores: vec![0.05; 20],
+    let clap = AndroidClapAnalysis {
+        model_version: core_automix::CLAP_AUDIO_MODEL_VERSION,
+        embedding: vec![0.125; core_automix::CLAP_EMBEDDING_DIM],
+        top_anchors: vec![AndroidAnchorScore {
+            label: "chill".to_string(),
+            score: 0.85,
+        }],
     };
     engine
-        .save_motif_analysis_with_key(
+        .save_clap_embedding(
             "test-track-1".to_string(),
             "track one|test artist".to_string(),
-            motif.clone(),
+            clap.clone(),
         )
         .await
-        .expect("save motif");
-    let loaded_motif = engine
-        .get_cached_motif_analysis("test-track-1".to_string())
+        .expect("save clap embedding");
+    let loaded_clap = engine
+        .get_clap_embedding("test-track-1".to_string())
         .await
-        .expect("cached motif exists");
-    assert_eq!(loaded_motif.embedding.len(), 64);
+        .expect("get clap embedding")
+        .expect("cached clap exists");
+    assert_eq!(
+        loaded_clap.embedding.len(),
+        core_automix::CLAP_EMBEDDING_DIM
+    );
+    assert_eq!(loaded_clap.top_anchors.len(), 1);
+
+    let clap_mel = engine
+        .compute_clap_mel_features(vec![0.1f32; 48_000], 48_000)
+        .await
+        .expect("compute clap mel");
+    assert!(clap_mel.frames > 0);
+    assert_eq!(clap_mel.n_mels, core_automix::dsp::CLAP_N_MELS as u32);
+    assert_eq!(clap_mel.sample_rate, core_automix::dsp::CLAP_SAMPLE_RATE);
 
     let mono_le = f32_slice_to_le_bytes(&vec![0.2f32; 22_050]);
     let mel = engine.compute_sonata_mel(mono_le.clone()).await;
@@ -1334,62 +1340,35 @@ async fn automix_specs_status_cache_dsp_and_transition_plan_roundtrip() {
     assert_eq!(mel.n_mels, 128);
     assert_eq!(mel.data.len(), (mel.frames as usize) * 128 * 4);
 
-    let mut camelot_probs = vec![0.0f32; 24];
-    camelot_probs[0] = 0.85;
-    let cadence_decoded = engine
-        .decode_cadence_outputs(
-            mono_le.clone(),
-            mel.data.clone(),
-            mel.frames,
-            vec![0.2; mel.frames as usize],
-            vec![0.5; mel.frames as usize],
-            camelot_probs,
-            vec![-2.0; mel.frames as usize],
-            vec![-2.0; mel.frames as usize],
-            vec![0.0; 181],
-            vec![-14.0; mel.frames as usize],
+    let finished = engine
+        .finish_beat_this_and_vad_analysis(
+            "test-track-2".to_string(),
+            4.0,
+            -12.0,
+            Some("8A".to_string()),
+            vec![-2.0; 200],
+            vec![-2.0; 200],
+            vec![0.05, 0.8, 0.9, 0.1],
             1.0,
         )
         .await
-        .expect("decode cadence");
-    assert!(!cadence_decoded.camelot_key.is_empty());
-    assert!(!cadence_decoded.vocal_activity.is_empty());
-
-    let verse_pcm = f32_slice_to_le_bytes(&vec![0.05f32; 16_000 * 2]);
-    let verse_mel = engine.compute_verse_mel_16k(verse_pcm).await;
-    assert!(verse_mel.frames > 0);
-    assert_eq!(verse_mel.n_mels, 80);
-    let plain_lines = vec!["hello world".to_string(), "second line".to_string()];
-    assert!(engine
-        .get_cached_verse_alignment("test-track-1".to_string(), plain_lines.clone())
-        .await
-        .is_none());
-    let log_probs = vec![-1.0f32; (verse_mel.frames as usize) * 29];
-    let aligned = engine
-        .align_and_cache_verse_lyrics(
-            "test-track-1".to_string(),
-            plain_lines.clone(),
-            log_probs,
-            verse_mel.frames,
-            0.0,
-        )
-        .await
-        .expect("align verse lyrics");
-    assert_eq!(aligned.len(), 2);
-    assert!(engine
-        .get_cached_verse_alignment("test-track-1".to_string(), plain_lines)
-        .await
-        .is_some());
+        .expect("finish beat_this and vad analysis");
+    assert_eq!(finished.track_id, "test-track-2");
+    assert_eq!(
+        finished.model_version,
+        Some(core_automix::BEAT_THIS_MODEL_VERSION)
+    );
+    assert_eq!(finished.intro_end_secs, Some(1.0));
+    assert_eq!(finished.outro_start_secs, Some(3.0));
 
     let counts = engine.get_model_analysis_counts().await;
-    assert_eq!(counts.motif_count, 1);
-    assert_eq!(counts.cadence_count, 1);
-    assert_eq!(counts.verse_count, 1);
+    assert_eq!(counts.clap_count, 1);
+    assert_eq!(counts.discovery_candidate_count, 0);
 
-    let bad_install = engine
-        .install_bundled_sonata_model(AndroidSonataModelKind::Cadence, b"invalid".to_vec())
+    let bad_download = engine
+        .download_or_update_hf_model("nonexistent".to_string(), false)
         .await;
-    assert!(bad_install.is_err());
+    assert!(bad_download.is_err());
 
     let bounds = engine
         .compute_intro_outro_and_rms(mono_le, vec![0.1; 10], 10.0)
@@ -3020,30 +2999,24 @@ async fn canonical_key_liked_batch_sync_and_taste_profile_roundtrip() {
         .expect("batch sync idempotent");
     assert_eq!(inserted_again, 0);
 
-    // Missing taste profile returns None cleanly.
-    assert!(engine
-        .get_user_taste_profile("missing-scope".to_string())
-        .await
-        .is_none());
-
-    // Save a motif + generate mixes so taste profile is populated and readable via UniFFI.
-    let mut emb = vec![0.0f32; 64];
+    // Save a CLAP embedding + generate mixes and verify discovery endpoints work cleanly.
+    let mut emb = vec![0.0f32; core_automix::CLAP_EMBEDDING_DIM];
     emb[0] = 1.0;
-    let mut genres = vec![0.0f32; 20];
-    genres[10] = 0.85;
     engine
-        .save_motif_analysis_with_key(
+        .save_clap_embedding(
             t1.id.clone(),
             key.clone(),
-            AndroidMotifAnalysis {
-                model_version: 2,
+            AndroidClapAnalysis {
+                model_version: core_automix::CLAP_AUDIO_MODEL_VERSION,
                 embedding: emb,
-                mood_scores: vec![0.2, 0.4, 0.9, 0.7],
-                genre_scores: genres,
+                top_anchors: vec![AndroidAnchorScore {
+                    label: "ambient".to_string(),
+                    score: 0.85,
+                }],
             },
         )
         .await
-        .expect("save motif");
+        .expect("save clap embedding");
 
     let _ = engine
         .get_personal_mixes(
@@ -3058,16 +3031,86 @@ async fn canonical_key_liked_batch_sync_and_taste_profile_roundtrip() {
         .await
         .expect("generate mixes");
 
-    let profile = engine
-        .get_user_taste_profile("taste_test".to_string())
+    let seeds = engine
+        .get_discovery_seeds(5)
         .await
-        .expect("taste profile present");
-    assert_eq!(profile.scope, "taste_test");
-    assert_eq!(profile.model_version, 2);
-    assert_eq!(profile.sample_count, 1);
-    assert_eq!(profile.mood_scores.len(), 4);
-    assert_eq!(profile.top_moods[0].label, "chill");
-    assert_eq!(profile.top_genres[0].label, "ambient");
+        .expect("discovery seeds");
+    assert!(seeds.len() <= 5);
+    let pending = engine
+        .list_pending_discovery_candidates(10)
+        .await
+        .expect("list pending discovery candidates");
+    assert!(pending.is_empty());
+    engine
+        .record_mix_exposure(
+            "mix-1".to_string(),
+            t1.id.clone(),
+            key.clone(),
+            "impression".to_string(),
+        )
+        .await
+        .expect("record mix exposure");
+    engine
+        .update_taste_cluster_from_event(t1.id.clone(), "completed".to_string(), 180)
+        .await
+        .expect("update taste cluster");
+    engine
+        .update_mix_bandit_reward(0, 1.0)
+        .await
+        .expect("update bandit reward");
+
+    let _ = fs::remove_dir_all(&base_dir);
+}
+
+#[tokio::test]
+async fn cluster_vibe_rpc() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let base_dir = std::env::temp_dir().join(format!(
+        "sonata_android_cluster_vibe_{}_{}",
+        std::process::id(),
+        nanos
+    ));
+    let engine = SonataAndroidEngine::new(
+        base_dir.join("config").to_string_lossy().into_owned(),
+        base_dir.join("cache").to_string_lossy().into_owned(),
+    )
+    .expect("create android engine");
+
+    let mut emb = vec![0.0f32; core_automix::CLAP_EMBEDDING_DIM];
+    emb[0] = 1.0;
+    engine
+        .save_clap_embedding(
+            "vibe-track-1".to_string(),
+            "night drive|synth".to_string(),
+            AndroidClapAnalysis {
+                model_version: core_automix::CLAP_AUDIO_MODEL_VERSION,
+                embedding: emb,
+                top_anchors: vec![AndroidAnchorScore {
+                    label: "chill".to_string(),
+                    score: 0.9,
+                }],
+            },
+        )
+        .await
+        .expect("save clap embedding");
+
+    engine
+        .update_taste_cluster_from_event("vibe-track-1".to_string(), "completed".to_string(), 180)
+        .await
+        .expect("update taste cluster");
+
+    let summary = engine
+        .get_taste_cluster_summary("missing-scope".to_string())
+        .await
+        .expect("taste cluster summary");
+    assert!(summary.cluster_count >= 1);
+    assert!(summary.total_samples >= 1);
+    assert_eq!(
+        summary.top_moods.first().map(|m| m.label.as_str()),
+        Some("chill")
+    );
 
     let _ = fs::remove_dir_all(&base_dir);
 }

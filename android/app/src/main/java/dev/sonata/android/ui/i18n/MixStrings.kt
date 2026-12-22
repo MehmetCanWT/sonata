@@ -64,7 +64,10 @@ internal data class MixUiStrings(
     val reasonTimeEvening: String,
     val reasonTimeLateNight: String,
     val reasonColdStart: String,
-    val motifBadgeLabel: String,
+    val reasonDiscoveredFromSeed: (String) -> String,
+    val reasonMoodClusterMatch: (String) -> String,
+    val reasonListenBrainzExplore: String,
+    val clapBadgeLabel: String,
     val listeningEventsBadge: (Int) -> String,
     val close: String,
 )
@@ -129,7 +132,10 @@ internal fun mixUiStrings(
         reasonTimeEvening = "Akşam dinleme alışkanlığına uygun",
         reasonTimeLateNight = "Gece dinleme alışkanlığına uygun",
         reasonColdStart = "Kütüphanenden ve son dinlenenlerden",
-        motifBadgeLabel = "Sonata Motif v2",
+        reasonDiscoveredFromSeed = { seed -> "$seed parçasından keşfedildi" },
+        reasonMoodClusterMatch = { mood -> "Ruh hali eşleşmesi · $mood" },
+        reasonListenBrainzExplore = "ListenBrainz keşif önerisi",
+        clapBadgeLabel = "CLAP Audio",
         listeningEventsBadge = { n -> "$n dinleme" },
         close = "Kapat",
     )
@@ -189,7 +195,10 @@ internal fun mixUiStrings(
         reasonTimeEvening = "Подходит для вечернего прослушивания",
         reasonTimeLateNight = "Подходит для ночного прослушивания",
         reasonColdStart = "Из вашей медиатеки и недавних",
-        motifBadgeLabel = "Sonata Motif v2",
+        reasonDiscoveredFromSeed = { seed -> "Открыто по треку «$seed»" },
+        reasonMoodClusterMatch = { mood -> "По настроению · $mood" },
+        reasonListenBrainzExplore = "Рекомендация ListenBrainz",
+        clapBadgeLabel = "CLAP Audio",
         listeningEventsBadge = { n -> "$n просл." },
         close = "Закрыть",
     )
@@ -249,7 +258,10 @@ internal fun mixUiStrings(
         reasonTimeEvening = "Fits your evening listening",
         reasonTimeLateNight = "Fits your late-night listening",
         reasonColdStart = "From your library & recent plays",
-        motifBadgeLabel = "Sonata Motif v2",
+        reasonDiscoveredFromSeed = { seed -> "Discovered from $seed" },
+        reasonMoodClusterMatch = { mood -> "Matches $mood mood" },
+        reasonListenBrainzExplore = "ListenBrainz exploration pick",
+        clapBadgeLabel = "CLAP Audio",
         listeningEventsBadge = { n -> "$n plays" },
         close = "Close",
     )
@@ -314,4 +326,7 @@ internal fun localizeMixReason(reason: AndroidMixReason, s: MixUiStrings): Strin
         AndroidTimeBucket.LATE_NIGHT -> s.reasonTimeLateNight
     }
     is AndroidMixReason.ColdStartRecentlyAdded -> s.reasonColdStart
+    is AndroidMixReason.DiscoveredFromSeed -> s.reasonDiscoveredFromSeed(reason.seedTitle)
+    is AndroidMixReason.MoodClusterMatch -> s.reasonMoodClusterMatch(reason.moodLabel)
+    is AndroidMixReason.ListenBrainzExplore -> s.reasonListenBrainzExplore
 }

@@ -103,7 +103,7 @@ settings-local-folder-count = { $count ->
    *[other] { $count } složek
     }
 settings-local-folder-none = Zatím žádné složky
-settings-license-short = GPL-3.0 nebo novější
+settings-license-short = MIT OR Apache-2.0
 settings-theme = Motiv
 settings-theme-detail = Vyber barevnou paletu aplikace
 settings-opacity = Průhlednost
@@ -526,7 +526,7 @@ settings-version-detail = Sestavení aplikace Sonata, které používáš
 # A nightly's version followed by the shortened hash of the commit it was built from.
 settings-version-commit = { $version } ({ $commit })
 settings-license = Licence
-settings-license-detail = GNU General Public License verze 3 nebo novější
+settings-license-detail = MIT OR Apache-2.0
 settings-source = Zdrojový kód
 settings-source-detail = Zdrojový kód pro toto sestavení
 settings-team = Tým
@@ -540,7 +540,7 @@ settings-team-others = { $count ->
    *[other] a { $count } dalších přispěvatelů
 }
 settings-ai = Zjisti, jak při vývoji používáme AI
-settings-notice = Copyright © 2026 Přispěvatelé projektu Sonata. Sonata je poskytována bez jakýchkoli záruk. Jde o svobodný software a můžeš ji šířit za podmínek GNU General Public License verze 3 nebo novější. Sonata je neoficiální klient.
+settings-notice = Copyright © 2026 Sonata Contributors. Sonata comes with absolutely no warranty. Dual-licensed under MIT OR Apache-2.0. Sonata is an unofficial client.
 
 # themes
 theme-system = Podle systému

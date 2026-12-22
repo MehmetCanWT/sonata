@@ -82,9 +82,10 @@
 | **Local & Self-Hosted** | **Local Music** folders (SAF picker & junk filter), **Jellyfin**, **Subsonic / Navidrome**, **WebDAV**, and **SMB2/SMB3** (`smbj`) with embedded FLAC tags, `.ttml`/`.lrc` sidecars & **Personal Only Mode** ([guide](docs/local-and-cloud-sources.md)). |
 | **`.sflx` Extensions** | Sandboxed `boa_engine` runtime compatible with **SpotiFLAC** & **MornyeApp** extensions — zero bundled bloat, user-installed only, drag-to-reorder resolver priority. |
 | **Lossless & Offline** | Verified seekable `.flac` downloads (down to Data Saver), toggleable **Auto-Upgrade to FLAC**, **Smart Offline Sync** (`1h–24h`), and internal/SD storage support. |
-| **Audiophile DSP** | **10-band 64-bit RBJ** Graphic & Parametric Studio EQ, EqualizerAPO **AutoEQ `.txt`** import, **BS2B** crossfeed, ReplayGain / EBU R128, beat-aligned dual-deck **Automix** (`0–12s`), Exclusive Mode & **Live Audio Pipeline**. |
-| **Visuals & Lyrics** | 3 Android themes, full-bleed & animated **Canvas** covers, 15 duotone mood sleeves, share cards & lyric video export, 60 FPS word-synced/karaoke lyrics (`lrc.red`, BetterLyrics, LyricsPlus, LRCLIB, NetEase, KuGou, QQ, YTM, Genius) with live translation & romanization. |
-| **Cross-Platform & Sync** | **Android** (`GMS` & `FOSS`, Phone/Tablet, Android Auto, Wear OS, 3 widgets, `60/90/120 Hz`), **GPUI Desktop** (MPRIS2 / native media controls, Tray), **Ratatui TUI** (Kitty/Ghostty/WezTerm/Sixel, `tachyonfx`), LAN **Sonata Connect**, Discord RPC, Last.fm & ListenBrainz, `en`/`tr`/`ru` i18n. |
+| **Audiophile DSP** | **10-band 64-bit RBJ** Graphic & Parametric Studio EQ, EqualizerAPO **AutoEQ `.txt`** import, **BS2B** crossfeed, ReplayGain / EBU R128, beat-aligned dual-deck **Automix** (`0–12s`, `Beat This! small0` + `Silero VAD` + pure Rust DSP), Exclusive Mode & **Live Audio Pipeline**. |
+| **Discovery & Models** | **Zero bundled ONNX models** (smaller APK/binary). Ready-to-use `MIT` / `Apache-2.0` models downloaded directly from Hugging Face with LFS SHA-256 verification and automatic 24-hour revision updates (`hf-models-state.json`). Serverless Discovery mixes via **CLAP Audio** (512-d FP16) + **ListenBrainz Labs** / **MusicBrainz WS/2** (`1 req/s` rate limit, local TTL cache, **MixEngine v2**). |
+| **Visuals & Lyrics** | 3 Android themes, full-bleed & animated **Canvas** covers, 15 duotone mood sleeves, share cards & lyric video export, 60 FPS word-synced/karaoke lyrics (`lrc.red`, BetterLyrics, LyricsPlus, LRCLIB, synced `.lrc`, NetEase, KuGou, QQ, YTM, Genius — no forced-alignment model) with live translation & romanization. |
+| **Cross-Platform & Sync** | **Android** (`GMS` & `FOSS`, Phone/Tablet, Android Auto, Wear OS, 3 widgets, `60/90/120 Hz`), **GPUI Desktop** (MPRIS2 / native media controls, Tray), **Ratatui TUI** (Kitty/Ghostty/WezTerm/Sixel, `tachyonfx`), Discord RPC, Last.fm & ListenBrainz, `en`/`tr`/`ru` i18n. |
 
 <details>
 <summary><strong>View Architecture &amp; Pipeline Diagrams (Native Sources · <code>.sflx</code> Runtime · Lossless Downloads)</strong></summary>
@@ -145,9 +146,9 @@
 
 | Crate / Path | Role |
 | :--- | :--- |
-| `crates/sonata-core` | Portable Rust core — native providers (YTM, Deezer, Tidal, Qobuz, Local/Self-Hosted), sandboxed `.sflx` runtime (`boa_engine`), Hi-Fi cipher, multi-provider lyrics, SQLite WAL cache, motion art & updater |
+| `crates/sonata-core` | Portable Rust core — native providers (YTM, Deezer, Tidal, Qobuz, Local/Self-Hosted), sandboxed `.sflx` runtime (`boa_engine`), Hi-Fi cipher, Hugging Face auto-updating ONNX model manager (`hf-models-state.json`), serverless Discovery (`MixEngine v2`, ListenBrainz Labs / MusicBrainz WS/2), multi-provider lyrics, SQLite WAL cache, motion art & updater |
 | `crates/sonata-runtime` | Shared Desktop/TUI runtime — `mpv` IPC, `PlaybackSession`, MPRIS2 / `souvlaki`, browser cookie extraction, `yt-dlp` recovery, `ffmpeg` motion art, Hyprland IPC |
-| `crates/sonata-android` + `android/` | Async UniFFI bridge (`libsonata_android.so`) + Jetpack Compose / Media3 ExoPlayer app (3 design systems, `GMS`/`FOSS`, Studio EQ, Automix, Android Auto, Wear OS, Sonata Connect, 3 widgets, Baseline Profile) |
+| `crates/sonata-android` + `android/` | Async UniFFI bridge (`libsonata_android.so`) + Jetpack Compose / Media3 ExoPlayer app (3 design systems, `GMS`/`FOSS`, Studio EQ, Automix, Android Auto, Wear OS, 3 widgets, Baseline Profile) |
 | `crates/sonata-gpui` | Standalone GPU-accelerated cross-platform GPUI desktop app (`sonata-desktop`) |
 | `crates/sonata-tui` | Ratatui terminal client with Kitty/Ghostty/WezTerm/iTerm2/Sixel/Halfblock art & `tachyonfx` 60 FPS lyrics |
 | `website/` + `website/worker/` | Landing page + open-source Cloudflare Worker & D1 deduplicated active user counter |
@@ -196,7 +197,7 @@ All project documentation, policies, changelogs, and architecture records live i
 | [Active User Counter Worker](docs/active-users-worker.md) | Self-hostable Cloudflare Worker + D1 schema (`PRIMARY KEY (device_hash)`) |
 | [Privacy Policy](docs/PRIVACY.md) | Local-only storage, opt-out active user counter, and zero ad/analytics SDK guarantee |
 | [Terms of Service](docs/TERMS.md) | Usage terms, third-party account compliance, and warranty/liability limits |
-| [Third-Party Notices](docs/THIRD_PARTY_NOTICES.md) | Open-source attributions, Automix ONNX models, and third-party licenses |
+| [Third-Party Notices](docs/THIRD_PARTY_NOTICES.md) | Open-source attributions, Hugging Face `MIT`/`Apache-2.0` ONNX models, MetaBrainz APIs, and licenses |
 
 ---
 
@@ -208,9 +209,9 @@ All project documentation, policies, changelogs, and architecture records live i
 - **Extensions & Responsibility:** Sonata does not host media. Third-party `.sflx` extensions are installed solely at the user's discretion; the project does not control or endorse external services or content. Use only media and services you have permission to access.
 - **Privacy:** Zero ad or analytics SDKs (no Firebase, no Crashlytics). Credentials and caches stay local (`0o600`/`0o700`, `AndroidKeyStore` AES-256-GCM). The optional anonymous active user counter uses SHA-256 device deduplication and can be disabled anytime in *Settings → Data & Updates*. Read the full [**Privacy Policy**](docs/PRIVACY.md).
 - **Terms of Service:** Usage terms, third-party account compliance, and warranty/liability limits are detailed in [**Terms of Service**](docs/TERMS.md).
-- **License & Notices:** Released under the [**GNU GPLv3 (GPL-3.0-only)**](LICENSE). See [**Third-Party Notices**](docs/THIRD_PARTY_NOTICES.md).
+- **License & Notices:** Dual-licensed under [**MIT**](LICENSE-MIT) or [**Apache-2.0**](LICENSE-APACHE) (`MIT OR Apache-2.0`). Zero bundled ONNX models; optional `MIT` / `Apache-2.0` models auto-update directly from Hugging Face. See [**Third-Party Notices**](docs/THIRD_PARTY_NOTICES.md).
 
 <div align="center">
   <br/>
-  <sub><a href="docs/CHANGELOG.md">Changelog</a> · <a href="docs/CONTRIBUTING.md">Contributing</a> · <a href="docs/PRIVACY.md">Privacy Policy</a> · <a href="docs/TERMS.md">Terms of Service</a> · <a href="docs/THIRD_PARTY_NOTICES.md">Notices</a> · <a href="LICENSE">GNU GPLv3</a></sub>
+  <sub><a href="docs/CHANGELOG.md">Changelog</a> · <a href="docs/CONTRIBUTING.md">Contributing</a> · <a href="docs/PRIVACY.md">Privacy Policy</a> · <a href="docs/TERMS.md">Terms of Service</a> · <a href="docs/THIRD_PARTY_NOTICES.md">Notices</a> · <a href="LICENSE-MIT">MIT</a> / <a href="LICENSE-APACHE">Apache-2.0</a></sub>
 </div>

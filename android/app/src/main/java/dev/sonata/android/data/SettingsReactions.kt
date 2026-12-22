@@ -53,8 +53,9 @@ data class SettingsPlaybackSlice(
     val crossfadeEnabled: Boolean,
     val crossfadeSeconds: Int,
     val automixEnabled: Boolean,
-    val motifEnabled: Boolean = true,
-    val verseEnabled: Boolean = true,
+    val clapEnabled: Boolean = true,
+    val discoveryEnabled: Boolean = true,
+    val hfAutoUpdateModels: Boolean = true,
     val normalizationMode: NormalizationMode,
     val skipSilenceEnabled: Boolean,
     val usbBitPerfectEnabled: Boolean,
@@ -122,8 +123,6 @@ data class SettingsEcosystemSlice(
     val discordShowTimestamps: Boolean,
     val discordShowArtwork: Boolean,
     val discordShowButtons: Boolean,
-    val connectEnabled: Boolean,
-    val connectDeviceName: String,
     val lastFmEnabled: Boolean,
     val listenBrainzEnabled: Boolean,
     val carLyricsEnabled: Boolean = false,
@@ -171,7 +170,7 @@ enum class DeviceAutoEqReaction {
  * from [previous] (or `null` on initial cold-launch load) to [current].
  *
  * Drives the single reactive settings dispatch pipeline across playback, DSP, widgets,
- * smart offline sync, auto-downloads, local music, connect, and engine configuration.
+ * smart offline sync, auto-downloads, local music, and engine configuration.
  */
 @Immutable
 data class SettingsReactions(
@@ -193,15 +192,14 @@ data class SettingsReactions(
     val syncSmartOfflineSchedule: Boolean,
     val triggerSmartOfflineSyncNow: Boolean,
     val autoDownloadLikedAction: AutoDownloadLikedReaction,
-    val applyConnectEnabled: Boolean,
-    val updateConnectDeviceName: Boolean,
     val localMusicAction: LocalMusicReaction,
     val personalOnlyModeChanged: Boolean,
     val deviceAutoEqAction: DeviceAutoEqReaction,
     val pingAnonymousUsageStats: Boolean,
     val effectiveLanguageChanged: Boolean,
-    val motifTurnedOn: Boolean = false,
-    val verseTurnedOn: Boolean = false,
+    val clapTurnedOn: Boolean = false,
+    val discoveryTurnedOn: Boolean = false,
+    val hfAutoUpdateTurnedOn: Boolean = false,
 )
 
 fun computeSettingsReactions(
@@ -319,10 +317,6 @@ fun computeSettingsReactions(
             prevDownloads.autoDownloadLiked && !curDownloads.autoDownloadLiked -> AutoDownloadLikedReaction.DISABLE
             else -> AutoDownloadLikedReaction.NONE
         },
-        applyConnectEnabled = prevEcosystem != null &&
-            prevEcosystem.connectEnabled != curEcosystem.connectEnabled,
-        updateConnectDeviceName = prevEcosystem != null &&
-            prevEcosystem.connectDeviceName != curEcosystem.connectDeviceName,
         localMusicAction = when {
             !localMusicChanged -> LocalMusicReaction.NONE
             curSources.localMusicEnabled -> LocalMusicReaction.RESCAN
@@ -340,7 +334,8 @@ fun computeSettingsReactions(
             !prevEcosystem.anonymousUsageStatsEnabled &&
             curEcosystem.anonymousUsageStatsEnabled,
         effectiveLanguageChanged = prevEffectiveLang != null && prevEffectiveLang != effectiveLang,
-        motifTurnedOn = prevPlayback != null && !prevPlayback.motifEnabled && curPlayback.motifEnabled,
-        verseTurnedOn = prevPlayback != null && !prevPlayback.verseEnabled && curPlayback.verseEnabled,
+        clapTurnedOn = prevPlayback != null && !prevPlayback.clapEnabled && curPlayback.clapEnabled,
+        discoveryTurnedOn = prevPlayback != null && !prevPlayback.discoveryEnabled && curPlayback.discoveryEnabled,
+        hfAutoUpdateTurnedOn = prevPlayback != null && !prevPlayback.hfAutoUpdateModels && curPlayback.hfAutoUpdateModels,
     )
 }

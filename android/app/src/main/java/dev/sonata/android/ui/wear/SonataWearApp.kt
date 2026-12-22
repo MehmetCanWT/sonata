@@ -53,7 +53,6 @@ internal fun SonataWearApp(vm: SonataViewModel) {
     val collectionDetailState by vm.collectionDetailState.collectAsStateWithLifecycle()
     val homeExploreState by vm.homeExploreState.collectAsStateWithLifecycle()
     val searchState by vm.searchState.collectAsStateWithLifecycle()
-    val connectState by vm.connectState.collectAsStateWithLifecycle()
     val authState by vm.authState.collectAsStateWithLifecycle()
     val downloads by vm.downloads.collectAsStateWithLifecycle()
     val currentCanvas by vm.currentCanvas.collectAsStateWithLifecycle()
@@ -73,12 +72,6 @@ internal fun SonataWearApp(vm: SonataViewModel) {
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    LaunchedEffect(connectState.activePeer?.deviceId) {
-        if (connectState.activePeer != null) {
-            vm.refreshWearCachesIfStale()
-        }
     }
 
     fun openNowPlayingPage() {
@@ -149,7 +142,6 @@ internal fun SonataWearApp(vm: SonataViewModel) {
                                             currentCanvas = currentCanvas,
                                             animatedArtworkEnabled = settings.animatedArtwork,
                                             isPageVisible = overlayMode == WearCollectionOverlayMode.NONE && pagerState.currentPage == 0,
-                                            activeConnectDeviceName = connectState.activePeer?.deviceName,
                                             isLiked = isLiked,
                                             onTogglePlayPause = { vm.togglePlayPause() },
                                             onNext = { vm.nextTrack() },
@@ -206,30 +198,13 @@ internal fun SonataWearApp(vm: SonataViewModel) {
                                         },
                                     )
 
-                                    else -> WearQueueAndConnectScreen(
+                                    else -> WearQueueScreen(
                                         playbackState = playbackState,
-                                        connectState = connectState,
                                         authState = authState,
                                         onJumpToQueueIndex = { index ->
                                             vm.jumpToQueueIndex(index)
                                             openNowPlayingPage()
                                         },
-                                        onRefreshConnect = {
-                                            if (!settings.connectEnabled) {
-                                                vm.setConnectEnabled(true)
-                                            }
-                                            vm.refreshConnectDiscovery()
-                                        },
-                                        onConnectOrPair = { peer, isPaired ->
-                                            if (isPaired) {
-                                                vm.connectPairedDevice(peer)
-                                            } else {
-                                                vm.requestPairConnectDevice(peer)
-                                            }
-                                        },
-                                        onDisconnectConnect = { vm.disconnectConnectDevice() },
-                                        onTransferQueue = { vm.transferQueueToConnectDevice() },
-                                        onAdjustRemoteVolume = { volume -> vm.setConnectRemoteVolume(volume) },
                                         onRefreshLibrary = { vm.loadHome(forceRefresh = true) },
                                         onOpenPhoneSync = { overlayMode = WearCollectionOverlayMode.PHONE_SYNC },
                                     )
@@ -247,22 +222,8 @@ internal fun SonataWearApp(vm: SonataViewModel) {
                             Box(modifier = Modifier.fillMaxSize())
                         } else if (overlayMode == WearCollectionOverlayMode.PHONE_SYNC) {
                             WearSessionSyncScreen(
-                                localDeviceId = vm.getLocalConnectDeviceId(),
-                                localDeviceName = settings.connectDeviceName,
                                 onSessionClaimed = { claimResult ->
                                     vm.completeLogin(claimResult.cookieHeader)
-                                    val secret = claimResult.connectSecret
-                                    val peerId = claimResult.peerDeviceId
-                                    if (!secret.isNullOrBlank() && !peerId.isNullOrBlank()) {
-                                        vm.registerCompanionPeer(
-                                            peerDeviceId = peerId,
-                                            peerDeviceName = claimResult.peerDeviceName.orEmpty(),
-                                            sharedSecret = secret,
-                                            peerHostAddress = claimResult.peerHostAddress,
-                                            peerConnectPort = claimResult.peerConnectPort,
-                                            autoConnectNow = true,
-                                        )
-                                    }
                                     vm.refreshAllCachesAfterSync(force = true)
                                 },
                                 onClose = closeOverlay,
@@ -366,7 +327,6 @@ private fun WearNowPlayingPreview() {
                 currentCanvas = null,
                 animatedArtworkEnabled = true,
                 isPageVisible = true,
-                activeConnectDeviceName = null,
                 isLiked = true,
                 onTogglePlayPause = {},
                 onNext = {},

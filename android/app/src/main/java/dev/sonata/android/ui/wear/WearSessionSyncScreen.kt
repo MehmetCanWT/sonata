@@ -51,19 +51,17 @@ import androidx.wear.compose.material3.SurfaceTransformation
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
-import dev.sonata.android.connect.WearSessionSyncClient
-import dev.sonata.android.connect.WearSyncClaimResult
-import dev.sonata.android.connect.WearSyncError
-import dev.sonata.android.connect.WearSyncException
-import dev.sonata.android.connect.WearSyncSenderBeacon
+import dev.sonata.android.wear.WearSessionSyncClient
+import dev.sonata.android.wear.WearSyncClaimResult
+import dev.sonata.android.wear.WearSyncError
+import dev.sonata.android.wear.WearSyncException
+import dev.sonata.android.wear.WearSyncSenderBeacon
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.i18n.LocalWearStrings
 import kotlinx.coroutines.launch
 
 @Composable
 internal fun WearSessionSyncScreen(
-    localDeviceId: String,
-    localDeviceName: String,
     onSessionClaimed: (WearSyncClaimResult) -> Unit,
     onClose: () -> Unit,
 ) {
@@ -129,8 +127,6 @@ internal fun WearSessionSyncScreen(
             client.claimSession(
                 beacon = beacon,
                 pin = pin,
-                localDeviceId = localDeviceId,
-                localDeviceName = localDeviceName,
             )
                 .onSuccess { claimResult ->
                     submitting = false

@@ -9,8 +9,9 @@
 //!    in environment variables and a hard wall-clock deadline, killing and reaping hung subprocesses on timeout.
 
 use crate::config::{configure_background_std_command, resolve_distro_binary};
-use sonata_core::auth::{create_private_file, ensure_private_dir, write_private_file_atomic};
-use sonata_core::connect::generate_request_id;
+use sonata_core::auth::{
+    create_private_file, ensure_private_dir, generate_random_hex_id, write_private_file_atomic,
+};
 use sonata_core::paths::CorePaths;
 use sonata_core::providers::hifi::{JsCipherBridge, SolvedCipherPair};
 use std::fs;
@@ -77,7 +78,7 @@ fn apply_clean_subprocess_env(cmd: &mut Command) {
 fn create_deno_runner_script(dir: &Path) -> std::io::Result<TempRunnerGuard> {
     ensure_private_dir(dir)?;
     let seq = CLI_CIPHER_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let rand_suffix = generate_request_id();
+    let rand_suffix = generate_random_hex_id();
     let path = dir.join(format!(
         "yt_cipher_runner_{}_{seq}_{rand_suffix}.js",
         std::process::id(),

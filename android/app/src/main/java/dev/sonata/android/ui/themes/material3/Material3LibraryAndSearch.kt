@@ -136,9 +136,7 @@ internal fun Material3LibraryScreen(
     onTrackOptions: (AndroidTrack, Rect?) -> Unit,
     onTrackLongClick: (AndroidTrack, Rect?) -> Unit,
     statsSummary: AndroidStatsSummary?,
-    connectDeviceLabel: String?,
     onOpenStats: () -> Unit,
-    onOpenConnect: () -> Unit,
     @Suppress("UNUSED_PARAMETER") onOpenDislikedSongs: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -254,7 +252,7 @@ internal fun Material3LibraryScreen(
             }
         }
 
-        // Compact light action pills (Stats moved to top Replay bar, Connect/Import removed, Servers hidden when empty)
+        // Compact light action pills (Stats moved to top Replay bar, Import removed, Servers hidden when empty)
         item(key = "m3_lib_tiles") {
             val hasServers = serversState.servers.isNotEmpty()
             Column(

@@ -101,7 +101,7 @@ settings-local-folder-count = { $count ->
    *[other] { $count } thư mục
 }
 settings-local-folder-none = Chưa có thư mục nào
-settings-license-short = GPL-3.0 trở lên
+settings-license-short = MIT OR Apache-2.0
 settings-theme = Giao diện
 settings-theme-detail = Chọn bảng màu của ứng dụng
 settings-opacity = Độ mờ đục
@@ -502,14 +502,14 @@ settings-version-detail = Bản dựng sonata bạn đang chạy
 # A nightly's version followed by the shortened hash of the commit it was built from.
 settings-version-commit = { $version } ({ $commit })
 settings-license = Giấy phép
-settings-license-detail = Giấy phép Công cộng GNU phiên bản 3 trở lên
+settings-license-detail = MIT OR Apache-2.0
 settings-source = Mã nguồn
 settings-source-detail = Mã nguồn tương ứng của bản dựng này
 settings-team = Nhóm
 settings-role-lead-maintainer = Người duy trì chính
 settings-role-maintainer = Người duy trì
 settings-role-contributor = Người đóng góp
-settings-notice = Bản quyền © 2026 Những người đóng góp cho Sonata. Sonata hoàn toàn không đi kèm bất kỳ bảo hành nào. Đây là phần mềm tự do và bạn được phép phân phối lại theo các điều khoản của Giấy phép Công cộng GNU phiên bản 3 trở lên. Sonata là ứng dụng khách không chính thức.
+settings-notice = Copyright © 2026 Sonata Contributors. Sonata comes with absolutely no warranty. Dual-licensed under MIT OR Apache-2.0. Sonata is an unofficial client.
 
 # themes
 theme-system = Hệ thống

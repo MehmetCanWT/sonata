@@ -2,15 +2,21 @@ package dev.sonata.android
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import dev.sonata.android.data.RealSonataEngineGateway
-import dev.sonata.android.playback.CADENCE_MODEL_FILENAME
-import dev.sonata.android.playback.MOTIF_MODEL_FILENAME
-import dev.sonata.android.playback.SonataEmbeddedModelsInstaller
+import dev.sonata.android.data.NativeSonataEngineGateway
+import dev.sonata.android.playback.BEAT_THIS_MODEL_FILENAME
+import dev.sonata.android.playback.CLAP_EMBEDDING_DIM
+import dev.sonata.android.playback.CLAP_MODEL_FILENAME
+import dev.sonata.android.playback.HF_KIND_BEAT_THIS
+import dev.sonata.android.playback.HF_KIND_CLAP_AUDIO
+import dev.sonata.android.playback.HF_KIND_SILERO_VAD
+import dev.sonata.android.playback.SILERO_VAD_MODEL_FILENAME
+import dev.sonata.android.playback.SonataHfModelsManager
 import dev.sonata.android.playback.SonataOnnxModelOwner
-import dev.sonata.android.playback.VERSE_MODEL_FILENAME
+import dev.sonata.android.playback.hfModelsDir
+import dev.sonata.android.playback.toLittleEndianFloatArray
+import dev.sonata.android.playback.verifiedFileFor
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -24,102 +30,101 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Real on-device ONNX Runtime verification for all three embedded Sonata models:
- * - **Motif v2** (64-D L2-normalized embedding, 4 mood scores, 20 genre scores)
- * - **Cadence v1** (vocal activity, section energy, 24-bin Camelot probabilities summing ≈ 1.0)
- * - **Verse v1** (`[out_frames, 29]` log_probs + end-to-end pure-Rust Viterbi alignment)
+ * On-device ONNX Runtime verification for the direct Hugging Face 3-model stack:
+ * - **CLAP Audio** (`clap_htsat_unfused_audio_q8.onnx`, Apache-2.0, 512-D L2-normalized embedding)
+ * - **Beat This! small0** (`beat_this_small0.onnx`, MIT, beat & downbeat logits)
+ * - **Silero VAD** (`silero_vad_int8.onnx`, MIT, chunked 16 kHz speech probabilities)
  */
 @RunWith(AndroidJUnit4::class)
 class SonataOnnxModelsInstrumentedTest {
 
-    private fun synthSineLeBytes(sampleRate: Int, seconds: Double, freqHz: Double = 440.0): ByteArray {
+    private fun synthSineFloats(sampleRate: Int, seconds: Double, freqHz: Double = 440.0): FloatArray {
         val count = (sampleRate * seconds).toInt()
-        val buf = ByteBuffer.allocate(count * 4).order(ByteOrder.LITTLE_ENDIAN)
-        val fb = buf.asFloatBuffer()
-        for (i in 0 until count) {
-            val sample = (0.25 * sin(2.0 * PI * freqHz * i / sampleRate)).toFloat()
-            fb.put(sample)
+        return FloatArray(count) { i ->
+            (0.25 * sin(2.0 * PI * freqHz * i / sampleRate)).toFloat()
         }
+    }
+
+    private fun FloatArray.toLeBytes(): ByteArray {
+        val buf = ByteBuffer.allocate(size * 4).order(ByteOrder.LITTLE_ENDIAN)
+        buf.asFloatBuffer().put(this)
         return buf.array()
     }
 
     @Test
-    fun allThreeEmbeddedSonataModelsRunEndToEndOnDevice() = runBlocking {
+    fun allThreeHuggingFaceModelsRunEndToEndWhenDownloaded() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val cfgDir = File(context.noBackupFilesDir, "onnx_test_cfg").apply { mkdirs() }
-        val cacheDir = File(context.cacheDir, "onnx_test_cache").apply { mkdirs() }
+        val cfgDir = File(context.noBackupFilesDir, "hf_onnx_test_cfg").apply { mkdirs() }
+        val cacheDir = File(context.cacheDir, "hf_onnx_test_cache").apply { mkdirs() }
         val engine = SonataAndroidEngine(cfgDir.absolutePath, cacheDir.absolutePath)
-        val gateway = RealSonataEngineGateway(engine)
+        val gateway = NativeSonataEngineGateway(engine)
 
-        val status = SonataEmbeddedModelsInstaller.ensureInstalled(context, gateway)
-        assertNotNull("Models status must be returned", status)
-        assertTrue("All 3 Sonata ONNX models must be verified", status!!.allVerified)
-        assertEquals(3, status.models.size)
+        val status = SonataHfModelsManager.refreshStatus(gateway, verifyHashes = true)
+        assertEquals(3, status.size)
+        val modelsDir = hfModelsDir(context)
 
-        val modelsDir = File(status.modelsDir)
-        val motifFile = File(modelsDir, MOTIF_MODEL_FILENAME)
-        val cadenceFile = File(modelsDir, CADENCE_MODEL_FILENAME)
-        val verseFile = File(modelsDir, VERSE_MODEL_FILENAME)
-        assertTrue(motifFile.isFile)
-        assertTrue(cadenceFile.isFile)
-        assertTrue(verseFile.isFile)
+        val pcm22k = synthSineFloats(sampleRate = 22_050, seconds = 4.0)
+        val pcm22kLe = pcm22k.toLeBytes()
+        val pcm16k = synthSineFloats(sampleRate = 16_000, seconds = 4.0)
 
-        // 1. Motif v2 + Cadence v1 on 4 seconds of synthetic 440 Hz @ 22,050 Hz mono PCM
-        val pcm22kLe = synthSineLeBytes(sampleRate = 22_050, seconds = 4.0)
-        val mel128 = gateway.computeSonataMel(pcm22kLe)
-        assertTrue("Expected non-empty 128-bin mel spectrogram", mel128.frames > 0u)
-        assertEquals(128u, mel128.nMels)
+        // 1. CLAP Audio (if downloaded)
+        val clapFile = status.verifiedFileFor(modelsDir, HF_KIND_CLAP_AUDIO)
+            ?: File(modelsDir, CLAP_MODEL_FILENAME).takeIf { it.isFile }
+        if (clapFile != null) {
+            val clapMel = gateway.computeClapMelFeatures(pcm22k.toList(), 22_050u)
+            assertTrue("Expected non-empty CLAP mel features", clapMel.frames > 0u)
+            val emb = SonataOnnxModelOwner.shared.runClapAudio(
+                modelFile = clapFile,
+                inputFeatures = clapMel.data.toLittleEndianFloatArray(),
+                frames = clapMel.frames.toInt(),
+                nMels = clapMel.nMels.toInt(),
+            )
+            assertEquals(CLAP_EMBEDDING_DIM, emb.size)
+            val l2Norm = sqrt(emb.sumOf { (it * it).toDouble() })
+            assertTrue("Expected L2 norm ≈ 1.0, got $l2Norm", abs(l2Norm - 1.0) < 0.05)
+            // Optional anchors must never crash whether present or absent.
+            SonataOnnxModelOwner.shared.scoreClapAnchors(modelsDir, emb, topK = 12)
+            SonataOnnxModelOwner.shared.unloadModel(HF_KIND_CLAP_AUDIO)
+        }
 
-        val motif = SonataOnnxModelOwner.shared.runMotif(motifFile, mel128)
-        assertEquals(64, motif.embedding.size)
-        val l2Norm = sqrt(motif.embedding.sumOf { (it * it).toDouble() })
-        assertTrue("Expected L2 norm ≈ 1.0, got $l2Norm", abs(l2Norm - 1.0) < 0.05)
-        assertEquals(4, motif.moodScores.size)
-        assertEquals(20, motif.genreScores.size)
+        // 2. Beat This! small0 + 3. Silero VAD (if downloaded)
+        val beatFile = status.verifiedFileFor(modelsDir, HF_KIND_BEAT_THIS)
+            ?: File(modelsDir, BEAT_THIS_MODEL_FILENAME).takeIf { it.isFile }
+        val vadFile = status.verifiedFileFor(modelsDir, HF_KIND_SILERO_VAD)
+            ?: File(modelsDir, SILERO_VAD_MODEL_FILENAME).takeIf { it.isFile }
+        val vadProbs = if (vadFile != null) {
+            val probs = SonataOnnxModelOwner.shared.runSileroVad(vadFile, pcm16k)
+            assertTrue("Expected non-empty Silero VAD probs", probs.isNotEmpty())
+            assertTrue("Expected probs in [0, 1]", probs.all { it in 0f..1f })
+            SonataOnnxModelOwner.shared.unloadModel(HF_KIND_SILERO_VAD)
+            probs.toList()
+        } else {
+            emptyList()
+        }
 
-        val cadence = SonataOnnxModelOwner.shared.runCadence(cadenceFile, mel128)
-        assertTrue("Expected non-empty vocal activity", cadence.vocalActivity.isNotEmpty())
-        assertTrue("Expected non-empty section energy", cadence.sectionEnergy.isNotEmpty())
-        assertEquals(24, cadence.camelotProbs.size)
-        val camelotSum = cadence.camelotProbs.sum().toDouble()
-        assertTrue("Expected Camelot probabilities sum ≈ 1.0, got $camelotSum", abs(camelotSum - 1.0) < 0.05)
+        if (beatFile != null) {
+            val mel128 = gateway.computeSonataMel(pcm22kLe)
+            assertTrue("Expected non-empty 128-bin mel", mel128.frames > 0u)
+            val logits = SonataOnnxModelOwner.shared.runBeatThis(
+                modelFile = beatFile,
+                mel = mel128.data.toLittleEndianFloatArray(),
+                frames = mel128.frames.toInt(),
+                nMels = mel128.nMels.toInt(),
+            )
+            assertTrue("Expected non-empty beat logits", logits.beatLogits.isNotEmpty())
+            assertTrue("Expected non-empty downbeat logits", logits.downbeatLogits.isNotEmpty())
+            val finished = gateway.finishBeatThisAndVadAnalysis(
+                monoPcm22050Le = pcm22kLe,
+                beatLogits = logits.beatLogits,
+                downbeatLogits = logits.downbeatLogits,
+                vadProbs = vadProbs,
+                durationSecs = 4.0,
+            )
+            assertTrue("Expected valid loudness RMS", finished.loudnessRmsDb.isFinite())
+            SonataOnnxModelOwner.shared.unloadModel(HF_KIND_BEAT_THIS)
+        }
 
-        val decodedCadence = gateway.decodeCadenceOutputs(
-            monoPcm22050Le = pcm22kLe,
-            melDataLe = mel128.data,
-            melFrames = mel128.frames,
-            vocalActivity50fps = cadence.vocalActivity,
-            sectionEnergy50fps = cadence.sectionEnergy,
-            camelotProbs = cadence.camelotProbs,
-            durationSecs = 4.0,
-            beatLogits50fps = cadence.beatLogits,
-            downbeatLogits50fps = cadence.downbeatLogits,
-            tempoProbs = cadence.tempoProbs,
-            loudnessLufs50fps = cadence.loudnessLufs,
-        )
-        assertTrue("Expected valid Camelot key", decodedCadence.camelotKey.isNotBlank())
-
-        // 2. Verse v1 on 4 seconds of synthetic 440 Hz @ 16,000 Hz mono PCM + Viterbi alignment
-        val pcm16kLe = synthSineLeBytes(sampleRate = 16_000, seconds = 4.0)
-        val mel16k = gateway.computeVerseMel16k(pcm16kLe)
-        assertTrue("Expected non-empty 80-bin 16k mel spectrogram", mel16k.frames > 0u)
-        assertEquals(80u, mel16k.nMels)
-
-        val verse = SonataOnnxModelOwner.shared.runVerseChunked(verseFile, mel16k)
-        assertTrue("Expected outFrames > 0", verse.outFrames > 0)
-        assertEquals(verse.outFrames * 29, verse.logProbs.size)
-
-        val plainLines = listOf("hello world", "testing sonata verse")
-        val aligned = gateway.alignAndCacheVerseLyrics(
-            trackId = "onnx-instrumented-test",
-            plainLines = plainLines,
-            logProbs = verse.logProbs,
-            frames = verse.outFrames.toUInt(),
-            offsetSecs = 0.0,
-        )
-        assertEquals(plainLines.size, aligned.size)
-        assertTrue(aligned.all { it.timeSecs >= 0.0 })
-
+        SonataOnnxModelOwner.shared.unloadAll()
         cfgDir.deleteRecursively()
         cacheDir.deleteRecursively()
     }

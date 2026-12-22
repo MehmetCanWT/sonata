@@ -111,7 +111,7 @@ settings-local-folder-count =
        *[other] { $count } پوشه
     }
 settings-local-folder-none = هنوز پوشه‌ای نیست
-settings-license-short = GPL-3.0 یا نسخه‌های بعدی
+settings-license-short = MIT OR Apache-2.0
 settings-theme = پوسته
 settings-theme-detail = پالت رنگی برنامه را انتخاب کنید
 settings-opacity = شفافیت
@@ -540,7 +540,7 @@ settings-version-detail = ساخت Sonata که در حال اجرای آن هس�
 # A nightly's version followed by the shortened hash of the commit it was built from.
 settings-version-commit = { $version } ({ $commit })
 settings-license = مجوز
-settings-license-detail = مجوز عمومی گنو نسخه ۳ یا جدیدتر
+settings-license-detail = MIT OR Apache-2.0
 settings-source = کد منبع
 settings-source-detail = کد منبع متناظر با این ساخت
 settings-team = ساخته‌شده با ❤️ توسط
@@ -554,7 +554,7 @@ settings-team-others = { $count ->
 }
 # Under the team, a link to the page about how the project uses AI tools.
 settings-ai = بیشتر بدانید که در توسعه چگونه از هوش مصنوعی استفاده می‌کنیم
-settings-notice = حق نشر © ۲۰۲۶ مشارکت‌کنندگان Sonata. Sonata هیچ ضمانتی ندارد. این نرم‌افزار آزاد است و می‌توانید آن را تحت شرایط مجوز عمومی گنو نسخه ۳ یا جدیدتر بازنشر کنید. Sonata یک کلاینت غیررسمی است.
+settings-notice = Copyright © 2026 Sonata Contributors. Sonata comes with absolutely no warranty. Dual-licensed under MIT OR Apache-2.0. Sonata is an unofficial client.
 
 # themes
 theme-system = سیستم

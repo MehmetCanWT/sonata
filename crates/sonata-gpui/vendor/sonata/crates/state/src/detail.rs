@@ -704,6 +704,49 @@ impl Detail {
     }
 
     pub fn open_playlist(&mut self, id: &ItemId, cx: &mut Context<Self>) {
+        if let Some(mix_id) = id.as_str().strip_prefix("mix:") {
+            let mix = cx
+                .has_global::<Sonata>()
+                .then(|| {
+                    Sonata::global(cx)
+                        .personal_mixes
+                        .lock()
+                        .ok()
+                        .and_then(|mixes| mixes.iter().find(|card| card.id == mix_id).cloned())
+                })
+                .flatten();
+            self.clear();
+            self.id = Some(id.to_owned());
+            self.kind = Some(Collection::Playlist);
+            if let Some(mix) = mix {
+                let owner = if mix.used_clap_count > 0 {
+                    "Sonata Mix · CLAP".to_owned()
+                } else {
+                    "Sonata Mix".to_owned()
+                };
+                let playlist = Playlist {
+                    id: id.to_owned(),
+                    name: mix.title,
+                    owner,
+                    cover: mix.cover_url,
+                    track_count: mix.tracks.len() as u32,
+                    read_only: true,
+                    ..Playlist::default()
+                };
+                self.header = Some(playlist_header(&playlist));
+                self.playlist = Some(playlist);
+                self.tracks = mix.tracks.into_iter().map(|item| item.track).collect();
+                self.loaded = true;
+                self.loading = false;
+                self.stale = false;
+            } else {
+                self.loaded = true;
+                self.loading = false;
+                self.error = Some("Mix not available yet".to_owned());
+            }
+            cx.notify();
+            return;
+        }
         let mut known = self.library.read(cx).playlist(id).cloned();
         let header = known.as_ref().map(playlist_header);
         if !self.open(Collection::Playlist, id, header, cx) {

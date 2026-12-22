@@ -77,11 +77,6 @@ impl CorePaths {
         self.config_dir.join("scrobble.json")
     }
 
-    /// Path to the persistent Sonata Connect paired device tokens JSON (`0o600`).
-    pub fn connect_paired_path(&self) -> PathBuf {
-        self.config_dir.join("connect_paired.json")
-    }
-
     /// Path to the local on-device listening statistics SQLite database (`0o600`).
     pub fn stats_db_path(&self) -> PathBuf {
         self.config_dir.join("stats.db")
@@ -212,10 +207,6 @@ mod tests {
         assert_eq!(
             paths.scrobble_config_path(),
             PathBuf::from("/srv/files/sonata/scrobble.json")
-        );
-        assert_eq!(
-            paths.connect_paired_path(),
-            PathBuf::from("/srv/files/sonata/connect_paired.json")
         );
         assert_eq!(
             paths.stats_db_path(),

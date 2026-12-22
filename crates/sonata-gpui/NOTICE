@@ -1,9 +1,10 @@
 Sonata GPUI license and asset notice
 ====================================
 
-Sonata GPUI is licensed under the GNU General Public License v3.0 or later
-(GPL-3.0-or-later). Keep all license files, copyright headers, asset notices,
-and third-party attributions with redistributed copies of this workspace.
+Sonata GPUI is dual-licensed under the MIT License or the Apache License,
+Version 2.0 (`MIT OR Apache-2.0`). Keep all license files, copyright headers,
+asset notices, and third-party attributions with redistributed copies of this
+workspace. Vendored third-party dependencies retain their own upstream licenses.
 
 Sonata product identity, Deezer sign-in, wallpaper-driven themes, and brand
 artwork are maintained in this repository. Brand assets originate from

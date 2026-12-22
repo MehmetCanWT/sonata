@@ -136,8 +136,6 @@ async fn settings_rows_handle_normalization_equalizer_and_submodal_indices() {
     handle_key(&mut app, key(KeyCode::Enter));
     assert_eq!(app.modal, ActiveModal::Equalizer { selected_band: 0 });
 
-    // Enable Connect so ConnectName is visible too.
-    app.config.connect_enabled = true;
     // Verify shifted sub-modal return indices stay aligned.
     for row_enum in [
         SettingsRow::LocalMusic,
@@ -146,8 +144,6 @@ async fn settings_rows_handle_normalization_equalizer_and_submodal_indices() {
         SettingsRow::DownloadsDir,
         SettingsRow::LastFm,
         SettingsRow::ListenBrainz,
-        SettingsRow::Connect,
-        SettingsRow::ConnectName,
     ] {
         let row = settings_row_index(&app, row_enum);
         app.modal = ActiveModal::Settings(row);
@@ -686,11 +682,10 @@ async fn workspace_mouse_toolbar_source_tabs_and_lyrics_seek() {
 }
 
 #[tokio::test]
-async fn modal_mouse_interactions_across_settings_eq_theme_stats_and_connect() {
+async fn modal_mouse_interactions_across_settings_eq_theme_and_stats() {
     use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
-    use sonata_core::connect::PendingPairRequest;
     use sonata_core::stats::StatsWindow;
 
     let render_ui = |app: &mut App| {
@@ -826,25 +821,4 @@ async fn modal_mouse_interactions_across_settings_eq_theme_stats_and_connect() {
         })
     );
     app.modal = ActiveModal::None;
-
-    // ConnectPairPrompt renders Approve and Reject clickable rects.
-    app.connect_pending_pair = Some(PendingPairRequest {
-        request_id: "req-1".to_string(),
-        device_id: "dev-1".to_string(),
-        device_name: "Test Phone".to_string(),
-        created_at_unix: 1,
-    });
-    render_ui(&mut app);
-    assert!(app
-        .ui_rects
-        .modal
-        .buttons
-        .iter()
-        .any(|(_, a)| *a == crate::app::ModalButtonAction::ConnectPairApprove));
-    assert!(app
-        .ui_rects
-        .modal
-        .buttons
-        .iter()
-        .any(|(_, a)| *a == crate::app::ModalButtonAction::ConnectPairReject));
 }

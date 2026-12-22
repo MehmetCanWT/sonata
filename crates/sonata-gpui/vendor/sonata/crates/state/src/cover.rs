@@ -13,6 +13,26 @@ use crate::{Io, Playback, Session, SessionEvent, Shelf, join};
 /// one of its tracks plays.
 const KEPT_ALBUMS: usize = 256;
 
+/// Returns `true` when `raw` looks like a usable artwork URL rather than an empty value,
+/// sentinel string, or known placeholder (such as Deezer's empty-hash cover).
+pub fn is_usable_cover_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "none" | "null" | "n/a" | "undefined" | "about:blank"
+    ) {
+        return false;
+    }
+    if lower.contains("d41d8cd98f00b204e9800998ecf8427e") || lower.contains("/images/cover//") {
+        return false;
+    }
+    lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("file://")
+}
+
 /// The artwork of one album: the large cover, and the full-resolution one when the provider
 /// serves something bigger.
 #[derive(Clone)]
@@ -158,7 +178,14 @@ impl Cover {
     fn follow(&mut self, cx: &mut Context<Self>) {
         let shown = self.playback.read(cx).shown_track(cx);
         let (track_id, album, thumbnail) = match &shown {
-            Some(track) => (track.id.clone(), track.album_id.clone(), track.cover.clone()),
+            Some(track) => (
+                track.id.clone(),
+                track.album_id.clone(),
+                track
+                    .cover
+                    .clone()
+                    .filter(|url| is_usable_cover_url(url.as_ref())),
+            ),
             None => (None, None, None),
         };
         if track_id == self.track_id && album == self.album && thumbnail == self.thumbnail {
@@ -192,8 +219,8 @@ impl Cover {
 
         if let Some(track) = shown.as_ref()
             && track_changed
-            && thumbnail.is_none()
             && self.large.is_none()
+            && (thumbnail.is_none() || self.fallback.is_none())
         {
             self.load_fallback(track, cx);
         }
@@ -239,7 +266,9 @@ impl Cover {
                 if this.track_id.as_ref() != Some(&wanted_id) {
                     return;
                 }
-                if let Ok(Some(url)) = found {
+                if let Ok(Some(url)) = found
+                    && is_usable_cover_url(&url)
+                {
                     this.fallback = Some((wanted_id, url));
                     cx.notify();
                 }
@@ -390,5 +419,41 @@ impl Cover {
     /// signed-in provider otherwise.
     fn client(&self, id: &ItemId, cx: &Context<Self>) -> Option<Arc<dyn MusicApi>> {
         self.session.read(cx).client_of(Shelf::of(id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_usable_cover_url;
+
+    #[test]
+    fn rejects_none_cover() {
+        for bad in [
+            "",
+            "   ",
+            "none",
+            "NONE",
+            " null ",
+            "n/a",
+            "N/A",
+            "undefined",
+            "about:blank",
+            "https://e-cdns-images.dzcdn.net/images/cover/d41d8cd98f00b204e9800998ecf8427e/500x500-000000-80-0-0.jpg",
+            "https://e-cdns-images.dzcdn.net/images/cover/D41D8CD98F00B204E9800998ECF8427E/500x500.jpg",
+            "https://e-cdns-images.dzcdn.net/images/cover//500x500.jpg",
+            "/images/cover.jpg",
+            "ftp://example.com/cover.jpg",
+            "data:image/png;base64,abc",
+        ] {
+            assert!(!is_usable_cover_url(bad), "expected reject for {bad:?}");
+        }
+        for good in [
+            "https://e-cdns-images.dzcdn.net/images/cover/abc123/500x500.jpg",
+            "http://example.com/art.png",
+            "file:///home/user/cover.jpg",
+            "  https://i.ytimg.com/vi/abc/hqdefault.jpg  ",
+        ] {
+            assert!(is_usable_cover_url(good), "expected accept for {good:?}");
+        }
     }
 }

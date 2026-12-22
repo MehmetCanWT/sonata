@@ -16,7 +16,7 @@ import uniffi.sonata_android.AndroidAccountProfile
 import uniffi.sonata_android.AndroidArtistPage
 import uniffi.sonata_android.AndroidCatalogProvider
 import uniffi.sonata_android.AndroidModelAnalysisCounts
-import uniffi.sonata_android.AndroidSonataModelsStatus
+import uniffi.sonata_android.AndroidHfModelStatus
 import uniffi.sonata_android.AndroidHomeCard
 import uniffi.sonata_android.AndroidHomeShelf
 import uniffi.sonata_android.AndroidLastFmConfig
@@ -34,6 +34,7 @@ import uniffi.sonata_android.AndroidServerProfile
 import uniffi.sonata_android.AndroidServerSearchResult
 import uniffi.sonata_android.AndroidStatsSummary
 import uniffi.sonata_android.AndroidStatsWindow
+import uniffi.sonata_android.AndroidTasteClusterSummary
 import uniffi.sonata_android.AndroidTrack
 import uniffi.sonata_android.AndroidUpdateInfo
 import uniffi.sonata_android.AndroidVideoQualityStream
@@ -47,7 +48,6 @@ data class AppNavigationUiState(
     val showSettingsSheet: Boolean = false,
     val showServersSheet: Boolean = false,
     val showStatsScreen: Boolean = false,
-    val showConnectSheet: Boolean = false,
 )
 
 @Immutable
@@ -56,7 +56,6 @@ data class PlaybackUiState(
     val originalQueue: List<AndroidTrack> = emptyList(),
     val queueIndex: Int = -1,
     val activeTrack: AndroidTrack? = null,
-    val isRemoteConnectActive: Boolean = false,
     val streamBadge: String = "",
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
@@ -72,11 +71,9 @@ data class PlaybackUiState(
     val automixEnabled: Boolean = false,
 ) {
     val hasNext: Boolean
-        get() = isRemoteConnectActive || (
-            queue.isNotEmpty() && (
-                repeatMode == Player.REPEAT_MODE_ALL ||
-                    (queueIndex in 0 until queue.lastIndex)
-                )
+        get() = queue.isNotEmpty() && (
+            repeatMode == Player.REPEAT_MODE_ALL ||
+                (queueIndex in 0 until queue.lastIndex)
             )
 
     val hasPreviousInQueue: Boolean
@@ -86,7 +83,7 @@ data class PlaybackUiState(
             )
 
     fun hasPrevious(positionMs: Long): Boolean =
-        isRemoteConnectActive || (activeTrack != null && (positionMs > 3_000L || hasPreviousInQueue))
+        activeTrack != null && (positionMs > 3_000L || hasPreviousInQueue)
 }
 
 @Immutable
@@ -378,9 +375,18 @@ data class AuthUiState(
 )
 
 @Immutable
+sealed interface ScrobbleConnectionStatus {
+    data object Idle : ScrobbleConnectionStatus
+    data object Checking : ScrobbleConnectionStatus
+    data class Connected(val username: String, val message: String = "") : ScrobbleConnectionStatus
+    data class Error(val message: String) : ScrobbleConnectionStatus
+}
+
+@Immutable
 data class EcosystemStatsUiState(
-    val sonataModelsStatus: AndroidSonataModelsStatus? = null,
+    val hfModelsStatus: List<AndroidHfModelStatus> = emptyList(),
     val modelAnalysisCounts: AndroidModelAnalysisCounts? = null,
+    val tasteClusterSummary: AndroidTasteClusterSummary? = null,
     val statsWindow: AndroidStatsWindow = AndroidStatsWindow.WEEK,
     val statsSummary: AndroidStatsSummary? = null,
     val statsLoading: Boolean = false,
@@ -398,6 +404,8 @@ data class EcosystemStatsUiState(
             username = "",
         ),
     ),
+    val listenBrainzStatus: ScrobbleConnectionStatus = ScrobbleConnectionStatus.Idle,
+    val lastFmStatus: ScrobbleConnectionStatus = ScrobbleConnectionStatus.Idle,
     val liquidGlassEnabled: Boolean = true,
     val fpsLimit: Int = 60,
     val supports120Hz: Boolean = false,

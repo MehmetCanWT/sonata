@@ -1,5 +1,5 @@
 /*
- * Sonata Connect, Scrobbling, Discord Rich Presence, Account & Updates,
+ * Scrobbling, Discord Rich Presence, Account & Updates,
  * and single-choice selection subpages for Sonata Settings.
  */
 package dev.sonata.android.ui.screens.settings
@@ -25,6 +25,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -43,7 +44,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.sonata.android.BuildConfig
-import dev.sonata.android.connect.ConnectUiState
 import dev.sonata.android.data.AppLanguage
 import dev.sonata.android.data.AudioQualityTier
 import dev.sonata.android.data.DesignTheme
@@ -65,6 +65,7 @@ import dev.sonata.android.ui.screens.QobuzMarkGlyph
 import dev.sonata.android.ui.screens.TidalMarkGlyph
 import dev.sonata.android.ui.screens.YouTubeMusicMarkGlyph
 import dev.sonata.android.ui.theme.LocalLunariaColors
+import dev.sonata.android.viewmodel.ScrobbleConnectionStatus
 import dev.sonata.android.viewmodel.displayName
 import uniffi.sonata_android.AndroidAccountProfile
 import uniffi.sonata_android.AndroidCatalogProvider
@@ -96,68 +97,65 @@ internal fun discordActivityTypeLabel(type: DiscordActivityType, strings: Sonata
 }
 
 @Composable
-internal fun ConnectCategoryContent(
-    settings: SonataSettingsState,
+private fun ScrobbleStatusRow(
+    status: ScrobbleConnectionStatus,
+    enabled: Boolean,
+    hasCredentials: Boolean,
+    fallbackUsername: String,
+    idleFallbackText: String,
     eco: EcosystemStrings,
-    connectState: ConnectUiState,
-    cardBg: Color,
-    dividerColor: Color,
-    primaryText: Color,
     secondaryText: Color,
-    onUpdateSettings: ((SonataSettingsState) -> SonataSettingsState) -> Unit,
-    onOpenConnect: () -> Unit,
 ) {
-    val strings = LocalSonataStrings.current
-    var nameDraft by remember(settings.connectDeviceName) { mutableStateOf(settings.connectDeviceName) }
-    SettingsGroup(
-        cardBg = cardBg,
-        dividerColor = dividerColor,
-        header = eco.connectTitle,
-        footer = eco.connectSubtitle,
-        secondaryText = secondaryText,
-    ) {
-        SettingsSwitchRow(
-            title = eco.connectEnableTitle,
-            subtitle = connectState.activePeer?.let { eco.connectConnectedTo(it.deviceName) }
-                ?: if (settings.connectEnabled) eco.connectScanning else eco.connectNoDevices,
-            checked = settings.connectEnabled,
-            primaryText = primaryText,
-            secondaryText = secondaryText,
-            onCheckedChange = { enabled -> onUpdateSettings { it.copy(connectEnabled = enabled) } },
+    val errorColor = MaterialTheme.colorScheme.error
+    val (label, color, isChecking) = when (status) {
+        ScrobbleConnectionStatus.Checking -> Triple(eco.scrobbleTesting, secondaryText, true)
+        is ScrobbleConnectionStatus.Connected -> Triple(
+            eco.scrobbleStatusConnected(status.username.ifBlank { fallbackUsername }),
+            IosSwitchGreen,
+            false,
         )
-        addRow(dividerStart = ROW_INSET) {
-            Row(
+        is ScrobbleConnectionStatus.Error -> Triple(
+            "${eco.scrobbleErrorPrefix}${status.message}",
+            errorColor,
+            false,
+        )
+        ScrobbleConnectionStatus.Idle -> Triple(
+            if (enabled && hasCredentials) eco.scrobbleNotVerified else idleFallbackText,
+            secondaryText,
+            false,
+        )
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (isChecking) {
+            CircularProgressIndicator(
+                color = secondaryText,
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(12.dp),
+            )
+        } else {
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = ROW_INSET, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedTextField(
-                    value = nameDraft,
-                    onValueChange = { nameDraft = it },
-                    label = { Text(eco.connectDeviceNameLabel) },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(
-                    onClick = {
-                        val cleaned = nameDraft.trim().ifEmpty { "Sonata Android" }
-                        onUpdateSettings { it.copy(connectDeviceName = cleaned) }
-                    },
-                ) {
-                    Text(strings.save, color = primaryText, fontWeight = FontWeight.SemiBold)
-                }
-            }
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (status is ScrobbleConnectionStatus.Idle && !(enabled && hasCredentials)) {
+                            secondaryText.copy(alpha = 0.5f)
+                        } else {
+                            color
+                        },
+                    ),
+            )
         }
-        SettingsRow(
-            icon = SonataIcons.Wifi,
-            title = eco.connectDiscoverTitle,
-            subtitle = eco.connectPairPinHint,
-            value = connectState.discoveredDevices.size.toString(),
-            primaryText = primaryText,
-            secondaryText = secondaryText,
-            onClick = onOpenConnect,
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = color,
         )
     }
 }
@@ -172,6 +170,10 @@ internal fun ScrobblingCategoryContent(
     secondaryText: Color,
     accentTint: Color,
     onSaveScrobbleConfig: (AndroidScrobbleConfig) -> Unit,
+    lastFmStatus: ScrobbleConnectionStatus = ScrobbleConnectionStatus.Idle,
+    listenBrainzStatus: ScrobbleConnectionStatus = ScrobbleConnectionStatus.Idle,
+    onTestLastFm: (apiKey: String, apiSecret: String, sessionKey: String, username: String) -> Unit = { _, _, _, _ -> },
+    onTestListenBrainz: (token: String, username: String) -> Unit = { _, _ -> },
 ) {
     val strings = LocalSonataStrings.current
     var lfmEnabled by remember(scrobbleConfig.lastfm) { mutableStateOf(scrobbleConfig.lastfm.enabled) }
@@ -212,11 +214,7 @@ internal fun ScrobblingCategoryContent(
     ) {
         SettingsSwitchRow(
             title = eco.lastFmTitle,
-            subtitle = if (lfmEnabled && lfmUser.isNotBlank()) {
-                eco.scrobbleStatusConnected(lfmUser)
-            } else {
-                eco.lastFmDescription
-            },
+            subtitle = eco.lastFmDescription,
             checked = lfmEnabled,
             primaryText = primaryText,
             secondaryText = secondaryText,
@@ -242,6 +240,15 @@ internal fun ScrobblingCategoryContent(
                     .padding(horizontal = ROW_INSET, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                ScrobbleStatusRow(
+                    status = lastFmStatus,
+                    enabled = lfmEnabled,
+                    hasCredentials = lfmApiKey.isNotBlank(),
+                    fallbackUsername = lfmUser.ifBlank { eco.lastFmTitle },
+                    idleFallbackText = eco.scrobbleStatusNotSignedIn,
+                    eco = eco,
+                    secondaryText = secondaryText,
+                )
                 OutlinedTextField(
                     value = lfmUser,
                     onValueChange = { lfmUser = it },
@@ -273,15 +280,34 @@ internal fun ScrobblingCategoryContent(
                     visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Button(
-                    onClick = saveCurrent,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = accentTint,
-                        contentColor = contrastingForegroundFor(accentTint),
-                    ),
-                    modifier = Modifier.align(Alignment.End),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(strings.save)
+                    val lfmChecking = lastFmStatus is ScrobbleConnectionStatus.Checking
+                    OutlinedButton(
+                        onClick = {
+                            onTestLastFm(
+                                lfmApiKey.trim(),
+                                lfmApiSecret.trim(),
+                                lfmSessionKey.trim(),
+                                lfmUser.trim(),
+                            )
+                        },
+                        enabled = !lfmChecking,
+                    ) {
+                        Text(if (lfmChecking) eco.scrobbleTesting else eco.scrobbleTestConnection)
+                    }
+                    Button(
+                        onClick = saveCurrent,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = accentTint,
+                            contentColor = contrastingForegroundFor(accentTint),
+                        ),
+                    ) {
+                        Text(strings.save)
+                    }
                 }
             }
         }
@@ -298,11 +324,7 @@ internal fun ScrobblingCategoryContent(
     ) {
         SettingsSwitchRow(
             title = eco.listenBrainzTitle,
-            subtitle = if (lbEnabled && lbToken.isNotBlank()) {
-                eco.scrobbleStatusConnected(lbUser.ifBlank { eco.listenBrainzTitle })
-            } else {
-                eco.scrobbleStatusNotSignedIn
-            },
+            subtitle = null,
             checked = lbEnabled,
             primaryText = primaryText,
             secondaryText = secondaryText,
@@ -326,6 +348,15 @@ internal fun ScrobblingCategoryContent(
                     .padding(horizontal = ROW_INSET, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                ScrobbleStatusRow(
+                    status = listenBrainzStatus,
+                    enabled = lbEnabled,
+                    hasCredentials = lbToken.isNotBlank(),
+                    fallbackUsername = lbUser.ifBlank { eco.listenBrainzTitle },
+                    idleFallbackText = eco.scrobbleStatusNotSignedIn,
+                    eco = eco,
+                    secondaryText = secondaryText,
+                )
                 OutlinedTextField(
                     value = lbUser,
                     onValueChange = { lbUser = it },
@@ -341,15 +372,29 @@ internal fun ScrobblingCategoryContent(
                     visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Button(
-                    onClick = saveCurrent,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = accentTint,
-                        contentColor = contrastingForegroundFor(accentTint),
-                    ),
-                    modifier = Modifier.align(Alignment.End),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(strings.save)
+                    val lbChecking = listenBrainzStatus is ScrobbleConnectionStatus.Checking
+                    OutlinedButton(
+                        onClick = {
+                            onTestListenBrainz(lbToken.trim(), lbUser.trim())
+                        },
+                        enabled = !lbChecking,
+                    ) {
+                        Text(if (lbChecking) eco.scrobbleTesting else eco.scrobbleTestConnection)
+                    }
+                    Button(
+                        onClick = saveCurrent,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = accentTint,
+                            contentColor = contrastingForegroundFor(accentTint),
+                        ),
+                    ) {
+                        Text(strings.save)
+                    }
                 }
             }
         }

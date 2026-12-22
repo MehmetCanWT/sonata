@@ -100,13 +100,13 @@ export const tr: SiteStrings = {
       },
       {
         title: "Bağlı Ekosistem",
-        detail: "PIN eşleşmeli LAN Sonata Connect cihaz aktarımı, Android Auto, Wear OS, 3 ana ekran widget'ı, Discord Rich Presence, Last.fm & ListenBrainz scrobbling.",
+        detail: "Android Auto, Wear OS, 3 ana ekran widget'ı, Discord Rich Presence, Last.fm & ListenBrainz scrobbling.",
         tag: "Çoklu Cihaz",
       },
       {
         title: "Sıfır Takipçi & Doğrulanabilir Derleme",
         detail: "GMS ve saf FOSS Android sürümleri, AndroidKeyStore AES-256-GCM şifreleme, yerel 0o600/0o700 depolama ve kapatılabilir SHA-256 aktif cihaz sayacı.",
-        tag: "GNU GPLv3 Lisansı",
+        tag: "MIT / Apache-2.0",
       },
     ],
   },
@@ -192,18 +192,18 @@ export const tr: SiteStrings = {
       { title: "Sıfır Reklam / Analitik SDK", detail: "Firebase, Crashlytics veya izleme kütüphanesi yok." },
       { title: "Yerel Oturum Depolama", detail: "0o600/0o700 ve AndroidKeyStore AES-256-GCM ile cihazda kalır." },
       { title: "Kapatılabilir Sayaç", detail: "SHA-256 tekil cihaz sayacı, Ayarlar'dan kapatılabilir." },
-      { title: "GPLv3 Açık Kaynak", detail: "Tamamen denetlenebilir Rust, Kotlin ve TypeScript kodu." },
+      { title: "MIT / Apache-2.0 Açık Kaynak", detail: "Tamamen denetlenebilir Rust, Kotlin ve TypeScript kodu." },
     ],
     liveCounterLabel: "Aktif cihaz",
     disclaimer:
       "Sonata bağımsız, açık kaynaklı bir ses oynatıcısıdır; Google LLC, YouTube Music, Tidal, Qobuz, Deezer, Spotify AB veya JioSaavn ile hiçbir bağı yoktur.",
     extensionsNotice:
       "Sonata medya barındırmaz. Üçüncü parti .sflx eklentileri yalnızca kullanıcının kendi tercihiyle kurulur. Yalnızca erişim iznin olan içerik ve servisleri kullan.",
-    licenseLine: "GNU GPLv3 Lisansı altında yayımlanmıştır.",
+    licenseLine: "MIT veya Apache-2.0 lisansı altında çift lisanslıdır.",
     links: {
       privacy: "Gizlilik Politikası",
       terms: "Kullanım Koşulları",
-      license: "GNU GPLv3 Lisansı",
+      license: "MIT / Apache-2.0",
       localGuide: "Yerel & Bulut Kaynaklar",
       integrations: "Entegrasyonlar",
       architecture: "Mimari",

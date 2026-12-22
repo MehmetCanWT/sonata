@@ -101,7 +101,7 @@ settings-local-folder-count = { $count ->
    *[other] { $count } folder
 }
 settings-local-folder-none = Belum ada folder
-settings-license-short = GPL-3.0 atau yang lebih baru
+settings-license-short = MIT OR Apache-2.0
 settings-theme = Tema
 settings-theme-detail = Pilih palet warna aplikasi
 settings-opacity = Opasitas
@@ -502,14 +502,14 @@ settings-version-detail = Versi build Sonata yang sedang Anda jalankan
 # A nightly's version followed by the shortened hash of the commit it was built from.
 settings-version-commit = { $version } ({ $commit })
 settings-license = Lisensi
-settings-license-detail = GNU General Public License versi 3 atau yang lebih baru
+settings-license-detail = MIT OR Apache-2.0
 settings-source = Kode sumber
 settings-source-detail = Sumber kode yang sesuai untuk build ini
 settings-team = Tim
 settings-role-lead-maintainer = Pemelihara Utama
 settings-role-maintainer = Pemelihara
 settings-role-contributor = Kontributor
-settings-notice = Hak cipta © 2026 Sonata Contributors. Sonata hadir tanpa jaminan apa pun. Ini adalah perangkat lunak bebas, dan Anda dipersilakan untuk mendistribusikannya kembali sesuai dengan ketentuan GNU General Public License versi 3 atau yang lebih baru. Sonata adalah klien tidak resmi.
+settings-notice = Copyright © 2026 Sonata Contributors. Sonata comes with absolutely no warranty. Dual-licensed under MIT OR Apache-2.0. Sonata is an unofficial client.
 
 # themes
 theme-system = Sistem

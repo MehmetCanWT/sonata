@@ -28,7 +28,7 @@
         commonMeta = {
           description = "Cross-platform GPUI desktop & terminal music player for YouTube Music, Deezer, Tidal, Qobuz, and self-hosted servers";
           homepage = "https://github.com/MehmetCanWT/sonata";
-          license = pkgs.lib.licenses.gpl3Only;
+          license = with pkgs.lib.licenses; [ mit asl20 ];
           platforms = pkgs.lib.platforms.linux;
         };
       in
@@ -62,10 +62,6 @@
             buildInputs = desktopLibs;
             postInstall = ''
               mv $out/bin/sonata $out/bin/sonata-desktop
-              if [ -d crates/sonata-gpui/assets/models ]; then
-                mkdir -p $out/bin/models
-                cp crates/sonata-gpui/assets/models/*.onnx $out/bin/models/
-              fi
               install -Dm644 assets/sonata-desktop.desktop $out/share/applications/sonata-desktop.desktop
               install -Dm644 assets/sonata-desktop.svg $out/share/icons/hicolor/scalable/apps/sonata-desktop.svg
               for size in 16 22 24 32 48 64 128 256 512; do

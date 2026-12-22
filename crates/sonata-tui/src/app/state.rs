@@ -11,11 +11,8 @@ use ratatui::layout::Rect;
 use ratatui::style::Color;
 use ratatui_image::protocol::StatefulProtocol;
 use sonata_core::auth::ExtractedCookies;
-use sonata_core::connect::{
-    ConnectAudioDevice, ConnectAudioPipeline, ConnectAudioSettings, ConnectStateSnapshot,
-};
-use sonata_core::lyrics::{LyricLine, LyricsProviderResult, LyricsState};
-use sonata_core::player::{PlaybackState, RepeatMode};
+use sonata_core::lyrics::{LyricsProviderResult, LyricsState};
+use sonata_core::player::RepeatMode;
 use sonata_core::playlists::{is_personal_track_id, PersonalPlaylist};
 use sonata_core::providers::local::LocalScanResult;
 use sonata_core::providers::servers::{
@@ -23,13 +20,10 @@ use sonata_core::providers::servers::{
 };
 use sonata_core::providers::{Playlist, ProviderSource, Track};
 use sonata_core::scrobble::ScrobbleConfig;
-use sonata_core::stats::{StatsDb, StatsSummary, StatsWindow, TasteProfileSummary};
+use sonata_core::stats::{StatsDb, StatsSummary, StatsWindow, TasteClusterSummary};
 use sonata_core::updater::UpdateCheckResult;
-use sonata_runtime::config::{
-    sanitize_audio_device, sanitize_crossfade_secs, sanitize_eq_bands, NormalizationMode,
-};
 use sonata_runtime::hyprland;
-use sonata_runtime::player::{mpv::is_effective_eq_active, SessionCommand};
+use sonata_runtime::player::SessionCommand;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SplitTarget {
@@ -70,12 +64,6 @@ pub(crate) enum ModalButtonAction {
     PipelineDevice,
     PipelineEq,
     StatsRefresh,
-    ConnectToggle,
-    ConnectRegenPin,
-    ConnectRename,
-    ConnectUnpair,
-    ConnectPairApprove,
-    ConnectPairReject,
 }
 
 /// Interactive hit regions populated each frame by the currently active modal.
@@ -190,10 +178,83 @@ pub(crate) fn compute_tui_library_sources(
     out
 }
 
-pub(crate) use sonata_runtime::connect::{
-    can_play_track_in_mode as can_play_tui_track,
-    filter_transfer_tracks as filter_tui_transfer_tracks,
-};
+fn percent_decode_lossy(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push(((hi << 4) | lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn has_parent_traversal(path_str: &str) -> bool {
+    path_str
+        .split(['/', '\\'])
+        .any(|seg| seg == ".." || seg.contains('\0'))
+}
+
+fn is_malformed_local_or_smb_id(track_id: &str) -> bool {
+    if track_id.contains('\0')
+        || track_id.starts_with("file://")
+        || track_id.starts_with('/')
+        || track_id.starts_with('\\')
+    {
+        return true;
+    }
+    if let Some(rest) = track_id.strip_prefix("local:") {
+        let decoded = percent_decode_lossy(rest);
+        return rest.starts_with("file://")
+            || decoded.starts_with("file://")
+            || has_parent_traversal(rest)
+            || has_parent_traversal(&decoded);
+    }
+    if let Some(rest) = track_id.strip_prefix("smb:") {
+        if rest.starts_with("file://") || rest.starts_with('/') || rest.starts_with('\\') {
+            return true;
+        }
+        let Some((server_id, rel_path)) = rest.split_once(':') else {
+            return true;
+        };
+        if server_id.is_empty() || rel_path.is_empty() {
+            return true;
+        }
+        let decoded = percent_decode_lossy(rel_path);
+        return rel_path.starts_with("file://")
+            || decoded.starts_with("file://")
+            || rel_path.starts_with('/')
+            || decoded.starts_with('/')
+            || rel_path.starts_with('\\')
+            || decoded.starts_with('\\')
+            || has_parent_traversal(rel_path)
+            || has_parent_traversal(&decoded);
+    }
+    false
+}
+
+/// Returns `true` when `track` is well-formed and permitted under the active Personal Only setting.
+pub(crate) fn can_play_tui_track(
+    track: &sonata_core::providers::Track,
+    personal_only_mode: bool,
+    is_downloaded: bool,
+) -> bool {
+    if is_malformed_local_or_smb_id(&track.id) {
+        return false;
+    }
+    !personal_only_mode || sonata_core::playlists::is_personal_track_id(&track.id) || is_downloaded
+}
+
 pub(crate) use sonata_runtime::player::{
     track_source_tag as tui_track_source_tag, SelectedEqPreset,
 };
@@ -308,7 +369,6 @@ pub(crate) enum SidebarEntry {
 pub(crate) enum TextInputTarget {
     DownloadsDir,
     LocalMusicDir,
-    ConnectDeviceName,
     DeezerArl,
     QobuzToken,
 }
@@ -630,7 +690,6 @@ pub(crate) enum ActiveModal {
     ListeningStats(StatsModalState),
     LastFmConfig(LastFmFormState),
     ListenBrainzConfig(ListenBrainzFormState),
-    ConnectManager(usize),
     Equalizer {
         selected_band: usize,
     },
@@ -679,15 +738,19 @@ pub(crate) enum AppEvent {
         lyrics: LyricsState,
         providers: Vec<LyricsProviderResult>,
     },
-    VerseLyricsAligned {
+    ClapAnalysisFinished {
         play_seq: u64,
         track_id: String,
-        lyrics_hash: String,
-        lines: Option<Vec<LyricLine>>,
     },
-    MotifAnalysisFinished {
-        play_seq: u64,
-        track_id: String,
+    HfModelsSynced {
+        summary: String,
+    },
+    DiscoverySynced {
+        summary: String,
+        candidate_count: u64,
+    },
+    PersonalMixesReady {
+        mixes: Vec<sonata_core::mixes::MixSnapshot>,
     },
     LyricsTranslated {
         play_seq: u64,
@@ -725,10 +788,6 @@ pub(crate) enum AppEvent {
         track_id: String,
         video_mode: bool,
         offset_ms: i32,
-    },
-    ConnectTransferQueueReady {
-        result: Option<(Vec<Track>, usize)>,
-        position_secs: f64,
     },
     AnimatedArtworkReady {
         play_seq: u64,
@@ -827,18 +886,14 @@ pub(crate) enum AppEvent {
         window: StatsWindow,
         summary: StatsSummary,
     },
-    TasteProfileLoaded(Option<TasteProfileSummary>),
+    TasteClusterSummaryReady {
+        summary: Option<TasteClusterSummary>,
+    },
     ScrobbleError(Option<String>),
     HyprlandWindowReady(Option<String>),
     DownloadsStoreOpened {
         store: sonata_runtime::downloads::DownloadStore,
         target_dir: std::path::PathBuf,
-    },
-    ConnectApprovalFinished {
-        result: Result<bool, String>,
-    },
-    ConnectUnpairFinished {
-        result: Result<bool, String>,
     },
     ProviderLibraryLoaded {
         playlists: Vec<Playlist>,
@@ -878,57 +933,6 @@ pub(crate) struct TuiLyricsLayoutCache {
     pub clean_texts: Vec<String>,
     pub visual_rows: Vec<TuiVisualRow>,
     pub focus_bounds: Vec<(usize, usize)>,
-}
-
-/// Converts a [`NormalizationMode`] into its Sonata Connect wire identifier.
-pub(crate) fn normalization_mode_wire(mode: NormalizationMode) -> &'static str {
-    match mode {
-        NormalizationMode::Off => "off",
-        NormalizationMode::ReplayGainTrack => "replaygain_track",
-        NormalizationMode::ReplayGainAlbum => "replaygain_album",
-        NormalizationMode::Dynamic => "dynamic",
-    }
-}
-
-/// Parses a Sonata Connect normalization wire identifier into [`NormalizationMode`].
-pub(crate) fn parse_normalization_mode_wire(raw: &str) -> Option<NormalizationMode> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "off" => Some(NormalizationMode::Off),
-        "replaygain_track" => Some(NormalizationMode::ReplayGainTrack),
-        "replaygain_album" => Some(NormalizationMode::ReplayGainAlbum),
-        "dynamic" => Some(NormalizationMode::Dynamic),
-        _ => None,
-    }
-}
-
-/// Builds a live [`ConnectStateSnapshot`] from current TUI playback state.
-pub(crate) fn build_tui_connect_snapshot(
-    device_name: &str,
-    playback: &PlaybackState,
-) -> ConnectStateSnapshot {
-    let current = playback.current_track();
-    let playing = current.is_some() && !playback.paused && !playback.loading_track;
-    ConnectStateSnapshot {
-        device_id: String::new(),
-        device_name: device_name.to_string(),
-        playing,
-        paused: playback.paused,
-        track_id: current.map(|t| t.id.clone()),
-        title: current.map(|t| t.title.clone()),
-        artist: current.map(|t| t.artist.clone()),
-        album: current.map(|t| t.album.clone()),
-        thumbnail_url: current.and_then(|t| t.thumbnail_url.clone()),
-        position_secs: playback.position_secs.max(0.0),
-        duration_secs: playback.duration_secs.max(0.0),
-        volume: playback.volume.min(100),
-        shuffle: playback.shuffle,
-        repeat_mode: playback.repeat,
-        queue: playback.queue.clone(),
-        current_index: playback.current_index,
-        updated_at_unix: 0,
-        audio_settings: None,
-        audio_pipeline: None,
-    }
 }
 
 impl App {
@@ -1411,158 +1415,21 @@ impl App {
         }
         self.playback.current_track().map(|t| t.id.as_str())
     }
-
-    /// Collects human-readable labels for currently active DSP processing stages.
-    pub(crate) fn active_connect_dsp_stages(&self) -> Vec<String> {
-        let s = sonata_runtime::i18n::strings(self.config.language);
-        let mut stages = Vec::new();
-        let bands = sanitize_eq_bands(self.config.eq_bands_db);
-        if is_effective_eq_active(self.config.eq_enabled, &bands, self.config.eq_preamp_db) {
-            stages.push(format!(
-                "{} ({})",
-                s.dsp_stage_eq,
-                self.current_eq_preset_label()
-            ));
-        }
-        match self.config.normalization_mode {
-            NormalizationMode::Off => {}
-            NormalizationMode::ReplayGainTrack | NormalizationMode::ReplayGainAlbum => {
-                stages.push(format!(
-                    "{} ({})",
-                    s.dsp_stage_replaygain,
-                    self.config
-                        .normalization_mode
-                        .label_for(self.config.language)
-                ));
-            }
-            NormalizationMode::Dynamic => {
-                stages.push(s.dsp_stage_dynamic.to_string());
-            }
-        }
-        if self.config.skip_silence && !self.video_mode {
-            stages.push(s.dsp_stage_skip_silence.to_string());
-        }
-        let crossfade = if self.video_mode || self.config.audio_exclusive {
-            0
-        } else {
-            sanitize_crossfade_secs(self.config.crossfade_secs)
-        };
-        if !self.video_mode && !self.config.audio_exclusive && self.config.automix_enabled {
-            stages.push(s.automix.to_string());
-        } else if crossfade > 0 {
-            stages.push(format!("{} ({crossfade}s)", s.dsp_stage_crossfade));
-        }
-        if (self.playback_speed - 1.0).abs() >= 0.01 {
-            stages.push(format!(
-                "{} ({:.2}x)",
-                s.dsp_stage_speed, self.playback_speed
-            ));
-        }
-        stages
-    }
-
-    /// Builds a live [`ConnectStateSnapshot`] including audio settings and pipeline telemetry.
-    pub(crate) fn build_connect_state_snapshot(&self) -> ConnectStateSnapshot {
-        let mut snapshot =
-            build_tui_connect_snapshot(self.config.effective_connect_device_name(), &self.playback);
-        let eq_preset = match self.resolve_selected_eq_preset() {
-            Some(SelectedEqPreset::Builtin(preset)) => preset.label().to_string(),
-            Some(SelectedEqPreset::Custom(name)) => name,
-            None => sonata_runtime::config::EqPreset::Custom.label().to_string(),
-        };
-        snapshot.audio_settings = Some(ConnectAudioSettings {
-            eq_enabled: self.config.eq_enabled,
-            eq_preset,
-            eq_bands_db: sanitize_eq_bands(self.config.eq_bands_db).to_vec(),
-            custom_eq_presets: self
-                .config
-                .custom_eq_presets
-                .iter()
-                .map(|preset| preset.name.clone())
-                .collect(),
-            normalization_mode: normalization_mode_wire(self.config.normalization_mode).to_string(),
-            audio_device: sanitize_audio_device(&self.config.audio_device),
-            audio_exclusive: self.config.audio_exclusive,
-            audio_devices: self
-                .audio_devices
-                .iter()
-                .map(|dev| ConnectAudioDevice {
-                    name: dev.name.clone(),
-                    description: dev.description.clone(),
-                    kind: dev.kind,
-                    backend: dev.backend,
-                    supports_exclusive: dev.supports_exclusive,
-                })
-                .collect(),
-        });
-
-        let source_label = if !self.audio_pipeline.source_label.trim().is_empty() {
-            self.audio_pipeline.source_label.clone()
-        } else if let Some(track) = self.playback.current_track() {
-            tui_track_source_tag(track).to_string()
-        } else {
-            String::new()
-        };
-        let delivery = if !self.audio_pipeline.delivery.trim().is_empty() {
-            self.audio_pipeline.delivery.clone()
-        } else if self.playback.current_track().is_some() {
-            "stream".to_string()
-        } else {
-            String::new()
-        };
-        let bit_transparent_dsp = self.is_bit_transparent_dsp();
-        let dsp_stages = if bit_transparent_dsp {
-            Vec::new()
-        } else {
-            self.active_connect_dsp_stages()
-        };
-        snapshot.audio_pipeline = Some(ConnectAudioPipeline {
-            source_label,
-            delivery,
-            codec: self.audio_pipeline.codec.clone().unwrap_or_default(),
-            bitrate_kbps: self.audio_pipeline.bitrate_kbps,
-            input_sample_rate_hz: self.audio_pipeline.input_sample_rate_hz,
-            input_bit_depth: self.audio_pipeline.input_bit_depth,
-            input_channels: self
-                .audio_pipeline
-                .input_channels
-                .and_then(|c| u8::try_from(c).ok()),
-            output_sample_rate_hz: self.audio_pipeline.output_sample_rate_hz,
-            output_bit_depth: self.audio_pipeline.output_bit_depth,
-            output_channels: self
-                .audio_pipeline
-                .output_channels
-                .and_then(|c| u8::try_from(c).ok()),
-            resampled: self.audio_pipeline.resampled,
-            active_ao: self.audio_pipeline.current_ao.clone().unwrap_or_default(),
-            active_device: self.effective_active_audio_device(),
-            audio_exclusive: self.config.audio_exclusive,
-            exclusive_supported: self.audio_pipeline.exclusive_supported,
-            bit_transparent_dsp,
-            dsp_stages,
-            bit_perfect_state: self.audio_pipeline.bit_perfect_state,
-            device_kind: self.audio_pipeline.device_kind,
-        });
-        snapshot
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        build_tui_connect_snapshot, can_play_tui_track, compute_tui_library_sources,
-        filter_tui_transfer_tracks, format_tui_health_badge, format_tui_speed_badge,
-        resolve_tui_playlist_add_targets, tui_track_source_tag, ServerBrowserTab, ServerFormField,
-        TuiLibrarySource, TuiPlaylistAddTarget,
+        can_play_tui_track, compute_tui_library_sources, format_tui_health_badge,
+        format_tui_speed_badge, resolve_tui_playlist_add_targets, tui_track_source_tag,
+        ServerBrowserTab, ServerFormField, TuiLibrarySource, TuiPlaylistAddTarget,
     };
-    use sonata_core::player::PlaybackState;
     use sonata_core::playlists::PersonalPlaylist;
     use sonata_core::providers::servers::{
         ServerHealthReport, ServerKind, ServerProfile, ServerSpeedTestReport,
     };
     use sonata_core::providers::{Playlist, ProviderSource, Track};
     use sonata_runtime::config::AppConfig;
-    use std::collections::HashSet;
 
     fn dummy_track(id: &str) -> Track {
         Track {
@@ -1754,43 +1621,7 @@ mod tests {
     }
 
     #[test]
-    fn tui_connect_snapshot_transfer_filter_and_source_tags() {
-        let mut playback = PlaybackState::new(64);
-        let t1 = dummy_track("local:/a.flac");
-        let t2 = dummy_track("ytm_abc");
-        let t3 = dummy_track("subsonic:s1:9");
-        playback.queue = vec![t1.clone(), t2.clone(), t3.clone()];
-        playback.current_index = Some(0);
-        playback.paused = false;
-
-        let snap = build_tui_connect_snapshot("TUI Desk", &playback);
-        assert!(snap.playing);
-        assert_eq!(snap.volume, 64);
-        assert_eq!(snap.track_id.as_deref(), Some("local:/a.flac"));
-
-        let dl = HashSet::new();
-        let (filtered, idx) =
-            filter_tui_transfer_tracks(vec![t1, t2.clone(), t3], 2, true, &dl, &[], &[])
-                .expect("filtered");
-        assert_eq!(filtered.len(), 1);
-        assert_eq!(idx, 0);
-        assert_eq!(filtered[idx].id, "subsonic:s1:9");
-        assert!(filter_tui_transfer_tracks(vec![t2], 0, true, &dl, &[], &[]).is_none());
-        assert!(filter_tui_transfer_tracks(
-            vec![
-                dummy_track("smb:file:///etc/passwd"),
-                dummy_track("smb:/etc/passwd"),
-                dummy_track("smb:nas:../etc/passwd"),
-                dummy_track("local:/etc/passwd"),
-            ],
-            0,
-            false,
-            &dl,
-            &[],
-            &[],
-        )
-        .is_none());
-
+    fn tui_track_source_tags() {
         assert_eq!(tui_track_source_tag(&dummy_track("smb:nas:1")), "SMB");
         assert_eq!(tui_track_source_tag(&dummy_track("webdav:d:1")), "DAV");
     }

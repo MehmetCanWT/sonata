@@ -25,16 +25,17 @@ mod servers;
 mod tests;
 
 pub use domain_types::{
-    AndroidAlbumStat, AndroidArtistStat, AndroidCadenceDecoded, AndroidDeduplicateResult,
-    AndroidIntroOutroAndRms, AndroidLastFmConfig, AndroidListenBrainzConfig, AndroidMixExclusion,
-    AndroidMixKind, AndroidMixReason, AndroidMixTrack, AndroidModelAnalysisCounts,
-    AndroidMotifAnalysis, AndroidPersonalMix, AndroidPersonalPlaylist, AndroidScrobbleConfig,
-    AndroidServerAlbum, AndroidServerHealthReport, AndroidServerKind, AndroidServerLibrary,
-    AndroidServerProfile, AndroidServerSearchResult, AndroidServerSpeedTestReport,
-    AndroidSolvedCipher, AndroidSonataMel, AndroidSonataModelEntryStatus, AndroidSonataModelKind,
-    AndroidSonataModelsStatus, AndroidSourceStat, AndroidStatsSummary, AndroidStatsWindow,
+    AndroidAlbumStat, AndroidAnchorScore, AndroidArtistStat, AndroidClapAnalysis,
+    AndroidDeduplicateResult, AndroidDiscoveryCandidate, AndroidDiscoverySeed,
+    AndroidHfModelStatus, AndroidHfUpdateResult, AndroidIntroOutroAndRms, AndroidLastFmConfig,
+    AndroidListenBrainzConfig, AndroidMelFeatures, AndroidMixExclusion, AndroidMixKind,
+    AndroidMixReason, AndroidMixTrack, AndroidModelAnalysisCounts, AndroidPersonalMix,
+    AndroidPersonalPlaylist, AndroidScrobbleCheckResult, AndroidScrobbleConfig, AndroidServerAlbum,
+    AndroidServerHealthReport, AndroidServerKind, AndroidServerLibrary, AndroidServerProfile,
+    AndroidServerSearchResult, AndroidServerSpeedTestReport, AndroidSolvedCipher, AndroidSonataMel,
+    AndroidSourceStat, AndroidStatsSummary, AndroidStatsWindow, AndroidTasteClusterSummary,
     AndroidTimeBucket, AndroidTrackAnalysis, AndroidTrackStat, AndroidTransitionPlan,
-    AndroidVerseMel, AndroidWebDavListing,
+    AndroidWebDavListing,
 };
 pub use error::SonataAndroidError;
 pub use extensions_types::{

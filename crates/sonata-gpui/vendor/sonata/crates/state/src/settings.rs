@@ -753,15 +753,17 @@ struct Playback {
     stream_quality: String,
 }
 
-/// The `[ai]` table: on-device Sonata AI models (`Cadence v1`, `Motif v2`, `Verse v1`) and automix.
+/// The `[ai]` table: on-device Sonata AI models (`ClapAudio`, `BeatThis`, `SileroVad`), automix,
+/// discovery, and Hugging Face auto-updates.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 struct Ai {
-    cadence_enabled: bool,
+    beat_this_enabled: bool,
     automix_enabled: bool,
     crossfade_secs: u8,
-    motif_enabled: bool,
-    verse_enabled: bool,
+    clap_enabled: bool,
+    discovery_enabled: bool,
+    hf_auto_update_models: bool,
 }
 
 /// The `[output]` table: the sound device and how it is opened.
@@ -1214,11 +1216,12 @@ impl Default for Playback {
 impl Default for Ai {
     fn default() -> Self {
         Self {
-            cadence_enabled: true,
+            beat_this_enabled: true,
             automix_enabled: false,
             crossfade_secs: 6,
-            motif_enabled: true,
-            verse_enabled: true,
+            clap_enabled: true,
+            discovery_enabled: true,
+            hf_auto_update_models: true,
         }
     }
 }
@@ -1762,8 +1765,8 @@ impl AppSettings {
         self.values.playback.gapless
     }
 
-    pub fn ai_cadence_enabled(&self) -> bool {
-        self.values.ai.cadence_enabled
+    pub fn ai_beat_this_enabled(&self) -> bool {
+        self.values.ai.beat_this_enabled
     }
 
     pub fn ai_automix_enabled(&self) -> bool {
@@ -1774,12 +1777,16 @@ impl AppSettings {
         self.values.ai.crossfade_secs.clamp(0, 12)
     }
 
-    pub fn ai_motif_enabled(&self) -> bool {
-        self.values.ai.motif_enabled
+    pub fn ai_clap_enabled(&self) -> bool {
+        self.values.ai.clap_enabled
     }
 
-    pub fn ai_verse_enabled(&self) -> bool {
-        self.values.ai.verse_enabled
+    pub fn ai_discovery_enabled(&self) -> bool {
+        self.values.ai.discovery_enabled
+    }
+
+    pub fn ai_hf_auto_update_models(&self) -> bool {
+        self.values.ai.hf_auto_update_models
     }
 
     pub fn sponsorblock(&self) -> bool {
@@ -2784,8 +2791,8 @@ impl AppSettings {
         self.schedule_save(cx);
     }
 
-    pub fn set_ai_cadence_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.values.ai.cadence_enabled = enabled;
+    pub fn set_ai_beat_this_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.values.ai.beat_this_enabled = enabled;
         self.schedule_save(cx);
     }
 
@@ -2799,13 +2806,18 @@ impl AppSettings {
         self.schedule_save(cx);
     }
 
-    pub fn set_ai_motif_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.values.ai.motif_enabled = enabled;
+    pub fn set_ai_clap_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.values.ai.clap_enabled = enabled;
         self.schedule_save(cx);
     }
 
-    pub fn set_ai_verse_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.values.ai.verse_enabled = enabled;
+    pub fn set_ai_discovery_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.values.ai.discovery_enabled = enabled;
+        self.schedule_save(cx);
+    }
+
+    pub fn set_ai_hf_auto_update_models(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.values.ai.hf_auto_update_models = enabled;
         self.schedule_save(cx);
     }
 

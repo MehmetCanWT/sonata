@@ -478,8 +478,7 @@ internal fun Material3ExpressiveNowPlayingScreen(
     trackLyricOffsetMs: Long,
     clock: PlaybackClockState,
     mixingState: MixingVisualState = MixingVisualState(),
-    connectDeviceName: String?,
-    onOpenConnectDevices: () -> Unit,
+    onOpenAudioOutput: () -> Unit,
     onToggleLyrics: () -> Unit,
     onToggleStar: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -744,18 +743,17 @@ internal fun Material3ExpressiveNowPlayingScreen(
                     ),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                // 1. Top Header Bar (Dismiss ∨ | Context label + name | Connect/Cast + Overflow ⋮)
+                // 1. Top Header Bar (Dismiss ∨ | Context label + name | Audio Output + Overflow ⋮)
                 M3ExpressiveTopBar(
                     eyebrow = contextEyebrow,
                     title = contextTitle,
                     colors = colors,
-                    connectActive = !connectDeviceName.isNullOrBlank(),
                     showShareLyricsAction = lyricsState.showLyrics && !showQueue && lyricsState.lyrics.isNotEmpty(),
                     isSelectingLyricsToShare = isSelectingLyricsToShare,
                     showVideoToggle = videoState.musicVideoCandidate != null || videoState.videoModeEnabled,
                     videoModeEnabled = videoState.videoModeEnabled,
                     onDismiss = onDismiss,
-                    onOpenConnectDevices = onOpenConnectDevices,
+                    onOpenAudioOutput = onOpenAudioOutput,
                     onToggleShareLyrics = toggleLyricShareSelection,
                     onToggleVideo = {
                         if (videoState.videoModeEnabled) {
@@ -1076,14 +1074,12 @@ internal fun Material3ExpressiveNowPlayingScreen(
             sleepTimerRemaining = sleepTimerRemaining,
             trackLyricOffsetMs = trackLyricOffsetMs,
             audioPipelineSummary = audioPipelineSummary,
-            connectDeviceName = connectDeviceName,
             nowPlayingBackdrop = nowPlayingBackdrop,
             forceDarkGlass = !colors.useDarkInk,
             showPlayerOptions = showPlayerOptions,
             showVideoWarningDialog = showVideoWarningDialog,
             showVideoQualityDialog = showVideoQualityDialog,
             onDismissOptions = { showPlayerOptions = false },
-            onOpenConnectDevices = onOpenConnectDevices,
             onToggleStar = onToggleStar,
             onAddToPlaylist = onAddToPlaylist,
             onShareInApp = onShareInApp,
@@ -1150,13 +1146,12 @@ private fun M3ExpressiveTopBar(
     eyebrow: String,
     title: String,
     colors: ExpressiveNowPlayingColors,
-    connectActive: Boolean,
     showShareLyricsAction: Boolean,
     isSelectingLyricsToShare: Boolean,
     showVideoToggle: Boolean,
     videoModeEnabled: Boolean,
     onDismiss: () -> Unit,
-    onOpenConnectDevices: () -> Unit,
+    onOpenAudioOutput: () -> Unit,
     onToggleShareLyrics: () -> Unit,
     onToggleVideo: () -> Unit,
     onOpenOptions: () -> Unit,
@@ -1250,13 +1245,13 @@ private fun M3ExpressiveTopBar(
                         .size(40.dp)
                         .adaptiveLiquidGlass(shape = CircleShape, fallbackColor = glassFallback)
                         .clip(CircleShape)
-                        .clickable(onClick = onOpenConnectDevices),
+                        .clickable(onClick = onOpenAudioOutput),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = M3CastIcon,
-                        contentDescription = eco.connectDevicesTitle,
-                        tint = if (connectActive) colors.onBackground else colors.onBackground.copy(alpha = 0.90f),
+                        contentDescription = LocalSonataStrings.current.audioOutput.title,
+                        tint = colors.onBackground.copy(alpha = 0.90f),
                         modifier = Modifier.size(20.dp),
                     )
                 }

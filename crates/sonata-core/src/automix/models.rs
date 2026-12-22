@@ -1,14 +1,13 @@
 //! Generic ONNX model integrity verification and atomic staging helpers.
 //!
-//! 1. **SHA-256 Verification**: Provides streaming 64 KiB `compute_file_sha256_hex`,
-//!    constant-time `verify_file_sha256`, and strict `parse_sha256sums` parsing.
+//! 1. **SHA-256 Verification**: Provides streaming 64 KiB `compute_file_sha256_hex` and
+//!    constant-time `verify_file_sha256`.
 //! 2. **Atomic Staging**: `verify_and_commit_staged_model` validates regular non-symlink
 //!    files, exact byte sizes, and SHA-256 digests before atomic rename, deleting failed
 //!    staged files so corrupt artifacts never persist.
 
 use crate::error::CoreError;
 use sha2::{Digest as _, Sha256};
-use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Read as _;
 use std::path::Path;
@@ -122,11 +121,6 @@ fn encode_hex_lower(bytes: &[u8]) -> String {
     out
 }
 
-fn normalize_sha256_hex(raw: &str) -> Result<String, CoreError> {
-    let bytes = decode_sha256_bytes(raw)?;
-    Ok(encode_hex_lower(&bytes))
-}
-
 /// Verifies `path` against `expected_sha256_hex` using constant-time digest comparison.
 pub fn verify_file_sha256(path: &Path, expected_sha256_hex: &str) -> Result<String, CoreError> {
     let expected_bytes = decode_sha256_bytes(expected_sha256_hex)?;
@@ -143,40 +137,6 @@ pub fn verify_file_sha256(path: &Path, expected_sha256_hex: &str) -> Result<Stri
         ));
     }
     Ok(actual)
-}
-
-/// Parses a standard `SHA256SUMS.txt` file (`<64-hex>  <filename>`) with strict validation.
-pub fn parse_sha256sums(text: &str) -> Result<Vec<(String, String)>, CoreError> {
-    let mut entries = Vec::new();
-    let mut seen = HashSet::new();
-    for raw_line in text.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let Some((digest_raw, rest)) = line.split_once(char::is_whitespace) else {
-            return Err(CoreError::invalid_response(
-                "sonata-models",
-                "malformed line in SHA256SUMS.txt",
-            ));
-        };
-        let digest = normalize_sha256_hex(digest_raw)?;
-        let filename = rest.trim();
-        if !is_safe_single_filename(filename) {
-            return Err(CoreError::invalid_response(
-                "sonata-models",
-                format!("unsafe filename in SHA256SUMS.txt: '{filename}'"),
-            ));
-        }
-        if !seen.insert(filename.to_string()) {
-            return Err(CoreError::invalid_response(
-                "sonata-models",
-                format!("duplicate filename in SHA256SUMS.txt: '{filename}'"),
-            ));
-        }
-        entries.push((filename.to_string(), digest));
-    }
-    Ok(entries)
 }
 
 /// Validates a staged model file's size and SHA-256 digest and renames it to `final_path`.
@@ -256,8 +216,8 @@ mod tests {
         let valid_sha = sha256_hex_bytes(payload);
         let wrong_sha = "0".repeat(64);
 
-        let staged_ok = dir.join("sonata_cadence_v1_fp16.onnx.part-test");
-        let final_ok = dir.join("sonata_cadence_v1_fp16.onnx");
+        let staged_ok = dir.join("beat_this_small0.onnx.part-test");
+        let final_ok = dir.join("beat_this_small0.onnx");
         {
             let mut f = create_private_file(&staged_ok).expect("create staged");
             f.write_all(payload).expect("write payload");
@@ -284,8 +244,8 @@ mod tests {
             assert_eq!(mode, 0o600);
         }
 
-        let staged_bad = dir.join("sonata_motif_v2_fp16.onnx.part-test");
-        let final_bad = dir.join("sonata_motif_v2_fp16.onnx");
+        let staged_bad = dir.join("clap_htsat_unfused_audio_q8.onnx.part-test");
+        let final_bad = dir.join("clap_htsat_unfused_audio_q8.onnx");
         {
             let mut f = create_private_file(&staged_bad).expect("create staged bad");
             f.write_all(b"tampered-bytes").expect("write tampered");
@@ -305,25 +265,5 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn parse_sha256sums_validates_format_paths_and_duplicates() {
-        let ha = "a".repeat(64);
-        let hb = "B".repeat(64);
-        let text =
-            format!("{ha}  sonata_motif_v2_fp16.onnx\n\n{hb}  sonata_cadence_v1_fp16.onnx\n");
-        let parsed = parse_sha256sums(&text).expect("valid SHA256SUMS");
-        assert_eq!(
-            parsed,
-            vec![
-                ("sonata_motif_v2_fp16.onnx".to_string(), ha.clone()),
-                ("sonata_cadence_v1_fp16.onnx".to_string(), "b".repeat(64)),
-            ]
-        );
-        assert!(parse_sha256sums("short  file.onnx\n").is_err());
-        assert!(parse_sha256sums(&format!("{ha}  ../evil.onnx\n")).is_err());
-        assert!(parse_sha256sums(&format!("{ha}  dir/file.onnx\n")).is_err());
-        assert!(parse_sha256sums(&format!("{ha}  dup.onnx\n{ha}  dup.onnx\n")).is_err());
     }
 }

@@ -2,7 +2,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, SharedString, Window, div, px};
 use i18n::t;
 use scrobble::{Link, Secret};
-use state::ScrobbleState;
+use state::{ScrobbleState, ScrobbleVerifyState};
 use ui::{ActiveTheme as _, Button, Form, Modal, Switch};
 
 use crate::shared::marks::ScrobblerMark;
@@ -121,25 +121,62 @@ impl SettingsView {
     fn scrobble_card(&self, place: (usize, usize), cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.theme();
         let (title, detail) = self.scrobble_meta(place.0, cx).unwrap_or_default();
-        let row = &self.scrobbling.read(cx).rows()[place.0];
-        let service = row.id();
-        let link = row.link();
-        let linked = row.linked();
-        let linking = row.linking();
-        let enabled = row.enabled();
-        let state = row.state();
-        let alert = matches!(state, ScrobbleState::Refused | ScrobbleState::Failed(_));
-        let status = (!matches!(state, ScrobbleState::Off)).then_some(detail);
+        let (service, link, linked, linking, enabled, verify_checking, status, alert) = {
+            let scrobbling = self.scrobbling.read(cx);
+            let row = &scrobbling.rows()[place.0];
+            let service = row.id();
+            let state = row.state();
+            let default_alert = matches!(state, ScrobbleState::Refused | ScrobbleState::Failed(_));
+            let default_status = (!matches!(state, ScrobbleState::Off)).then_some(detail);
+            let (verify_checking, status, alert) = match scrobbling.verify_status(service) {
+                Some(ScrobbleVerifyState::Checking) => {
+                    (true, Some(SharedString::from("Checking…")), false)
+                }
+                Some(ScrobbleVerifyState::Ok(msg)) => (false, Some(msg.clone()), false),
+                Some(ScrobbleVerifyState::Err(msg)) => (false, Some(msg.clone()), true),
+                None => (false, default_status, default_alert),
+            };
+            (
+                service,
+                row.link(),
+                row.linked(),
+                row.linking(),
+                row.enabled(),
+                verify_checking,
+                status,
+                alert,
+            )
+        };
 
         let (offer, press): (Offer, Option<Press>) = match (linked, linking) {
-            (true, _) => (
-                Offer::Control(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            Button::new(SharedString::from(format!("scrobble-unlink-{service}")))
+            (true, _) => {
+                let test_button = matches!(service, "listenbrainz" | "lastfm").then(|| {
+                    let verify_label: SharedString = if verify_checking {
+                        "Checking…".into()
+                    } else {
+                        "Test".into()
+                    };
+                    Button::new(SharedString::from(format!("scrobble-test-{service}")))
+                        .outline()
+                        .small()
+                        .disabled(verify_checking)
+                        .label(verify_label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.scrobbling
+                                .update(cx, |s, cx| s.verify_service(service, cx));
+                        }))
+                });
+                (
+                    Offer::Control(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .children(test_button)
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "scrobble-unlink-{service}"
+                                )))
                                 .ghost()
                                 .icon("icons/log-out.svg")
                                 .tooltip("settings-scrobble-disconnect")
@@ -151,25 +188,26 @@ impl SettingsView {
                                         scrobbling.disconnect(service, cx)
                                     });
                                 })),
-                        )
-                        .child(
-                            Switch::new(
-                                SharedString::from(format!("scrobble-on-{service}")),
-                                enabled,
                             )
-                            .name(title.clone())
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.scrobbling.update(cx, |scrobbling, cx| {
-                                        scrobbling.set_enabled(service, !enabled, cx)
-                                    });
-                                },
-                            )),
-                        )
-                        .into_any_element(),
-                ),
-                None,
-            ),
+                            .child(
+                                Switch::new(
+                                    SharedString::from(format!("scrobble-on-{service}")),
+                                    enabled,
+                                )
+                                .name(title.clone())
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.scrobbling.update(cx, |scrobbling, cx| {
+                                            scrobbling.set_enabled(service, !enabled, cx)
+                                        });
+                                    },
+                                )),
+                            )
+                            .into_any_element(),
+                    ),
+                    None,
+                )
+            }
             (false, true) => (
                 Offer::Cancel(
                     Button::new(SharedString::from(format!("scrobble-cancel-{service}")))

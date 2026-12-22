@@ -87,6 +87,17 @@ pub fn ensure_private_file(path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Generates a random 16-byte (32-char lowercase hex) identifier backed by the OS CSPRNG.
+pub fn generate_random_hex_id() -> String {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("OS CSPRNG unavailable");
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
 /// Atomically writes secret bytes into a `0o600` file via a unique sibling temp file (`0o700` dir).
 pub fn write_private_file_atomic(path: &Path, content: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -97,7 +108,7 @@ pub fn write_private_file_atomic(path: &Path, content: &[u8]) -> std::io::Result
         .and_then(|n| n.to_str())
         .unwrap_or("private");
     let seq = PRIVATE_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let rand_suffix = crate::connect::generate_request_id();
+    let rand_suffix = generate_random_hex_id();
     let tmp_path = path.with_file_name(format!(
         ".{file_name}.{}.{seq}.{rand_suffix}.tmp",
         std::process::id()

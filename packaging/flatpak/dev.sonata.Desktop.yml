@@ -17,7 +17,7 @@ finish-args:
   - --socket=pulseaudio
   - --filesystem=xdg-run/pipewire-0:ro
 
-  # Streaming, metadata, lyrics, scrobbling, and Sonata Connect LAN handoff
+  # Streaming, metadata, lyrics, and scrobbling
   - --share=network
 
   # MPRIS2 media controls & desktop notifications / system tray
@@ -119,13 +119,13 @@ modules:
       - cargo --offline build --manifest-path crates/sonata-gpui/Cargo.toml --release -p sonata --bin sonata
       - install -Dm755 crates/sonata-gpui/target/release/sonata /app/bin/sonata-desktop
       - install -Dm755 target/release/sonata /app/bin/sonata
-      - sh -c 'if [ -d crates/sonata-gpui/assets/models ]; then install -d /app/bin/models && install -m644 crates/sonata-gpui/assets/models/*.onnx /app/bin/models/; fi'
       - install -Dm644 assets/sonata-desktop.desktop /app/share/applications/dev.sonata.Desktop.desktop
       - sed -i 's/^Icon=sonata-desktop$/Icon=dev.sonata.Desktop/' /app/share/applications/dev.sonata.Desktop.desktop
       - install -Dm644 assets/sonata-icon.png /app/share/icons/hicolor/512x512/apps/dev.sonata.Desktop.png
       - install -Dm644 assets/sonata-desktop.svg /app/share/icons/hicolor/scalable/apps/dev.sonata.Desktop.svg
       - install -Dm644 packaging/flatpak/dev.sonata.Desktop.metainfo.xml /app/share/metainfo/dev.sonata.Desktop.metainfo.xml
-      - install -Dm644 LICENSE /app/share/licenses/dev.sonata.Desktop/LICENSE
+      - install -Dm644 LICENSE-MIT /app/share/licenses/dev.sonata.Desktop/LICENSE-MIT
+      - install -Dm644 LICENSE-APACHE /app/share/licenses/dev.sonata.Desktop/LICENSE-APACHE
     sources:
       - type: dir
         path: ../..

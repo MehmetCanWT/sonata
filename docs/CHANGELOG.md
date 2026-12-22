@@ -6,16 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Models & Serverless Discovery (Breaking)
+- **Removed custom bundled models**: Retired `Sonata Motif v2`, `Sonata Cadence v2`, and `Sonata Verse v1` (along with the on-device forced-alignment model). Installers, packages, and APKs now ship **zero bundled ONNX models**.
+- **Hugging Face auto-updating `MIT` / `Apache-2.0` models**: Clients download models directly from Hugging Face with LFS SHA-256 verification, atomic swaps, and automatic 24-hour latest-revision checks tracked in `hf-models-state.json`.
+  - **Discovery (`Apache-2.0`)**: `Xenova/clap-htsat-unfused` (`onnx/audio_model_quantized.onnx`, 512-d FP16 embeddings) paired with multi-cluster taste profiles.
+  - **Automix (`MIT` + Pure Rust DSP)**: `jenila-ai/beat-this-small0-onnx` (`CPJKU/beat_this` `small0`) for beat/downbeat tracking, `onnx-community/silero-vad` (`onnx/model_int8.onnx`) for vocal activity detection, and pure Rust DSP for Camelot key (chroma/Krumhansl) and RMS/LUFS loudness.
+- **Serverless Discovery (`MixEngine v2`)**: Added direct device requests to MetaBrainz **ListenBrainz Labs** and **MusicBrainz WS/2** (`CC0 1.0`, `1 req/s` rate limit, local TTL cache, zero Sonata server) with Unheard filtering, a 14-day exposure cooldown, and MMR diversification.
+- **Lyrics**: Synced lyrics continue via LRCLIB, synced `.lrc` files, and existing multi-provider sources without an on-device forced-alignment model.
+
 ### On-Device AI Models (Motif v2, Cadence v2, Verse v1)
 - Bundled and verified all three on-device ONNX models (`sonata-core`, `sonata-runtime`, `sonata-gpui`, `sonata-tui`, `android`) with strict per-model health and toggle isolation so a missing, corrupt, or disabled model never blocks the other two.
 - **Motif v2 & User Taste Profile**: expanded listening history access to 2,500 events, wired explicit like/dislike feedback sync and idempotent startup batch backfill across Desktop, TUI, and Android, added skip/dislike repulsion and privacy-pause guards to `UserTasteProfile`, surfaced live taste profile summaries and Made for You personalized mixes, added throttled library warm-up, and unified cross-provider `canonical_track_key` matching.
 - **Cadence v2 (Automix)**: upgraded to Sonata Cadence v2 (`4.6 MiB`, 7 outputs adding neural beat/downbeat logits, 40–220 BPM tempo head, and LUFS loudness alongside vocal activity, section energy, and 24-key Camelot harmony), cleaned up legacy v1 files, eliminated redundant Mel spectrogram computation, enabled live re-planning when track analysis finishes, fixed outro-window `intro_end_secs` rebasing, and added streaming, cached, local, and SMB audio window decoding across Desktop and Android.
+- **Cadence v2 cache & decoding hardening**: invalidated stale v1 cached track analyses across Core, Runtime, Desktop GPUI, and Android without bleeding v1 fields into v2 merges, widened `tempo_probs` peak decoding to a ±1 BPM local mass window with 4/4 downbeat fallback, updated remaining EN/TR/RU Cadence v2 UI copy, and added v2 output assertions to Android instrumented tests.
 - **Verse v1 (Forced Alignment)**: enabled streaming, vault, local, and SMB plain-lyrics alignment up to 600s without overwriting synced timestamps, triggered alignment on provider switches and setting toggles, matched Rust chunk thresholds on Android, and surfaced alignment indicators across themes.
 
 ### Desktop & TUI
 - Migrated Sonata Desktop to a native GPUI client (`crates/sonata-gpui`) with universal streaming, vault, and local playback plus live on-device model diagnostics, and retired the legacy desktop frontend.
 - Added TUI model toggle commands, standalone Motif analysis, Verse forced alignment, explicit feedback sync, and per-model Settings status.
 - Removed the obsolete scheduled Android emulator CI job and added native Desktop tests to CI and local boundary checks.
+- Fixed CI path-filter handling on large commits (avoiding piped `SIGPIPE`) and updated Windows Desktop SVG icon parsing for `usvg 0.51`.
 
 ### Android
 - Added Discord OAuth sign-in, Gateway v9 presence reliability improvements, unified `SonataAudioSourceResolver` (`Download -> Local -> SimpleCache -> SMB -> Stream`) with singleflight coalescing, and live ONNX model counters.
@@ -26,7 +36,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Artwork and licensing
 - Prefer matching Apple catalog covers across providers. Preserve source artwork when no suitable match is available. See the [privacy policy](PRIVACY.md) for lookup details.
-- Changed the project license to [GNU GPL version 3 only](../LICENSE). Prior releases retain their original terms.
+- Dual-licensed Sonata under [MIT](../LICENSE-MIT) or [Apache-2.0](../LICENSE-APACHE) (`MIT OR Apache-2.0`) across workspace manifests, packages, desktop metadata, and the website.
 
 ## [1.2.2] - 2026-12-16
 

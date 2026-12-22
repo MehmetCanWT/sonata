@@ -508,10 +508,6 @@ jobs:
           cp crates/sonata-gpui/target/release/sonata Sonata.AppDir/usr/bin/sonata-desktop
           cp target/release/sonata Sonata.AppDir/usr/bin/sonata
           chmod +x Sonata.AppDir/usr/bin/sonata-desktop Sonata.AppDir/usr/bin/sonata
-          if [[ -d crates/sonata-gpui/assets/models ]]; then
-            mkdir -p Sonata.AppDir/usr/bin/models
-            cp crates/sonata-gpui/assets/models/*.onnx Sonata.AppDir/usr/bin/models/ || true
-          fi
 
           cat <<'EOF' > Sonata.AppDir/AppRun
           #!/usr/bin/env bash
@@ -547,7 +543,7 @@ jobs:
             <name>Sonata</name>
             <summary>High-fidelity native music player for YouTube Music and Spotify</summary>
             <metadata_license>CC0-1.0</metadata_license>
-            <project_license>GPL-3.0-only</project_license>
+            <project_license>MIT OR Apache-2.0</project_license>
             <developer id="dev.sonata">
               <name>MehmetCanWT</name>
             </developer>
@@ -589,10 +585,6 @@ jobs:
                    "${DEB_ROOT}/usr/share/icons/hicolor/scalable/apps"
           install -Dm755 crates/sonata-gpui/target/release/sonata "${DEB_ROOT}/usr/bin/sonata-desktop"
           install -Dm755 target/release/sonata "${DEB_ROOT}/usr/bin/sonata"
-          if [[ -d crates/sonata-gpui/assets/models ]]; then
-            mkdir -p "${DEB_ROOT}/usr/bin/models"
-            install -m644 crates/sonata-gpui/assets/models/*.onnx "${DEB_ROOT}/usr/bin/models/" || true
-          fi
           install -Dm644 assets/sonata-desktop.desktop "${DEB_ROOT}/usr/share/applications/sonata-desktop.desktop"
           install -Dm644 assets/sonata-desktop.svg "${DEB_ROOT}/usr/share/icons/hicolor/scalable/apps/sonata-desktop.svg"
           cat <<EOF > "${DEB_ROOT}/DEBIAN/control"
@@ -616,7 +608,7 @@ jobs:
           Version:        ${DV}
           Release:        1
           Summary:        Cross-platform GPUI desktop & terminal music player for YouTube Music and Spotify
-          License:        GPL-3.0-only
+          License:        MIT OR Apache-2.0
           URL:            https://github.com/MehmetCanWT/sonata
           Requires:       mpv, alsa-lib, dbus-libs, vulkan-loader, libxkbcommon, fontconfig, freetype
           Recommends:     ffmpeg-free, yt-dlp, nodejs, xdg-utils
@@ -627,17 +619,12 @@ jobs:
           %install
           install -Dm755 ${PWD}/crates/sonata-gpui/target/release/sonata %{buildroot}/usr/bin/sonata-desktop
           install -Dm755 ${PWD}/target/release/sonata %{buildroot}/usr/bin/sonata
-          if [ -d ${PWD}/crates/sonata-gpui/assets/models ]; then
-            mkdir -p %{buildroot}/usr/bin/models
-            install -m644 ${PWD}/crates/sonata-gpui/assets/models/*.onnx %{buildroot}/usr/bin/models/ || true
-          fi
           install -Dm644 ${PWD}/assets/sonata-desktop.desktop %{buildroot}/usr/share/applications/sonata-desktop.desktop
           install -Dm644 ${PWD}/assets/sonata-desktop.svg %{buildroot}/usr/share/icons/hicolor/scalable/apps/sonata-desktop.svg
 
           %files
           /usr/bin/sonata-desktop
           /usr/bin/sonata
-          /usr/bin/models
           /usr/share/applications/sonata-desktop.desktop
           /usr/share/icons/hicolor/scalable/apps/sonata-desktop.svg
           EOF
@@ -647,12 +634,8 @@ jobs:
           # Package Arch / generic Linux tarball
           TAR_ROOT="sonata-v${DV}-linux-x86_64"
           mkdir -p "${TAR_ROOT}"
-          cp target/release/sonata assets/sonata-desktop.desktop assets/sonata-desktop.svg PKGBUILD PKGBUILD.desktop LICENSE README.md "${TAR_ROOT}/"
+          cp target/release/sonata assets/sonata-desktop.desktop assets/sonata-desktop.svg PKGBUILD PKGBUILD.desktop LICENSE-MIT LICENSE-APACHE README.md "${TAR_ROOT}/"
           cp crates/sonata-gpui/target/release/sonata "${TAR_ROOT}/sonata-desktop"
-          if [[ -d crates/sonata-gpui/assets/models ]]; then
-            mkdir -p "${TAR_ROOT}/models"
-            cp crates/sonata-gpui/assets/models/*.onnx "${TAR_ROOT}/models/" || true
-          fi
           tar -czf "dist/${TAR_ROOT}.tar.gz" "${TAR_ROOT}"
           file "${TAR_ROOT}/sonata-desktop" | grep -qi "ELF 64-bit"
           file target/release/sonata | grep -qi "ELF 64-bit"
@@ -717,10 +700,6 @@ jobs:
             mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
             cp "crates/sonata-gpui/target/release/sonata" "${APP_DIR}/Contents/MacOS/sonata-desktop"
             chmod +x "${APP_DIR}/Contents/MacOS/sonata-desktop"
-            if [[ -d crates/sonata-gpui/assets/models ]]; then
-              mkdir -p "${APP_DIR}/Contents/MacOS/models"
-              cp crates/sonata-gpui/assets/models/*.onnx "${APP_DIR}/Contents/MacOS/models/" || true
-            fi
             ICNS_FILE="$(find crates/sonata-gpui -name 'icon.icns' -print -quit || true)"
             if [[ -n "${ICNS_FILE}" ]]; then
               cp "${ICNS_FILE}" "${APP_DIR}/Contents/Resources/icon.icns"
@@ -752,7 +731,7 @@ jobs:
             cargo build --release --locked -p sonata-tui
             TUI_TAR_ROOT="sonata-v${DV}-macos-arm64"
             mkdir -p "${TUI_TAR_ROOT}"
-            cp target/release/sonata LICENSE README.md "${TUI_TAR_ROOT}/"
+            cp target/release/sonata LICENSE-MIT LICENSE-APACHE README.md "${TUI_TAR_ROOT}/"
             tar -czf "dist/${TUI_TAR_ROOT}.tar.gz" "${TUI_TAR_ROOT}"
             rm -rf "${TUI_TAR_ROOT}"
             test -s "dist/sonata-v${DV}-macos-arm64.tar.gz"

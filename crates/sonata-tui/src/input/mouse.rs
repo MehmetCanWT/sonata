@@ -1,6 +1,6 @@
 //! Mouse scroll, click, double-click, and split-border drag handling for the TUI.
 //!
-//! 1. **Modal & Pairing Interactions (`handle_modal_mouse`)**: Routes clicks, wheel scrolling, EQ slider drags, tabs, buttons, and `[×]` / outside dismissal across all modals.
+//! 1. **Modal Interactions (`handle_modal_mouse`)**: Routes clicks, wheel scrolling, EQ slider drags, tabs, buttons, and `[×]` / outside dismissal across all modals.
 //! 2. **Workspace Interactions (`handle_workspace_mouse`)**: Handles toolbar actions, source tabs, synced lyrics click-to-seek and offset controls, playback transport, volume/seek scrubbing, and split-pane resizing.
 
 use super::navigation::move_cursor;
@@ -20,16 +20,11 @@ use std::time::{Duration, Instant};
 
 const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(450);
 
-/// Dispatches a terminal mouse event to active Connect prompts, modals, or workspace hit regions.
+/// Dispatches a terminal mouse event to active modals or workspace hit regions.
 pub(crate) fn handle_mouse(app: &mut App, mouse: MouseEvent) {
     let x = mouse.column;
     let y = mouse.row;
     let rects = app.ui_rects.clone();
-
-    if app.connect_pending_pair.is_some() {
-        handle_connect_pair_mouse(app, &rects.modal, mouse.kind, x, y);
-        return;
-    }
 
     if app.modal != ActiveModal::None {
         handle_modal_mouse(app, &rects.modal, mouse.kind, x, y);
@@ -37,39 +32,6 @@ pub(crate) fn handle_mouse(app: &mut App, mouse: MouseEvent) {
     }
 
     handle_workspace_mouse(app, &rects, mouse.kind, x, y);
-}
-
-fn handle_connect_pair_mouse(
-    app: &mut App,
-    modal_rects: &crate::app::ModalMouseRects,
-    kind: MouseEventKind,
-    x: u16,
-    y: u16,
-) {
-    if !matches!(kind, MouseEventKind::Down(MouseButton::Left)) {
-        return;
-    }
-    if contains(modal_rects.close_btn, x, y) {
-        app.reject_connect_pair();
-        return;
-    }
-    if let Some((_, action)) = modal_rects
-        .buttons
-        .iter()
-        .find(|(rect, _)| contains(*rect, x, y))
-    {
-        match action {
-            ModalButtonAction::ConnectPairApprove => app.approve_connect_pair(),
-            ModalButtonAction::ConnectPairReject => {
-                app.reject_connect_pair();
-            }
-            _ => {}
-        }
-        return;
-    }
-    if modal_rects.popup.width > 0 && !contains(modal_rects.popup, x, y) {
-        app.reject_connect_pair();
-    }
 }
 
 fn handle_modal_mouse(
@@ -184,7 +146,6 @@ fn handle_modal_scroll(
     };
     let local_count = app.config.effective_local_music_dirs().len();
     let server_count = app.server_profiles.len();
-    let connect_count = app.connect_paired_devices.len();
     let stats_count = stats_row_count(app);
     let browser_count = server_browser_row_count(app);
     let hovered_eq_band = modal_rects
@@ -213,9 +174,6 @@ fn handle_modal_scroll(
         }
         ActiveModal::ServerManager(sel) if server_count > 0 => {
             *sel = ((*sel as isize + delta).rem_euclid(server_count as isize)) as usize;
-        }
-        ActiveModal::ConnectManager(sel) if connect_count > 0 => {
-            *sel = ((*sel as isize + delta).rem_euclid(connect_count as isize)) as usize;
         }
         ActiveModal::ListeningStats(st) if stats_count > 0 => {
             st.selected =
@@ -274,9 +232,6 @@ fn close_active_modal(app: &mut App) {
         ActiveModal::ListenBrainzConfig(_) => {
             app.modal = ActiveModal::Settings(settings_row_index(app, SettingsRow::ListenBrainz));
         }
-        ActiveModal::ConnectManager(_) => {
-            app.modal = ActiveModal::Settings(settings_row_index(app, SettingsRow::Connect));
-        }
         ActiveModal::ProviderAccounts(_) => {
             app.modal =
                 ActiveModal::Settings(settings_row_index(app, SettingsRow::ProviderAccounts));
@@ -286,9 +241,6 @@ fn close_active_modal(app: &mut App) {
                 TextInputTarget::LocalMusicDir => ActiveModal::LocalMusicManager(0),
                 TextInputTarget::DownloadsDir => {
                     ActiveModal::Settings(settings_row_index(app, SettingsRow::DownloadsDir))
-                }
-                TextInputTarget::ConnectDeviceName => {
-                    ActiveModal::Settings(settings_row_index(app, SettingsRow::ConnectName))
                 }
                 TextInputTarget::DeezerArl | TextInputTarget::QobuzToken => {
                     ActiveModal::ProviderAccounts(0)
@@ -511,37 +463,6 @@ fn handle_modal_button(app: &mut App, action: ModalButtonAction) {
             app.open_equalizer_modal();
         }
         ModalButtonAction::StatsRefresh => app.refresh_listening_stats(app.stats_window),
-        ModalButtonAction::ConnectToggle => app.toggle_connect(),
-        ModalButtonAction::ConnectRegenPin => app.regenerate_connect_pin(),
-        ModalButtonAction::ConnectRename => {
-            let s = sonata_runtime::i18n::strings(app.config.language);
-            let buf = app.config.effective_connect_device_name().to_string();
-            app.modal = ActiveModal::TextInput {
-                title: s.connect_device_name.to_string(),
-                prompt: s.connect_name_prompt.to_string(),
-                buf,
-                target: TextInputTarget::ConnectDeviceName,
-            };
-        }
-        ModalButtonAction::ConnectUnpair => {
-            let count = app.connect_paired_devices.len();
-            if count > 0 {
-                let idx = match app.modal {
-                    ActiveModal::ConnectManager(sel) => sel.min(count - 1),
-                    _ => 0,
-                };
-                let dev_id = app.connect_paired_devices[idx].device_id.clone();
-                app.unpair_connect_device(&dev_id);
-                let next_len = app.connect_paired_devices.len();
-                app.modal = ActiveModal::ConnectManager(if next_len == 0 {
-                    0
-                } else {
-                    idx.min(next_len - 1)
-                });
-            }
-        }
-        ModalButtonAction::ConnectPairApprove => app.approve_connect_pair(),
-        ModalButtonAction::ConnectPairReject => app.reject_connect_pair(),
     }
 }
 
@@ -667,16 +588,6 @@ fn handle_modal_row_click(app: &mut App, row_idx: usize, right_click: bool) {
             } else {
                 app.last_modal_row_click = Some((now, row_idx));
             }
-        }
-        return;
-    }
-
-    if matches!(app.modal, ActiveModal::ConnectManager(_)) && !right_click {
-        if row_idx < app.connect_paired_devices.len() {
-            if let ActiveModal::ConnectManager(ref mut sel) = app.modal {
-                *sel = row_idx;
-            }
-            app.last_modal_row_click = Some((now, row_idx));
         }
         return;
     }

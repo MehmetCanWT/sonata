@@ -1,35 +1,17 @@
-//! Key handlers for remote media servers, listening stats, scrobbling forms, and Sonata Connect modals.
+//! Key handlers for remote media servers, listening stats, and scrobbling forms.
 //!
 //! 1. **Self-Hosted Servers**: Handles server manager, add/edit server form, and remote server browser.
 //! 2. **Stats & Scrobbling**: Handles listening stats time windows/playback and Last.fm / ListenBrainz credential forms.
-//! 3. **Sonata Connect**: Handles paired device management and incoming pairing approval prompts.
 
 use super::push_plain_char;
 use crate::app::{
     ActiveModal, App, LastFmField, ListenBrainzField, ServerBrowserTab, ServerFormField,
-    ServerFormState, TextInputTarget,
+    ServerFormState,
 };
 use crate::ui::modals::{settings_row_index, SettingsRow};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use sonata_core::providers::servers::ServerKind;
 use sonata_core::stats::StatsWindow;
-
-pub(super) fn handle_connect_pair_key(app: &mut App, key: KeyEvent) -> bool {
-    if app.connect_pending_pair.is_none() {
-        return false;
-    }
-    match key.code {
-        KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
-            app.approve_connect_pair();
-            true
-        }
-        KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
-            app.reject_connect_pair();
-            true
-        }
-        _ => false,
-    }
-}
 
 pub(super) fn handle_server_manager_key(app: &mut App, key: KeyEvent) {
     let count = app.server_profiles.len();
@@ -350,48 +332,6 @@ pub(super) fn handle_listenbrainz_form_key(app: &mut App, key: KeyEvent) {
             ListenBrainzField::Username => push_plain_char(&mut form.username, key, c),
             ListenBrainzField::Token => push_plain_char(&mut form.token, key, c),
         },
-        _ => {}
-    }
-}
-
-pub(super) fn handle_connect_manager_key(app: &mut App, key: KeyEvent) {
-    if handle_connect_pair_key(app, key) {
-        return;
-    }
-    let count = app.connect_paired_devices.len();
-    let ActiveModal::ConnectManager(ref mut sel) = app.modal else {
-        return;
-    };
-    let cur = *sel;
-    match key.code {
-        KeyCode::Esc | KeyCode::Char('q') => {
-            app.modal = ActiveModal::Settings(settings_row_index(app, SettingsRow::Connect));
-        }
-        KeyCode::Down | KeyCode::Char('j') if count > 0 => *sel = (cur + 1) % count,
-        KeyCode::Up | KeyCode::Char('k') if count > 0 => *sel = (cur + count - 1) % count,
-        KeyCode::Char('t') | KeyCode::Char(' ') => app.toggle_connect(),
-        KeyCode::Char('r') => app.regenerate_connect_pin(),
-        KeyCode::Char('n') => {
-            let s = sonata_runtime::i18n::strings(app.config.language);
-            let buf = app.config.effective_connect_device_name().to_string();
-            app.modal = ActiveModal::TextInput {
-                title: s.connect_device_name.to_string(),
-                prompt: s.connect_name_prompt.to_string(),
-                buf,
-                target: TextInputTarget::ConnectDeviceName,
-            };
-        }
-        KeyCode::Char('d') | KeyCode::Char('x') | KeyCode::Delete if count > 0 => {
-            let idx = cur.min(count - 1);
-            let dev_id = app.connect_paired_devices[idx].device_id.clone();
-            app.unpair_connect_device(&dev_id);
-            let next_len = app.connect_paired_devices.len();
-            app.modal = ActiveModal::ConnectManager(if next_len == 0 {
-                0
-            } else {
-                idx.min(next_len - 1)
-            });
-        }
         _ => {}
     }
 }

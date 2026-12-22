@@ -24,14 +24,36 @@ See [architecture.md](architecture.md) for the crate, UniFFI, and process layout
 
 ## 3. Lyrics Pipeline
 
-`lyrics/lrclib.rs::fetch_lyrics` resolves word-synced and dual-voice lyrics via concurrent multi-provider scoring:
+`lyrics/lrclib.rs::fetch_lyrics` resolves synced lyrics from **LRCLIB**, synced `.lrc` sidecars/caches, and multi-provider sources using concurrent scoring — with **no on-device forced-alignment model**:
 
 1. **Local cache**: Checks SQLite + `.lrc`/`.txt` cache files first, upgrading legacy durationless/plain caches lazily via `.wordcheck`.
 2. **Concurrent fetch (`tokio::join!`)**: Queries Apple Music TTML sources (`lrc.red` ISRC lookup, BetterLyrics, LyricsPlus v2, `lyrics-api.binimum.org`), LRCLIB, KuGou KRC, NetEase YRC, and QQ Music in parallel while rejecting version mismatches (`Remix`, `Slowed`, `Live`, etc.) and oversized duration deltas.
 3. **Scoring & rendering**: Prefers high-density word-level timings and dual-voice `Lead`/`Counter`/`(x-bg)` spans; falls back to LRCLIB plain -> YTM native -> Genius.
 
-## 4. Visual Polish, Localization & Updates
+## 4. On-Device Models, Automix & Serverless Discovery
 
-- **Desktop (`crates/sonata-gpui`, installed as `sonata-desktop`)**: Cross-platform GPU-accelerated native GPUI client sharing `sonata-core` directly, with Dark/Light/System GTK/wallpaper themes, word-synced lyrics, embedded ONNX models (`Cadence v1`, `Motif v2`, `Verse v1`), live diagnostics/logs, system tray, and MPRIS2 media controls.
+Sonata ships **zero bundled ONNX models**, keeping APKs and desktop/terminal binaries small.
+
+### Model Downloads & Auto-Updates
+- **Direct Hugging Face fetches**: Ready-to-use `MIT` and `Apache-2.0` ONNX models are downloaded straight from Hugging Face onto the user's device:
+  - `Xenova/clap-htsat-unfused` (`onnx/audio_model_quantized.onnx`, `Apache-2.0`)
+  - `jenila-ai/beat-this-small0-onnx` (`CPJKU/beat_this` `small0`, `MIT`)
+  - `onnx-community/silero-vad` (`onnx/model_int8.onnx`, `MIT`)
+- **Integrity & atomic updates**: Each download is verified against its Hugging Face **LFS SHA-256** digest and installed via **atomic swap** so interrupted downloads never corrupt active models.
+- **24-hour revision checks**: Clients check upstream Hugging Face revisions automatically every **24 hours**, persisting installed revisions and update metadata in `hf-models-state.json`.
+
+### Automix
+- Beat and downbeat tracking runs on **`Beat This! small0`** (`jenila-ai/beat-this-small0-onnx`, `MIT`).
+- Vocal/voice activity detection runs on **`Silero VAD`** (`onnx-community/silero-vad`, `MIT`).
+- Harmonic and loudness analysis runs in **pure Rust DSP** (Camelot key estimation via chroma / Krumhansl profiles, plus RMS / LUFS loudness measurement).
+
+### Discovery & MixEngine v2
+- **Audio embeddings**: **`CLAP Audio`** (`Xenova/clap-htsat-unfused`, `Apache-2.0`) produces **512-d FP16** embeddings on device for similarity matching and **multi-cluster taste profiles**.
+- **Serverless metadata & similarity**: Direct device requests to **ListenBrainz Labs** and **MusicBrainz WS/2** (`CC0 1.0` data) run under a `1 req/s` rate limit with a local TTL cache — zero Sonata server or proxy.
+- **Ranking & freshness (`MixEngine v2`)**: Generates personalized mixes using an **Unheard filter**, a **14-day exposure cooldown**, and **MMR (Maximal Marginal Relevance)** diversification.
+
+## 5. Visual Polish, Localization & Updates
+
+- **Desktop (`crates/sonata-gpui`, installed as `sonata-desktop`)**: Cross-platform GPU-accelerated native GPUI client sharing `sonata-core` directly, with Dark/Light/System GTK/wallpaper themes, word-synced lyrics, zero bundled ONNX models (auto-updating Hugging Face `MIT`/`Apache-2.0` models on demand), live diagnostics/logs, system tray, and MPRIS2 media controls.
 - **Terminal (`sonata`)**: Ratatui TUI with Kitty/Sixel/Halfblock artwork, double-buffered `360x360` Kitty motion covers, `tachyonfx` region-scoped transitions (`ui/fx.rs`), and 60 FPS spring synced lyrics.
 - **Android (`android/`)**: Three polished design systems — monochrome editorial **`Basic`**, gothic **`Crimson Reliquary`**, and **`Material 3 Expressive`** (`System`, `Light`, and true-black `#000000` `Dark`) — with full-bleed Playlist/Album/Artist covers enabled by default across all themes, visual PNG Share Cards (`SonataShareSheet.kt`), configurable Smart Offline Sync (`1h–24h`) + toggleable Auto-FLAC download upgrades, opt-out SHA-256 deduplicated `ActiveUserCounter` (`GMS` & `FOSS`), hardware 60/90/120 Hz pacing, `en`/`tr`/`ru` UI localization (`SonataStrings.kt`, `AppLanguage.SYSTEM` default), and user-initiated GitHub Releases APK downloads via `ApkUpdater.kt`.

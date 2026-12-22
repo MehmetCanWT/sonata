@@ -8,18 +8,20 @@
 //!    top artists/tracks/albums, and source breakdowns across `Week`, `Month`, `Year`, and `AllTime`.
 
 use crate::auth::ensure_private_dir;
+use crate::discovery::profile::{decode_embedding_fp16, encode_embedding_fp16};
+pub use crate::discovery::profile::{BanditStateRecord, TasteClusterRecord};
 use crate::error::CoreError;
 use crate::paths::CorePaths;
 use crate::playlists::normalize_title_for_dedup;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const STATS_SCHEMA_VERSION: i64 = 3;
+const STATS_SCHEMA_VERSION: i64 = 4;
 const TOP_LIMIT: usize = 20;
 const SESSION_GAP_SECS: u64 = 20 * 60;
 const CHECKPOINT_WRITE_INTERVAL: usize = 64;
@@ -154,45 +156,55 @@ pub struct StoredMixSnapshot {
     pub history_watermark: String,
 }
 
-/// Persisted on-device user taste embedding profile computed from Motif v2 vectors.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct UserTasteProfile {
-    pub scope: String,
-    pub model_version: u32,
-    pub centroid: Vec<f32>,
-    pub mood_pref: [f32; 4],
-    pub genre_pref: Vec<f32>,
-    pub sample_count: u32,
-    pub updated_at_unix: u64,
-}
-
-/// Labeled descending mood and genre preferences derived from a [`UserTasteProfile`].
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct TasteProfileSummary {
+/// Compact on-device taste summary aggregated from persisted `taste_clusters` rows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct TasteClusterSummary {
+    pub cluster_count: u32,
+    pub total_samples: u64,
     pub top_moods: Vec<(String, f32)>,
-    pub top_genres: Vec<(String, f32)>,
 }
 
-/// Summarizes a [`UserTasteProfile`] using canonical Motif mood and genre labels.
-pub fn summarize_taste_profile(profile: &UserTasteProfile) -> TasteProfileSummary {
-    let mut top_moods: Vec<(String, f32)> = crate::automix::sonata_models::MOTIF_MOOD_LABELS
-        .iter()
-        .zip(profile.mood_pref.iter())
-        .map(|(&label, &score)| (label.to_string(), score))
-        .collect();
-    top_moods.sort_by(|a, b| b.1.total_cmp(&a.1));
+/// Persisted discovery candidate stored in `stats.db` (`discovery_candidates`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StoredDiscoveryCandidate {
+    pub candidate_key: String,
+    pub title: String,
+    pub artist: String,
+    pub artist_key: String,
+    pub recording_mbid: Option<String>,
+    pub artist_mbid: Option<String>,
+    pub source: String,
+    pub seed_key: Option<String>,
+    pub seed_cluster_id: Option<u16>,
+    pub collab_score: f32,
+    pub global_popularity: f32,
+    pub tags: Vec<String>,
+    pub resolved_track_id: Option<String>,
+    pub resolve_state: String,
+    pub fetched_at_unix: i64,
+    pub expires_at_unix: i64,
+}
 
-    let mut top_genres: Vec<(String, f32)> = crate::automix::sonata_models::MOTIF_GENRE_LABELS
-        .iter()
-        .zip(profile.genre_pref.iter())
-        .map(|(&label, &score)| (label.to_string(), score))
-        .collect();
-    top_genres.sort_by(|a, b| b.1.total_cmp(&a.1));
+/// Persisted exposure/dismissal entry stored in `stats.db` (`mix_exposure_log`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MixExposureRecord {
+    pub canonical_key: String,
+    pub mix_id: String,
+    pub shown_at_unix: i64,
+    pub outcome: String,
+}
 
-    TasteProfileSummary {
-        top_moods,
-        top_genres,
-    }
+/// Cached cross-provider track resolution stored in `stats.db` (`provider_track_map`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderTrackMapRecord {
+    pub canonical_key: String,
+    pub provider_scope: String,
+    pub track_id: String,
+    pub recording_mbid: Option<String>,
+    pub artist_mbid: Option<String>,
+    pub duration_secs: Option<u64>,
+    pub confidence: f32,
+    pub verified_at_unix: i64,
 }
 
 /// Time range filter for [`StatsDb::query_summary`].
@@ -359,6 +371,11 @@ impl StatsDb {
         if schema_version < 3 {
             migrate_stats_v3(&conn)?;
         }
+        if schema_version < 4 {
+            migrate_stats_v4(&conn)?;
+        }
+        // Self-heal pre-existing v4 DBs created before `thumbnail_url` was added to play_events.
+        ensure_play_events_columns(&conn)?;
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -961,30 +978,146 @@ impl StatsDb {
         .map_err(|err| CoreError::cache(err.to_string()))
     }
 
-    /// Saves the user's Motif taste centroid, mood preference, and genre preference profile.
-    pub fn save_user_taste_profile(&self, profile: &UserTasteProfile) -> Result<(), CoreError> {
-        let centroid_json = serde_json::to_string(&profile.centroid)
-            .map_err(|e| CoreError::cache(e.to_string()))?;
-        let mood_pref_json = serde_json::to_string(&profile.mood_pref.as_slice())
-            .map_err(|e| CoreError::cache(e.to_string()))?;
-        let genre_pref_json = serde_json::to_string(&profile.genre_pref)
-            .map_err(|e| CoreError::cache(e.to_string()))?;
+    /// Aggregates persisted `taste_clusters` rows for `scope`, falling back to `"global"` if empty.
+    pub fn summarize_taste_clusters(&self, scope: &str) -> Result<TasteClusterSummary, CoreError> {
+        let clean_scope = scope.trim();
+        let mut clusters = self.list_taste_clusters(clean_scope, None)?;
+        if clusters.is_empty() && clean_scope != "global" {
+            clusters = self.list_taste_clusters("global", None)?;
+        }
+        if clusters.is_empty() {
+            return Ok(TasteClusterSummary::default());
+        }
+
+        let mut total_samples: u64 = 0;
+        let mut mood_weighted: BTreeMap<String, f32> = BTreeMap::new();
+        let mut weight_sum: f32 = 0.0;
+        let has_positive_weight = clusters
+            .iter()
+            .any(|c| c.weight.is_finite() && c.weight > 0.0);
+
+        for cluster in &clusters {
+            total_samples = total_samples.saturating_add(u64::from(cluster.sample_count));
+            let w = if has_positive_weight {
+                if cluster.weight.is_finite() && cluster.weight > 0.0 {
+                    cluster.weight
+                } else {
+                    0.0
+                }
+            } else {
+                1.0
+            };
+            if w <= 0.0 {
+                continue;
+            }
+            weight_sum += w;
+            for (label, score) in &cluster.mood_profile {
+                if !score.is_finite() {
+                    continue;
+                }
+                *mood_weighted.entry(label.clone()).or_insert(0.0) += *score * w;
+            }
+        }
+
+        let mut top_moods: Vec<(String, f32)> = if weight_sum > 0.0 {
+            mood_weighted
+                .into_iter()
+                .map(|(label, sum)| (label, sum / weight_sum))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        top_moods.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+        Ok(TasteClusterSummary {
+            cluster_count: clusters.len() as u32,
+            total_samples,
+            top_moods,
+        })
+    }
+
+    /// Lists persisted multi-cluster taste centroids for `scope`, optionally filtered by `time_bucket`.
+    pub fn list_taste_clusters(
+        &self,
+        scope: &str,
+        time_bucket: Option<u8>,
+    ) -> Result<Vec<TasteClusterRecord>, CoreError> {
+        let conn = self.lock_conn();
+        let clean_scope = scope.trim();
+        let rows = match time_bucket {
+            Some(bucket) => conn
+                .prepare_cached(
+                    "SELECT scope, time_bucket, cluster_id, model_version,
+                            pos_centroid_fp16, neg_centroid_fp16, mood_profile_json,
+                            energy_mean, bpm_mean, weight, sample_count, updated_at_unix
+                     FROM taste_clusters
+                     WHERE scope = ?1 AND time_bucket = ?2
+                     ORDER BY cluster_id ASC",
+                )
+                .and_then(|mut stmt| {
+                    stmt.query_map(
+                        params![clean_scope, i64::from(bucket)],
+                        parse_taste_cluster_row,
+                    )?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                }),
+            None => conn
+                .prepare_cached(
+                    "SELECT scope, time_bucket, cluster_id, model_version,
+                            pos_centroid_fp16, neg_centroid_fp16, mood_profile_json,
+                            energy_mean, bpm_mean, weight, sample_count, updated_at_unix
+                     FROM taste_clusters
+                     WHERE scope = ?1
+                     ORDER BY time_bucket ASC, cluster_id ASC",
+                )
+                .and_then(|mut stmt| {
+                    stmt.query_map(params![clean_scope], parse_taste_cluster_row)?
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                }),
+        }
+        .map_err(|err| CoreError::cache(err.to_string()))?;
+        Ok(rows)
+    }
+
+    /// Inserts or replaces a single [`TasteClusterRecord`] using packed fp16 centroid blobs.
+    pub fn upsert_taste_cluster(&self, cluster: &TasteClusterRecord) -> Result<(), CoreError> {
+        let pos_blob = encode_embedding_fp16(&cluster.pos_centroid);
+        let neg_blob = cluster.neg_centroid.as_deref().map(encode_embedding_fp16);
+        let mood_json = serde_json::to_string(&cluster.mood_profile)
+            .map_err(|err| CoreError::cache(err.to_string()))?;
         let conn = self.lock_conn();
         conn.prepare_cached(
-            "INSERT OR REPLACE INTO user_taste_profile
-                (scope, model_version, centroid_json, mood_pref_json, genre_pref_json,
-                 sample_count, updated_at_unix)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO taste_clusters (
+                 scope, time_bucket, cluster_id, model_version,
+                 pos_centroid_fp16, neg_centroid_fp16, mood_profile_json,
+                 energy_mean, bpm_mean, weight, sample_count, updated_at_unix
+             )
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             ON CONFLICT(scope, time_bucket, cluster_id) DO UPDATE SET
+                 model_version = excluded.model_version,
+                 pos_centroid_fp16 = excluded.pos_centroid_fp16,
+                 neg_centroid_fp16 = excluded.neg_centroid_fp16,
+                 mood_profile_json = excluded.mood_profile_json,
+                 energy_mean = excluded.energy_mean,
+                 bpm_mean = excluded.bpm_mean,
+                 weight = excluded.weight,
+                 sample_count = excluded.sample_count,
+                 updated_at_unix = excluded.updated_at_unix",
         )
         .and_then(|mut stmt| {
             stmt.execute(params![
-                profile.scope.trim(),
-                i64::from(profile.model_version),
-                centroid_json,
-                mood_pref_json,
-                genre_pref_json,
-                i64::from(profile.sample_count),
-                profile.updated_at_unix.min(i64::MAX as u64) as i64,
+                cluster.scope.trim(),
+                i64::from(cluster.time_bucket),
+                i64::from(cluster.cluster_id),
+                i64::from(cluster.model_version),
+                pos_blob,
+                neg_blob,
+                mood_json,
+                f64::from(cluster.energy_mean),
+                f64::from(cluster.bpm_mean),
+                f64::from(cluster.weight),
+                i64::from(cluster.sample_count),
+                cluster.updated_at_unix,
             ])
         })
         .map_err(|err| CoreError::cache(err.to_string()))?;
@@ -992,56 +1125,460 @@ impl StatsDb {
         Ok(())
     }
 
-    /// Loads the persisted [`UserTasteProfile`] for `scope`, if available.
-    pub fn load_user_taste_profile(
+    /// Upserts discovery candidates in a single transaction, returning the number of rows written.
+    pub fn upsert_discovery_candidates(
         &self,
-        scope: &str,
-    ) -> Result<Option<UserTasteProfile>, CoreError> {
+        candidates: &[StoredDiscoveryCandidate],
+    ) -> Result<usize, CoreError> {
+        if candidates.is_empty() {
+            return Ok(0);
+        }
         let conn = self.lock_conn();
-        let row: Option<(i64, String, String, String, i64, i64)> = conn
+        conn.execute_batch("BEGIN IMMEDIATE;")
+            .map_err(|err| CoreError::cache(err.to_string()))?;
+        let tx_res: Result<usize, CoreError> = (|| {
+            let mut stmt = conn
+                .prepare_cached(
+                    "INSERT INTO discovery_candidates (
+                         candidate_key, title, artist, artist_key, recording_mbid, artist_mbid,
+                         source, seed_key, seed_cluster_id, collab_score, global_popularity,
+                         tags_json, resolved_track_id, resolve_state, fetched_at_unix, expires_at_unix
+                     )
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                     ON CONFLICT(candidate_key) DO UPDATE SET
+                         title = excluded.title,
+                         artist = excluded.artist,
+                         artist_key = excluded.artist_key,
+                         recording_mbid = COALESCE(excluded.recording_mbid, discovery_candidates.recording_mbid),
+                         artist_mbid = COALESCE(excluded.artist_mbid, discovery_candidates.artist_mbid),
+                         source = excluded.source,
+                         seed_key = COALESCE(excluded.seed_key, discovery_candidates.seed_key),
+                         seed_cluster_id = COALESCE(excluded.seed_cluster_id, discovery_candidates.seed_cluster_id),
+                         collab_score = MAX(excluded.collab_score, discovery_candidates.collab_score),
+                         global_popularity = MAX(excluded.global_popularity, discovery_candidates.global_popularity),
+                         tags_json = excluded.tags_json,
+                         resolved_track_id = COALESCE(discovery_candidates.resolved_track_id, excluded.resolved_track_id),
+                         resolve_state = CASE
+                             WHEN discovery_candidates.resolve_state = 'resolved' THEN 'resolved'
+                             ELSE excluded.resolve_state
+                         END,
+                         fetched_at_unix = excluded.fetched_at_unix,
+                         expires_at_unix = excluded.expires_at_unix",
+                )
+                .map_err(|err| CoreError::cache(err.to_string()))?;
+            let mut written = 0usize;
+            for c in candidates {
+                let key = c.candidate_key.trim();
+                if key.is_empty() {
+                    continue;
+                }
+                let tags_json = serde_json::to_string(&c.tags).unwrap_or_else(|_| "[]".to_string());
+                stmt.execute(params![
+                    key,
+                    c.title.trim(),
+                    c.artist.trim(),
+                    c.artist_key.trim(),
+                    c.recording_mbid.as_deref(),
+                    c.artist_mbid.as_deref(),
+                    c.source.trim(),
+                    c.seed_key.as_deref(),
+                    c.seed_cluster_id.map(i64::from),
+                    f64::from(c.collab_score),
+                    f64::from(c.global_popularity),
+                    tags_json,
+                    c.resolved_track_id.as_deref(),
+                    c.resolve_state.trim(),
+                    c.fetched_at_unix,
+                    c.expires_at_unix,
+                ])
+                .map_err(|err| CoreError::cache(err.to_string()))?;
+                written += 1;
+            }
+            Ok(written)
+        })();
+        match tx_res {
+            Ok(written) => {
+                conn.execute_batch("COMMIT;")
+                    .map_err(|err| CoreError::cache(err.to_string()))?;
+                self.bump_write_ops(&conn);
+                Ok(written)
+            }
+            Err(err) => {
+                let _ = conn.execute_batch("ROLLBACK;");
+                Err(err)
+            }
+        }
+    }
+
+    /// Lists non-expired discovery candidates ordered by descending `collab_score`.
+    pub fn list_discovery_candidates(
+        &self,
+        resolve_state: Option<&str>,
+        now_unix: i64,
+        limit: usize,
+    ) -> Result<Vec<StoredDiscoveryCandidate>, CoreError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let capped = limit.clamp(1, 2_000) as i64;
+        let conn = self.lock_conn();
+        let rows = match resolve_state {
+            Some(state) => conn
+                .prepare_cached(
+                    "SELECT candidate_key, title, artist, artist_key, recording_mbid, artist_mbid,
+                            source, seed_key, seed_cluster_id, collab_score, global_popularity,
+                            tags_json, resolved_track_id, resolve_state, fetched_at_unix, expires_at_unix
+                     FROM discovery_candidates
+                     WHERE resolve_state = ?1 AND expires_at_unix > ?2
+                     ORDER BY collab_score DESC, fetched_at_unix DESC
+                     LIMIT ?3",
+                )
+                .and_then(|mut stmt| {
+                    stmt.query_map(params![state.trim(), now_unix, capped], parse_discovery_candidate_row)?
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                }),
+            None => conn
+                .prepare_cached(
+                    "SELECT candidate_key, title, artist, artist_key, recording_mbid, artist_mbid,
+                            source, seed_key, seed_cluster_id, collab_score, global_popularity,
+                            tags_json, resolved_track_id, resolve_state, fetched_at_unix, expires_at_unix
+                     FROM discovery_candidates
+                     WHERE expires_at_unix > ?1
+                     ORDER BY collab_score DESC, fetched_at_unix DESC
+                     LIMIT ?2",
+                )
+                .and_then(|mut stmt| {
+                    stmt.query_map(params![now_unix, capped], parse_discovery_candidate_row)?
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                }),
+        }
+        .map_err(|err| CoreError::cache(err.to_string()))?;
+        Ok(rows)
+    }
+
+    /// Marks a discovery candidate as resolved to a playable provider `track_id`.
+    pub fn mark_discovery_candidate_resolved(
+        &self,
+        candidate_key: &str,
+        track_id: &str,
+    ) -> Result<(), CoreError> {
+        let conn = self.lock_conn();
+        conn.prepare_cached(
+            "UPDATE discovery_candidates
+             SET resolved_track_id = ?2, resolve_state = 'resolved'
+             WHERE candidate_key = ?1",
+        )
+        .and_then(|mut stmt| stmt.execute(params![candidate_key.trim(), track_id.trim()]))
+        .map_err(|err| CoreError::cache(err.to_string()))?;
+        Ok(())
+    }
+
+    /// Marks a discovery candidate as `not_found` after provider resolution failed.
+    pub fn mark_discovery_candidate_not_found(&self, candidate_key: &str) -> Result<(), CoreError> {
+        let conn = self.lock_conn();
+        conn.prepare_cached(
+            "UPDATE discovery_candidates
+             SET resolve_state = 'not_found'
+             WHERE candidate_key = ?1",
+        )
+        .and_then(|mut stmt| stmt.execute(params![candidate_key.trim()]))
+        .map_err(|err| CoreError::cache(err.to_string()))?;
+        Ok(())
+    }
+
+    /// Counts discovery candidates, optionally filtered by `resolve_state`.
+    pub fn count_discovery_candidates(
+        &self,
+        resolve_state: Option<&str>,
+    ) -> Result<u64, CoreError> {
+        let conn = self.lock_conn();
+        let count: i64 = match resolve_state {
+            Some(state) => conn
+                .prepare_cached(
+                    "SELECT COUNT(*) FROM discovery_candidates WHERE resolve_state = ?1",
+                )
+                .and_then(|mut stmt| stmt.query_row(params![state.trim()], |r| r.get(0))),
+            None => conn
+                .prepare_cached("SELECT COUNT(*) FROM discovery_candidates")
+                .and_then(|mut stmt| stmt.query_row([], |r| r.get(0))),
+        }
+        .map_err(|err| CoreError::cache(err.to_string()))?;
+        Ok(count.max(0) as u64)
+    }
+
+    /// Deletes expired rows from `discovery_candidates`, returning the count removed.
+    pub fn prune_expired_discovery_candidates(&self, now_unix: i64) -> Result<usize, CoreError> {
+        let conn = self.lock_conn();
+        conn.prepare_cached("DELETE FROM discovery_candidates WHERE expires_at_unix <= ?1")
+            .and_then(|mut stmt| stmt.execute(params![now_unix]))
+            .map_err(|err| CoreError::cache(err.to_string()))
+    }
+
+    /// Records a mix impression, click, play, skip, or dismissal in `mix_exposure_log`.
+    pub fn record_mix_exposure(
+        &self,
+        canonical_key: &str,
+        mix_id: &str,
+        shown_at_unix: i64,
+        outcome: &str,
+    ) -> Result<(), CoreError> {
+        let ck = canonical_key.trim();
+        if ck.is_empty() {
+            return Ok(());
+        }
+        let mix = mix_id.trim();
+        let out = outcome.trim();
+        let conn = self.lock_conn();
+        if out == "shown" {
+            let window_start = shown_at_unix.saturating_sub(12 * 3600);
+            let exists: Option<i64> = conn
+                .prepare_cached(
+                    "SELECT 1 FROM mix_exposure_log
+                     WHERE canonical_key = ?1
+                       AND mix_id = ?2
+                       AND outcome = 'shown'
+                       AND shown_at_unix >= ?3
+                     LIMIT 1",
+                )
+                .and_then(|mut stmt| {
+                    stmt.query_row(params![ck, mix, window_start], |r| r.get(0))
+                        .optional()
+                })
+                .map_err(|err| CoreError::cache(err.to_string()))?;
+            if exists.is_some() {
+                return Ok(());
+            }
+        }
+        conn.prepare_cached(
+            "INSERT INTO mix_exposure_log (canonical_key, mix_id, shown_at_unix, outcome)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(canonical_key, mix_id, shown_at_unix) DO UPDATE SET
+                 outcome = excluded.outcome",
+        )
+        .and_then(|mut stmt| stmt.execute(params![ck, mix, shown_at_unix, out]))
+        .map_err(|err| CoreError::cache(err.to_string()))?;
+        self.bump_write_ops(&conn);
+        Ok(())
+    }
+
+    /// Lists exposure log rows with `shown_at_unix >= since_unix` (newest first).
+    pub fn list_recent_mix_exposures(
+        &self,
+        since_unix: i64,
+    ) -> Result<Vec<MixExposureRecord>, CoreError> {
+        let conn = self.lock_conn();
+        conn.prepare_cached(
+            "SELECT canonical_key, mix_id, shown_at_unix, outcome
+             FROM mix_exposure_log
+             WHERE shown_at_unix >= ?1
+             ORDER BY shown_at_unix DESC",
+        )
+        .and_then(|mut stmt| {
+            stmt.query_map(params![since_unix], |r| {
+                Ok(MixExposureRecord {
+                    canonical_key: r.get(0)?,
+                    mix_id: r.get(1)?,
+                    shown_at_unix: r.get(2)?,
+                    outcome: r.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map_err(|err| CoreError::cache(err.to_string()))
+    }
+
+    /// Returns `true` if `canonical_key` was permanently dismissed or disliked.
+    pub fn is_track_dismissed(&self, canonical_key: &str) -> Result<bool, CoreError> {
+        let ck = canonical_key.trim().to_lowercase();
+        if ck.is_empty() {
+            return Ok(false);
+        }
+        let conn = self.lock_conn();
+        let dismissed_log: Option<i64> = conn
             .prepare_cached(
-                "SELECT model_version, centroid_json, mood_pref_json, genre_pref_json,
-                        sample_count, updated_at_unix
-                 FROM user_taste_profile WHERE scope = ?1",
+                "SELECT 1 FROM mix_exposure_log
+                 WHERE lower(canonical_key) = ?1 AND outcome = 'dismissed'
+                 LIMIT 1",
+            )
+            .and_then(|mut stmt| stmt.query_row(params![&ck], |r| r.get(0)).optional())
+            .map_err(|err| CoreError::cache(err.to_string()))?;
+        if dismissed_log.is_some() {
+            return Ok(true);
+        }
+        let disliked_fb: Option<i64> = conn
+            .prepare_cached(
+                "SELECT 1 FROM track_feedback
+                 WHERE (lower(canonical_key) = ?1 OR lower(track_id) = ?1) AND disliked = 1
+                 LIMIT 1",
+            )
+            .and_then(|mut stmt| stmt.query_row(params![&ck], |r| r.get(0)).optional())
+            .map_err(|err| CoreError::cache(err.to_string()))?;
+        Ok(disliked_fb.is_some())
+    }
+
+    /// Stores a verified cross-provider track resolution in `provider_track_map`.
+    pub fn upsert_provider_track_map(
+        &self,
+        entry: &ProviderTrackMapRecord,
+    ) -> Result<(), CoreError> {
+        let ck = entry.canonical_key.trim();
+        let scope = entry.provider_scope.trim();
+        if ck.is_empty() || scope.is_empty() {
+            return Ok(());
+        }
+        let conn = self.lock_conn();
+        conn.prepare_cached(
+            "INSERT INTO provider_track_map (
+                 canonical_key, provider_scope, track_id, recording_mbid, artist_mbid,
+                 duration_secs, confidence, verified_at_unix
+             )
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(canonical_key, provider_scope) DO UPDATE SET
+                 track_id = excluded.track_id,
+                 recording_mbid = COALESCE(excluded.recording_mbid, provider_track_map.recording_mbid),
+                 artist_mbid = COALESCE(excluded.artist_mbid, provider_track_map.artist_mbid),
+                 duration_secs = COALESCE(excluded.duration_secs, provider_track_map.duration_secs),
+                 confidence = excluded.confidence,
+                 verified_at_unix = excluded.verified_at_unix",
+        )
+        .and_then(|mut stmt| {
+            stmt.execute(params![
+                ck,
+                scope,
+                entry.track_id.trim(),
+                entry.recording_mbid.as_deref(),
+                entry.artist_mbid.as_deref(),
+                entry.duration_secs.map(|d| d.min(i64::MAX as u64) as i64),
+                f64::from(entry.confidence),
+                entry.verified_at_unix,
+            ])
+        })
+        .map_err(|err| CoreError::cache(err.to_string()))?;
+        self.bump_write_ops(&conn);
+        Ok(())
+    }
+
+    /// Looks up a cached cross-provider track mapping for `(canonical_key, provider_scope)`.
+    pub fn lookup_provider_track_map(
+        &self,
+        canonical_key: &str,
+        provider_scope: &str,
+    ) -> Result<Option<ProviderTrackMapRecord>, CoreError> {
+        let conn = self.lock_conn();
+        conn.prepare_cached(
+            "SELECT canonical_key, provider_scope, track_id, recording_mbid, artist_mbid,
+                    duration_secs, confidence, verified_at_unix
+             FROM provider_track_map
+             WHERE canonical_key = ?1 AND provider_scope = ?2",
+        )
+        .and_then(|mut stmt| {
+            stmt.query_row(params![canonical_key.trim(), provider_scope.trim()], |r| {
+                Ok(ProviderTrackMapRecord {
+                    canonical_key: r.get(0)?,
+                    provider_scope: r.get(1)?,
+                    track_id: r.get(2)?,
+                    recording_mbid: r.get(3)?,
+                    artist_mbid: r.get(4)?,
+                    duration_secs: r.get::<_, Option<i64>>(5)?.map(|d| d.max(0) as u64),
+                    confidence: r.get::<_, f64>(6)? as f32,
+                    verified_at_unix: r.get(7)?,
+                })
+            })
+            .optional()
+        })
+        .map_err(|err| CoreError::cache(err.to_string()))
+    }
+
+    /// Loads persisted contextual bandit weights for `bucket_key`.
+    pub fn get_mix_bandit_state(
+        &self,
+        bucket_key: &str,
+    ) -> Result<Option<BanditStateRecord>, CoreError> {
+        let conn = self.lock_conn();
+        conn.prepare_cached(
+            "SELECT bucket_key, w_collab, w_audio_cos, w_mood_fit, w_novelty,
+                    reward_ema, updates, updated_at_unix
+             FROM mix_bandit_state
+             WHERE bucket_key = ?1",
+        )
+        .and_then(|mut stmt| {
+            stmt.query_row(params![bucket_key.trim()], |r| {
+                Ok(BanditStateRecord {
+                    bucket_key: r.get(0)?,
+                    w_collab: r.get::<_, f64>(1)? as f32,
+                    w_audio_cos: r.get::<_, f64>(2)? as f32,
+                    w_mood_fit: r.get::<_, f64>(3)? as f32,
+                    w_novelty: r.get::<_, f64>(4)? as f32,
+                    reward_ema: r.get::<_, f64>(5)? as f32,
+                    updates: r.get::<_, i64>(6)?.max(0) as u32,
+                    updated_at_unix: r.get(7)?,
+                })
+            })
+            .optional()
+        })
+        .map_err(|err| CoreError::cache(err.to_string()))
+    }
+
+    /// Inserts or updates contextual bandit weights in `mix_bandit_state`.
+    pub fn upsert_mix_bandit_state(&self, state: &BanditStateRecord) -> Result<(), CoreError> {
+        let conn = self.lock_conn();
+        conn.prepare_cached(
+            "INSERT INTO mix_bandit_state (
+                 bucket_key, w_collab, w_audio_cos, w_mood_fit, w_novelty,
+                 reward_ema, updates, updated_at_unix
+             )
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(bucket_key) DO UPDATE SET
+                 w_collab = excluded.w_collab,
+                 w_audio_cos = excluded.w_audio_cos,
+                 w_mood_fit = excluded.w_mood_fit,
+                 w_novelty = excluded.w_novelty,
+                 reward_ema = excluded.reward_ema,
+                 updates = excluded.updates,
+                 updated_at_unix = excluded.updated_at_unix",
+        )
+        .and_then(|mut stmt| {
+            stmt.execute(params![
+                state.bucket_key.trim(),
+                f64::from(state.w_collab),
+                f64::from(state.w_audio_cos),
+                f64::from(state.w_mood_fit),
+                f64::from(state.w_novelty),
+                f64::from(state.reward_ema),
+                i64::from(state.updates),
+                state.updated_at_unix,
+            ])
+        })
+        .map_err(|err| CoreError::cache(err.to_string()))?;
+        self.bump_write_ops(&conn);
+        Ok(())
+    }
+
+    /// Returns `true` if `canonical_key` has a `completed` or `partial` listen at or after `since_unix`.
+    pub fn has_listened_recently(
+        &self,
+        canonical_key: &str,
+        since_unix: i64,
+    ) -> Result<bool, CoreError> {
+        let ck = canonical_key.trim();
+        if ck.is_empty() {
+            return Ok(false);
+        }
+        let conn = self.lock_conn();
+        let found: Option<i64> = conn
+            .prepare_cached(
+                "SELECT 1 FROM play_events
+                 WHERE canonical_key = ?1
+                   AND played_at_unix >= ?2
+                   AND outcome IN ('completed', 'partial')
+                 LIMIT 1",
             )
             .and_then(|mut stmt| {
-                stmt.query_row(params![scope.trim()], |r| {
-                    Ok((
-                        r.get(0)?,
-                        r.get(1)?,
-                        r.get(2)?,
-                        r.get(3)?,
-                        r.get(4)?,
-                        r.get(5)?,
-                    ))
-                })
-                .optional()
+                stmt.query_row(params![ck, since_unix], |r| r.get(0))
+                    .optional()
             })
             .map_err(|err| CoreError::cache(err.to_string()))?;
-        let Some((model_version, c_json, m_json, g_json, sample_count, updated_at)) = row else {
-            return Ok(None);
-        };
-        let Ok(centroid) = serde_json::from_str::<Vec<f32>>(&c_json) else {
-            return Ok(None);
-        };
-        let Ok(mood_vec) = serde_json::from_str::<Vec<f32>>(&m_json) else {
-            return Ok(None);
-        };
-        if mood_vec.len() != 4 {
-            return Ok(None);
-        }
-        let mut mood_pref = [0.0f32; 4];
-        mood_pref.copy_from_slice(&mood_vec);
-        let genre_pref = serde_json::from_str::<Vec<f32>>(&g_json).unwrap_or_default();
-        Ok(Some(UserTasteProfile {
-            scope: scope.trim().to_string(),
-            model_version: model_version.max(0) as u32,
-            centroid,
-            mood_pref,
-            genre_pref,
-            sample_count: sample_count.max(0) as u32,
-            updated_at_unix: updated_at.max(0) as u64,
-        }))
+        Ok(found.is_some())
     }
 
     pub fn clear_mix_snapshots(&self) -> Result<(), CoreError> {
@@ -1070,7 +1607,7 @@ impl StatsDb {
         Ok(())
     }
 
-    /// Clears all local listening history, derived affinities, taste profile, and cached mix
+    /// Clears all local listening history, derived affinities, taste clusters, and cached mix
     /// snapshots, then checkpoints WAL (privacy reset).
     pub fn clear_mix_history(&self) -> Result<(), CoreError> {
         let conn = self.lock_conn();
@@ -1081,7 +1618,10 @@ impl StatsDb {
              DELETE FROM mix_snapshots;
              DELETE FROM track_affinity;
              DELETE FROM artist_affinity;
-             DELETE FROM user_taste_profile;
+             DELETE FROM taste_clusters;
+             DELETE FROM discovery_candidates;
+             DELETE FROM mix_exposure_log;
+             DELETE FROM mix_bandit_state;
              COMMIT;",
         )
         .map_err(|err| CoreError::cache(err.to_string()))?;
@@ -1278,6 +1818,42 @@ pub fn compute_streak_days(days: &BTreeSet<u64>, today_day: u64) -> u64 {
         }
     }
     streak
+}
+
+fn ensure_play_events_columns(conn: &Connection) -> Result<(), CoreError> {
+    let mut existing_cols = BTreeSet::new();
+    {
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(play_events)")
+            .map_err(|err| CoreError::cache(err.to_string()))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(|err| CoreError::cache(err.to_string()))?;
+        for col in rows.flatten() {
+            existing_cols.insert(col);
+        }
+    }
+    let required = [
+        ("canonical_key", "TEXT NOT NULL DEFAULT ''"),
+        ("outcome", "TEXT NOT NULL DEFAULT 'completed'"),
+        ("local_hour", "INTEGER NOT NULL DEFAULT -1"),
+        ("session_id", "INTEGER NOT NULL DEFAULT 0"),
+        ("manual_select", "INTEGER NOT NULL DEFAULT 0"),
+        ("thumbnail_url", "TEXT NOT NULL DEFAULT ''"),
+        ("provider_scope", "TEXT NOT NULL DEFAULT ''"),
+        ("context_source", "TEXT NOT NULL DEFAULT ''"),
+        ("completed_ratio", "REAL NOT NULL DEFAULT 0.0"),
+    ];
+    for (name, spec) in required {
+        if !existing_cols.contains(name) {
+            conn.execute(
+                &format!("ALTER TABLE play_events ADD COLUMN {name} {spec}"),
+                [],
+            )
+            .map_err(|err| CoreError::cache(err.to_string()))?;
+        }
+    }
+    Ok(())
 }
 
 fn migrate_stats_v2(conn: &Connection) -> Result<(), CoreError> {
@@ -1641,15 +2217,6 @@ fn migrate_stats_v3(conn: &Connection) -> Result<(), CoreError> {
                  disliked INTEGER NOT NULL DEFAULT 0,
                  updated_at_unix INTEGER NOT NULL
              );
-             CREATE TABLE IF NOT EXISTS user_taste_profile (
-                 scope TEXT PRIMARY KEY,
-                 model_version INTEGER NOT NULL,
-                 centroid_json TEXT NOT NULL,
-                 mood_pref_json TEXT NOT NULL,
-                 genre_pref_json TEXT NOT NULL,
-                 sample_count INTEGER NOT NULL,
-                 updated_at_unix INTEGER NOT NULL
-             );
              UPDATE play_events
              SET provider_scope = source_tag
              WHERE provider_scope = '' AND source_tag != '';
@@ -1755,6 +2322,135 @@ fn migrate_stats_v3(conn: &Connection) -> Result<(), CoreError> {
         let _ = conn.execute_batch("ROLLBACK;");
         return Err(err);
     }
+    Ok(())
+}
+
+fn parse_taste_cluster_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TasteClusterRecord> {
+    let pos_blob: Vec<u8> = row.get(4)?;
+    let neg_blob: Option<Vec<u8>> = row.get(5)?;
+    let mood_json: String = row.get(6)?;
+    let mood_profile = serde_json::from_str::<Vec<(String, f32)>>(&mood_json).unwrap_or_default();
+    Ok(TasteClusterRecord {
+        scope: row.get(0)?,
+        time_bucket: row.get::<_, i64>(1)?.clamp(0, u8::MAX as i64) as u8,
+        cluster_id: row.get::<_, i64>(2)?.clamp(0, u16::MAX as i64) as u16,
+        model_version: row.get::<_, i64>(3)?.max(0) as u32,
+        pos_centroid: decode_embedding_fp16(&pos_blob),
+        neg_centroid: neg_blob.as_deref().map(decode_embedding_fp16),
+        mood_profile,
+        energy_mean: row.get::<_, f64>(7)? as f32,
+        bpm_mean: row.get::<_, f64>(8)? as f32,
+        weight: row.get::<_, f64>(9)? as f32,
+        sample_count: row.get::<_, i64>(10)?.max(0) as u32,
+        updated_at_unix: row.get(11)?,
+    })
+}
+
+fn parse_discovery_candidate_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<StoredDiscoveryCandidate> {
+    let tags_json: String = row.get(11)?;
+    let tags = serde_json::from_str::<Vec<String>>(&tags_json).unwrap_or_default();
+    Ok(StoredDiscoveryCandidate {
+        candidate_key: row.get(0)?,
+        title: row.get(1)?,
+        artist: row.get(2)?,
+        artist_key: row.get(3)?,
+        recording_mbid: row.get(4)?,
+        artist_mbid: row.get(5)?,
+        source: row.get(6)?,
+        seed_key: row.get(7)?,
+        seed_cluster_id: row.get::<_, Option<i64>>(8)?.map(|v| v.max(0) as u16),
+        collab_score: row.get::<_, f64>(9)? as f32,
+        global_popularity: row.get::<_, f64>(10)? as f32,
+        tags,
+        resolved_track_id: row.get(12)?,
+        resolve_state: row.get(13)?,
+        fetched_at_unix: row.get(14)?,
+        expires_at_unix: row.get(15)?,
+    })
+}
+
+fn migrate_stats_v4(conn: &Connection) -> Result<(), CoreError> {
+    conn.execute_batch(
+        "BEGIN IMMEDIATE;
+         DROP TABLE IF EXISTS user_taste_profile;
+         CREATE TABLE IF NOT EXISTS taste_clusters (
+             scope             TEXT NOT NULL,
+             time_bucket       INTEGER NOT NULL,
+             cluster_id        INTEGER NOT NULL,
+             model_version     INTEGER NOT NULL,
+             pos_centroid_fp16 BLOB NOT NULL,
+             neg_centroid_fp16 BLOB,
+             mood_profile_json TEXT NOT NULL,
+             energy_mean       REAL NOT NULL DEFAULT 0.5,
+             bpm_mean          REAL NOT NULL DEFAULT 115.0,
+             weight            REAL NOT NULL DEFAULT 0.0,
+             sample_count      INTEGER NOT NULL DEFAULT 0,
+             updated_at_unix   INTEGER NOT NULL,
+             PRIMARY KEY (scope, time_bucket, cluster_id)
+         );
+         CREATE TABLE IF NOT EXISTS discovery_candidates (
+             candidate_key     TEXT PRIMARY KEY,
+             title             TEXT NOT NULL,
+             artist            TEXT NOT NULL,
+             artist_key        TEXT NOT NULL,
+             recording_mbid    TEXT,
+             artist_mbid       TEXT,
+             source            TEXT NOT NULL,
+             seed_key          TEXT,
+             seed_cluster_id   INTEGER,
+             collab_score      REAL NOT NULL DEFAULT 0.0,
+             global_popularity REAL NOT NULL DEFAULT 0.0,
+             tags_json         TEXT NOT NULL DEFAULT '[]',
+             resolved_track_id TEXT,
+             resolve_state     TEXT NOT NULL DEFAULT 'pending',
+             fetched_at_unix   INTEGER NOT NULL,
+             expires_at_unix   INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS discovery_candidates_state_idx
+             ON discovery_candidates(resolve_state, expires_at_unix);
+         CREATE INDEX IF NOT EXISTS discovery_candidates_artist_idx
+             ON discovery_candidates(artist_key);
+         CREATE INDEX IF NOT EXISTS discovery_candidates_cluster_idx
+             ON discovery_candidates(seed_cluster_id);
+         CREATE TABLE IF NOT EXISTS mix_exposure_log (
+             canonical_key  TEXT NOT NULL,
+             mix_id         TEXT NOT NULL,
+             shown_at_unix  INTEGER NOT NULL,
+             outcome        TEXT NOT NULL DEFAULT 'shown',
+             PRIMARY KEY (canonical_key, mix_id, shown_at_unix)
+         );
+         CREATE INDEX IF NOT EXISTS mix_exposure_key_time_idx
+             ON mix_exposure_log(canonical_key, shown_at_unix DESC);
+         CREATE TABLE IF NOT EXISTS provider_track_map (
+             canonical_key    TEXT NOT NULL,
+             provider_scope   TEXT NOT NULL,
+             track_id         TEXT NOT NULL,
+             recording_mbid   TEXT,
+             artist_mbid      TEXT,
+             duration_secs    INTEGER,
+             confidence       REAL NOT NULL DEFAULT 0.0,
+             verified_at_unix INTEGER NOT NULL,
+             PRIMARY KEY (canonical_key, provider_scope)
+         );
+         CREATE INDEX IF NOT EXISTS provider_track_map_mbid_idx
+             ON provider_track_map(recording_mbid)
+             WHERE recording_mbid IS NOT NULL;
+         CREATE TABLE IF NOT EXISTS mix_bandit_state (
+             bucket_key       TEXT PRIMARY KEY,
+             w_collab         REAL NOT NULL,
+             w_audio_cos      REAL NOT NULL,
+             w_mood_fit       REAL NOT NULL,
+             w_novelty        REAL NOT NULL,
+             reward_ema       REAL NOT NULL DEFAULT 0.0,
+             updates          INTEGER NOT NULL DEFAULT 0,
+             updated_at_unix  INTEGER NOT NULL
+         );
+         PRAGMA user_version = 4;
+         COMMIT;",
+    )
+    .map_err(|err| CoreError::cache(err.to_string()))?;
     Ok(())
 }
 
@@ -2072,17 +2768,26 @@ mod tests {
             .unwrap()
             .contains(&"tidal:track:1".to_string()));
 
-        let profile = UserTasteProfile {
+        let cluster = TasteClusterRecord {
             scope: "global".to_string(),
-            model_version: 2,
-            centroid: vec![0.5; 64],
-            mood_pref: [0.6, 0.4, 0.7, 0.3],
-            genre_pref: vec![0.2; 20],
-            sample_count: 12,
+            time_bucket: 0,
+            cluster_id: 0,
+            model_version: 101,
+            pos_centroid: vec![0.5f32, -0.25, 0.75, 0.0],
+            neg_centroid: Some(vec![0.0f32, 1.0, 0.0, 0.0]),
+            mood_profile: vec![("ambient".to_string(), 0.9)],
+            energy_mean: 0.35,
+            bpm_mean: 92.0,
+            weight: 3.5,
+            sample_count: 4,
             updated_at_unix: 1_750_000_100,
         };
-        db.save_user_taste_profile(&profile).unwrap();
-        assert_eq!(db.load_user_taste_profile("global").unwrap(), Some(profile));
+        db.upsert_taste_cluster(&cluster).unwrap();
+        let clusters = db.list_taste_clusters("global", Some(0)).unwrap();
+        assert_eq!(clusters.len(), 1);
+        assert_eq!(clusters[0].model_version, 101);
+        assert!(clusters[0].neg_centroid.is_some());
+        assert!((clusters[0].pos_centroid[0] - 0.5).abs() < 0.002);
 
         let (ev_id, fb_ts) = db.current_history_watermark().unwrap();
         assert_eq!(ev_id, 1);
@@ -2119,7 +2824,7 @@ mod tests {
 
         db.checkpoint().unwrap();
         db.clear_mix_history().unwrap();
-        assert_eq!(db.load_user_taste_profile("global").unwrap(), None);
+        assert!(db.list_taste_clusters("global", None).unwrap().is_empty());
         assert_eq!(db.current_history_watermark().unwrap().0, 0);
 
         let _ = std::fs::remove_dir_all(&root);
@@ -2167,23 +2872,276 @@ mod tests {
         let (_, fb_ts_second) = db.current_history_watermark().unwrap();
         assert_eq!(fb_ts_first, fb_ts_second);
 
-        // summarize_taste_profile sorts moods & genres descending with canonical labels.
-        let mut genre_pref = vec![0.0f32; 20];
-        genre_pref[10] = 0.91; // ambient
-        genre_pref[0] = 0.42; // rock
-        let summary = summarize_taste_profile(&UserTasteProfile {
-            scope: "global".to_string(),
-            model_version: 2,
-            centroid: vec![1.0; 64],
-            mood_pref: [0.2, 0.5, 0.9, 0.7],
-            genre_pref,
-            sample_count: 3,
-            updated_at_unix: 100,
-        });
-        assert_eq!(summary.top_moods[0].0, "chill");
-        assert_eq!(summary.top_genres[0].0, "ambient");
-        assert_eq!(summary.top_genres[1].0, "rock");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
+    #[test]
+    fn cluster_summary_vibes() {
+        let root = temp_stats_dir("cluster_summary");
+        let db = StatsDb::open_at(&root.join("stats.db")).expect("open db");
+
+        assert_eq!(
+            db.summarize_taste_clusters("tidal").unwrap(),
+            TasteClusterSummary::default()
+        );
+
+        db.upsert_taste_cluster(&TasteClusterRecord {
+            scope: "global".to_string(),
+            time_bucket: 0,
+            cluster_id: 0,
+            model_version: 101,
+            pos_centroid: vec![1.0, 0.0, 0.0, 0.0],
+            neg_centroid: None,
+            mood_profile: vec![("chill".to_string(), 0.9), ("ambient".to_string(), 0.6)],
+            energy_mean: 0.3,
+            bpm_mean: 90.0,
+            weight: 3.0,
+            sample_count: 5,
+            updated_at_unix: 100,
+        })
+        .unwrap();
+        db.upsert_taste_cluster(&TasteClusterRecord {
+            scope: "global".to_string(),
+            time_bucket: 2,
+            cluster_id: 1,
+            model_version: 101,
+            pos_centroid: vec![0.0, 1.0, 0.0, 0.0],
+            neg_centroid: None,
+            mood_profile: vec![("chill".to_string(), 0.1), ("electronic".to_string(), 0.8)],
+            energy_mean: 0.7,
+            bpm_mean: 128.0,
+            weight: 1.0,
+            sample_count: 2,
+            updated_at_unix: 101,
+        })
+        .unwrap();
+
+        // Missing scope falls back to "global".
+        let summary = db.summarize_taste_clusters("tidal").unwrap();
+        assert_eq!(summary.cluster_count, 2);
+        assert_eq!(summary.total_samples, 7);
+        assert_eq!(summary.top_moods[0].0, "chill");
+        assert!((summary.top_moods[0].1 - 0.7).abs() < 1e-5);
+        assert_eq!(summary.top_moods[1].0, "ambient");
+        assert!((summary.top_moods[1].1 - 0.45).abs() < 1e-5);
+        assert_eq!(summary.top_moods[2].0, "electronic");
+        assert!((summary.top_moods[2].1 - 0.2).abs() < 1e-5);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn v3_to_v4_migration_and_discovery_exposure_map_bandit_crud() {
+        let root = temp_stats_dir("v4_migrate");
+        std::fs::create_dir_all(&root).expect("create temp dir");
+        let db_path = root.join("stats.db");
+        {
+            let raw = Connection::open(&db_path).expect("raw v3 open");
+            raw.execute_batch(
+                "CREATE TABLE play_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    track_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    artist TEXT NOT NULL,
+                    album TEXT NOT NULL DEFAULT '',
+                    source_tag TEXT NOT NULL DEFAULT '',
+                    duration_secs INTEGER NOT NULL DEFAULT 0,
+                    played_secs INTEGER NOT NULL DEFAULT 0,
+                    played_at_unix INTEGER NOT NULL,
+                    thumbnail_url TEXT NOT NULL DEFAULT '',
+                    canonical_key TEXT NOT NULL DEFAULT '',
+                    outcome TEXT NOT NULL DEFAULT 'completed',
+                    local_hour INTEGER NOT NULL DEFAULT -1,
+                    session_id INTEGER NOT NULL DEFAULT 0,
+                    manual_select INTEGER NOT NULL DEFAULT 0,
+                    provider_scope TEXT NOT NULL DEFAULT '',
+                    context_source TEXT NOT NULL DEFAULT '',
+                    completed_ratio REAL NOT NULL DEFAULT 0.0
+                );
+                CREATE TABLE mix_exclusions (scope TEXT NOT NULL, key TEXT NOT NULL, display_label TEXT NOT NULL DEFAULT '', created_at_unix INTEGER NOT NULL, PRIMARY KEY (scope, key));
+                CREATE TABLE mix_snapshots (mix_id TEXT PRIMARY KEY, config_version INTEGER NOT NULL, seed INTEGER NOT NULL, generated_at_unix INTEGER NOT NULL, title TEXT NOT NULL, subtitle TEXT NOT NULL, tracks_json TEXT NOT NULL, scope_key TEXT NOT NULL DEFAULT '', history_watermark TEXT NOT NULL DEFAULT '');
+                CREATE TABLE mix_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE track_affinity (canonical_key TEXT PRIMARY KEY, track_id TEXT NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL DEFAULT '', source_tag TEXT NOT NULL DEFAULT '', thumbnail_url TEXT NOT NULL DEFAULT '', completed_count INTEGER NOT NULL DEFAULT 0, partial_count INTEGER NOT NULL DEFAULT 0, skip_count INTEGER NOT NULL DEFAULT 0, manual_count INTEGER NOT NULL DEFAULT 0, total_played_secs INTEGER NOT NULL DEFAULT 0, last_played_unix INTEGER NOT NULL DEFAULT 0, hour_hist_json TEXT NOT NULL DEFAULT '[0,0,0,0]', affinity_score REAL NOT NULL DEFAULT 0.0, updated_at_unix INTEGER NOT NULL DEFAULT 0);
+                CREATE TABLE artist_affinity (artist_key TEXT PRIMARY KEY, display_name TEXT NOT NULL DEFAULT '', completed_count INTEGER NOT NULL DEFAULT 0, skip_count INTEGER NOT NULL DEFAULT 0, total_played_secs INTEGER NOT NULL DEFAULT 0, last_played_unix INTEGER NOT NULL DEFAULT 0, affinity_score REAL NOT NULL DEFAULT 0.0, updated_at_unix INTEGER NOT NULL DEFAULT 0);
+                CREATE TABLE track_feedback (canonical_key TEXT PRIMARY KEY, track_id TEXT NOT NULL DEFAULT '', liked INTEGER NOT NULL DEFAULT 0, disliked INTEGER NOT NULL DEFAULT 0, updated_at_unix INTEGER NOT NULL);
+                CREATE TABLE user_taste_profile (scope TEXT PRIMARY KEY, model_version INTEGER NOT NULL, centroid_json TEXT NOT NULL, mood_pref_json TEXT NOT NULL, genre_pref_json TEXT NOT NULL, sample_count INTEGER NOT NULL, updated_at_unix INTEGER NOT NULL);
+                INSERT INTO play_events (track_id, title, artist, source_tag, duration_secs, played_secs, played_at_unix, canonical_key, outcome)
+                VALUES ('t-old', 'Old Song', 'Old Artist', 'DZR', 200, 195, 1750000000, 'old song|old artist', 'completed');
+                PRAGMA user_version = 3;",
+            )
+            .expect("seed v3 db");
+        }
+
+        let db = StatsDb::open_at(&db_path).expect("migrate v3 -> v4");
+        {
+            let conn = db.lock_conn();
+            let legacy_table_count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'user_taste_profile'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(legacy_table_count, 0);
+        }
+        assert!(db
+            .has_listened_recently("old song|old artist", 1_749_999_000)
+            .unwrap());
+        assert!(!db
+            .has_listened_recently("old song|old artist", 1_750_000_001)
+            .unwrap());
+
+        let cands = vec![
+            StoredDiscoveryCandidate {
+                candidate_key: "fresh|artist".to_string(),
+                title: "Fresh".to_string(),
+                artist: "Artist".to_string(),
+                artist_key: "artist".to_string(),
+                recording_mbid: Some("mbid-r1".to_string()),
+                artist_mbid: Some("mbid-a1".to_string()),
+                source: "listenbrainz_similar_recordings".to_string(),
+                seed_key: Some("old song|old artist".to_string()),
+                seed_cluster_id: Some(1),
+                collab_score: 0.87,
+                global_popularity: 0.4,
+                tags: vec!["ambient".to_string()],
+                resolved_track_id: None,
+                resolve_state: "pending".to_string(),
+                fetched_at_unix: 1_750_000_000,
+                expires_at_unix: 1_750_100_000,
+            },
+            StoredDiscoveryCandidate {
+                candidate_key: "expired|artist".to_string(),
+                title: "Expired".to_string(),
+                artist: "Artist".to_string(),
+                artist_key: "artist".to_string(),
+                recording_mbid: None,
+                artist_mbid: None,
+                source: "lastfm_similar".to_string(),
+                seed_key: None,
+                seed_cluster_id: None,
+                collab_score: 0.3,
+                global_popularity: 0.1,
+                tags: Vec::new(),
+                resolved_track_id: None,
+                resolve_state: "pending".to_string(),
+                fetched_at_unix: 1_749_000_000,
+                expires_at_unix: 1_749_900_000,
+            },
+        ];
+        assert_eq!(db.upsert_discovery_candidates(&cands).unwrap(), 2);
+        assert_eq!(db.count_discovery_candidates(Some("pending")).unwrap(), 2);
+        assert_eq!(
+            db.prune_expired_discovery_candidates(1_750_000_000)
+                .unwrap(),
+            1
+        );
+        assert_eq!(db.count_discovery_candidates(None).unwrap(), 1);
+
+        db.mark_discovery_candidate_resolved("fresh|artist", "deezer:track:999")
+            .unwrap();
+        let resolved = db
+            .list_discovery_candidates(Some("resolved"), 1_750_000_000, 10)
+            .unwrap();
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(
+            resolved[0].resolved_track_id.as_deref(),
+            Some("deezer:track:999")
+        );
+
+        db.mark_discovery_candidate_not_found("fresh|artist")
+            .unwrap();
+        assert_eq!(db.count_discovery_candidates(Some("not_found")).unwrap(), 1);
+
+        db.record_mix_exposure("fresh|artist", "discovery", 1_750_000_050, "dismissed")
+            .unwrap();
+        assert!(db.is_track_dismissed("fresh|artist").unwrap());
+        assert_eq!(
+            db.list_recent_mix_exposures(1_750_000_000).unwrap().len(),
+            1
+        );
+
+        let map_entry = ProviderTrackMapRecord {
+            canonical_key: "fresh|artist".to_string(),
+            provider_scope: "deezer".to_string(),
+            track_id: "deezer:track:999".to_string(),
+            recording_mbid: Some("mbid-r1".to_string()),
+            artist_mbid: Some("mbid-a1".to_string()),
+            duration_secs: Some(212),
+            confidence: 0.96,
+            verified_at_unix: 1_750_000_050,
+        };
+        db.upsert_provider_track_map(&map_entry).unwrap();
+        assert_eq!(
+            db.lookup_provider_track_map("fresh|artist", "deezer")
+                .unwrap(),
+            Some(map_entry)
+        );
+
+        let bandit = BanditStateRecord::default_for_bucket("discovery:2", 1_750_000_050);
+        db.upsert_mix_bandit_state(&bandit).unwrap();
+        assert_eq!(
+            db.get_mix_bandit_state("discovery:2").unwrap(),
+            Some(bandit)
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn exposure_dedups_shown() {
+        let root = temp_stats_dir("exposure_dedup");
+        let db = StatsDb::open_at(&root.join("stats.db")).unwrap();
+        let t0 = 1_750_000_000_i64;
+
+        db.record_mix_exposure("track|artist", "daily_mix", t0, "shown")
+            .unwrap();
+        db.record_mix_exposure("track|artist", "daily_mix", t0 + 60, "shown")
+            .unwrap();
+        db.record_mix_exposure("track|artist", "daily_mix", t0 + 12 * 3600, "shown")
+            .unwrap();
+        assert_eq!(db.list_recent_mix_exposures(0).unwrap().len(), 1);
+
+        // Different mix or non-shown outcomes still record.
+        db.record_mix_exposure("track|artist", "discovery", t0 + 60, "shown")
+            .unwrap();
+        db.record_mix_exposure("track|artist", "daily_mix", t0 + 60, "play")
+            .unwrap();
+        assert_eq!(db.list_recent_mix_exposures(0).unwrap().len(), 3);
+
+        // Outside the 12h window, a new shown impression is recorded.
+        db.record_mix_exposure("track|artist", "daily_mix", t0 + 12 * 3600 + 1, "shown")
+            .unwrap();
+        assert_eq!(db.list_recent_mix_exposures(0).unwrap().len(), 4);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn backfills_missing_thumb() {
+        let root = temp_stats_dir("missing_thumb_v4");
+        std::fs::create_dir_all(&root).unwrap();
+        let db_path = root.join("stats.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE play_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    track_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    artist TEXT NOT NULL,
+                    album TEXT NOT NULL DEFAULT '',
+                    source_tag TEXT NOT NULL DEFAULT '',
+                    duration_secs INTEGER NOT NULL DEFAULT 0,
+                    played_secs INTEGER NOT NULL DEFAULT 0,
+                    played_at_unix INTEGER NOT NULL
+                 );
+                 PRAGMA user_version = 4;",
+            )
+            .unwrap();
+        }
+        let db = StatsDb::open_at(&db_path).unwrap();
+        assert_eq!(db.query_play_events_for_mixes(10).unwrap().len(), 0);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

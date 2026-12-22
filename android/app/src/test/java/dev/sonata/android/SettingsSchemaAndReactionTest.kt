@@ -65,8 +65,9 @@ class SettingsSchemaAndReactionTest {
         crossfadeEnabled = true,
         crossfadeSeconds = 9,
         automixEnabled = true,
-        motifEnabled = false,
-        verseEnabled = false,
+        clapEnabled = false,
+        discoveryEnabled = false,
+        hfAutoUpdateModels = false,
         normalizationMode = NormalizationMode.REPLAYGAIN_ALBUM,
         skipSilenceEnabled = true,
         usbBitPerfectEnabled = true,
@@ -133,8 +134,6 @@ class SettingsSchemaAndReactionTest {
         discordShowTimestamps = true,
         discordShowArtwork = true,
         discordShowButtons = true,
-        connectEnabled = true,
-        connectDeviceName = "Pixel Studio",
         lastFmEnabled = true,
         listenBrainzEnabled = true,
         carLyricsEnabled = true,
@@ -292,8 +291,6 @@ class SettingsSchemaAndReactionTest {
         assertFalse(reactions.syncSmartOfflineSchedule)
         assertFalse(reactions.triggerSmartOfflineSyncNow)
         assertEquals(AutoDownloadLikedReaction.NONE, reactions.autoDownloadLikedAction)
-        assertFalse(reactions.applyConnectEnabled)
-        assertFalse(reactions.updateConnectDeviceName)
         assertEquals(LocalMusicReaction.NONE, reactions.localMusicAction)
         assertFalse(reactions.personalOnlyModeChanged)
         assertEquals(DeviceAutoEqReaction.NONE, reactions.deviceAutoEqAction)

@@ -226,9 +226,7 @@ internal fun LibraryTabContent(
     onTrackOptions: (AndroidTrack, Rect?) -> Unit = { _, _ -> },
     onTrackLongClick: (AndroidTrack, Rect?) -> Unit = { _, _ -> },
     @Suppress("UNUSED_PARAMETER") statsSummary: AndroidStatsSummary? = null,
-    @Suppress("UNUSED_PARAMETER") connectDeviceLabel: String? = null,
     @Suppress("UNUSED_PARAMETER") onOpenStats: () -> Unit = {},
-    @Suppress("UNUSED_PARAMETER") onOpenConnect: () -> Unit = {},
     onOpenDislikedSongs: () -> Unit = {},
 ) {
     val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
@@ -263,9 +261,7 @@ internal fun LibraryTabContent(
                 onTrackOptions = onTrackOptions,
                 onTrackLongClick = onTrackLongClick,
                 statsSummary = statsSummary,
-                connectDeviceLabel = connectDeviceLabel,
                 onOpenStats = onOpenStats,
-                onOpenConnect = onOpenConnect,
                 onOpenDislikedSongs = onOpenDislikedSongs,
                 modifier = modifier,
             )
@@ -300,9 +296,7 @@ internal fun LibraryTabContent(
                 onTrackOptions = onTrackOptions,
                 onTrackLongClick = onTrackLongClick,
                 statsSummary = statsSummary,
-                connectDeviceLabel = connectDeviceLabel,
                 onOpenStats = onOpenStats,
-                onOpenConnect = onOpenConnect,
                 onOpenDislikedSongs = onOpenDislikedSongs,
                 modifier = modifier,
             )

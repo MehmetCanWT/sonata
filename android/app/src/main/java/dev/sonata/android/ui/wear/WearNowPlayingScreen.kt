@@ -96,7 +96,6 @@ internal fun WearNowPlayingScreen(
     currentCanvas: CanvasMedia?,
     animatedArtworkEnabled: Boolean,
     isPageVisible: Boolean,
-    activeConnectDeviceName: String?,
     isLiked: Boolean,
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
@@ -366,13 +365,7 @@ internal fun WearNowPlayingScreen(
                         )
                     }
                 } else {
-                    if (!activeConnectDeviceName.isNullOrBlank()) {
-                        WearGlassBadge(
-                            text = strings.playingOnDevice(activeConnectDeviceName),
-                            dotColor = WearConnectedGreen,
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                    } else if (playbackState.isBuffering) {
+                    if (playbackState.isBuffering) {
                         WearGlassBadge(
                             text = strings.bufferingStatus,
                             dotColor = accent,

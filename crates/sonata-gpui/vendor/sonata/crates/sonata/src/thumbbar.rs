@@ -575,7 +575,12 @@ fn glyph(name: &str, look: Look) -> Option<HICON> {
             .replace("stroke-width=\"2\"", "stroke-width=\"2.75\"");
     }
 
-    let tree = resvg::usvg::Tree::from_str(&source, &resvg::usvg::Options::default()).ok()?;
+    let tree = resvg::usvg::Tree::from_str(
+        &source,
+        &resvg::usvg::Options::default(),
+        &resvg::usvg::Resolvers::default(),
+    )
+    .ok()?;
     let size = look.size.max(1) as u32;
     let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size)?;
     let scale = size as f32 / tree.size().width().max(1.0);

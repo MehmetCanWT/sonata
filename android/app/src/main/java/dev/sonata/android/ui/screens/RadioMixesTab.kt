@@ -867,12 +867,12 @@ internal fun PersonalMixPlaylistDetailScreen(
                                     color = tokens.onSurfaceSecondary.copy(alpha = 0.85f),
                                     textAlign = TextAlign.Center,
                                 )
-                                if (mix.usedMotifCount > 0u || mix.usedListeningEvents > 0u) {
+                                if (mix.usedClapCount > 0u || mix.usedListeningEvents > 0u) {
                                     Row(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        if (mix.usedMotifCount > 0u) {
+                                        if (mix.usedClapCount > 0u) {
                                             Box(
                                                 modifier = Modifier
                                                     .clip(CircleShape)
@@ -880,7 +880,7 @@ internal fun PersonalMixPlaylistDetailScreen(
                                                     .padding(horizontal = 8.dp, vertical = 2.dp),
                                             ) {
                                                 Text(
-                                                    text = strings.motifBadgeLabel,
+                                                    text = strings.clapBadgeLabel,
                                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                                     color = tokens.petalLavender,
                                                 )
@@ -971,12 +971,12 @@ internal fun PersonalMixPlaylistDetailScreen(
                                     color = tokens.onSurfaceSecondary.copy(alpha = 0.8f),
                                     textAlign = TextAlign.Center,
                                 )
-                                if (mix.usedMotifCount > 0u || mix.usedListeningEvents > 0u) {
+                                if (mix.usedClapCount > 0u || mix.usedListeningEvents > 0u) {
                                     Row(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        if (mix.usedMotifCount > 0u) {
+                                        if (mix.usedClapCount > 0u) {
                                             Box(
                                                 modifier = Modifier
                                                     .clip(CircleShape)
@@ -984,7 +984,7 @@ internal fun PersonalMixPlaylistDetailScreen(
                                                     .padding(horizontal = 8.dp, vertical = 2.dp),
                                             ) {
                                                 Text(
-                                                    text = strings.motifBadgeLabel,
+                                                    text = strings.clapBadgeLabel,
                                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                                     color = tokens.petalLavender,
                                                 )

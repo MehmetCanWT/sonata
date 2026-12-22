@@ -23,7 +23,6 @@ use sonata_core::cache::{
     enforce_media_cache_limit_async, start_media_cache_maintenance, CacheDb,
     MediaCacheMaintenanceHandle,
 };
-use sonata_core::connect::ConnectCommand;
 use sonata_core::lyrics::{LyricsProviderResult, LyricsState};
 use sonata_core::paths::CorePaths;
 use sonata_core::player::PlaybackState;
@@ -35,16 +34,13 @@ use sonata_core::providers::ytmusic::YtMusicClient;
 use sonata_core::providers::{build_http_client, CatalogProvider, Playlist, ProviderSource, Track};
 use sonata_core::redaction::sensitive_text;
 use sonata_core::scrobble::{ScrobbleClient, ScrobbleConfig};
-use sonata_core::stats::{StatsDb, StatsSummary, StatsWindow, TasteProfileSummary};
+use sonata_core::stats::{StatsDb, StatsSummary, StatsWindow, TasteClusterSummary};
 use sonata_core::updater::UpdateCheckResult;
 use sonata_runtime::auth::extract_browser_cookies;
 use sonata_runtime::automix::AutomixService;
 use sonata_runtime::config::{
     sanitize_audio_device, sanitize_crossfade_secs, sanitize_eq_bands, sanitize_eq_preamp_db,
     AppConfig,
-};
-use sonata_runtime::connect::{
-    ConnectHandle, ConnectServerConfig, PairedDeviceInfo, PendingPairRequest,
 };
 use sonata_runtime::hyprland;
 use sonata_runtime::player::{
@@ -62,7 +58,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::mpsc;
 
 fn linux_core_paths() -> CorePaths {
     AppConfig::default_core_paths()
@@ -220,21 +216,16 @@ pub(crate) struct App {
     pub stats_db: Option<StatsDb>,
     pub stats_window: StatsWindow,
     pub stats_summary: StatsSummary,
-    pub taste_profile: Option<TasteProfileSummary>,
+    pub taste_clusters: Option<TasteClusterSummary>,
     pub stats_loading: bool,
-    pub(crate) motif_inflight_key: Option<(u64, String)>,
-    pub(crate) verse_inflight_key: Option<(u64, String, String)>,
-    pub connect_handle: Option<ConnectHandle>,
-    pub connect_cmd_rx: Option<mpsc::Receiver<ConnectCommand>>,
-    pub connect_pair_rx: Option<watch::Receiver<Vec<PendingPairRequest>>>,
-    pub connect_sync_needed: bool,
-    pub connect_pin: Option<String>,
-    pub connect_http_port: Option<u16>,
-    pub connect_paired_devices: Vec<PairedDeviceInfo>,
-    pub connect_pending_pair: Option<PendingPairRequest>,
-    pub connect_error: Option<String>,
-    pub pending_connect_seek: Option<(String, f64)>,
-    pub last_connect_publish: Instant,
+    pub discovery_candidate_count: u64,
+    pub personal_mixes: Vec<sonata_core::mixes::MixSnapshot>,
+    pub(crate) discovery_sync_inflight: bool,
+    pub(crate) discovery_last_sync_summary: Option<String>,
+    pub(crate) discovery_last_sync_epoch_secs: Option<i64>,
+    pub(crate) clap_inflight_key: Option<(u64, String)>,
+    pub(crate) hf_sync_inflight: bool,
+    pub(crate) hf_last_sync_summary: Option<String>,
     pub mixing_state: Option<MixingState>,
     pub last_session_persist_at: Option<std::time::Instant>,
     #[cfg(test)]
@@ -251,24 +242,6 @@ impl Drop for App {
         if let Some(root) = self.test_temp_root.take() {
             let _ = std::fs::remove_dir_all(root);
         }
-    }
-}
-
-pub(crate) async fn recv_connect_cmd(
-    rx: &mut Option<mpsc::Receiver<ConnectCommand>>,
-) -> Option<ConnectCommand> {
-    match rx {
-        Some(receiver) => receiver.recv().await,
-        None => std::future::pending().await,
-    }
-}
-
-pub(crate) async fn recv_connect_pair_change(
-    rx: &mut Option<watch::Receiver<Vec<PendingPairRequest>>>,
-) -> Result<(), watch::error::RecvError> {
-    match rx {
-        Some(receiver) => receiver.changed().await,
-        None => std::future::pending().await,
     }
 }
 
@@ -427,8 +400,8 @@ impl App {
         session_cfg.initial_gapless = config.gapless_enabled;
         session_cfg.initial_crossfade_secs = sanitize_crossfade_secs(config.crossfade_secs);
         session_cfg.initial_automix_enabled = config.automix_enabled;
-        session_cfg.initial_motif_enabled = config.motif_enabled;
-        session_cfg.initial_verse_enabled = config.verse_enabled;
+        session_cfg.initial_clap_enabled = config.clap_enabled;
+        session_cfg.initial_discovery_enabled = config.discovery_enabled;
         session_cfg.set_automix_service(Some(automix_service.clone()));
         session_cfg.initial_eq_enabled = config.eq_enabled;
         session_cfg.initial_eq_bands_db = sanitize_eq_bands(config.eq_bands_db);
@@ -483,7 +456,6 @@ impl App {
         let initial_gapless = config.gapless_enabled;
         let scrobble_config = ScrobbleConfig::load_from_paths(&paths).unwrap_or_default();
         let scrobble_client = ScrobbleClient::new();
-        let connect_sync_needed = config.connect_enabled;
         let init_strings = sonata_runtime::i18n::strings(config.language);
         let initial_heading = init_strings.tui_search_heading_prompt.to_string();
         let initial_status = init_strings.scanning_browser_cookies.to_string();
@@ -634,21 +606,16 @@ impl App {
             stats_db: None,
             stats_window: StatsWindow::Week,
             stats_summary: StatsSummary::default(),
-            taste_profile: None,
+            taste_clusters: None,
             stats_loading: true,
-            motif_inflight_key: None,
-            verse_inflight_key: None,
-            connect_handle: None,
-            connect_cmd_rx: None,
-            connect_pair_rx: None,
-            connect_sync_needed,
-            connect_pin: None,
-            connect_http_port: None,
-            connect_paired_devices: Vec::new(),
-            connect_pending_pair: None,
-            connect_error: None,
-            pending_connect_seek: None,
-            last_connect_publish: Instant::now(),
+            discovery_candidate_count: 0,
+            personal_mixes: Vec::new(),
+            discovery_sync_inflight: false,
+            discovery_last_sync_summary: None,
+            discovery_last_sync_epoch_secs: None,
+            clap_inflight_key: None,
+            hf_sync_inflight: false,
+            hf_last_sync_summary: None,
             mixing_state: None,
             last_session_persist_at: None,
             #[cfg(test)]
@@ -1060,62 +1027,38 @@ impl App {
                         self.lyrics = lyrics;
                     }
                     self.reset_lyrics_display_and_refresh_transforms();
-                    self.maybe_align_current_lyrics_with_verse();
                 }
             }
-            AppEvent::VerseLyricsAligned {
-                play_seq,
-                track_id,
-                lyrics_hash,
-                lines,
-            } => {
+            AppEvent::ClapAnalysisFinished { play_seq, track_id } => {
                 if self
-                    .verse_inflight_key
-                    .as_ref()
-                    .is_some_and(|(seq, tid, h)| {
-                        *seq == play_seq && tid == &track_id && h == &lyrics_hash
-                    })
-                {
-                    self.verse_inflight_key = None;
-                }
-                if play_seq != self.play_seq || !self.config.verse_enabled {
-                    return;
-                }
-                let Some(lines) = lines else {
-                    return;
-                };
-                if lines.is_empty()
-                    || !self
-                        .playback
-                        .current_track()
-                        .is_some_and(|t| t.id == track_id)
-                {
-                    return;
-                }
-                let current_hash = match &self.lyrics {
-                    LyricsState::Plain(plain)
-                        if sonata_core::lyrics::should_run_verse_alignment(&self.lyrics) =>
-                    {
-                        sonata_core::lyrics::align::hash_plain_lyrics(plain)
-                    }
-                    _ => return,
-                };
-                if current_hash != lyrics_hash {
-                    return;
-                }
-                self.lyrics = LyricsState::Synced(lines);
-                self.reset_lyrics_display_and_refresh_transforms();
-                self.listen_telemetry.invalidate_lyrics_export();
-                self.export_now_playing();
-            }
-            AppEvent::MotifAnalysisFinished { play_seq, track_id } => {
-                if self
-                    .motif_inflight_key
+                    .clap_inflight_key
                     .as_ref()
                     .is_some_and(|(seq, tid)| *seq == play_seq && tid == &track_id)
                 {
-                    self.motif_inflight_key = None;
+                    self.clap_inflight_key = None;
                 }
+            }
+            AppEvent::HfModelsSynced { summary } => {
+                self.hf_sync_inflight = false;
+                self.hf_last_sync_summary = Some(summary.clone());
+                self.status_line = summary;
+            }
+            AppEvent::DiscoverySynced {
+                summary,
+                candidate_count,
+            } => {
+                self.discovery_sync_inflight = false;
+                self.discovery_candidate_count = candidate_count;
+                self.discovery_last_sync_summary = Some(summary.clone());
+                self.discovery_last_sync_epoch_secs = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()
+                    .map(|d| d.as_secs() as i64);
+                self.status_line = summary;
+                self.refresh_desktop_mixes(false);
+            }
+            AppEvent::PersonalMixesReady { mixes } => {
+                self.personal_mixes = mixes;
             }
             AppEvent::LyricsTranslated {
                 play_seq,
@@ -1250,26 +1193,6 @@ impl App {
                     self.listen_telemetry.invalidate_lyrics_export();
                     self.export_now_playing();
                 }
-            }
-            AppEvent::ConnectTransferQueueReady {
-                result,
-                position_secs,
-            } => {
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                let Some((filtered, idx)) = result else {
-                    self.status_line = s.connect_handoff_ignored.to_string();
-                    return;
-                };
-                self.pending_connect_seek = filtered
-                    .get(idx)
-                    .filter(|_| position_secs.is_finite() && position_secs > 0.5)
-                    .map(|t| (t.id.clone(), position_secs.max(0.0)));
-                self.status_line = s.connect_queue_adopted.to_string();
-                self.enqueue_session_cmd(SessionCommand::PlayQueue {
-                    tracks: filtered,
-                    start_index: idx,
-                    push_history: true,
-                });
             }
             AppEvent::AnimatedArtworkReady {
                 play_seq,
@@ -1740,6 +1663,13 @@ impl App {
                 self.stats_db = db_opt;
                 if self.stats_db.is_some() {
                     self.refresh_listening_stats(self.stats_window);
+                    if self.config.hf_auto_update_models {
+                        self.trigger_hf_models_sync(false);
+                    }
+                    if self.config.discovery_enabled {
+                        self.trigger_discovery_sync(false);
+                    }
+                    self.refresh_desktop_mixes(false);
                 } else {
                     self.stats_loading = false;
                 }
@@ -1750,8 +1680,8 @@ impl App {
                     self.stats_loading = false;
                 }
             }
-            AppEvent::TasteProfileLoaded(profile) => {
-                self.taste_profile = profile;
+            AppEvent::TasteClusterSummaryReady { summary } => {
+                self.taste_clusters = summary;
             }
             AppEvent::ScrobbleError(err) => {
                 self.scrobble_last_error = err;
@@ -1774,42 +1704,6 @@ impl App {
                 self.refresh_downloads();
                 let s = sonata_runtime::i18n::strings(self.config.language);
                 self.status_line = format!("{}: {}", s.downloads_dir, target_dir.display());
-            }
-            AppEvent::ConnectApprovalFinished { result } => {
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                match result {
-                    Ok(approved) => {
-                        if let Some(ref handle) = self.connect_handle {
-                            self.connect_paired_devices = handle.paired_devices();
-                            self.connect_pending_pair =
-                                handle.pending_pair_requests().into_iter().next();
-                        }
-                        if approved {
-                            self.status_line = s.connect_pair_approved.to_string();
-                        }
-                    }
-                    Err(safe) => {
-                        self.connect_error = Some(safe.clone());
-                        self.status_line = format!("{}: {safe}", s.connect_pair_failed);
-                    }
-                }
-            }
-            AppEvent::ConnectUnpairFinished { result } => {
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                match result {
-                    Ok(removed) => {
-                        if let Some(ref handle) = self.connect_handle {
-                            self.connect_paired_devices = handle.paired_devices();
-                        }
-                        if removed {
-                            self.status_line = s.connect_device_unpaired.to_string();
-                        }
-                    }
-                    Err(safe) => {
-                        self.connect_error = Some(safe.clone());
-                        self.status_line = format!("{}: {safe}", s.connect_unpair_failed);
-                    }
-                }
             }
             AppEvent::ProviderLibraryLoaded {
                 playlists,
@@ -2144,9 +2038,6 @@ impl App {
             self.persist_playback_session_async();
         }
         self.advance_listen_tracking();
-        if self.last_connect_publish.elapsed() >= Duration::from_secs(1) {
-            self.publish_connect_snapshot();
-        }
         let mut visual_dirty = (prev_pos.floor() as i64) != (next_pos.floor() as i64);
         if !visual_dirty {
             if let LyricsState::Synced(ref lines) = self.lyrics {
@@ -2172,9 +2063,6 @@ impl App {
         self.finalize_listen_stats();
         for (_, handle) in self.collection_download_tasks.drain() {
             handle.abort();
-        }
-        if let Some(handle) = self.connect_handle.take() {
-            handle.shutdown();
         }
         #[cfg(test)]
         let persist_session_on_shutdown = !self.suppress_config_save;
@@ -2229,9 +2117,9 @@ impl App {
         let scope = self.catalog.active_provider().as_key().to_string();
         tokio::task::spawn_blocking(move || {
             let summary = db.query_summary(window).unwrap_or_default();
-            let taste = load_taste_profile_summary(&db, &scope);
+            let taste = load_taste_cluster_summary(&db, &scope);
             let _ = tx.send(AppEvent::StatsLoaded { window, summary });
-            let _ = tx.send(AppEvent::TasteProfileLoaded(taste));
+            let _ = tx.send(AppEvent::TasteClusterSummaryReady { summary: taste });
         });
     }
 
@@ -2244,6 +2132,8 @@ impl App {
         let artist = track.artist.clone();
         let scope = self.catalog.active_provider().as_key().to_string();
         let tx = self.tx.clone();
+        let clap_enabled = self.config.clap_enabled;
+        let cache_db = self.cache_db.clone();
         tokio::task::spawn_blocking(move || {
             if let Err(err) = db.set_track_feedback(&track_id, &title, &artist, liked, false) {
                 tracing::debug!(
@@ -2253,10 +2143,28 @@ impl App {
                     "failed to sync track feedback to stats.db"
                 );
             } else {
-                let taste = load_taste_profile_summary(&db, &scope);
-                let _ = tx.send(AppEvent::TasteProfileLoaded(taste));
+                let taste = load_taste_cluster_summary(&db, &scope);
+                let _ = tx.send(AppEvent::TasteClusterSummaryReady { summary: taste });
             }
         });
+        if clap_enabled && liked {
+            let db_taste = self.stats_db.clone();
+            if let Some(db_taste) = db_taste {
+                let tid = track.id.clone();
+                let scope_taste = self.catalog.active_provider().as_key().to_string();
+                tokio::spawn(async move {
+                    sonata_runtime::personal_mixes::update_desktop_taste_from_event(
+                        db_taste,
+                        cache_db,
+                        tid,
+                        "liked",
+                        None,
+                        scope_taste,
+                    )
+                    .await;
+                });
+            }
+        }
     }
 
     pub(crate) fn save_lastfm_form(&mut self, form: &LastFmFormState) {
@@ -2340,269 +2248,14 @@ impl App {
             }
         });
     }
-
-    pub(crate) fn toggle_connect(&mut self) {
-        self.config.connect_enabled = !self.config.connect_enabled;
-        self.save_config_async();
-        self.connect_sync_needed = true;
-        let s = sonata_runtime::i18n::strings(self.config.language);
-        self.status_line = format!(
-            "{}: {}",
-            s.sonata_connect,
-            if self.config.connect_enabled {
-                s.enabled
-            } else {
-                s.disabled
-            }
-        );
-    }
-
-    pub(crate) fn set_connect_device_name(&mut self, name: &str) {
-        let trimmed = name.trim();
-        self.config.connect_device_name = if trimmed.is_empty() {
-            sonata_runtime::config::DEFAULT_CONNECT_DEVICE_NAME.to_string()
-        } else {
-            trimmed.to_string()
-        };
-        self.save_config_async();
-        if let Some(ref handle) = self.connect_handle {
-            handle.set_device_name(self.config.effective_connect_device_name().to_string());
-            self.publish_connect_snapshot();
-        } else if self.config.connect_enabled {
-            self.connect_sync_needed = true;
-        }
-        let s = sonata_runtime::i18n::strings(self.config.language);
-        self.status_line = format!(
-            "{}: {}",
-            s.connect_device_updated,
-            self.config.effective_connect_device_name()
-        );
-    }
-
-    pub(crate) fn regenerate_connect_pin(&mut self) {
-        if let Some(ref handle) = self.connect_handle {
-            self.connect_pin = Some(handle.regenerate_pin());
-            let s = sonata_runtime::i18n::strings(self.config.language);
-            self.status_line = s.connect_pin_refreshed.to_string();
-        }
-    }
-
-    pub(crate) fn unpair_connect_device(&mut self, device_id: &str) {
-        if let Some(ref handle) = self.connect_handle {
-            let task = handle.unpair_device_task(device_id);
-            let tx = self.tx.clone();
-            tokio::spawn(async move {
-                let result = task.await.map_err(|err| sensitive_text(&err.to_string()));
-                let _ = tx.send(AppEvent::ConnectUnpairFinished { result });
-            });
-        }
-    }
-
-    pub(crate) fn approve_connect_pair(&mut self) {
-        let Some(pending) = self.connect_pending_pair.clone() else {
-            return;
-        };
-        if let Some(ref handle) = self.connect_handle {
-            let task = handle.approve_pair_request_task(&pending.request_id);
-            let tx = self.tx.clone();
-            tokio::spawn(async move {
-                let result = task.await.map_err(|err| sensitive_text(&err.to_string()));
-                let _ = tx.send(AppEvent::ConnectApprovalFinished { result });
-            });
-        }
-    }
-
-    pub(crate) fn reject_connect_pair(&mut self) {
-        let Some(pending) = self.connect_pending_pair.clone() else {
-            return;
-        };
-        if let Some(ref handle) = self.connect_handle {
-            let s = sonata_runtime::i18n::strings(self.config.language);
-            if handle.reject_pair_request(&pending.request_id) {
-                self.status_line = s.connect_pair_rejected.to_string();
-            }
-            self.connect_pending_pair = handle.pending_pair_requests().into_iter().next();
-        }
-    }
-
-    pub(crate) fn refresh_connect_pair_state(&mut self) {
-        if let Some(ref mut rx) = self.connect_pair_rx {
-            let pending = rx.borrow_and_update().clone();
-            self.connect_pending_pair = pending.into_iter().next();
-        }
-        if let Some(ref handle) = self.connect_handle {
-            self.connect_paired_devices = handle.paired_devices();
-        }
-    }
-
-    pub(crate) async fn sync_connect_server(&mut self) {
-        self.connect_sync_needed = false;
-        if self.config.connect_enabled {
-            if let Some(ref handle) = self.connect_handle {
-                handle.set_device_name(self.config.effective_connect_device_name().to_string());
-                self.publish_connect_snapshot();
-                return;
-            }
-        } else {
-            if let Some(prev) = self.connect_handle.take() {
-                prev.shutdown();
-            }
-            self.connect_cmd_rx = None;
-            self.connect_pair_rx = None;
-            self.connect_pin = None;
-            self.connect_http_port = None;
-            self.connect_paired_devices.clear();
-            self.connect_pending_pair = None;
-            self.connect_error = None;
-            return;
-        }
-        self.connect_error = None;
-        let cfg = ConnectServerConfig {
-            device_name: self.config.effective_connect_device_name().to_string(),
-            paired_store_path: self.paths.connect_paired_path(),
-            ..ConnectServerConfig::default()
-        };
-        match ConnectHandle::start(cfg).await {
-            Ok((handle, cmd_rx)) => {
-                self.connect_pin = Some(handle.current_pin());
-                self.connect_http_port = Some(handle.http_port());
-                self.connect_paired_devices = handle.paired_devices();
-                self.connect_pair_rx = Some(handle.subscribe_pair_requests());
-                self.connect_pending_pair = handle.pending_pair_requests().into_iter().next();
-                self.connect_handle = Some(handle);
-                self.connect_cmd_rx = Some(cmd_rx);
-                self.publish_connect_snapshot();
-            }
-            Err(err) => {
-                let s = sonata_runtime::i18n::strings(self.config.language);
-                let safe = sensitive_text(&err.to_string());
-                tracing::warn!(client = "tui", error = %safe, "failed to start Sonata Connect");
-                self.connect_error = Some(format!("{}: {safe}", s.connect_start_failed));
-            }
-        }
-    }
-
-    pub(crate) fn publish_connect_snapshot(&mut self) {
-        let Some(ref handle) = self.connect_handle else {
-            return;
-        };
-        self.last_connect_publish = Instant::now();
-        self.connect_paired_devices = handle.paired_devices();
-        self.connect_pin = Some(handle.current_pin());
-        self.connect_pending_pair = handle.pending_pair_requests().into_iter().next();
-        let snapshot = self.build_connect_state_snapshot();
-        handle.update_state(snapshot);
-    }
-
-    pub(crate) fn handle_connect_command(&mut self, cmd: ConnectCommand) {
-        match cmd {
-            ConnectCommand::Play => {
-                self.enqueue_session_cmd(SessionCommand::SetPaused(false));
-            }
-            ConnectCommand::Pause => {
-                self.enqueue_session_cmd(SessionCommand::SetPaused(true));
-            }
-            ConnectCommand::Next => {
-                self.enqueue_session_cmd(SessionCommand::Next);
-            }
-            ConnectCommand::Prev => {
-                self.enqueue_session_cmd(SessionCommand::Previous {
-                    restart_if_after_secs: Some(4.0),
-                });
-            }
-            ConnectCommand::SeekAbsolute { position_secs } => {
-                if position_secs.is_finite() {
-                    self.enqueue_session_cmd(SessionCommand::SeekAbsolute(position_secs.max(0.0)));
-                }
-            }
-            ConnectCommand::SetVolume { volume } => {
-                self.set_volume(volume, true);
-            }
-            ConnectCommand::SetEqualizer {
-                enabled,
-                preset,
-                bands_db,
-            } => {
-                let resolved_bands = self.audio_dsp.resolve_connect_eq_bands(
-                    &self.config,
-                    preset.as_deref(),
-                    bands_db.as_deref(),
-                );
-                let outcome =
-                    self.audio_dsp
-                        .apply_equalizer(&mut self.config, enabled, resolved_bands, true);
-                self.apply_dsp_outcome(outcome);
-            }
-            ConnectCommand::SetNormalization { mode } => {
-                let Some(parsed) = parse_normalization_mode_wire(&mode) else {
-                    return;
-                };
-                let outcome = self.audio_dsp.apply_normalization(&mut self.config, parsed);
-                self.apply_dsp_outcome(outcome);
-            }
-            ConnectCommand::SetAudioDevice { device } => {
-                if device.chars().any(char::is_control) {
-                    return;
-                }
-                let outcome = self.audio_dsp.apply_audio_device(
-                    &mut self.config,
-                    &mut self.audio_pipeline,
-                    &self.audio_devices,
-                    &device,
-                );
-                self.apply_dsp_outcome(outcome);
-            }
-            ConnectCommand::SetAudioExclusive { enabled } => {
-                let outcome = self.audio_dsp.apply_audio_exclusive(
-                    &mut self.config,
-                    &mut self.audio_pipeline,
-                    enabled,
-                );
-                self.apply_dsp_outcome(outcome);
-            }
-            ConnectCommand::TransferQueue {
-                tracks,
-                start_index,
-                position_secs,
-            } => {
-                let local_roots = if self.config.local_music_enabled {
-                    self.config.effective_local_music_dirs()
-                } else {
-                    Vec::new()
-                };
-                let personal_only_mode = self.config.personal_only_mode;
-                let downloaded_track_ids = self.downloaded_track_ids.clone();
-                let server_profiles = self.server_profiles.clone();
-                let tx = self.tx.clone();
-                tokio::task::spawn_blocking(move || {
-                    let result = filter_tui_transfer_tracks(
-                        tracks,
-                        start_index,
-                        personal_only_mode,
-                        &downloaded_track_ids,
-                        &local_roots,
-                        &server_profiles,
-                    );
-                    let _ = tx.send(AppEvent::ConnectTransferQueueReady {
-                        result,
-                        position_secs,
-                    });
-                });
-            }
-        }
-    }
 }
 
-fn load_taste_profile_summary(db: &StatsDb, scope: &str) -> Option<TasteProfileSummary> {
-    let profile = db
-        .load_user_taste_profile(scope)
-        .ok()
-        .flatten()
-        .or_else(|| db.load_user_taste_profile("global").ok().flatten())?;
-    if profile.sample_count == 0 {
+fn load_taste_cluster_summary(db: &StatsDb, scope: &str) -> Option<TasteClusterSummary> {
+    let summary = db.summarize_taste_clusters(scope).ok()?;
+    if summary.cluster_count == 0 && summary.total_samples == 0 {
         return None;
     }
-    Some(sonata_core::stats::summarize_taste_profile(&profile))
+    Some(summary)
 }
 
 pub(crate) fn validated_https_url(raw: &str) -> Option<String> {
@@ -2617,13 +2270,9 @@ pub(crate) fn validated_https_url(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{validated_https_url, App, AppEvent};
-    use sonata_core::connect::{ConnectAudioDevice, ConnectCommand};
     use sonata_core::providers::{ProviderSource, Track};
-    use sonata_runtime::config::{AppConfig, CustomEqPreset, EqPreset, NormalizationMode};
-    use sonata_runtime::player::{
-        AudioOutputDevice, AudioPipelineTelemetry, SessionCommand, SessionEvent,
-    };
-    use std::sync::atomic::Ordering;
+    use sonata_runtime::config::AppConfig;
+    use sonata_runtime::player::{SessionCommand, SessionEvent};
 
     #[test]
     fn validated_https_url_allows_only_https_with_host() {
@@ -2637,307 +2286,6 @@ mod tests {
         assert!(validated_https_url("javascript:alert(1)").is_none());
         assert!(validated_https_url("-flag").is_none());
         assert!(validated_https_url("").is_none());
-    }
-
-    #[tokio::test]
-    async fn build_connect_state_snapshot_populates_audio_settings_and_pipeline() {
-        let cfg = AppConfig {
-            connect_device_name: "TUI Living Room".to_string(),
-            eq_enabled: true,
-            eq_bands_db: EqPreset::BassBoost.bands_db().unwrap(),
-            custom_eq_presets: vec![CustomEqPreset {
-                name: "Warm Vinyl".to_string(),
-                bands_db: [2.0, 1.5, 0.0, -0.5, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-            }],
-            normalization_mode: NormalizationMode::ReplayGainAlbum,
-            audio_device: "alsa/hw:CARD=DAC,DEV=0".to_string(),
-            audio_exclusive: true,
-            crossfade_secs: 3,
-            ..Default::default()
-        };
-
-        let (mut app, _srx, _arx) = App::new_for_test(cfg);
-        app.playback.queue = vec![Track {
-            id: "ytm-test-track-1".to_string(),
-            title: "Test Track".to_string(),
-            artist: "Test Artist".to_string(),
-            album: "Test Album".to_string(),
-            duration_secs: Some(210),
-            thumbnail_url: None,
-            source: ProviderSource::YouTubeMusic,
-            audio_badge: None,
-            set_video_id: None,
-            liked: false,
-            album_id: None,
-            is_explicit: false,
-        }];
-        app.playback.current_index = Some(0);
-        app.playback.paused = false;
-        app.audio_devices = vec![
-            AudioOutputDevice::new("auto", "Autoselect device"),
-            AudioOutputDevice::new("alsa/hw:CARD=DAC,DEV=0", "USB DAC"),
-        ];
-        app.audio_pipeline = AudioPipelineTelemetry {
-            source_label: "Jellyfin".to_string(),
-            delivery: "cached".to_string(),
-            codec: Some("FLAC".to_string()),
-            bitrate_kbps: Some(980),
-            input_sample_rate_hz: Some(96_000),
-            input_bit_depth: Some(24),
-            input_channels: Some(2),
-            output_sample_rate_hz: Some(96_000),
-            output_bit_depth: Some(24),
-            output_channels: Some(2),
-            resampled: false,
-            current_ao: Some("alsa".to_string()),
-            configured_device: "alsa/hw:CARD=DAC,DEV=0".to_string(),
-            active_device: "alsa/hw:CARD=DAC,DEV=0".to_string(),
-            device_fallback_active: false,
-            audio_exclusive: true,
-            exclusive_supported: true,
-            ..Default::default()
-        };
-
-        let snap = app.build_connect_state_snapshot();
-        assert_eq!(snap.device_name, "TUI Living Room");
-        assert!(snap.playing);
-
-        let settings = snap.audio_settings.expect("audio_settings populated");
-        assert!(settings.eq_enabled);
-        assert_eq!(settings.eq_preset, "Bass Boost");
-        assert_eq!(
-            settings.eq_bands_db,
-            EqPreset::BassBoost.bands_db().unwrap().to_vec()
-        );
-        assert_eq!(settings.custom_eq_presets, vec!["Warm Vinyl".to_string()]);
-        assert_eq!(settings.normalization_mode, "replaygain_album");
-        assert_eq!(settings.audio_device, "alsa/hw:CARD=DAC,DEV=0");
-        assert!(settings.audio_exclusive);
-        assert_eq!(
-            settings.audio_devices,
-            vec![
-                ConnectAudioDevice {
-                    name: "auto".to_string(),
-                    description: "Autoselect device".to_string(),
-                    kind: sonata_core::player::AudioDeviceKind::SystemDefault,
-                    backend: sonata_core::player::AudioBackendKind::Auto,
-                    supports_exclusive: cfg!(any(target_os = "windows", target_os = "macos")),
-                },
-                ConnectAudioDevice {
-                    name: "alsa/hw:CARD=DAC,DEV=0".to_string(),
-                    description: "USB DAC".to_string(),
-                    kind: sonata_core::player::AudioDeviceKind::UsbDac,
-                    backend: sonata_core::player::AudioBackendKind::AlsaDirect,
-                    supports_exclusive: true,
-                },
-            ]
-        );
-
-        let pipeline = snap.audio_pipeline.expect("audio_pipeline populated");
-        assert_eq!(pipeline.source_label, "Jellyfin");
-        assert_eq!(pipeline.delivery, "cached");
-        assert_eq!(pipeline.codec, "FLAC");
-        assert_eq!(pipeline.bitrate_kbps, Some(980));
-        assert_eq!(pipeline.input_sample_rate_hz, Some(96_000));
-        assert_eq!(pipeline.input_bit_depth, Some(24));
-        assert_eq!(pipeline.input_channels, Some(2));
-        assert_eq!(pipeline.output_sample_rate_hz, Some(96_000));
-        assert_eq!(pipeline.output_bit_depth, Some(24));
-        assert_eq!(pipeline.output_channels, Some(2));
-        assert!(!pipeline.resampled);
-        assert_eq!(pipeline.active_ao, "alsa");
-        assert_eq!(pipeline.active_device, "alsa/hw:CARD=DAC,DEV=0");
-        assert!(pipeline.audio_exclusive);
-        assert!(pipeline.exclusive_supported);
-        // Exclusive Mode auto-bypasses software DSP so bit_transparent_dsp is true and dsp_stages empty.
-        assert!(pipeline.bit_transparent_dsp);
-        assert!(pipeline.dsp_stages.is_empty());
-        app.config.audio_exclusive = false;
-        let non_excl_pipeline = app
-            .build_connect_state_snapshot()
-            .audio_pipeline
-            .expect("audio_pipeline populated");
-        assert_eq!(non_excl_pipeline.dsp_stages.len(), 3);
-
-        // Switching to bit-transparent clears dsp_stages and sets bit_transparent_dsp.
-        app.config.eq_enabled = false;
-        app.config.normalization_mode = NormalizationMode::Off;
-        app.config.crossfade_secs = 0;
-        let bt_snap = app.build_connect_state_snapshot();
-        let bt_pipeline = bt_snap.audio_pipeline.expect("audio_pipeline populated");
-        assert!(bt_pipeline.bit_transparent_dsp);
-        assert!(bt_pipeline.dsp_stages.is_empty());
-    }
-
-    #[tokio::test]
-    async fn handle_connect_command_handles_audio_controls_and_persists_state() {
-        let mut cfg = AppConfig {
-            custom_eq_presets: vec![CustomEqPreset {
-                name: "Late Desk".to_string(),
-                bands_db: [1.5, 0.5, 0.0, -1.0, -2.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-            }],
-            device_auto_eq_enabled: true,
-            ..Default::default()
-        };
-        cfg.device_eq_profiles
-            .insert("alsa/hw:CARD=DAC,DEV=0".to_string(), "Vocal".to_string());
-
-        let (mut app, _srx, _arx) = App::new_for_test(cfg);
-        app.audio_devices = vec![
-            AudioOutputDevice::new("auto", "Autoselect device"),
-            AudioOutputDevice::new("pipewire/alsa_output.pci", "PipeWire Built-in Audio"),
-            AudioOutputDevice::new("alsa/hw:CARD=DAC,DEV=0", "USB DAC"),
-        ];
-        app.pending_session_cmds.clear();
-        let mut expected_saves = app.config_save_count.load(Ordering::Relaxed);
-        let s = sonata_runtime::i18n::strings(app.config.language);
-
-        // 1. SetEqualizer via built-in preset name
-        app.handle_connect_command(ConnectCommand::SetEqualizer {
-            enabled: true,
-            preset: Some("Bass Boost".to_string()),
-            bands_db: None,
-        });
-        expected_saves += 1;
-        assert!(app.config.eq_enabled);
-        assert_eq!(
-            app.config.eq_bands_db,
-            EqPreset::BassBoost.bands_db().unwrap()
-        );
-        assert_eq!(
-            app.config_save_count.load(Ordering::Relaxed),
-            expected_saves
-        );
-        assert_eq!(
-            app.status_line,
-            format!("{}: {}", s.equalizer, s.eq_preset_bass_boost)
-        );
-        assert!(matches!(
-            app.pending_session_cmds.back(),
-            Some(SessionCommand::SetEqualizer {
-                enabled: true,
-                bands_db,
-            }) if *bands_db == EqPreset::BassBoost.bands_db().unwrap()
-        ));
-
-        // 1b. SetEqualizer via custom preset name
-        app.handle_connect_command(ConnectCommand::SetEqualizer {
-            enabled: true,
-            preset: Some("late desk".to_string()),
-            bands_db: None,
-        });
-        expected_saves += 1;
-        assert_eq!(
-            app.config.eq_bands_db,
-            [1.5, 0.5, 0.0, -1.0, -2.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-        );
-        assert_eq!(app.status_line, format!("{}: Late Desk", s.equalizer));
-
-        // 1c. SetEqualizer via raw clamped bands + disabled
-        app.handle_connect_command(ConnectCommand::SetEqualizer {
-            enabled: false,
-            preset: None,
-            bands_db: Some(vec![
-                20.0,
-                -20.0,
-                f32::NAN,
-                3.0,
-                -1.5,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-            ]),
-        });
-        expected_saves += 1;
-        assert!(!app.config.eq_enabled);
-        assert_eq!(
-            app.config.eq_bands_db,
-            [12.0, -12.0, 0.0, 3.0, -1.5, 0.0, 0.0, 0.0, 0.0, 0.0]
-        );
-        assert_eq!(app.status_line, format!("{}: {}", s.equalizer, s.disabled));
-
-        // 2. SetNormalization valid & invalid
-        app.handle_connect_command(ConnectCommand::SetNormalization {
-            mode: "dynamic".to_string(),
-        });
-        expected_saves += 1;
-        assert_eq!(app.config.normalization_mode, NormalizationMode::Dynamic);
-        assert_eq!(
-            app.config_save_count.load(Ordering::Relaxed),
-            expected_saves
-        );
-        assert_eq!(
-            app.status_line,
-            format!("{}: {}", s.normalization, s.norm_dynamic)
-        );
-        assert!(matches!(
-            app.pending_session_cmds.back(),
-            Some(SessionCommand::SetNormalizationMode(
-                NormalizationMode::Dynamic
-            ))
-        ));
-
-        app.handle_connect_command(ConnectCommand::SetNormalization {
-            mode: "invalid_mode".to_string(),
-        });
-        assert_eq!(app.config.normalization_mode, NormalizationMode::Dynamic);
-        assert_eq!(
-            app.config_save_count.load(Ordering::Relaxed),
-            expected_saves
-        );
-
-        // 3. SetAudioDevice updates config, rejects control chars, and triggers Auto-EQ
-        app.handle_connect_command(ConnectCommand::SetAudioDevice {
-            device: "bad\ndevice".to_string(),
-        });
-        assert_eq!(app.config.audio_device, "auto");
-        assert_eq!(
-            app.config_save_count.load(Ordering::Relaxed),
-            expected_saves
-        );
-
-        app.handle_connect_command(ConnectCommand::SetAudioDevice {
-            device: "pipewire/alsa_output.pci".to_string(),
-        });
-        expected_saves += 1;
-        assert_eq!(app.config.audio_device, "pipewire/alsa_output.pci");
-        assert!(!app.audio_pipeline.exclusive_supported);
-        assert_eq!(
-            app.status_line,
-            format!("{}: PipeWire Built-in Audio", s.output_device)
-        );
-        assert!(matches!(
-            app.pending_session_cmds.back(),
-            Some(SessionCommand::SetAudioDevice(dev)) if dev == "pipewire/alsa_output.pci"
-        ));
-
-        // 4. SetAudioExclusive on unsupported PipeWire surfaces unsupported notice
-        app.handle_connect_command(ConnectCommand::SetAudioExclusive { enabled: true });
-        expected_saves += 1;
-        assert!(app.config.audio_exclusive);
-        assert!(app.audio_pipeline.audio_exclusive);
-        assert!(app.status_line.contains(s.exclusive_unsupported_notice));
-        assert!(matches!(
-            app.pending_session_cmds.back(),
-            Some(SessionCommand::SetAudioExclusive(true))
-        ));
-
-        // Switching to ALSA DAC triggers bound Vocal Auto-EQ and enables exclusive support
-        app.handle_connect_command(ConnectCommand::SetAudioDevice {
-            device: "alsa/hw:CARD=DAC,DEV=0".to_string(),
-        });
-        expected_saves += 1; // SetAudioDevice + Auto-EQ applied in one DspUpdateOutcome
-        assert_eq!(app.config.audio_device, "alsa/hw:CARD=DAC,DEV=0");
-        assert!(app.audio_pipeline.exclusive_supported);
-        assert!(app.config.eq_enabled);
-        assert_eq!(app.config.eq_bands_db, EqPreset::Vocal.bands_db().unwrap());
-        assert!(app.status_line.contains(s.device_auto_eq_applied));
-        assert_eq!(
-            app.config_save_count.load(Ordering::Relaxed),
-            expected_saves
-        );
     }
 
     #[tokio::test]

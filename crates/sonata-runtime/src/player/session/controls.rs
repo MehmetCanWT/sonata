@@ -397,14 +397,14 @@ impl SessionActor {
         let audio_exclusive = self.audio_exclusive;
         let repeat = self.playback.repeat;
         let shuffle = self.playback.shuffle;
-        let motif_enabled = self.motif_enabled;
+        let clap_enabled = self.clap_enabled;
         let tx = self.internal_tx.clone();
 
         self.playback_tasks.spawn(async move {
             let plan = service
                 .plan_transition(
                     true,
-                    motif_enabled,
+                    clap_enabled,
                     crossfade_secs,
                     video_mode,
                     audio_exclusive,

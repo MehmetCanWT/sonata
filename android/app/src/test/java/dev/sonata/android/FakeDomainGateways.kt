@@ -1,9 +1,11 @@
 package dev.sonata.android
 
 import dev.sonata.android.data.AutomixGateway
+import dev.sonata.android.data.BeatThisVadAnalysisResult
 import dev.sonata.android.data.CatalogAuthGateway
 import dev.sonata.android.data.ExtensionsGateway
 import dev.sonata.android.data.MediaStreamGateway
+import dev.sonata.android.data.PendingDiscoveryRef
 import dev.sonata.android.data.PersonalStatsGateway
 import dev.sonata.android.data.ReplayGainMetadata
 import dev.sonata.android.data.ServersGateway
@@ -45,6 +47,7 @@ import uniffi.sonata_android.AndroidPlaylist
 import uniffi.sonata_android.AndroidProviderCapabilities
 import uniffi.sonata_android.AndroidResolvedMusicVideo
 import uniffi.sonata_android.AndroidResolvedStream
+import uniffi.sonata_android.AndroidScrobbleCheckResult
 import uniffi.sonata_android.AndroidScrobbleConfig
 import uniffi.sonata_android.AndroidServerAlbum
 import uniffi.sonata_android.AndroidServerHealthReport
@@ -59,14 +62,14 @@ import uniffi.sonata_android.AndroidTidalDeviceAuthSession
 import uniffi.sonata_android.AndroidTidalPkceAuthStart
 import uniffi.sonata_android.AndroidTrack
 import uniffi.sonata_android.AndroidTrackAnalysis
+import uniffi.sonata_android.AndroidClapAnalysis
+import uniffi.sonata_android.AndroidHfModelStatus
+import uniffi.sonata_android.AndroidHfUpdateResult
 import uniffi.sonata_android.AndroidModelAnalysisCounts
 import uniffi.sonata_android.AndroidSonataMel
-import uniffi.sonata_android.AndroidSonataModelEntryStatus
-import uniffi.sonata_android.AndroidSonataModelKind
-import uniffi.sonata_android.AndroidSonataModelsStatus
+import uniffi.sonata_android.AndroidTasteClusterSummary
 import uniffi.sonata_android.AndroidTransitionPlan
 import uniffi.sonata_android.AndroidUpdateInfo
-import uniffi.sonata_android.AndroidUserTasteProfile
 import uniffi.sonata_android.AndroidWebDavListing
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -629,6 +632,22 @@ internal class FakePersonalStatsGateway : PersonalStatsGateway {
         return config
     }
 
+    var verifyListenBrainzHandler: (suspend (String, String) -> AndroidScrobbleCheckResult)? = null
+    var verifyLastFmHandler: (suspend (String, String, String, String) -> AndroidScrobbleCheckResult)? = null
+
+    override suspend fun verifyListenBrainz(token: String, username: String): AndroidScrobbleCheckResult =
+        verifyListenBrainzHandler?.invoke(token, username)
+            ?: AndroidScrobbleCheckResult(ok = true, service = "listenbrainz", username = username, message = "OK")
+
+    override suspend fun verifyLastFm(
+        apiKey: String,
+        apiSecret: String,
+        sessionKey: String,
+        username: String,
+    ): AndroidScrobbleCheckResult =
+        verifyLastFmHandler?.invoke(apiKey, apiSecret, sessionKey, username)
+            ?: AndroidScrobbleCheckResult(ok = true, service = "lastfm", username = username, message = "OK")
+
     override suspend fun scrobbleNowPlaying(track: AndroidTrack) = Unit
 
     override suspend fun scrobbleSubmit(track: AndroidTrack, timestampUnix: ULong?) = Unit
@@ -655,32 +674,39 @@ internal class FakePersonalStatsGateway : PersonalStatsGateway {
 }
 
 internal class FakeAutomixGateway : AutomixGateway {
-    var modelsStatus = AndroidSonataModelsStatus(
-        modelsDir = "/tmp/sonata-test-models",
-        allVerified = false,
-        totalBytes = 0uL,
-        models = emptyList(),
-    )
+    var hfModelsStatus: List<AndroidHfModelStatus> = emptyList()
     var modelAnalysisCounts = AndroidModelAnalysisCounts(
-        motifCount = 0uL,
-        cadenceCount = 0uL,
-        verseCount = 0uL,
+        analyzedTrackCount = 0uL,
+        clapCount = 0uL,
+        discoveryCandidateCount = 0uL,
     )
     val cachedAnalyses = mutableMapOf<String, AndroidTrackAnalysis>()
     val savedAnalyses = LinkedHashMap<String, AndroidTrackAnalysis>()
     val planCalls = mutableListOf<RecordedAutomixPlanCall>()
 
-    var sonataModelsStatusHandler: (suspend (Boolean) -> AndroidSonataModelsStatus)? = null
+    var hfModelsStatusHandler: (suspend (Boolean) -> List<AndroidHfModelStatus>)? = null
+    var syncHfModelsHandler: (suspend (Boolean) -> List<AndroidHfUpdateResult>)? = null
+    var downloadOrUpdateHfModelHandler: (suspend (String, Boolean) -> AndroidHfUpdateResult?)? = null
     var getCachedTrackAnalysisHandler: (suspend (String) -> AndroidTrackAnalysis?)? = null
     var sonataMelHandler: ((ByteArray) -> AndroidSonataMel)? = null
-    var decodeCadenceHandler: (() -> uniffi.sonata_android.AndroidCadenceDecoded)? = null
+    var clapMelHandler: ((List<Float>, UInt) -> AndroidSonataMel)? = null
+    var finishBeatThisVadHandler: (() -> BeatThisVadAnalysisResult)? = null
     var introOutroRmsHandler: ((ByteArray, List<Float>, Double) -> AndroidIntroOutroAndRms)? = null
     var planTransitionHandler: (suspend (RecordedAutomixPlanCall) -> AndroidTransitionPlan)? = null
-    val savedMotifs = LinkedHashMap<String, uniffi.sonata_android.AndroidMotifAnalysis>()
-    val savedMotifCanonicalKeys = LinkedHashMap<String, String>()
+    val savedClapEmbeddings = LinkedHashMap<String, AndroidClapAnalysis>()
+    val savedClapCanonicalKeys = LinkedHashMap<String, String>()
     val savedAnalysisCanonicalKeys = LinkedHashMap<String, String>()
     val syncedLikedTracksBatches = mutableListOf<List<AndroidTrack>>()
-    val tasteProfilesByScope = mutableMapOf<String, AndroidUserTasteProfile>()
+    var tasteClusterSummary: AndroidTasteClusterSummary? = null
+    val tasteClusterEvents = mutableListOf<Triple<String, String, ULong>>()
+    val mixBanditRewards = mutableListOf<Pair<Long, Float>>()
+    val recordedMixExposureEntries = mutableListOf<Pair<String, List<Pair<String, String>>>>()
+    val recordedMixExposures = mutableListOf<Pair<String, List<String>>>()
+    val syncedDiscoveryCandidates = mutableListOf<Pair<String, List<AndroidTrack>>>()
+    var discoverySeeds: List<String> = emptyList()
+    var pendingDiscoveryItems: List<PendingDiscoveryRef> = emptyList()
+    var pendingDiscoveryCandidates: List<String> = emptyList()
+    val resolvedDiscoveryCandidates = mutableListOf<Pair<String, String?>>()
 
     override fun canonicalTrackKey(title: String, artist: String): String =
         pureKotlinCanonicalTrackKey(title, artist)
@@ -690,11 +716,32 @@ internal class FakeAutomixGateway : AutomixGateway {
         return tracks.size.toUInt()
     }
 
-    override suspend fun getUserTasteProfile(scope: String): AndroidUserTasteProfile? =
-        tasteProfilesByScope[scope]
+    override suspend fun getTasteClusterSummary(scope: String): AndroidTasteClusterSummary? =
+        tasteClusterSummary
 
-    override suspend fun sonataModelsStatus(verifyHashes: Boolean): AndroidSonataModelsStatus =
-        sonataModelsStatusHandler?.invoke(verifyHashes) ?: modelsStatus
+    override suspend fun updateTasteClusterFromEvent(
+        trackId: String,
+        outcome: String,
+        playedSecs: ULong,
+    ) {
+        tasteClusterEvents.add(Triple(trackId, outcome, playedSecs))
+    }
+
+    override suspend fun updateMixBanditReward(
+        clusterId: Long,
+        reward: Float,
+    ) {
+        mixBanditRewards.add(clusterId to reward)
+    }
+
+    override suspend fun getHfModelsStatus(verifyHashes: Boolean): List<AndroidHfModelStatus> =
+        hfModelsStatusHandler?.invoke(verifyHashes) ?: hfModelsStatus
+
+    override suspend fun syncHfModels(force: Boolean): List<AndroidHfUpdateResult> =
+        syncHfModelsHandler?.invoke(force) ?: emptyList()
+
+    override suspend fun downloadOrUpdateHfModel(kind: String, force: Boolean): AndroidHfUpdateResult? =
+        downloadOrUpdateHfModelHandler?.invoke(kind, force)
 
     override suspend fun getModelAnalysisCounts(): AndroidModelAnalysisCounts = modelAnalysisCounts
 
@@ -712,6 +759,55 @@ internal class FakeAutomixGateway : AutomixGateway {
 
     override suspend fun computeSonataMel(monoPcm22050Le: ByteArray): AndroidSonataMel =
         sonataMelHandler?.invoke(monoPcm22050Le) ?: AndroidSonataMel(0u, 128u, ByteArray(0))
+
+    override suspend fun computeClapMelFeatures(pcmMono: List<Float>, sampleRate: UInt): AndroidSonataMel =
+        clapMelHandler?.invoke(pcmMono, sampleRate) ?: AndroidSonataMel(0u, 64u, ByteArray(0))
+
+    override suspend fun saveClapEmbedding(
+        trackId: String,
+        canonicalKey: String,
+        analysis: AndroidClapAnalysis,
+    ) {
+        savedClapEmbeddings[trackId] = analysis
+        savedClapCanonicalKeys[trackId] = canonicalKey
+    }
+
+    override suspend fun getClapEmbedding(trackId: String): AndroidClapAnalysis? =
+        savedClapEmbeddings[trackId]
+
+    override suspend fun finishBeatThisAndVadAnalysis(
+        monoPcm22050Le: ByteArray,
+        beatLogits: List<Float>,
+        downbeatLogits: List<Float>,
+        vadProbs: List<Float>,
+        durationSecs: Double,
+    ): BeatThisVadAnalysisResult =
+        finishBeatThisVadHandler?.invoke() ?: error("finishBeatThisVadHandler not set")
+
+    override suspend fun getDiscoverySeeds(): List<String> = discoverySeeds
+
+    override suspend fun syncDiscoveryCandidates(candidates: List<AndroidTrack>, source: String): UInt {
+        syncedDiscoveryCandidates.add(source to candidates)
+        return candidates.size.toUInt()
+    }
+
+    override suspend fun listPendingDiscoveryItems(limit: UInt): List<PendingDiscoveryRef> =
+        pendingDiscoveryItems.take(limit.toInt())
+
+    override suspend fun listPendingDiscoveryCandidates(limit: UInt): List<String> =
+        pendingDiscoveryCandidates.take(limit.toInt())
+
+    override suspend fun markDiscoveryCandidateResolved(candidateId: String, trackId: String?) {
+        resolvedDiscoveryCandidates.add(candidateId to trackId)
+    }
+
+    override suspend fun recordMixExposureEntries(mixId: String, entries: List<Pair<String, String>>) {
+        recordedMixExposureEntries.add(mixId to entries)
+    }
+
+    override suspend fun recordMixExposure(mixId: String, trackIds: List<String>) {
+        recordedMixExposures.add(mixId to trackIds)
+    }
 
     override suspend fun computeIntroOutroAndRms(
         monoPcm22050Le: ByteArray,
@@ -774,40 +870,6 @@ internal class FakeAutomixGateway : AutomixGateway {
         )
     }
 
-    override suspend fun decodeCadenceOutputs(
-        monoPcm22050Le: ByteArray,
-        melDataLe: ByteArray,
-        melFrames: UInt,
-        vocalActivity50fps: List<Float>,
-        sectionEnergy50fps: List<Float>,
-        camelotProbs: List<Float>,
-        durationSecs: Double,
-        beatLogits50fps: List<Float>,
-        downbeatLogits50fps: List<Float>,
-        tempoProbs: List<Float>,
-        loudnessLufs50fps: List<Float>,
-    ): uniffi.sonata_android.AndroidCadenceDecoded =
-        decodeCadenceHandler?.invoke() ?: error("decodeCadenceHandler not set")
-
-    override suspend fun getCachedMotifAnalysis(
-        trackId: String,
-    ): uniffi.sonata_android.AndroidMotifAnalysis? = savedMotifs[trackId]
-
-    override suspend fun saveMotifAnalysis(
-        trackId: String,
-        analysis: uniffi.sonata_android.AndroidMotifAnalysis,
-    ) {
-        savedMotifs[trackId] = analysis
-    }
-
-    override suspend fun saveMotifAnalysisWithKey(
-        trackId: String,
-        canonicalKey: String,
-        analysis: uniffi.sonata_android.AndroidMotifAnalysis,
-    ) {
-        savedMotifs[trackId] = analysis
-        savedMotifCanonicalKeys[trackId] = canonicalKey
-    }
 }
 
 internal fun makePendingVerification(

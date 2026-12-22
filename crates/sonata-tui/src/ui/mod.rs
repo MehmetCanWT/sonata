@@ -784,28 +784,6 @@ fn render_player_bar(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
                 .add_modifier(Modifier::BOLD),
         ));
     }
-    if app.config.connect_enabled {
-        let conn_txt = if let Some(port) = app.connect_http_port {
-            if !app.connect_paired_devices.is_empty() {
-                format!("◎ {}:{}", s.connect_short, app.connect_paired_devices.len())
-            } else {
-                format!("◎ :{port}")
-            }
-        } else {
-            format!("◎ {}", s.connect_short)
-        };
-        mode_spans.push(Span::styled(" · ", Style::default().fg(app.theme.border)));
-        mode_spans.push(Span::styled(
-            conn_txt,
-            Style::default()
-                .fg(if app.connect_handle.is_some() {
-                    app.theme.success
-                } else {
-                    app.theme.muted
-                })
-                .add_modifier(Modifier::BOLD),
-        ));
-    }
     let modes_line = Line::from(mode_spans);
     let total_mode_w = (modes_line.width() as u16).min(bot_cols[1].width);
     let mut mode_x = bot_cols[1].x + bot_cols[1].width.saturating_sub(total_mode_w) / 2;

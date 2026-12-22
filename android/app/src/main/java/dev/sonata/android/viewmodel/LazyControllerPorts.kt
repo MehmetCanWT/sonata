@@ -68,23 +68,11 @@ internal class LazyVideoModePort(
     override fun startDirectVideoMode(track: AndroidTrack, generation: Long, onFallbackToAudio: () -> Unit) = provider().startDirectVideoMode(track, generation, onFallbackToAudio)
 }
 
-internal class LazyConnectTelemetryPort(
-    private val provider: () -> ConnectTelemetryPort,
-) : ConnectTelemetryPort {
+internal class LazyEcosystemTelemetryPort(
+    private val provider: () -> EcosystemTelemetryPort,
+) : EcosystemTelemetryPort {
     override fun autoDataProvider(): LiveAutoDataProvider = provider().autoDataProvider()
     override fun playAutoMediaId(mediaId: String) = provider().playAutoMediaId(mediaId)
-    override fun isRemoteConnectActive(): Boolean = provider().isRemoteConnectActive()
-    override fun isRemotePlaying(): Boolean = provider().isRemotePlaying()
-    override fun remotePeerName(): String = provider().remotePeerName()
-    override suspend fun transferQueue(tracks: List<AndroidTrack>, startIndex: Int) = provider().transferQueue(tracks, startIndex)
-    override suspend fun remoteNext() = provider().remoteNext()
-    override suspend fun remotePrev() = provider().remotePrev()
-    override suspend fun remoteTogglePlayPause(currentPlaying: Boolean) = provider().remoteTogglePlayPause(currentPlaying)
-    override suspend fun remoteSeekTo(positionMs: Long) = provider().remoteSeekTo(positionMs)
-    override suspend fun remotePause() = provider().remotePause()
-    override fun markPendingRemoteTransfer(trackId: String) = provider().markPendingRemoteTransfer(trackId)
-    override fun syncRemoteQueueIfConnected(updatedQueue: List<AndroidTrack>, queueIndex: Int, playWhenReady: Boolean) =
-        provider().syncRemoteQueueIfConnected(updatedQueue, queueIndex, playWhenReady)
     override fun notifyDiscordSeek() = provider().notifyDiscordSeek()
     override fun dispatchScrobbleNowPlaying(track: AndroidTrack) = provider().dispatchScrobbleNowPlaying(track)
     override fun dispatchScrobbleSubmit(track: AndroidTrack, timestampUnix: ULong) = provider().dispatchScrobbleSubmit(track, timestampUnix)
@@ -143,21 +131,6 @@ internal class LazyPlaybackActionsPort(
     override fun ensureFallbackActiveTrackFromHome(firstTracks: List<AndroidTrack>) = provider().ensureFallbackActiveTrackFromHome(firstTracks)
     override fun scheduleWarmupAndPrefetchFromHome(displayShelves: List<AndroidHomeShelf>) = provider().scheduleWarmupAndPrefetchFromHome(displayShelves)
     override fun fetchLyricsInBackground(track: AndroidTrack) = provider().fetchLyricsInBackground(track)
-    override fun pauseLocalPlaybackForConnect() = provider().pauseLocalPlaybackForConnect()
-    override fun applyRemoteMirroredState(
-        isRemoteConnectActive: Boolean,
-        activeTrack: AndroidTrack?,
-        queue: List<AndroidTrack>,
-        queueIndex: Int,
-        isPlaying: Boolean,
-        streamBadge: String,
-    ) = provider().applyRemoteMirroredState(isRemoteConnectActive, activeTrack, queue, queueIndex, isPlaying, streamBadge)
-    override fun applyLocalRestoredState(
-        activeTrack: AndroidTrack?,
-        queue: List<AndroidTrack>,
-        queueIndex: Int,
-        streamBadge: String,
-    ) = provider().applyLocalRestoredState(activeTrack, queue, queueIndex, streamBadge)
 }
 
 internal class LazyLibraryActionsPort(

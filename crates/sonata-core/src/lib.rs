@@ -12,14 +12,13 @@
 //!    local-only listening statistics.
 //! 4. **Content & Media Discovery** (`lyrics`, `media`, `motion`): multi-source synced lyrics,
 //!    artwork URL resolution/upscaling, and animated cover manifest discovery.
-//! 5. **Ecosystem & Redaction** (`connect`, `scrobble`, `error`, `updater`, `redaction`): Sonata
-//!    Connect LAN protocol types, Last.fm/ListenBrainz scrobbling, typed core errors, release
-//!    update checks, and scrubbing of secrets from logs and diagnostics.
+//! 5. **Ecosystem & Redaction** (`scrobble`, `error`, `updater`, `redaction`): Last.fm/ListenBrainz
+//!    scrobbling, typed core errors, release update checks, and scrubbing of secrets from logs and diagnostics.
 
 pub mod auth;
 pub mod automix;
 pub mod cache;
-pub mod connect;
+pub mod discovery;
 pub mod error;
 pub mod extensions;
 pub mod http;

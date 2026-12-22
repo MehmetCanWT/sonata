@@ -110,7 +110,6 @@ class NativeEngineInstrumentedTest {
                 assertNotNull(vm.ecosystemState.value)
                 assertNotNull(vm.updateState.value)
                 assertNotNull(vm.downloads.value)
-                assertNotNull(vm.connectState.value)
                 assertNotNull(vm.discordStatus.value)
                 assertNotNull(vm.autoDataProvider)
             }

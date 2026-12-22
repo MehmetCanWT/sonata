@@ -101,13 +101,13 @@ export const ru: SiteStrings = {
       },
       {
         title: "Единая экосистема",
-        detail: "Передача воспроизведения по LAN (Sonata Connect с PIN), Android Auto, Wear OS, 3 виджета, Discord RPC, Last.fm и ListenBrainz.",
+        detail: "Android Auto, Wear OS, 3 виджета, Discord RPC, Last.fm и ListenBrainz.",
         tag: "Мульти-устройства",
       },
       {
         title: "Без трекеров и открытый код",
         detail: "Сборки GMS и чистый FOSS, шифрование AndroidKeyStore AES-256-GCM, локальные права 0o600/0o700 и отключаемый счётчик устройств SHA-256.",
-        tag: "GNU GPLv3",
+        tag: "MIT / Apache-2.0",
       },
     ],
   },
@@ -193,18 +193,18 @@ export const ru: SiteStrings = {
       { title: "Без рекламных SDK", detail: "Никакого Firebase, Crashlytics и скрытой телеметрии." },
       { title: "Локальное хранение", detail: "Права 0o600/0o700 и AndroidKeyStore AES-256-GCM на устройстве." },
       { title: "Отключаемый счётчик", detail: "Дедупликация устройств по SHA-256, отключается в Настройках." },
-      { title: "Открытый код GPLv3", detail: "Прозрачный код на Rust, Kotlin и TypeScript." },
+      { title: "Открытый код MIT / Apache-2.0", detail: "Прозрачный код на Rust, Kotlin и TypeScript." },
     ],
     liveCounterLabel: "Активных устройств",
     disclaimer:
       "Sonata — независимый аудиоплеер с открытым исходным кодом, не связанный с Google LLC, YouTube Music, Tidal, Qobuz, Deezer, Spotify AB или JioSaavn.",
     extensionsNotice:
       "Sonata не хранит медиаконтент. Сторонние расширения .sflx устанавливаются исключительно пользователем. Используйте только контент, к которому у вас есть доступ.",
-    licenseLine: "Распространяется под лицензией GPLv3.",
+    licenseLine: "Двойная лицензия MIT или Apache-2.0.",
     links: {
       privacy: "Политика конфиденциальности",
       terms: "Условия использования",
-      license: "Лицензия GPLv3",
+      license: "Лицензия MIT / Apache-2.0",
       localGuide: "Локальные и облачные источники",
       integrations: "Интеграции",
       architecture: "Архитектура",

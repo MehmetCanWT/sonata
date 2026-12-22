@@ -121,7 +121,6 @@ class SessionCoordinatorTest {
         override fun dismissLoginSheet() { loginDismissed += 1 }
         override fun setShowServersSheet(visible: Boolean) = Unit
         override fun setShowStatsScreen(visible: Boolean) = Unit
-        override fun setShowConnectSheet(visible: Boolean) = Unit
         override fun navigateToSearchTab() = Unit
         override fun requestExtensionVerification(
             extensionId: String,

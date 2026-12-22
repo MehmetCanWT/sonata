@@ -110,7 +110,7 @@ settings-local-folder-count = { $count ->
    *[other] 폴더 { $count }개
     }
 settings-local-folder-none = 폴더가 아직 없습니다.
-settings-license-short = GPL-3.0 이상
+settings-license-short = MIT OR Apache-2.0
 settings-theme = 테마
 settings-theme-detail = 애플리케이션 색상 팔레트 선택
 settings-opacity = 불투명도
@@ -543,7 +543,7 @@ settings-version-detail = 현재 실행 중인 Sonata 빌드 버전
 # A nightly's version followed by the shortened hash of the commit it was built from.
 settings-version-commit = { $version } ({ $commit })
 settings-license = 라이선스
-settings-license-detail = GNU 일반 공중 사용 허가서(GPL) 버전 3 이상
+settings-license-detail = MIT OR Apache-2.0
 settings-source = 소스 코드
 settings-source-detail = 이 빌드에 해당하는 소스 코드
 settings-team = ❤️을 담아 만든 사람들
@@ -557,7 +557,7 @@ settings-team-others = { $count ->
 }
 # Under the team, a link to the page about how the project uses AI tools.
 settings-ai = 개발 과정에서 AI를 어떻게 사용하는지 알아보기
-settings-notice = Copyright © 2026 Sonata Contributors. Sonata는 어떠한 보증도 제공하지 않습니다. 본 프로그램은 자유 소프트웨어이며 GNU 일반 공중 사용 허가서(GPL) 버전 3 이상의 조건에 따라 재배포할 수 있습니다. Sonata는 비공식 클라이언트입니다.
+settings-notice = Copyright © 2026 Sonata Contributors. Sonata comes with absolutely no warranty. Dual-licensed under MIT OR Apache-2.0. Sonata is an unofficial client.
 
 # themes
 theme-system = 시스템

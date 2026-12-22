@@ -8,10 +8,9 @@
 //!    and `mpv` exclusive DSP bypass.
 
 use crate::config::{
-    detect_eq_preset, migrate_eq_bands_5_to_10, resolve_builtin_eq_preset_bands,
-    sanitize_audio_device, sanitize_crossfade_secs, sanitize_eq_bands, sanitize_eq_preamp_db,
-    AppConfig, EqPreset, NormalizationMode, DEFAULT_AUDIO_DEVICE, EQ_BAND_COUNT, EQ_MAX_DB,
-    EQ_MIN_DB,
+    detect_eq_preset, resolve_builtin_eq_preset_bands, sanitize_audio_device,
+    sanitize_crossfade_secs, sanitize_eq_bands, sanitize_eq_preamp_db, AppConfig, EqPreset,
+    NormalizationMode, DEFAULT_AUDIO_DEVICE, EQ_BAND_COUNT, EQ_MAX_DB, EQ_MIN_DB,
 };
 use crate::i18n::{strings, AppLanguage};
 use crate::player::mpv::{
@@ -490,47 +489,6 @@ impl AudioDspController {
         }
     }
 
-    /// Resolves Sonata Connect EQ bands from an optional preset name or band array (supporting 5->10 migration).
-    pub fn resolve_connect_eq_bands(
-        &mut self,
-        config: &AppConfig,
-        preset: Option<&str>,
-        bands_db: Option<&[f32]>,
-    ) -> [f32; EQ_BAND_COUNT] {
-        if let Some(raw_preset) = preset.map(str::trim).filter(|p| !p.is_empty()) {
-            if let Some(resolved) = config.resolve_eq_preset_bands(raw_preset) {
-                self.active_eq_preset = Some(
-                    config
-                        .canonical_eq_preset_name(raw_preset)
-                        .unwrap_or_else(|| raw_preset.to_string()),
-                );
-                return resolved;
-            }
-        }
-        if let Some(raw_bands) = bands_db.filter(|b| !b.is_empty()) {
-            self.active_eq_preset = None;
-            return migrate_eq_bands_5_to_10(raw_bands);
-        }
-        sanitize_eq_bands(config.eq_bands_db)
-    }
-
-    /// Pure Connect EQ resolution without mutating controller preset state.
-    pub fn resolve_connect_eq_bands_stateless(
-        config: &AppConfig,
-        preset: Option<&str>,
-        bands_db: Option<&[f32]>,
-    ) -> [f32; EQ_BAND_COUNT] {
-        if let Some(raw_preset) = preset.map(str::trim).filter(|p| !p.is_empty()) {
-            if let Some(resolved) = config.resolve_eq_preset_bands(raw_preset) {
-                return resolved;
-            }
-        }
-        if let Some(raw_bands) = bands_db.filter(|b| !b.is_empty()) {
-            return migrate_eq_bands_5_to_10(raw_bands);
-        }
-        sanitize_eq_bands(config.eq_bands_db)
-    }
-
     /// Applies loudness normalization `mode` and emits `SessionCommand::SetNormalizationMode`.
     pub fn apply_normalization(
         &self,
@@ -916,7 +874,7 @@ mod tests {
     }
 
     #[test]
-    fn custom_eq_presets_save_cycle_delete_and_connect_resolution() {
+    fn custom_eq_presets_save_cycle_and_delete() {
         let mut dsp = AudioDspController::new();
         let mut cfg = AppConfig::default();
 
@@ -960,15 +918,6 @@ mod tests {
         dsp.cycle_eq_preset(&mut cfg, false);
         assert!(dsp.delete_selected_custom_eq_preset(&mut cfg).ok);
         assert!(cfg.custom_eq_presets.is_empty());
-
-        // Connect EQ resolution supports named presets and 5->10 band migration.
-        let bass = dsp.resolve_connect_eq_bands(&cfg, Some("Bass Boost"), None);
-        assert_eq!(bass, EqPreset::BassBoost.bands_db().unwrap());
-        assert_eq!(dsp.active_eq_preset(), Some("Bass Boost"));
-        let migrated =
-            dsp.resolve_connect_eq_bands(&cfg, None, Some(&[18.0, -15.0, 0.0, 2.0, 1.0]));
-        assert_eq!(migrated[0], 12.0);
-        assert!(dsp.active_eq_preset().is_none());
     }
 
     #[test]

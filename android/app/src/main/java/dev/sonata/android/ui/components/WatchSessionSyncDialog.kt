@@ -36,10 +36,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.sonata.android.connect.WearSessionSyncServer
-import dev.sonata.android.connect.WearSyncError
-import dev.sonata.android.connect.WearSyncServerStatus
-import dev.sonata.android.connect.readLocalYtmSessionCookie
+import dev.sonata.android.wear.WearSessionSyncServer
+import dev.sonata.android.wear.WearSyncError
+import dev.sonata.android.wear.WearSyncServerStatus
+import dev.sonata.android.wear.readLocalYtmSessionCookie
 import dev.sonata.android.data.AppLanguage
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.i18n.resolveWearStrings
@@ -55,10 +55,6 @@ import kotlinx.coroutines.withContext
 @Composable
 fun WatchSessionSyncDialog(
     appLanguage: AppLanguage,
-    hostDeviceId: String = "",
-    hostDeviceName: String = "",
-    prepareConnectHostPort: () -> Int = { 0 },
-    onPeerPaired: (peerDeviceId: String, peerDeviceName: String, sharedSecret: String) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -71,16 +67,10 @@ fun WatchSessionSyncDialog(
 
     LaunchedEffect(sessionSeed) {
         val cookie = withContext(Dispatchers.IO) { readLocalYtmSessionCookie(context) }
-        val connectPort = withContext(Dispatchers.IO) { prepareConnectHostPort() }
-        val resolvedName = hostDeviceName.trim().ifEmpty {
-            android.os.Build.MODEL?.takeIf { it.isNotBlank() } ?: "Sonata Android"
-        }
+        val resolvedName = android.os.Build.MODEL?.takeIf { it.isNotBlank() } ?: "Sonata Android"
         server.start(
             cookieHeader = cookie.orEmpty(),
             deviceName = resolvedName,
-            hostDeviceId = hostDeviceId,
-            hostConnectPort = connectPort,
-            onPeerPaired = onPeerPaired,
         )
     }
 

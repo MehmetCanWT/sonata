@@ -64,8 +64,9 @@ pub(crate) enum SettingsRow {
     GaplessPlayback,
     Crossfade,
     Automix,
-    MotifModel,
-    VerseModel,
+    ClapModel,
+    Discovery,
+    HfAutoUpdate,
     ModelsStatus,
     SleepTimer,
     Normalization,
@@ -92,8 +93,6 @@ pub(crate) enum SettingsRow {
     LastFm,
     ListenBrainz,
     ListeningStats,
-    Connect,
-    ConnectName,
     BrowserSession,
     VersionUpdates,
     Extensions,
@@ -466,26 +465,36 @@ pub(crate) fn build_settings_entries(app: &App) -> Vec<SettingEntry> {
         category: SettingsCategory::Audio,
         section: None,
         label: s.automix,
-        description: s.cadence_model_desc,
+        description: s.beat_this_model_desc,
         value: SettingValueKind::Toggle(app.config.automix_enabled, s.enabled, s.disabled),
         adjustable: true,
     });
     all.push(SettingEntry {
-        row: SettingsRow::MotifModel,
+        row: SettingsRow::ClapModel,
         category: SettingsCategory::Audio,
         section: None,
-        label: s.motif_model_name,
-        description: s.motif_model_desc,
-        value: SettingValueKind::Toggle(app.config.motif_enabled, s.enabled, s.disabled),
+        label: "CLAP Audio Embeddings",
+        description: "On-device 512-D LAION CLAP embeddings for taste clustering and similarity.",
+        value: SettingValueKind::Toggle(app.config.clap_enabled, s.enabled, s.disabled),
         adjustable: true,
     });
     all.push(SettingEntry {
-        row: SettingsRow::VerseModel,
+        row: SettingsRow::Discovery,
         category: SettingsCategory::Audio,
         section: None,
-        label: s.verse_model_name,
-        description: s.verse_model_desc,
-        value: SettingValueKind::Toggle(app.config.verse_enabled, s.enabled, s.disabled),
+        label: "Music Discovery",
+        description: "Taste-driven seed discovery via ListenBrainz and Last.fm similarity graphs.",
+        value: SettingValueKind::Toggle(app.config.discovery_enabled, s.enabled, s.disabled),
+        adjustable: true,
+    });
+    all.push(SettingEntry {
+        row: SettingsRow::HfAutoUpdate,
+        category: SettingsCategory::Audio,
+        section: None,
+        label: "HF Auto-Update Models",
+        description:
+            "Automatically fetch updated CLAP, BeatThis, and SileroVAD weights from Hugging Face.",
+        value: SettingValueKind::Toggle(app.config.hf_auto_update_models, s.enabled, s.disabled),
         adjustable: true,
     });
     all.push(SettingEntry {
@@ -493,26 +502,48 @@ pub(crate) fn build_settings_entries(app: &App) -> Vec<SettingEntry> {
         category: SettingsCategory::Audio,
         section: None,
         label: s.models_status_title,
-        description: s.automix_models_label,
+        description: "Press Enter to check/update Hugging Face ONNX models now.",
         value: SettingValueKind::Text({
-            use sonata_core::automix::SonataModelKind;
-            let st = app.automix_service.models_status();
-            let (m_cnt, c_cnt, v_cnt) = app.automix_service.cached_analysis_counts();
-            let badge = |kind: SonataModelKind| if st.is_verified(kind) { "✓" } else { "✗" };
-            let health = format!(
-                "Motif {} ({m_cnt}) · Cadence {} ({c_cnt}) · Verse {} ({v_cnt})",
-                badge(SonataModelKind::Motif),
-                badge(SonataModelKind::Cadence),
-                badge(SonataModelKind::Verse),
-            );
-            if st.all_verified {
-                let mb = format!("{:.1}", st.total_bytes as f64 / (1024.0 * 1024.0));
-                format!("{health} · {mb}M")
+            use sonata_core::automix::{inspect_sonata_models_status, SonataModelKind};
+            if app.hf_sync_inflight {
+                "Syncing Hugging Face models...".to_string()
             } else {
-                health
+                let st = inspect_sonata_models_status(app.automix_service.models_dir(), false);
+                let clap_cnt = app
+                    .cache_db
+                    .as_ref()
+                    .and_then(|db| db.count_clap_embeddings().ok())
+                    .unwrap_or(0);
+                let badge =
+                    |kind: SonataModelKind| if st.is_verified(kind) { "✓" } else { "✗" };
+                let health = format!(
+                    "CLAP {} ({clap_cnt}) · BeatThis {} · SileroVAD {}",
+                    badge(SonataModelKind::ClapAudio),
+                    badge(SonataModelKind::BeatThis),
+                    badge(SonataModelKind::SileroVad),
+                );
+                let base = if st.all_verified {
+                    let mb = format!("{:.1}", st.total_bytes as f64 / (1024.0 * 1024.0));
+                    format!("{health} · {mb}M")
+                } else {
+                    health
+                };
+                let mut parts = vec![base];
+                if app.discovery_sync_inflight {
+                    parts.push("Discovery syncing...".to_string());
+                } else {
+                    parts.push(format!("Discovery {}", app.discovery_candidate_count));
+                }
+                if let Some(summary) = &app.hf_last_sync_summary {
+                    parts.push(summary.clone());
+                }
+                if let Some(summary) = &app.discovery_last_sync_summary {
+                    parts.push(summary.clone());
+                }
+                parts.join(" · ")
             }
         }),
-        adjustable: false,
+        adjustable: true,
     });
     all.push(SettingEntry {
         row: SettingsRow::PlaybackSpeed,
@@ -747,62 +778,34 @@ pub(crate) fn build_settings_entries(app: &App) -> Vec<SettingEntry> {
         label: s.listening_stats,
         description: s.listening_stats_desc,
         value: SettingValueKind::Text({
-            let base = format!(
+            let mut base = format!(
                 "{} {} · {}{}",
                 app.stats_summary.total_plays,
                 s.total_plays,
                 app.stats_summary.total_minutes,
                 s.min_short
             );
-            if let Some(ref taste) = app.taste_profile {
-                let top_mood = taste
-                    .top_moods
-                    .first()
-                    .filter(|(_, score)| *score > 0.0)
-                    .map(|(lbl, _)| lbl.as_str());
-                let top_genre = taste
-                    .top_genres
-                    .first()
-                    .filter(|(_, score)| *score > 0.0)
-                    .map(|(lbl, _)| lbl.replace('_', " "));
-                match (top_mood, top_genre) {
-                    (Some(m), Some(g)) => format!("{base} · {m}/{g}"),
-                    (Some(m), None) => format!("{base} · {m}"),
-                    (None, Some(g)) => format!("{base} · {g}"),
-                    (None, None) => base,
-                }
-            } else {
-                base
+            if app.discovery_candidate_count > 0 {
+                base.push_str(&format!(" · {} disc", app.discovery_candidate_count));
             }
+            if !app.personal_mixes.is_empty() {
+                base.push_str(&format!(" · {} mixes", app.personal_mixes.len()));
+            }
+            if let Some(ref taste) = app.taste_clusters {
+                if taste.cluster_count > 0 || taste.total_samples > 0 {
+                    base.push_str(&format!(
+                        " · {}c ({})",
+                        taste.cluster_count, taste.total_samples
+                    ));
+                }
+                if let Some((mood, _)) = taste.top_moods.first().filter(|(_, score)| *score > 0.0) {
+                    base.push_str(&format!(" · {mood}"));
+                }
+            }
+            base
         }),
         adjustable: true,
     });
-    all.push(SettingEntry {
-        row: SettingsRow::Connect,
-        category: SettingsCategory::System,
-        section: None,
-        label: s.sonata_connect,
-        description: s.sonata_connect_desc,
-        value: SettingValueKind::Text(if !app.config.connect_enabled {
-            s.disabled.to_string()
-        } else {
-            let pin = app.connect_pin.as_deref().unwrap_or("------");
-            let port = app.connect_http_port.unwrap_or(0);
-            format!("PIN {pin} (:{port})")
-        }),
-        adjustable: true,
-    });
-    if app.config.connect_enabled {
-        all.push(SettingEntry {
-            row: SettingsRow::ConnectName,
-            category: SettingsCategory::System,
-            section: None,
-            label: s.connect_device_name,
-            description: s.sonata_connect_desc,
-            value: SettingValueKind::Text(app.config.effective_connect_device_name().to_string()),
-            adjustable: true,
-        });
-    }
     all.push(SettingEntry {
         row: SettingsRow::Extensions,
         category: SettingsCategory::System,
