@@ -2015,7 +2015,14 @@ impl App {
             std::time::Duration::from_secs_f32(1.0 / self.anim_fps.clamp(8.0, 24.0));
         if self.last_anim_step.elapsed() >= step_interval {
             self.anim_art_idx = (self.anim_art_idx + 1) % self.anim_art_frames.len();
-            self.last_anim_step = Instant::now();
+            let now = Instant::now();
+            let next_step = self.last_anim_step + step_interval;
+            self.last_anim_step =
+                if now.saturating_duration_since(next_step) > step_interval.saturating_mul(2) {
+                    now
+                } else {
+                    next_step
+                };
             return true;
         }
         false
@@ -2051,9 +2058,6 @@ impl App {
                         || self.lyrics_changed_at.elapsed() < Duration::from_millis(320);
                 }
             }
-        }
-        if self.tick_animated_artwork() {
-            visual_dirty = true;
         }
         visual_dirty
     }
@@ -2508,6 +2512,40 @@ mod tests {
         app.last_anim_step = Instant::now() - Duration::from_secs(1);
         assert!(app.tick_animated_artwork());
         assert_eq!(app.anim_art_idx, 0);
+    }
+
+    #[tokio::test]
+    async fn tick_playback_does_not_advance_animated_artwork() {
+        use std::time::{Duration, Instant};
+
+        let (mut app, _srx, _arx) = App::new_for_test(AppConfig::default());
+        app.playback.paused = false;
+        app.playback.loading_track = false;
+        app.playback.position_secs = 1.1;
+        app.playback.queue = vec![Track {
+            id: "test-track-anim-1".to_string(),
+            title: "Test Anim".to_string(),
+            artist: "Test Artist".to_string(),
+            album: "Test Album".to_string(),
+            album_id: None,
+            duration_secs: Some(120),
+            thumbnail_url: None,
+            source: sonata_core::providers::ProviderSource::YouTubeMusic,
+            audio_badge: None,
+            set_video_id: None,
+            liked: false,
+            is_explicit: false,
+        }];
+        app.playback.current_index = Some(0);
+        app.anim_art_frames = vec![(None, vec![1]), (None, vec![2])];
+        app.anim_art_idx = 0;
+        app.anim_fps = 24.0;
+        app.last_anim_step = Instant::now() - Duration::from_secs(1);
+
+        let _ = app.tick_playback();
+        assert_eq!(app.anim_art_idx, 0);
+        assert!(app.tick_animated_artwork());
+        assert_eq!(app.anim_art_idx, 1);
     }
 
     #[tokio::test]

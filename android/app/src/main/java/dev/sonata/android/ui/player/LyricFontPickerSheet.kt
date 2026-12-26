@@ -6,6 +6,8 @@
  * & download, local `.ttf`/`.otf` document import persisted in `filesDir/fonts/`, deletion,
  * and live lyric sample preview cards.
  */
+@file:Suppress("DEPRECATION") // Preserve stable Compose/Media3/Android API signatures
+
 package dev.sonata.android.ui.player
 
 import android.net.Uri

@@ -534,3 +534,85 @@ async fn settings_models_status_reports_per_model_health_and_cached_counts() {
         _ => panic!("expected text value for ListeningStats"),
     }
 }
+
+#[tokio::test]
+async fn personal_mixes_modal_renders_list_and_tracks() {
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    use sonata_core::mixes::{MixKind, MixReason, MixSnapshot, MixTrack};
+    use sonata_core::providers::{ProviderSource, Track};
+    use sonata_runtime::config::AppConfig;
+
+    let render_mixes = |app: &mut crate::app::App, w: u16, h: u16| -> String {
+        let mut term = Terminal::new(TestBackend::new(w, h)).expect("terminal");
+        term.draw(|f| super::render(f, f.area(), app))
+            .expect("draw personal mixes");
+        (0..h)
+            .map(|y| {
+                (0..w)
+                    .map(|x| term.backend().buffer()[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    let (mut app, _srx, _arx) = crate::app::App::new_for_test(AppConfig::default());
+    let track = Track {
+        id: "test-mix-track-1".to_string(),
+        title: "Test Mix Song".to_string(),
+        artist: "Test Mix Artist".to_string(),
+        album: "Test Mix Album".to_string(),
+        duration_secs: Some(200),
+        thumbnail_url: None,
+        source: ProviderSource::YouTubeMusic,
+        audio_badge: None,
+        set_video_id: None,
+        liked: false,
+        album_id: None,
+        is_explicit: false,
+    };
+    app.personal_mixes = vec![MixSnapshot {
+        id: "mix-on-repeat".to_string(),
+        kind: MixKind::OnRepeat,
+        title: "On Repeat".to_string(),
+        subtitle: "Your synthetic mix".to_string(),
+        seed: 42,
+        config_version: 1,
+        generated_at_unix: 1000,
+        is_personalized: true,
+        skipped_missing_count: 0,
+        used_clap_count: 1,
+        used_listening_events: 5,
+        tracks: vec![MixTrack {
+            track,
+            score: 1.0,
+            reason: MixReason::PlayedRecently { count: 3, days: 7 },
+            cluster_id: None,
+        }],
+    }];
+
+    app.modal = crate::app::ActiveModal::PersonalMixes {
+        selected: 0,
+        open_mix_idx: None,
+        track_cursor: 0,
+    };
+    let list_screen = render_mixes(&mut app, 100, 28);
+    assert!(list_screen.contains("On Repeat"), "got:\n{list_screen}");
+    assert!(list_screen.contains("CLAP"), "got:\n{list_screen}");
+
+    app.modal = crate::app::ActiveModal::PersonalMixes {
+        selected: 0,
+        open_mix_idx: Some(0),
+        track_cursor: 0,
+    };
+    let tracks_screen = render_mixes(&mut app, 100, 28);
+    assert!(
+        tracks_screen.contains("Test Mix Song"),
+        "got:\n{tracks_screen}"
+    );
+    assert!(
+        tracks_screen.contains("Test Mix Artist"),
+        "got:\n{tracks_screen}"
+    );
+}

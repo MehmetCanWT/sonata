@@ -12,6 +12,7 @@ import dev.sonata.android.data.MediaStreamGateway
 import dev.sonata.android.data.PersonalStatsGateway
 import dev.sonata.android.data.ServersGateway
 import dev.sonata.android.data.SonataEngineGateway
+import dev.sonata.android.data.SonataThumbnailInterceptor
 import dev.sonata.android.data.runSuspendCatching
 import dev.sonata.android.ui.i18n.SonataStrings
 import kotlinx.coroutines.CompletableDeferred
@@ -31,6 +32,13 @@ import uniffi.sonata_android.AndroidTidalDeviceAuthPollOutcome
 import uniffi.sonata_android.AndroidTidalDeviceAuthSession
 import uniffi.sonata_android.AndroidTidalPkceAuthStart
 
+internal data class AuthUiSnapshot(
+    val signedIn: Boolean = false,
+    val activeProvider: AndroidCatalogProvider = AndroidCatalogProvider.YOU_TUBE_MUSIC,
+    val accountName: String = "",
+    val accountAvatarUrl: String = "",
+)
+
 internal class AuthAndEngineController(
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -40,6 +48,8 @@ internal class AuthAndEngineController(
     private val onEnsureBootstrap: () -> Unit,
     private val navigationPort: NavigationUiPort,
     private val sessionCoordinatorProvider: () -> SessionCoordinator,
+    initialSnapshot: AuthUiSnapshot = AuthUiSnapshot(),
+    private val onPersistSnapshot: (AuthUiSnapshot) -> Unit = {},
 ) : EngineAccess, SessionAuthTarget {
     private val engineLock = Any()
     @Volatile
@@ -50,8 +60,36 @@ internal class AuthAndEngineController(
     @Volatile
     private var bootstrapRunning: Boolean = false
 
-    private val _authState = MutableStateFlow(AuthUiState())
+    private val _authState = MutableStateFlow(
+        AuthUiState(
+            authInitialized = false,
+            signedIn = initialSnapshot.signedIn,
+            activeProvider = initialSnapshot.activeProvider,
+            capabilities = defaultCapabilitiesFor(initialSnapshot.activeProvider),
+            accountProfile = if (initialSnapshot.signedIn && initialSnapshot.accountName.isNotBlank()) {
+                AndroidAccountProfile(
+                    name = initialSnapshot.accountName,
+                    email = null,
+                    handle = null,
+                    avatarUrl = initialSnapshot.accountAvatarUrl.takeIf { it.isNotBlank() },
+                )
+            } else {
+                null
+            },
+        ),
+    )
     val authState: StateFlow<AuthUiState> = _authState.asStateFlow()
+
+    private fun persistCurrentAuthSnapshot(state: AuthUiState) {
+        onPersistSnapshot(
+            AuthUiSnapshot(
+                signedIn = state.signedIn,
+                activeProvider = state.activeProvider,
+                accountName = state.accountProfile?.name.orEmpty(),
+                accountAvatarUrl = state.accountProfile?.avatarUrl.orEmpty(),
+            ),
+        )
+    }
 
     override fun ensureBootstrapIfNeeded() = onEnsureBootstrap()
 
@@ -71,6 +109,7 @@ internal class AuthAndEngineController(
         synchronized(engineLock) {
             deferred.complete(engine)
         }
+        SonataThumbnailInterceptor.onEngineReady()
     }
 
     fun markBootstrapFailed(deferred: CompletableDeferred<SonataEngineGateway>, err: Throwable) {
@@ -138,6 +177,7 @@ internal class AuthAndEngineController(
                 capabilities = caps,
             )
         }
+        persistCurrentAuthSnapshot(_authState.value)
     }
 
     fun applyProviderState(providerState: AndroidActiveProviderState) {
@@ -152,6 +192,7 @@ internal class AuthAndEngineController(
                 capabilities = providerState.capabilities,
             )
         }
+        persistCurrentAuthSnapshot(_authState.value)
     }
 
     fun setLoginSheetProvider(provider: AndroidCatalogProvider) {
@@ -424,6 +465,9 @@ internal class AuthAndEngineController(
             }
             if (nextState != null) {
                 applyProviderState(nextState)
+            } else if (wasActive) {
+                _authState.update { it.copy(signedIn = false, accountProfile = null) }
+                persistCurrentAuthSnapshot(_authState.value)
             }
             statusEmitter(stringsProvider().signedOutStatus)
             if (wasActive) {

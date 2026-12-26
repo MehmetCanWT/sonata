@@ -276,8 +276,8 @@ internal object PlaybackSessionStore {
     fun clear(file: File) {
         synchronized(ioLock) {
             val tmp = File(file.parentFile, "${file.name}.tmp")
-            runCatching { tmp.delete() }
-            runCatching { file.delete() }
+            dev.sonata.android.data.runCatchingUnit { tmp.delete() }
+            dev.sonata.android.data.runCatchingUnit { file.delete() }
         }
     }
 
@@ -294,7 +294,7 @@ internal object PlaybackSessionStore {
                 tmp.delete()
             }
         }.onFailure {
-            runCatching { tmp.delete() }
+            dev.sonata.android.data.runCatchingUnit { tmp.delete() }
         }
     }
 }

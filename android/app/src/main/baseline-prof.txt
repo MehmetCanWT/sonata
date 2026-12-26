@@ -1,0 +1,18 @@
+# Sonata Android Baseline Profile rules for hot startup, navigation, cache, and UniFFI paths.
+HSPLdev/sonata/android/MainActivity;-><init>()V
+HSPLdev/sonata/android/MainActivity;->onCreate(Landroid/os/Bundle;)V
+HSPLdev/sonata/android/SonataViewModel;-><init>(Landroid/app/Application;)V
+HSPLdev/sonata/android/PlaybackService;->onCreate()V
+HSPLdev/sonata/android/data/SonataPreferences;-><init>(Landroid/content/Context;Ldev/sonata/android/data/SecretCipher;)V
+HSPLdev/sonata/android/data/SonataPreferences;->ensureLoadedState()Ldev/sonata/android/data/SonataSettingsState;
+HSPLdev/sonata/android/data/PageCacheStore;->getInstance(Landroid/content/Context;)Ldev/sonata/android/data/PageCacheStore;
+HSPLdev/sonata/android/data/PageCacheStore;->get(Ljava/lang/String;Ldev/sonata/android/data/PageCacheKind;)Ldev/sonata/android/data/PageCacheEntry;
+HSPLdev/sonata/android/data/HomeFeedSwrCache;-><init>(Landroid/content/Context;)V
+HSPLdev/sonata/android/data/CacheBudgetManager;->allocate(I)Ldev/sonata/android/data/CacheBudgetAllocation;
+HSPLdev/sonata/android/data/SonataThumbnailInterceptor;->intercept(Lcoil3/intercept/Interceptor$Chain;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+HSPLdev/sonata/android/viewmodel/AuthAndEngineController;-><clinit>()V
+HSPLdev/sonata/android/viewmodel/LibraryAndPlaylistsController;-><clinit>()V
+HSPLdev/sonata/android/viewmodel/SearchAndExploreController;-><clinit>()V
+HSPLdev/sonata/android/viewmodel/PlaybackQueueController;-><clinit>()V
+HSPLdev/sonata/android/ui/SonataDesignSystemKt;-><clinit>()V
+HSPLuniffi/sonata_android/SonataAndroidEngine;-><init>(Ljava/lang/String;Ljava/lang/String;)V

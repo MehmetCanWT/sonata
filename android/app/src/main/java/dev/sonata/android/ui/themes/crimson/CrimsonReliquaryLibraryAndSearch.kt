@@ -422,7 +422,7 @@ internal fun CrimsonLibraryScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     items(libraryArtists, key = { "ca_${it.title}" }) { card ->
-                        val artUrl = remember(card.thumbnailUrl) { card.thumbnailUrl.artworkAt(CARD_ART_PX) }
+                        val artUrl = remember(card.id, card.thumbnailUrl) { card.effectiveArtworkAt(CARD_ART_PX) }
                         val artReq = rememberArtworkRequest(artUrl, 240, 240)
                         Column(
                             modifier = Modifier

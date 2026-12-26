@@ -15,72 +15,77 @@ export function Footer({ t, userStats }: FooterProps) {
     { label: t.footer.links.privacy, href: `${REPO}/blob/main/docs/PRIVACY.md` },
     { label: t.footer.links.terms, href: `${REPO}/blob/main/docs/TERMS.md` },
     { label: t.footer.links.license, href: `${REPO}#license` },
-    { label: t.footer.links.localGuide, href: `${REPO}/blob/main/docs/local-and-cloud-sources.md` },
+    {
+      label: t.footer.links.localGuide,
+      href: `${REPO}/blob/main/docs/local-and-cloud-sources.md`,
+    },
     { label: t.footer.links.integrations, href: `${REPO}/blob/main/docs/integrations.md` },
     { label: t.footer.links.architecture, href: `${REPO}/blob/main/docs/architecture.md` },
     { label: t.footer.links.releases, href: `${REPO}/releases` },
   ];
 
   return (
-    <footer id="privacy" className="border-t border-border bg-background py-16 lg:py-20">
+    <footer
+      id="privacy"
+      className="border-t border-border bg-[var(--surface-low)]/40 py-18 lg:py-22"
+    >
       <div className="mx-auto flex w-full max-w-6xl flex-col gap-10 px-6">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <h2 className="text-xl font-bold tracking-tight text-foreground sm:text-2xl">
+        <div className="flex flex-wrap items-baseline justify-between gap-4">
+          <h2 className="type-heading font-bold text-foreground">
             {t.footer.privacyHeading}
           </h2>
 
           {userStats && userStats.totalUsers >= 0 && (
-            <div className="inline-flex items-center gap-2.5 rounded-full border border-border bg-card px-3.5 py-1.5 font-mono text-xs text-muted-foreground tabular-nums">
-              <span className="size-2 rounded-full bg-emerald" aria-hidden="true" />
-              <span>{t.footer.liveCounterLabel}:</span>
+            <p className="type-sm text-muted-foreground tabular-nums">
+              {t.footer.liveCounterLabel}:{" "}
               <span className="font-semibold text-foreground">
                 {userStats.totalUsers.toLocaleString()}
               </span>
               {userStats.byFlavor && (
                 <span className="hidden sm:inline">
+                  {" "}
                   (GMS {userStats.byFlavor.gms.toLocaleString()} / FOSS{" "}
                   {userStats.byFlavor.foss.toLocaleString()})
                 </span>
               )}
-            </div>
+            </p>
           )}
         </div>
 
-        {/* 4 compact privacy guarantees */}
-        <div className="grid gap-6 border-y border-border py-6 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid gap-8 border-y border-border py-8 sm:grid-cols-2 lg:grid-cols-4">
           {t.footer.privacyItems.map((item) => (
-            <div key={item.title} className="flex flex-col gap-1">
-              <h3 className="text-sm font-semibold text-foreground">{item.title}</h3>
-              <p className="text-xs leading-relaxed text-muted-foreground">{item.detail}</p>
+            <div key={item.title} className="flex flex-col gap-1.5">
+              <h3 className="type-sm font-semibold text-foreground">
+                {item.title}
+              </h3>
+              <p className="type-sm text-muted-foreground">{item.detail}</p>
             </div>
           ))}
         </div>
 
-        {/* Concise disclaimer + links */}
-        <div className="grid gap-6 lg:grid-cols-12">
-          <div className="flex flex-col gap-2.5 text-xs leading-relaxed text-muted-foreground lg:col-span-7">
-            <p>{t.footer.disclaimer}</p>
-            <p>{t.footer.extensionsNotice}</p>
+        <div className="grid gap-8 lg:grid-cols-12">
+          <div className="type-sm flex flex-col gap-2.5 text-muted-foreground lg:col-span-7">
+            <p className="max-w-[65ch]">{t.footer.disclaimer}</p>
+            <p className="max-w-[65ch]">{t.footer.extensionsNotice}</p>
           </div>
 
-          <div className="flex flex-wrap items-start gap-x-5 gap-y-2 lg:col-span-5 lg:justify-end">
+          <div className="flex flex-wrap items-start gap-x-5 gap-y-2.5 lg:col-span-5 lg:justify-end">
             {legalLinks.map((link) => (
               <a
                 key={link.href}
                 href={link.href}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                className="type-sm inline-flex items-center gap-1 font-medium text-muted-foreground transition-colors duration-150 hover:text-foreground"
               >
                 {link.label}
-                <ArrowUpRight className="size-3" />
+                <ArrowUpRight className="size-3.5" aria-hidden="true" />
               </a>
             ))}
           </div>
         </div>
 
-        {/* Bottom brand & license row */}
-        <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border pt-6 text-xs text-muted-foreground">
+        <div className="type-sm flex flex-wrap items-center justify-between gap-4 border-t border-border pt-6 text-muted-foreground">
           <div className="flex items-center gap-2.5">
             <img
               src="./media/sonata-icon.webp"
@@ -92,19 +97,19 @@ export function Footer({ t, userStats }: FooterProps) {
             />
             <span className="font-semibold text-foreground">{t.brandName}</span>
             <LosslessWaveIcon size={15} className="text-muted-foreground" />
-            <span>·</span>
+            <span aria-hidden="true">·</span>
             <span>{t.footer.licenseLine}</span>
           </div>
-          <div className="flex items-center gap-3">
-            <RustIcon size={15} />
+          <div className="flex items-center gap-4">
+            <RustIcon size={16} />
             <a
               href={REPO}
               target="_blank"
               rel="noopener noreferrer"
               aria-label="GitHub"
-              className="text-muted-foreground transition-colors hover:text-foreground"
+              className="inline-flex min-h-9 min-w-9 items-center justify-center rounded-full text-muted-foreground transition-colors duration-150 hover:text-foreground"
             >
-              <GitHubIcon size={15} />
+              <GitHubIcon size={16} />
             </a>
           </div>
         </div>

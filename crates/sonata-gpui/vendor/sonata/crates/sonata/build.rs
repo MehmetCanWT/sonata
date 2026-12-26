@@ -23,6 +23,7 @@ const ARTWORK: &[&str] = &[
 
 fn main() {
     fonts();
+    mixes();
     artwork();
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
@@ -49,6 +50,16 @@ fn fonts() {
     let out = PathBuf::from(env::var("OUT_DIR").expect("cargo sets the output")).join("fonts.rs");
     fs::write(&out, source).expect("cannot write the font registry");
     println!("cargo:rerun-if-changed=build.rs");
+}
+
+fn mixes() {
+    let assets = workspace().join("assets/mixes");
+    let covers = embed::folder(&assets, "webp");
+    let embedded = embed::embedded(&covers, |item| format!("mixes/{}.webp", item.name));
+    let source = format!("const MIXES: &[(&str, &[u8])] = {embedded};\n");
+
+    let out = PathBuf::from(env::var("OUT_DIR").expect("cargo sets the output")).join("mixes.rs");
+    fs::write(&out, source).expect("cannot write the mix cover registry");
 }
 
 /// Stages the artwork into `OUT_DIR`, where `artwork!` embeds it from. Embedding the copies instead

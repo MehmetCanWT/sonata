@@ -277,27 +277,36 @@ fn redirect_tui_diagnostics() -> io::Result<()> {
     Ok(())
 }
 
-fn fallback_protocol_for_env(
-    term: &str,
-    term_program: &str,
+#[derive(Clone, Copy)]
+struct TerminalEnv<'a> {
+    term: &'a str,
+    term_program: &'a str,
     has_kitty_window_id: bool,
     has_ghostty_resources: bool,
-) -> Option<ProtocolType> {
-    let term_lower = term.to_ascii_lowercase();
-    let prog_lower = term_program.to_ascii_lowercase();
+    has_wezterm_env: bool,
+    has_konsole_version: bool,
+}
+
+fn fallback_protocol_for_env(env: TerminalEnv<'_>) -> Option<ProtocolType> {
+    let term_lower = env.term.to_ascii_lowercase();
+    let prog_lower = env.term_program.to_ascii_lowercase();
     if term_lower.contains("ghostty")
         || prog_lower.contains("ghostty")
-        || has_ghostty_resources
+        || env.has_ghostty_resources
         || term_lower.contains("kitty")
-        || has_kitty_window_id
+        || env.has_kitty_window_id
+        || env.has_konsole_version
     {
         Some(ProtocolType::Kitty)
     } else if prog_lower.contains("iterm")
         || term_lower.contains("iterm")
         || prog_lower.contains("wezterm")
         || term_lower.contains("wezterm")
+        || env.has_wezterm_env
     {
         Some(ProtocolType::Iterm2)
+    } else if term_lower.starts_with("foot") {
+        Some(ProtocolType::Sixel)
     } else {
         None
     }
@@ -305,10 +314,7 @@ fn fallback_protocol_for_env(
 
 fn resolve_picker_protocol(
     detected: ProtocolType,
-    term: &str,
-    term_program: &str,
-    has_kitty_window_id: bool,
-    has_ghostty_resources: bool,
+    env: TerminalEnv<'_>,
     in_tmux: bool,
     tmux_passthrough: bool,
 ) -> ProtocolType {
@@ -322,12 +328,7 @@ fn resolve_picker_protocol(
         };
     }
     if detected == ProtocolType::Halfblocks {
-        if let Some(proto) = fallback_protocol_for_env(
-            term,
-            term_program,
-            has_kitty_window_id,
-            has_ghostty_resources,
-        ) {
+        if let Some(proto) = fallback_protocol_for_env(env) {
             return proto;
         }
     }
@@ -356,14 +357,21 @@ fn detect_picker() -> Picker {
         .unwrap_or_default();
     let has_kitty = std::env::var_os("KITTY_WINDOW_ID").is_some_and(|v| !v.is_empty());
     let has_ghostty = std::env::var_os("GHOSTTY_RESOURCES_DIR").is_some_and(|v| !v.is_empty());
+    let has_wezterm = std::env::var_os("WEZTERM_PANE").is_some_and(|v| !v.is_empty())
+        || std::env::var_os("WEZTERM_EXECUTABLE").is_some_and(|v| !v.is_empty());
+    let has_konsole = std::env::var_os("KONSOLE_VERSION").is_some_and(|v| !v.is_empty());
     let in_tmux = is_inside_tmux();
     let tmux_passthrough = in_tmux && tmux_allows_passthrough();
     let resolved = resolve_picker_protocol(
         picker.protocol_type(),
-        &term,
-        &prog,
-        has_kitty,
-        has_ghostty,
+        TerminalEnv {
+            term: &term,
+            term_program: &prog,
+            has_kitty_window_id: has_kitty,
+            has_ghostty_resources: has_ghostty,
+            has_wezterm_env: has_wezterm,
+            has_konsole_version: has_konsole,
+        },
         in_tmux,
         tmux_passthrough,
     );
@@ -676,7 +684,8 @@ async fn main() -> Result<()> {
                 }
                 _ = fast_tick.tick(), if needs_fast_tick => {
                     let playback_dirty = if playing { app.tick_playback() } else { false };
-                    let art_dirty = if !playing { app.tick_animated_artwork() } else { false };
+                    app.pump_kitty_motion_uploads(3);
+                    let art_dirty = app.tick_animated_artwork();
                     if playback_dirty || art_dirty || app.fx.is_running() || app.is_lyrics_scrolling() {
                         if !draw_frame(&mut term_guard, &mut app) {
                             break;
@@ -800,48 +809,116 @@ async fn main() -> Result<()> {
 mod tests {
     use super::{
         fallback_protocol_for_env, parse_tmux_allow_passthrough, resolve_picker_protocol,
-        wrap_tmux_passthrough, ProtocolType,
+        wrap_tmux_passthrough, ProtocolType, TerminalEnv,
     };
 
+    fn test_env<'a>(
+        term: &'a str,
+        term_program: &'a str,
+        has_kitty_window_id: bool,
+        has_ghostty_resources: bool,
+        has_wezterm_env: bool,
+        has_konsole_version: bool,
+    ) -> TerminalEnv<'a> {
+        TerminalEnv {
+            term,
+            term_program,
+            has_kitty_window_id,
+            has_ghostty_resources,
+            has_wezterm_env,
+            has_konsole_version,
+        }
+    }
+
     #[test]
-    fn fallback_protocol_for_env_detects_kitty_ghostty_iterm2_wezterm_and_plain() {
+    fn fallback_protocol_for_env_detects_kitty_ghostty_iterm2_wezterm_konsole_foot_and_plain() {
         assert_eq!(
-            fallback_protocol_for_env("xterm-ghostty", "", false, false),
+            fallback_protocol_for_env(test_env("xterm-ghostty", "", false, false, false, false)),
             Some(ProtocolType::Kitty)
         );
         assert_eq!(
-            fallback_protocol_for_env("xterm-256color", "ghostty", false, false),
+            fallback_protocol_for_env(test_env(
+                "xterm-256color",
+                "ghostty",
+                false,
+                false,
+                false,
+                false
+            )),
             Some(ProtocolType::Kitty)
         );
         assert_eq!(
-            fallback_protocol_for_env("tmux-256color", "tmux", false, true),
+            fallback_protocol_for_env(test_env("tmux-256color", "tmux", false, true, false, false)),
             Some(ProtocolType::Kitty)
         );
         assert_eq!(
-            fallback_protocol_for_env("xterm-kitty", "", false, false),
+            fallback_protocol_for_env(test_env("xterm-kitty", "", false, false, false, false)),
             Some(ProtocolType::Kitty)
         );
         assert_eq!(
-            fallback_protocol_for_env("xterm-256color", "", true, false),
+            fallback_protocol_for_env(test_env("xterm-256color", "", true, false, false, false)),
             Some(ProtocolType::Kitty)
         );
         assert_eq!(
-            fallback_protocol_for_env("xterm-256color", "iTerm.app", false, false),
+            fallback_protocol_for_env(test_env("xterm-256color", "", false, false, false, true)),
+            Some(ProtocolType::Kitty)
+        );
+        assert_eq!(
+            fallback_protocol_for_env(test_env(
+                "xterm-256color",
+                "iTerm.app",
+                false,
+                false,
+                false,
+                false
+            )),
             Some(ProtocolType::Iterm2)
         );
         assert_eq!(
-            fallback_protocol_for_env("xterm-256color", "iTerm2", false, false),
+            fallback_protocol_for_env(test_env(
+                "xterm-256color",
+                "iTerm2",
+                false,
+                false,
+                false,
+                false
+            )),
             Some(ProtocolType::Iterm2)
         );
         assert_eq!(
-            fallback_protocol_for_env("xterm-256color", "WezTerm", false, false),
+            fallback_protocol_for_env(test_env(
+                "xterm-256color",
+                "WezTerm",
+                false,
+                false,
+                false,
+                false
+            )),
             Some(ProtocolType::Iterm2)
         );
         assert_eq!(
-            fallback_protocol_for_env("xterm-256color", "Apple_Terminal", false, false),
+            fallback_protocol_for_env(test_env("xterm-256color", "", false, false, true, false)),
+            Some(ProtocolType::Iterm2)
+        );
+        assert_eq!(
+            fallback_protocol_for_env(test_env("foot-extra", "", false, false, false, false)),
+            Some(ProtocolType::Sixel)
+        );
+        assert_eq!(
+            fallback_protocol_for_env(test_env(
+                "xterm-256color",
+                "Apple_Terminal",
+                false,
+                false,
+                false,
+                false
+            )),
             None
         );
-        assert_eq!(fallback_protocol_for_env("", "", false, false), None);
+        assert_eq!(
+            fallback_protocol_for_env(test_env("", "", false, false, false, false)),
+            None
+        );
     }
 
     #[test]
@@ -850,10 +927,7 @@ mod tests {
         assert_eq!(
             resolve_picker_protocol(
                 ProtocolType::Kitty,
-                "xterm-ghostty",
-                "tmux",
-                false,
-                true,
+                test_env("xterm-ghostty", "tmux", false, true, false, false),
                 true,
                 false,
             ),
@@ -862,10 +936,7 @@ mod tests {
         assert_eq!(
             resolve_picker_protocol(
                 ProtocolType::Halfblocks,
-                "tmux-256color",
-                "tmux",
-                false,
-                true,
+                test_env("tmux-256color", "tmux", false, true, false, false),
                 true,
                 false,
             ),
@@ -875,10 +946,7 @@ mod tests {
         assert_eq!(
             resolve_picker_protocol(
                 ProtocolType::Halfblocks,
-                "tmux-256color",
-                "tmux",
-                false,
-                true,
+                test_env("tmux-256color", "tmux", false, true, false, false),
                 true,
                 true,
             ),

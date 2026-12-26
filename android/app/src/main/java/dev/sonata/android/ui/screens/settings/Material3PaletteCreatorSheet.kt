@@ -6,6 +6,8 @@
  * (Tonal, Vibrant, Expressive, Neutral, Monochrome), preview the live generated Material 3
  * ColorScheme, and save/manage multiple named custom palettes.
  */
+@file:Suppress("DEPRECATION") // Preserve stable Compose/Media3/Android API signatures
+
 package dev.sonata.android.ui.screens.settings
 
 import androidx.compose.foundation.background

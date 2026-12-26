@@ -810,3 +810,136 @@ pub(super) fn render_lyrics_providers(
     )));
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
+
+pub(super) fn render_personal_mixes(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    app: &mut App,
+    selected: usize,
+    open_mix_idx: Option<usize>,
+    track_cursor: usize,
+) {
+    let s = sonata_runtime::i18n::strings(app.config.language);
+    let popup = sized_popup(48, 86, 20, area);
+    frame.render_widget(Clear, popup);
+
+    let title = match open_mix_idx.and_then(|idx| app.personal_mixes.get(idx)) {
+        Some(mix) => format!(" {} ", sanitize_tui_text(&mix.title)),
+        None => s.tui_mixes_modal_title.to_string(),
+    };
+    let block = Block::default()
+        .title(title)
+        .title_alignment(Alignment::Center)
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(app.theme.accent))
+        .style(Style::default().bg(app.theme.surface).fg(app.theme.fg));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    super::begin_modal_mouse(frame, popup, app);
+
+    if inner.height < 3 || inner.width < 12 {
+        return;
+    }
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(2), Constraint::Length(1)])
+        .split(inner);
+
+    if app.personal_mixes.is_empty() {
+        frame.render_widget(
+            Paragraph::new(s.tui_mixes_empty)
+                .wrap(Wrap { trim: true })
+                .alignment(Alignment::Center)
+                .style(Style::default().fg(app.theme.muted)),
+            chunks[0],
+        );
+        frame.render_widget(
+            Paragraph::new(s.tui_mixes_hints)
+                .alignment(Alignment::Center)
+                .style(Style::default().fg(app.theme.muted)),
+            chunks[1],
+        );
+        return;
+    }
+
+    if let Some(mix) = open_mix_idx.and_then(|idx| app.personal_mixes.get(idx)) {
+        let items: Vec<ListItem<'_>> = mix
+            .tracks
+            .iter()
+            .enumerate()
+            .map(|(i, item)| {
+                let prefix = if i == track_cursor { "▸ " } else { "  " };
+                let text = format!(
+                    "{prefix}{} — {}",
+                    sanitize_tui_text(&item.track.title),
+                    sanitize_tui_text(&item.track.artist)
+                );
+                let style = if i == track_cursor {
+                    Style::default()
+                        .bg(app.theme.highlight_bg)
+                        .fg(app.theme.accent)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(app.theme.fg)
+                };
+                ListItem::new(text).style(style)
+            })
+            .collect();
+        let mut state = ListState::default();
+        if !items.is_empty() {
+            state.select(Some(track_cursor.min(items.len() - 1)));
+        }
+        frame.render_stateful_widget(List::new(items), chunks[0], &mut state);
+        frame.render_widget(
+            Paragraph::new(s.tui_mixes_tracks_hints)
+                .alignment(Alignment::Center)
+                .style(Style::default().fg(app.theme.muted)),
+            chunks[1],
+        );
+    } else {
+        let items: Vec<ListItem<'_>> = app
+            .personal_mixes
+            .iter()
+            .enumerate()
+            .map(|(i, mix)| {
+                let prefix = if i == selected { "▸ " } else { "  " };
+                let clap_tag = if mix.used_clap_count > 0 {
+                    " · CLAP"
+                } else {
+                    ""
+                };
+                let text = format!(
+                    "{prefix}{} ({}{}){}",
+                    sanitize_tui_text(&mix.title),
+                    mix.tracks.len(),
+                    clap_tag,
+                    if mix.subtitle.trim().is_empty() {
+                        String::new()
+                    } else {
+                        format!(" — {}", sanitize_tui_text(&mix.subtitle))
+                    }
+                );
+                let style = if i == selected {
+                    Style::default()
+                        .bg(app.theme.highlight_bg)
+                        .fg(app.theme.accent)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(app.theme.fg)
+                };
+                ListItem::new(text).style(style)
+            })
+            .collect();
+        let mut state = ListState::default();
+        state.select(Some(selected.min(items.len() - 1)));
+        frame.render_stateful_widget(List::new(items), chunks[0], &mut state);
+        frame.render_widget(
+            Paragraph::new(s.tui_mixes_hints)
+                .alignment(Alignment::Center)
+                .style(Style::default().fg(app.theme.muted)),
+            chunks[1],
+        );
+    }
+}

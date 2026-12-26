@@ -217,6 +217,13 @@ interface MediaStreamGateway {
         current: AndroidResolvedStream,
     ): AndroidResolvedStream?
     suspend fun readReplayGainTags(filePath: String): ReplayGainMetadata?
+    suspend fun readLocalTrackTags(filePath: String): uniffi.sonata_android.AndroidLocalTrackTags? = null
+    suspend fun writeLocalTrackTags(
+        filePath: String,
+        tags: uniffi.sonata_android.AndroidLocalTrackTags,
+        coverBytes: ByteArray?,
+        removeCover: Boolean,
+    ): Result<Unit> = Result.failure(UnsupportedOperationException("Not supported"))
 
     suspend fun fetchLyrics(track: AndroidTrack): List<AndroidLyricLine>
     suspend fun fetchAllLyrics(track: AndroidTrack): List<AndroidLyricsProviderResult> = emptyList()
@@ -861,6 +868,27 @@ class NativeSonataEngineGateway(
             albumGainDb = parsed.albumGainDb,
             trackPeak = parsed.trackPeak,
             albumPeak = parsed.albumPeak,
+        )
+    }
+
+    override suspend fun readLocalTrackTags(
+        filePath: String,
+    ): uniffi.sonata_android.AndroidLocalTrackTags? {
+        if (filePath.isBlank()) return null
+        return runSuspendCatching { engine.readLocalTrackTags(filePath) }.getOrNull()
+    }
+
+    override suspend fun writeLocalTrackTags(
+        filePath: String,
+        tags: uniffi.sonata_android.AndroidLocalTrackTags,
+        coverBytes: ByteArray?,
+        removeCover: Boolean,
+    ): Result<Unit> = runSuspendCatching {
+        engine.writeLocalTrackTags(
+            filePath = filePath,
+            tags = tags,
+            coverBytes = coverBytes,
+            removeCover = removeCover,
         )
     }
 

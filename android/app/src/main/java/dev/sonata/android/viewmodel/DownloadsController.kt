@@ -815,7 +815,7 @@ internal class DownloadsController(
         if (callback == null) return
         val cm = application.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return
-        runCatching { cm.unregisterNetworkCallback(callback) }
+        dev.sonata.android.data.runCatchingUnit { cm.unregisterNetworkCallback(callback) }
     }
 
     private suspend fun awaitAllowedNetwork(): Boolean {
@@ -1242,8 +1242,10 @@ internal class DownloadsController(
             val media = mediaProvider()
             clearStreamCache()
             clearLyricsCacheState()
-            runCatching { PlaybackService.clearMediaCache(application) }
-            runCatching { PageCacheStore.getInstance(application).clearAll() }
+            dev.sonata.android.data.runCatchingUnit { PlaybackService.clearMediaCache(application) }
+            dev.sonata.android.data.runCatchingUnit { dev.sonata.android.ui.player.CanvasCache.clear(application) }
+            dev.sonata.android.data.CanvasResolver.clearCache()
+            dev.sonata.android.data.runCatchingUnit { PageCacheStore.getInstance(application).clearAll() }
             HomeFeedSwrCache.clearLegacySwrFiles(application.cacheDir)
             if (media != null) {
                 runSuspendCatching { media.clearLyricsCache() }
@@ -1254,11 +1256,12 @@ internal class DownloadsController(
 
     fun clearImageCache() {
         scope.launch(ioDispatcher) {
-            runCatching {
+            dev.sonata.android.data.runCatchingUnit {
                 val loader = coil3.SingletonImageLoader.get(application)
                 loader.memoryCache?.clear()
                 loader.diskCache?.clear()
             }
+            dev.sonata.android.data.CanvasResolver.clearCache()
             statusEmitter(stringsProvider().imageCacheClearedStatus)
         }
     }

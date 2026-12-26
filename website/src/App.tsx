@@ -44,7 +44,7 @@ function App() {
     root.classList.add(theme);
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
-      meta.setAttribute("content", theme === "dark" ? "#050608" : "#f6f7f9");
+      meta.setAttribute("content", theme === "dark" ? "#0A0E17" : "#F4F7FC");
     }
     try {
       localStorage.setItem("sonata-site-theme", theme);

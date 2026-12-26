@@ -36,7 +36,7 @@
         packages = {
           sonata = pkgs.rustPlatform.buildRustPackage {
             pname = "sonata";
-            version = "1.2.3";
+            version = "1.2.4";
             src = ./.;
             cargoLock.lockFile = ./Cargo.lock;
             cargoBuildFlags = [ "-p" "sonata-tui" ];
@@ -52,7 +52,7 @@
 
           sonata-desktop = pkgs.rustPlatform.buildRustPackage {
             pname = "sonata-desktop";
-            version = "1.2.3";
+            version = "1.2.4";
             src = ./.;
             cargoRoot = "crates/sonata-gpui";
             cargoLock.lockFile = ./crates/sonata-gpui/Cargo.lock;

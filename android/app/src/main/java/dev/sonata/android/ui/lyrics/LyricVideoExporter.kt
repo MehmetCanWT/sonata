@@ -841,7 +841,7 @@ internal object LyricVideoExporter {
                 } ?: false
             }.getOrDefault(false)
             if (!wrote) {
-                runCatching { resolver.delete(uri, null, null) }
+                dev.sonata.android.data.runCatchingUnit { resolver.delete(uri, null, null) }
                 return@withContext false
             }
             values.clear()
@@ -905,7 +905,7 @@ internal object LyricVideoExporter {
                 } != null
             }.getOrDefault(false)
             if (!copied) {
-                runCatching { resolver.delete(uri, null, null) }
+                dev.sonata.android.data.runCatchingUnit { resolver.delete(uri, null, null) }
                 return@withContext false
             }
             values.clear()
@@ -1038,14 +1038,14 @@ internal object LyricVideoExporter {
             drain(endOfStream = true)
             return muxerStarted
         } finally {
-            runCatching { eglBridge?.release() }
-            runCatching { inputSurface?.release() }
-            runCatching { codec.stop() }
-            runCatching { codec.release() }
+            dev.sonata.android.data.runCatchingUnit { eglBridge?.release() }
+            dev.sonata.android.data.runCatchingUnit { inputSurface?.release() }
+            dev.sonata.android.data.runCatchingUnit { codec.stop() }
+            dev.sonata.android.data.runCatchingUnit { codec.release() }
             if (muxerStarted) {
-                runCatching { muxer.stop() }
+                dev.sonata.android.data.runCatchingUnit { muxer.stop() }
             }
-            runCatching { muxer.release() }
+            dev.sonata.android.data.runCatchingUnit { muxer.release() }
             cachedCover?.recycle()
             frameBitmap.recycle()
         }
@@ -1159,12 +1159,12 @@ internal object LyricVideoExporter {
             }
             return muxerStarted && outputDone
         } finally {
-            runCatching { codec.stop() }
-            runCatching { codec.release() }
+            dev.sonata.android.data.runCatchingUnit { codec.stop() }
+            dev.sonata.android.data.runCatchingUnit { codec.release() }
             if (muxerStarted) {
-                runCatching { muxer.stop() }
+                dev.sonata.android.data.runCatchingUnit { muxer.stop() }
             }
-            runCatching { muxer.release() }
+            dev.sonata.android.data.runCatchingUnit { muxer.release() }
             cachedCover?.recycle()
             frameBitmap.recycle()
         }

@@ -4,6 +4,7 @@ use anyhow::Result;
 use gpui::{App, AssetSource, SharedString};
 
 include!(concat!(env!("OUT_DIR"), "/fonts.rs"));
+include!(concat!(env!("OUT_DIR"), "/mixes.rs"));
 
 /// Embeds a file from the workspace's `assets` folder, through the copy the build script stages
 /// into `OUT_DIR`. The file must be listed in `ARTWORK` in build.rs. `#[macro_use]` on the module
@@ -62,6 +63,9 @@ impl AssetSource for Assets {
         if let Some((_, bytes)) = FONTS.iter().find(|(name, _)| *name == path) {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
+        if let Some((_, bytes)) = MIXES.iter().find(|(name, _)| *name == path) {
+            return Ok(Some(Cow::Borrowed(bytes)));
+        }
         log::warn!("assets: {path} is not registered");
         Ok(None)
     }
@@ -70,6 +74,12 @@ impl AssetSource for Assets {
         let mut listed = icons::Assets.list(path)?;
         listed.extend(
             FONTS
+                .iter()
+                .filter(|(name, _)| name.starts_with(path))
+                .map(|(name, _)| SharedString::new_static(name)),
+        );
+        listed.extend(
+            MIXES
                 .iter()
                 .filter(|(name, _)| name.starts_with(path))
                 .map(|(name, _)| SharedString::new_static(name)),

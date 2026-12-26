@@ -6,6 +6,8 @@
  * Secondary flow: Web / SSO sign-in on `play.qobuz.com` (for Google/Apple Qobuz accounts)
  * with automatic session token inspection plus manual token paste option.
  */
+@file:Suppress("DEPRECATION") // Preserve stable Compose/Media3/Android API signatures
+
 package dev.sonata.android.ui.screens
 
 import android.annotation.SuppressLint
@@ -266,7 +268,7 @@ fun QobuzLoginScreen(
             val cookieTok = readCurrentQobuzCookieToken(activeCookieManager)
             if (cookieTok != null && trySubmitCandidateToken(cookieTok)) break
             val wv = webViewRef ?: continue
-            runCatching {
+            dev.sonata.android.data.runCatchingUnit {
                 wv.evaluateJavascript(QOBUZ_STORAGE_PROBE_JS) { raw ->
                     if (!webViewDestroyed.get()) {
                         trySubmitCandidateToken(raw)
@@ -473,10 +475,10 @@ fun QobuzLoginScreen(
                                 )
                                 fun probeQobuzPage(view: WebView?) {
                                     if (tokenCaptured || view == null || webViewDestroyed.get()) return
-                                    runCatching { view.evaluateJavascript(QOBUZ_TOKEN_HOOK_JS, null) }
+                                    dev.sonata.android.data.runCatchingUnit { view.evaluateJavascript(QOBUZ_TOKEN_HOOK_JS, null) }
                                     val cookieTok = readCurrentQobuzCookieToken(cm)
                                     if (cookieTok != null && trySubmitCandidateToken(cookieTok)) return
-                                    runCatching {
+                                    dev.sonata.android.data.runCatchingUnit {
                                         view.evaluateJavascript(QOBUZ_STORAGE_PROBE_JS) { raw ->
                                             if (!webViewDestroyed.get()) {
                                                 trySubmitCandidateToken(raw)
@@ -488,7 +490,7 @@ fun QobuzLoginScreen(
                                     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                         super.onPageStarted(view, url, favicon)
                                         if (view != null && !webViewDestroyed.get()) {
-                                            runCatching { view.evaluateJavascript(QOBUZ_TOKEN_HOOK_JS, null) }
+                                            dev.sonata.android.data.runCatchingUnit { view.evaluateJavascript(QOBUZ_TOKEN_HOOK_JS, null) }
                                         }
                                     }
 

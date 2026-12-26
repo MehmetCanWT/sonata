@@ -54,9 +54,9 @@ impl Rounding {
     pub fn radius(self) -> Pixels {
         match self {
             Self::Square => px(0.),
-            Self::Subtle => px(6.),
-            Self::Rounded => px(10.),
-            Self::Round => px(20.),
+            Self::Subtle => px(8.),
+            Self::Rounded => px(12.),
+            Self::Round => px(22.),
         }
     }
 }
@@ -159,15 +159,15 @@ impl Metrics {
             stacks: rows != RowSize::Compact,
             header: px((row / px(1.) * HEADER).round()),
             pad: px(8.),
-            inset: px(24.),
+            inset: px(26.),
             control: roomy(32., 2.),
             control_small: roomy(26., 1.7),
             field: roomy(36., 2.6),
             title_bar: roomy(36., 2.4),
-            player_bar: roomy(76., 5.),
+            player_bar: roomy(78., 5.),
             list_row: roomy(52., 3.2),
             thumb: px(34.),
-            cover: px(140.),
+            cover: px(148.),
             page: px(1280.),
         }
     }

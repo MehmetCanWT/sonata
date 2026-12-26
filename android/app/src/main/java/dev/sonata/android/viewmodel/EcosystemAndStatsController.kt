@@ -182,7 +182,7 @@ internal class EcosystemAndStatsController(
         if (networkCallbackRegistered) return
         val cm = application.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
             ?: return
-        runCatching {
+        dev.sonata.android.data.runCatchingUnit {
             cm.registerDefaultNetworkCallback(networkCallback)
             networkCallbackRegistered = true
         }
@@ -193,7 +193,7 @@ internal class EcosystemAndStatsController(
         networkCallbackRegistered = false
         val cm = application.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
             ?: return
-        runCatching { cm.unregisterNetworkCallback(networkCallback) }
+        dev.sonata.android.data.runCatchingUnit { cm.unregisterNetworkCallback(networkCallback) }
     }
 
     @OptIn(kotlinx.coroutines.FlowPreview::class)
@@ -370,8 +370,8 @@ internal class EcosystemAndStatsController(
 
     fun signOutDiscord() {
         preferences.clearDiscordToken()
-        runCatching { dev.sonata.android.discord.DiscordOAuth.clearPending(application) }
-        runCatching { dev.sonata.android.discord.clearDiscordWebViewSession() }
+        dev.sonata.android.data.runCatchingUnit { dev.sonata.android.discord.DiscordOAuth.clearPending(application) }
+        dev.sonata.android.data.runCatchingUnit { dev.sonata.android.discord.clearDiscordWebViewSession() }
         discordRpcClient.updateAuthAndConfig(
             newToken = null,
             newConfig = DiscordPresenceConfig(enabled = false, appId = preferences.state.value.discordAppId),

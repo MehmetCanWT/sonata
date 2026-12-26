@@ -1079,6 +1079,10 @@ internal open class UniffiVTableCallbackInterfaceAndroidJsCipherSolver(
 
 
 
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -1290,6 +1294,8 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_probe_server_healt
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_query_listening_stats(
 ): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_read_local_track_tags(
+): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_read_replaygain_tags(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_record_listening_stat(
@@ -1421,6 +1427,8 @@ fun uniffi_sonata_android_checksum_method_sonataandroidengine_verify_lastfm(
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_verify_listenbrainz(
 ): Short
 fun uniffi_sonata_android_checksum_method_sonataandroidengine_warm_cipher_solver(
+): Short
+fun uniffi_sonata_android_checksum_method_sonataandroidengine_write_local_track_tags(
 ): Short
 fun uniffi_sonata_android_checksum_constructor_sonataandroidengine_new(
 ): Short
@@ -1674,6 +1682,8 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_probe_server_health(`ptr
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_query_listening_stats(`ptr`: Pointer,`window`: RustBuffer.ByValue,
 ): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_read_local_track_tags(`ptr`: Pointer,`filePath`: RustBuffer.ByValue,
+): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_read_replaygain_tags(`ptr`: Pointer,`filePath`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_record_listening_stat(`ptr`: Pointer,`track`: RustBuffer.ByValue,`sourceTag`: RustBuffer.ByValue,`playedSecs`: Long,`playedAtUnix`: RustBuffer.ByValue,
@@ -1805,6 +1815,8 @@ fun uniffi_sonata_android_fn_method_sonataandroidengine_verify_lastfm(`ptr`: Poi
 fun uniffi_sonata_android_fn_method_sonataandroidengine_verify_listenbrainz(`ptr`: Pointer,`token`: RustBuffer.ByValue,`username`: RustBuffer.ByValue,
 ): Long
 fun uniffi_sonata_android_fn_method_sonataandroidengine_warm_cipher_solver(`ptr`: Pointer,
+): Long
+fun uniffi_sonata_android_fn_method_sonataandroidengine_write_local_track_tags(`ptr`: Pointer,`filePath`: RustBuffer.ByValue,`tags`: RustBuffer.ByValue,`coverBytes`: RustBuffer.ByValue,`removeCover`: Byte,
 ): Long
 fun uniffi_sonata_android_fn_init_callback_vtable_androidjsciphersolver(`vtable`: UniffiVTableCallbackInterfaceAndroidJsCipherSolver,
 ): Unit
@@ -2234,6 +2246,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_query_listening_stats() != 60007.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_read_local_track_tags() != 39751.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_read_replaygain_tags() != 8456.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -2291,7 +2306,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_resolve_lossless_download() != 41349.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_resolve_motion_media() != 14597.toShort()) {
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_resolve_motion_media() != 41857.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_resolve_music_video_candidate() != 18743.toShort()) {
@@ -2430,6 +2445,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_warm_cipher_solver() != 37070.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_sonata_android_checksum_method_sonataandroidengine_write_local_track_tags() != 14699.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_sonata_android_checksum_constructor_sonataandroidengine_new() != 65304.toShort()) {
@@ -3494,6 +3512,11 @@ public interface SonataAndroidEngineInterface {
     suspend fun `queryListeningStats`(`window`: AndroidStatsWindow): AndroidStatsSummary
     
     /**
+     * Reads editable metadata tags and embedded cover presence from a local audio file via `lofty`.
+     */
+    suspend fun `readLocalTrackTags`(`filePath`: kotlin.String): AndroidLocalTrackTags
+    
+    /**
      * Reads ReplayGain (or RFC 7845 Opus R128) loudness and peak tags from a local audio file.
      */
     suspend fun `readReplaygainTags`(`filePath`: kotlin.String): AndroidReplayGain?
@@ -3593,6 +3616,7 @@ public interface SonataAndroidEngineInterface {
     
     /**
      * Discovers platform-neutral animated album artwork across Apple Music, Tidal, and Community Canvas.
+     * Uses persistent `sonata_cache.db` `motion_cache` (6h positive TTL, 30m negative TTL).
      */
     suspend fun `resolveMotionMedia`(`track`: AndroidTrack, `storefront`: kotlin.String?, `countryCode`: kotlin.String?): AndroidMotionMedia?
     
@@ -3828,6 +3852,11 @@ public interface SonataAndroidEngineInterface {
      * Strictly disabled unless YouTube Music is the active signed-in provider.
      */
     suspend fun `warmCipherSolver`(): kotlin.Boolean
+    
+    /**
+     * Atomically writes metadata tags and optional front cover art to a local audio file via `lofty`.
+     */
+    suspend fun `writeLocalTrackTags`(`filePath`: kotlin.String, `tags`: AndroidLocalTrackTags, `coverBytes`: kotlin.ByteArray?, `removeCover`: kotlin.Boolean)
     
     companion object
 }
@@ -6176,6 +6205,30 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
 
     
     /**
+     * Reads editable metadata tags and embedded cover presence from a local audio file via `lofty`.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `readLocalTrackTags`(`filePath`: kotlin.String) : AndroidLocalTrackTags {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_read_local_track_tags(
+                thisPtr,
+                FfiConverterString.lower(`filePath`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeAndroidLocalTrackTags.lift(it) },
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
+    )
+    }
+
+    
+    /**
      * Reads ReplayGain (or RFC 7845 Opus R128) loudness and peak tags from a local audio file.
      */
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -6638,6 +6691,7 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
     
     /**
      * Discovers platform-neutral animated album artwork across Apple Music, Tidal, and Community Canvas.
+     * Uses persistent `sonata_cache.db` `motion_cache` (6h positive TTL, 30m negative TTL).
      */
     @Throws(SonataAndroidException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -7754,6 +7808,31 @@ open class SonataAndroidEngine: Disposable, AutoCloseable, SonataAndroidEngineIn
         { FfiConverterBoolean.lift(it) },
         // Error FFI converter
         UniffiNullRustCallStatusErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Atomically writes metadata tags and optional front cover art to a local audio file via `lofty`.
+     */
+    @Throws(SonataAndroidException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `writeLocalTrackTags`(`filePath`: kotlin.String, `tags`: AndroidLocalTrackTags, `coverBytes`: kotlin.ByteArray?, `removeCover`: kotlin.Boolean) {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_sonata_android_fn_method_sonataandroidengine_write_local_track_tags(
+                thisPtr,
+                FfiConverterString.lower(`filePath`),FfiConverterTypeAndroidLocalTrackTags.lower(`tags`),FfiConverterOptionalByteArray.lower(`coverBytes`),FfiConverterBoolean.lower(`removeCover`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_sonata_android_rust_future_free_void(future) },
+        // lift function
+        { Unit },
+        
+        // Error FFI converter
+        SonataAndroidException.ErrorHandler,
     )
     }
 
@@ -9414,6 +9493,70 @@ public object FfiConverterTypeAndroidListenBrainzConfig: FfiConverterRustBuffer<
             FfiConverterBoolean.write(value.`enabled`, buf)
             FfiConverterString.write(value.`token`, buf)
             FfiConverterString.write(value.`username`, buf)
+    }
+}
+
+
+
+data class AndroidLocalTrackTags (
+    var `title`: kotlin.String, 
+    var `artist`: kotlin.String, 
+    var `album`: kotlin.String, 
+    var `albumArtist`: kotlin.String, 
+    var `genre`: kotlin.String, 
+    var `year`: kotlin.UInt?, 
+    var `trackNumber`: kotlin.UInt?, 
+    var `discNumber`: kotlin.UInt?, 
+    var `comment`: kotlin.String, 
+    var `hasCover`: kotlin.Boolean
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAndroidLocalTrackTags: FfiConverterRustBuffer<AndroidLocalTrackTags> {
+    override fun read(buf: ByteBuffer): AndroidLocalTrackTags {
+        return AndroidLocalTrackTags(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalUInt.read(buf),
+            FfiConverterOptionalUInt.read(buf),
+            FfiConverterOptionalUInt.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AndroidLocalTrackTags) = (
+            FfiConverterString.allocationSize(value.`title`) +
+            FfiConverterString.allocationSize(value.`artist`) +
+            FfiConverterString.allocationSize(value.`album`) +
+            FfiConverterString.allocationSize(value.`albumArtist`) +
+            FfiConverterString.allocationSize(value.`genre`) +
+            FfiConverterOptionalUInt.allocationSize(value.`year`) +
+            FfiConverterOptionalUInt.allocationSize(value.`trackNumber`) +
+            FfiConverterOptionalUInt.allocationSize(value.`discNumber`) +
+            FfiConverterString.allocationSize(value.`comment`) +
+            FfiConverterBoolean.allocationSize(value.`hasCover`)
+    )
+
+    override fun write(value: AndroidLocalTrackTags, buf: ByteBuffer) {
+            FfiConverterString.write(value.`title`, buf)
+            FfiConverterString.write(value.`artist`, buf)
+            FfiConverterString.write(value.`album`, buf)
+            FfiConverterString.write(value.`albumArtist`, buf)
+            FfiConverterString.write(value.`genre`, buf)
+            FfiConverterOptionalUInt.write(value.`year`, buf)
+            FfiConverterOptionalUInt.write(value.`trackNumber`, buf)
+            FfiConverterOptionalUInt.write(value.`discNumber`, buf)
+            FfiConverterString.write(value.`comment`, buf)
+            FfiConverterBoolean.write(value.`hasCover`, buf)
     }
 }
 

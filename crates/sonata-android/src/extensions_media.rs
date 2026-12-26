@@ -333,14 +333,31 @@ impl SonataAndroidEngine {
     }
 
     /// Discovers platform-neutral animated album artwork across Apple Music, Tidal, and Community Canvas.
+    /// Uses persistent `sonata_cache.db` `motion_cache` (6h positive TTL, 30m negative TTL).
     pub async fn resolve_motion_media(
         &self,
         track: AndroidTrack,
         storefront: Option<String>,
         country_code: Option<String>,
     ) -> Result<Option<AndroidMotionMedia>, SonataAndroidError> {
+        const MOTION_POSITIVE_TTL_SECS: u64 = 6 * 60 * 60;
+        const MOTION_NEGATIVE_TTL_SECS: u64 = 30 * 60;
         let http = self.http.clone();
         let core_track = Track::from(track);
+        let cache_key = format!(
+            "{}:{}",
+            sonata_core::media::motion_cache_key_hex(&core_track),
+            storefront.as_deref().unwrap_or("us").to_ascii_lowercase()
+        );
+        if let Some(ref db) = self.cache_db {
+            let db_clone = db.clone();
+            let key_clone = cache_key.clone();
+            if let Ok(Some(cached)) =
+                tokio::task::spawn_blocking(move || db_clone.get_motion_cache(&key_clone)).await
+            {
+                return Ok(cached.map(AndroidMotionMedia::from));
+            }
+        }
         let found = sonata_core::motion::resolve_motion_media(
             &http,
             &core_track,
@@ -348,6 +365,19 @@ impl SonataAndroidEngine {
             country_code.as_deref(),
         )
         .await;
+        if let Some(ref db) = self.cache_db {
+            let db_clone = db.clone();
+            let found_clone = found.clone();
+            let ttl = if found_clone.is_some() {
+                MOTION_POSITIVE_TTL_SECS
+            } else {
+                MOTION_NEGATIVE_TTL_SECS
+            };
+            let _ = tokio::task::spawn_blocking(move || {
+                db_clone.set_motion_cache(&cache_key, found_clone.as_ref(), ttl);
+            })
+            .await;
+        }
         Ok(found.map(AndroidMotionMedia::from))
     }
 

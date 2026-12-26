@@ -4,10 +4,10 @@
 //!    and renders `U+10EEEE` + row/column combining diacritics directly into `ratatui::buffer::Buffer`
 //!    cells with `Color::Indexed(id)` (`\x1b[38;5;<id>m`). Because `tmux` owns every text cell,
 //!    artwork never drifts during lyrics redraws, pane splits, status bar updates, or modal overlays.
-//! 2. **Zero-Bandwidth Animation Loops**: Each motion-cover frame uploads lazily once into its own
-//!    ID (`60..100`); subsequent frames swap only cell foreground indices in `ratatui` with zero
+//! 2. **Zero-Bandwidth Animation Loops**: Each motion-cover frame uploads once into its own
+//!    ID (`60..204`); subsequent frames swap only cell foreground indices in `ratatui` with zero
 //!    stdout PNG/passthrough traffic.
-//! 3. **Scoped Cleanup**: Deletes only Sonata's own ID namespace (`50` and `60..100`), never issuing
+//! 3. **Scoped Cleanup**: Deletes only Sonata's own ID namespace (`50` and `60..204`), never issuing
 //!    global `a=d,d=A` across other tmux panes.
 
 use base64::Engine as _;
@@ -19,10 +19,10 @@ use std::io::{self, Write};
 /// Dedicated Kitty image ID for the static album cover (outside 0..15 ANSI range so tmux never
 /// optimizes `38;5;50` down to a basic SGR color).
 pub(crate) const KITTY_STATIC_IMAGE_ID: u8 = 50;
-/// Base Kitty image ID for animated motion cover frames (`60..100`).
+/// Base Kitty image ID for animated motion cover frames (`60..204`).
 pub(crate) const KITTY_MOTION_BASE_ID: u8 = 60;
-/// Maximum number of pre-uploaded motion frames (`60..100` stays well within 256-color indices).
-pub(crate) const MAX_KITTY_MOTION_FRAMES: usize = 40;
+/// Maximum number of pre-uploaded motion frames (`60..204` stays well within 256-color indices `16..=231`).
+pub(crate) const MAX_KITTY_MOTION_FRAMES: usize = 144;
 
 const UNICODE_PLACEHOLDER: char = '\u{10EEEE}';
 
@@ -521,5 +521,20 @@ mod tests {
         assert!(!text.contains("z=-1"));
         assert!(!text.contains("\x1b[s"));
         assert!(!text.contains("\x1b[u"));
+    }
+
+    #[test]
+    fn kitty_motion_frame_ids_fit_in_safe_256_color_palette() {
+        assert!(
+            usize::from(KITTY_MOTION_BASE_ID) + MAX_KITTY_MOTION_FRAMES <= 232,
+            "motion image IDs must remain inside 256-color cube indices 16..=231"
+        );
+        let mut out = Vec::new();
+        write_delete_sonata_images(&mut out, MAX_KITTY_MOTION_FRAMES).expect("delete");
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.contains(&format!("i={KITTY_STATIC_IMAGE_ID}")));
+        assert!(text.contains(&format!("i={KITTY_MOTION_BASE_ID}")));
+        let last_id = usize::from(KITTY_MOTION_BASE_ID) + MAX_KITTY_MOTION_FRAMES - 1;
+        assert!(text.contains(&format!("i={last_id}")));
     }
 }

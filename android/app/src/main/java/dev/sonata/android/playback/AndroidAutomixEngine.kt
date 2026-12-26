@@ -416,10 +416,10 @@ class MediaCodecAutomixPcmDecoder : AutomixPcmDecoder {
             Log.w(TAG, "MediaCodec Automix PCM decode failed for $safeTarget: ${t.message}")
             null
         } finally {
-            runCatching { codec?.stop() }
-            runCatching { codec?.release() }
-            runCatching { extractor.release() }
-            runCatching { tempDownloadFile?.delete() }
+            dev.sonata.android.data.runCatchingUnit { codec?.stop() }
+            dev.sonata.android.data.runCatchingUnit { codec?.release() }
+            dev.sonata.android.data.runCatchingUnit { extractor.release() }
+            dev.sonata.android.data.runCatchingUnit { tempDownloadFile?.delete() }
         }
     }
 
@@ -631,10 +631,10 @@ class MediaCodecAutomixPcmDecoder : AutomixPcmDecoder {
             Log.w(TAG, "MediaCodec full 16k PCM decode failed: ${t.message}")
             null
         } finally {
-            runCatching { codec?.stop() }
-            runCatching { codec?.release() }
-            runCatching { extractor.release() }
-            runCatching { tempDownloadFile?.delete() }
+            dev.sonata.android.data.runCatchingUnit { codec?.stop() }
+            dev.sonata.android.data.runCatchingUnit { codec?.release() }
+            dev.sonata.android.data.runCatchingUnit { extractor.release() }
+            dev.sonata.android.data.runCatchingUnit { tempDownloadFile?.delete() }
         }
     }
 
@@ -677,7 +677,7 @@ class MediaCodecAutomixPcmDecoder : AutomixPcmDecoder {
         if (!tmpDir.exists() && !tmpDir.mkdirs()) {
             return null
         }
-        runCatching {
+        dev.sonata.android.data.runCatchingUnit {
             Files.setPosixFilePermissions(
                 tmpDir.toPath(),
                 PosixFilePermissions.fromString("rwx------"),
@@ -714,20 +714,20 @@ class MediaCodecAutomixPcmDecoder : AutomixPcmDecoder {
                     break
                 }
                 if (redirects >= MAX_HTTP_REDIRECTS) {
-                    runCatching { tmpFile.delete() }
+                    dev.sonata.android.data.runCatchingUnit { tmpFile.delete() }
                     return null
                 }
                 val location = conn.getHeaderField("Location")?.trim().orEmpty()
-                runCatching { conn.disconnect() }
+                dev.sonata.android.data.runCatchingUnit { conn.disconnect() }
                 conn = null
                 if (location.isEmpty()) {
-                    runCatching { tmpFile.delete() }
+                    dev.sonata.android.data.runCatchingUnit { tmpFile.delete() }
                     return null
                 }
                 val nextUrl = URL(currentUrl, location)
                 val nextScheme = nextUrl.protocol.lowercase()
                 if (nextScheme != "http" && nextScheme != "https") {
-                    runCatching { tmpFile.delete() }
+                    dev.sonata.android.data.runCatchingUnit { tmpFile.delete() }
                     return null
                 }
                 val originChanged = !nextUrl.protocol.equals(currentUrl.protocol, ignoreCase = true) ||
@@ -741,12 +741,9 @@ class MediaCodecAutomixPcmDecoder : AutomixPcmDecoder {
                 redirects += 1
             }
 
-            val activeConn = conn ?: run {
-                runCatching { tmpFile.delete() }
-                return null
-            }
+            val activeConn = conn
             if (code !in 200..299) {
-                runCatching { tmpFile.delete() }
+                dev.sonata.android.data.runCatchingUnit { tmpFile.delete() }
                 return null
             }
             val contentLength = runCatching { activeConn.contentLengthLong }.getOrDefault(-1L)
@@ -768,8 +765,8 @@ class MediaCodecAutomixPcmDecoder : AutomixPcmDecoder {
                 }
             }
             if (truncated && isOutro) {
-                runCatching { tmpFile.delete() }
-                runCatching { conn?.disconnect() }
+                dev.sonata.android.data.runCatchingUnit { tmpFile.delete() }
+                dev.sonata.android.data.runCatchingUnit { conn.disconnect() }
                 conn = null
                 return downloadHttpTailRangeToPrivateTemp(
                     context = context,
@@ -779,17 +776,17 @@ class MediaCodecAutomixPcmDecoder : AutomixPcmDecoder {
                 )
             }
             if (totalBytes <= 0L) {
-                runCatching { tmpFile.delete() }
+                dev.sonata.android.data.runCatchingUnit { tmpFile.delete() }
                 null
             } else {
                 tmpFile
             }
         } catch (t: Throwable) {
-            runCatching { tmpFile.delete() }
+            dev.sonata.android.data.runCatchingUnit { tmpFile.delete() }
             if (t is CancellationException) throw t
             null
         } finally {
-            runCatching { conn?.disconnect() }
+            dev.sonata.android.data.runCatchingUnit { conn?.disconnect() }
         }
     }
 
@@ -827,20 +824,20 @@ class MediaCodecAutomixPcmDecoder : AutomixPcmDecoder {
                 code = conn.responseCode
                 if (code !in HTTP_REDIRECT_CODES) break
                 if (redirects >= MAX_HTTP_REDIRECTS) {
-                    runCatching { tmpFile.delete() }
+                    dev.sonata.android.data.runCatchingUnit { tmpFile.delete() }
                     return null
                 }
                 val location = conn.getHeaderField("Location")?.trim().orEmpty()
-                runCatching { conn.disconnect() }
+                dev.sonata.android.data.runCatchingUnit { conn.disconnect() }
                 conn = null
                 if (location.isEmpty()) {
-                    runCatching { tmpFile.delete() }
+                    dev.sonata.android.data.runCatchingUnit { tmpFile.delete() }
                     return null
                 }
                 val nextUrl = URL(currentUrl, location)
                 val nextScheme = nextUrl.protocol.lowercase()
                 if (nextScheme != "http" && nextScheme != "https") {
-                    runCatching { tmpFile.delete() }
+                    dev.sonata.android.data.runCatchingUnit { tmpFile.delete() }
                     return null
                 }
                 val originChanged = !nextUrl.protocol.equals(currentUrl.protocol, ignoreCase = true) ||
@@ -853,12 +850,9 @@ class MediaCodecAutomixPcmDecoder : AutomixPcmDecoder {
                 currentUrl = nextUrl
                 redirects += 1
             }
-            val activeConn = conn ?: run {
-                runCatching { tmpFile.delete() }
-                return null
-            }
+            val activeConn = conn
             if (code != HttpURLConnection.HTTP_PARTIAL) {
-                runCatching { tmpFile.delete() }
+                dev.sonata.android.data.runCatchingUnit { tmpFile.delete() }
                 return null
             }
             var totalBytes = 0L
@@ -875,17 +869,17 @@ class MediaCodecAutomixPcmDecoder : AutomixPcmDecoder {
                 }
             }
             if (totalBytes <= 0L) {
-                runCatching { tmpFile.delete() }
+                dev.sonata.android.data.runCatchingUnit { tmpFile.delete() }
                 null
             } else {
                 tmpFile
             }
         } catch (t: Throwable) {
-            runCatching { tmpFile.delete() }
+            dev.sonata.android.data.runCatchingUnit { tmpFile.delete() }
             if (t is CancellationException) throw t
             null
         } finally {
-            runCatching { conn?.disconnect() }
+            dev.sonata.android.data.runCatchingUnit { conn?.disconnect() }
         }
     }
 
@@ -1126,7 +1120,7 @@ class AndroidAutomixEngine(
         val effectivePath = localPath?.takeIf { it.isNotBlank() } ?: streamUrl?.takeIf { it.isNotBlank() }
         val effectiveUri = localUri ?: effectivePath?.let { runCatching { Uri.parse(it) }.getOrNull() }
         if (effectiveUri == null && effectivePath.isNullOrBlank()) {
-            Log.w(TAG, "CLAP skipped track=${track.id}: empty audio source (pathEmpty=${effectivePath.isNullOrBlank()}, uriEmpty=${effectiveUri == null})")
+            Log.w(TAG, "CLAP skipped track=${track.id}: empty audio source")
             return false
         }
         val decoded = pcmDecoder.decodeWindow(
@@ -1189,7 +1183,7 @@ class AndroidAutomixEngine(
         false
     }
 
-    private suspend fun resolveOrAnalyzeTrack(
+    internal suspend fun resolveOrAnalyzeTrack(
         context: Context?,
         modelsDir: File?,
         track: AndroidTrack,
@@ -1226,7 +1220,7 @@ class AndroidAutomixEngine(
                 ?.let { it.modelVersion == CLAP_MODEL_VERSION } != true
 
         if (beatThisCovers) {
-            if (needsClap && clapFile != null) {
+            if (needsClap) {
                 runSuspendCatching {
                     val decoded = pcmDecoder.decodeWindow(
                         context = context,
@@ -1268,7 +1262,7 @@ class AndroidAutomixEngine(
         val canonKey = gateway.canonicalTrackKey(track.title, track.artist)
 
         // Run CLAP Audio and Beat This! + Silero VAD independently so failure in one never drops the other.
-        if (needsClap && clapFile != null) {
+        if (needsClap) {
             runClapAndSave(
                 track = track,
                 clapFile = clapFile,

@@ -332,7 +332,7 @@ internal class SearchAndExploreController(
                 if (_searchState.value.query.trim() == q) {
                     statusEmitter(
                         if (extError != null && extTracks.isEmpty()) {
-                            extError?.message ?: s.songsFoundCount(0)
+                            extError.message ?: s.songsFoundCount(0)
                         } else {
                             s.songsFoundCount(extTracks.size)
                         },
@@ -440,7 +440,7 @@ internal class SearchAndExploreController(
                     )
                     onPrefetchSearchResults(cachedSearchSnap.tracks.take(2))
                 }
-                if (cachedSearchEntry?.freshness == CacheFreshness.FRESH) {
+                if (cachedSearchEntry.freshness == CacheFreshness.FRESH) {
                     if (hasEnabledServers) {
                         val srvResult = serversGatewayProvider()?.let { queryAllServers(it, q, true) }
                         if (!isActive) return@launch
@@ -1182,7 +1182,7 @@ internal class SearchAndExploreController(
                         )
                     }
                     statusEmitter(displayTitle)
-                    if (cachedMoodEntry?.freshness == CacheFreshness.FRESH) {
+                    if (cachedMoodEntry.freshness == CacheFreshness.FRESH) {
                         return@launch
                     }
                 }

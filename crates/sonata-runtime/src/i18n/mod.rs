@@ -792,6 +792,10 @@ pub struct UiStrings {
     pub tui_settings_tab_system: &'static str,
     pub tui_settings_sec_integrations: &'static str,
     pub tui_settings_hints_tab: &'static str,
+    pub tui_mixes_modal_title: &'static str,
+    pub tui_mixes_empty: &'static str,
+    pub tui_mixes_hints: &'static str,
+    pub tui_mixes_tracks_hints: &'static str,
 }
 
 /// Returns the localized label for a [`sonata_core::providers::StreamQualityTier`].

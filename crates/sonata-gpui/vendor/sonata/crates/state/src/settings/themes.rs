@@ -46,7 +46,9 @@ const DEVICE_NAMES: [&str; 22] = [
 ];
 /// The bundled themes in the order the Appearance page lists them. A bundled file missing here
 /// sorts after these by id.
-const ORDER: [&str; 15] = [
+const ORDER: [&str; 17] = [
+    "sonata/obsidian",
+    "sonata/daylight",
     "catppuccin/latte",
     "catppuccin/frappe",
     "catppuccin/macchiato",

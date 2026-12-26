@@ -96,7 +96,7 @@ import dev.sonata.android.DetailShareIcon
 import dev.sonata.android.R
 import dev.sonata.android.ui.HEADER_ART_PX
 import dev.sonata.android.ui.SonataIcons
-import dev.sonata.android.ui.artworkAt
+import dev.sonata.android.ui.effectiveArtworkAt
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.rememberArtworkPalette
 import dev.sonata.android.ui.theme.LocalLunariaColors
@@ -404,7 +404,7 @@ fun LyricShareSheet(
     val theme = LocalLunariaColors.current
     val strings = LocalSonataStrings.current
 
-    val highResUrl = remember(track.thumbnailUrl) { track.thumbnailUrl.artworkAt(HEADER_ART_PX) }
+    val highResUrl = remember(track.id, track.thumbnailUrl) { track.effectiveArtworkAt(HEADER_ART_PX) }
     val artPalette = rememberArtworkPalette(highResUrl, dark = true, artPx = HEADER_ART_PX, animated = false)
     val cardPalette = remember(artPalette) { buildLyricShareCardPalette(artPalette) }
     val timeline = remember(selectedLines) { buildLyricVideoTimeline(selectedLines) }
@@ -810,7 +810,7 @@ fun LyricShareSheet(
                                             putExtra(Intent.EXTRA_SUBJECT, track.title)
                                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                         }
-                                        runCatching {
+                                        dev.sonata.android.data.runCatchingUnit {
                                             context.startActivity(Intent.createChooser(send, strings.share))
                                         }
                                     } else {

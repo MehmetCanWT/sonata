@@ -1,6 +1,5 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Globe, Menu, Moon, Sun } from "lucide-react";
-import { motion, useScroll, useSpring } from "motion/react";
 import { GitHubIcon } from "@/components/BrandIcons";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
@@ -14,6 +13,7 @@ import {
   SheetTrigger,
 } from "@/components/ui/sheet";
 import type { SiteLocale, SiteStrings } from "@/i18n";
+import { cn } from "@/lib/utils";
 
 interface NavbarProps {
   t: SiteStrings;
@@ -31,12 +31,14 @@ export function Navbar({
   onToggleTheme,
 }: NavbarProps) {
   const [sheetOpen, setSheetOpen] = useState(false);
-  const { scrollYProgress } = useScroll();
-  const progressScale = useSpring(scrollYProgress, {
-    stiffness: 180,
-    damping: 32,
-    restDelta: 0.001,
-  });
+  const [scrolled, setScrolled] = useState(false);
+
+  useEffect(() => {
+    const update = () => setScrolled(window.scrollY > 24);
+    update();
+    window.addEventListener("scroll", update, { passive: true });
+    return () => window.removeEventListener("scroll", update);
+  }, []);
 
   const navItems = [
     { href: "#showcase", label: t.nav.showcase },
@@ -46,90 +48,106 @@ export function Navbar({
   ];
 
   return (
-    <header className="sonata-glass fixed inset-x-0 top-0 z-50 backdrop-blur-2xl backdrop-saturate-150">
+    <header
+      className={cn(
+        "sonata-header fixed inset-x-0 top-0 z-40",
+        scrolled && "sonata-header-scrolled",
+      )}
+    >
       <a
         href="#main"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-4 focus:z-[60] focus:rounded-md focus:bg-primary focus:px-3 focus:py-2 focus:text-sm focus:font-medium focus:text-primary-foreground"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-4 focus:z-[60] focus:rounded-md focus:bg-primary focus:px-3 focus:py-2 focus:text-sm focus:font-semibold focus:text-primary-foreground"
       >
         {t.skipToContent}
       </a>
 
-      <div className="mx-auto flex h-15 w-full max-w-6xl items-center justify-between gap-4 px-6">
-        <a href="#top" className="inline-flex min-h-10 items-center gap-2.5 text-foreground">
+      <div className="mx-auto flex h-16 w-full max-w-6xl items-center justify-between gap-4 px-6">
+        <a
+          href="#top"
+          className="inline-flex min-h-10 shrink-0 items-center gap-2.5 text-foreground"
+        >
           <img
             src="./media/sonata-icon.webp"
             alt=""
             width={28}
             height={28}
-            className="size-7 rounded-lg ring-1 ring-white/15"
+            className="size-7 rounded-lg ring-1 ring-border-strong"
           />
-          <span className="text-[15px] font-semibold tracking-tight">{t.brandName}</span>
+          <span className="text-[18px] font-bold tracking-[-0.03em]">
+            {t.brandName}
+          </span>
         </a>
 
-        <nav aria-label={t.nav.primaryNavLabel} className="hidden items-center gap-1 md:flex">
+        <nav
+          aria-label={t.nav.primaryNavLabel}
+          className="hidden items-center gap-1 md:flex"
+        >
           {navItems.map((item) => (
             <a
               key={item.href}
               href={item.href}
-              className="inline-flex min-h-9 items-center rounded-full px-3.5 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-secondary/70 hover:text-foreground"
+              className="type-sm inline-flex min-h-10 items-center rounded-full px-3.5 font-medium text-muted-foreground transition-colors duration-150 hover:text-foreground whitespace-nowrap"
             >
               {item.label}
             </a>
           ))}
         </nav>
 
-        <div className="hidden items-center gap-1.5 md:flex">
-          <Button
+        <div className="hidden items-center gap-1 md:flex">
+          <button
             type="button"
-            variant="ghost"
-            size="sm"
             onClick={onCycleLocale}
             aria-label={`${t.nav.switchLanguage}: ${locale.toUpperCase()}`}
-            className="min-h-9 rounded-full px-3 font-mono text-xs uppercase text-muted-foreground hover:text-foreground"
+            className="type-sm inline-flex min-h-10 items-center gap-1.5 rounded-full px-3 font-medium uppercase text-muted-foreground transition-colors duration-150 hover:text-foreground tabular-nums"
           >
-            <Globe data-icon="inline-start" />
-            {locale}
-          </Button>
-          <Button
+            <Globe className="size-4" aria-hidden="true" />
+            <span>{locale}</span>
+          </button>
+          <button
             type="button"
-            variant="ghost"
-            size="icon"
             onClick={onToggleTheme}
             aria-label={t.nav.toggleTheme}
-            className="size-9 rounded-full text-muted-foreground hover:text-foreground"
+            className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-full text-muted-foreground transition-colors duration-150 hover:text-foreground"
           >
-            {theme === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            asChild
-            className="min-h-9 rounded-full border-border-strong bg-secondary/60 px-4 text-xs font-medium hover:bg-secondary"
+            {theme === "dark" ? (
+              <Sun className="size-4" aria-hidden="true" />
+            ) : (
+              <Moon className="size-4" aria-hidden="true" />
+            )}
+          </button>
+          <a
+            href="https://github.com/MehmetCanWT/sonata"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="type-sm inline-flex min-h-10 items-center gap-2 rounded-full border border-border-strong px-4 font-medium text-foreground transition-colors duration-150 hover:bg-secondary whitespace-nowrap"
           >
-            <a
-              href="https://github.com/MehmetCanWT/sonata"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              <GitHubIcon size={14} />
-              {t.nav.github}
-            </a>
-          </Button>
+            <GitHubIcon size={14} />
+            <span>{t.nav.github}</span>
+          </a>
         </div>
 
         <div className="flex items-center gap-1 md:hidden">
-          <Button
+          <button
             type="button"
-            variant="ghost"
-            size="icon"
             onClick={onToggleTheme}
             aria-label={t.nav.toggleTheme}
+            className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-full text-muted-foreground transition-colors duration-150 hover:text-foreground"
           >
-            {theme === "dark" ? <Sun className="size-4" /> : <Moon className="size-4" />}
-          </Button>
+            {theme === "dark" ? (
+              <Sun className="size-4" aria-hidden="true" />
+            ) : (
+              <Moon className="size-4" aria-hidden="true" />
+            )}
+          </button>
           <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
             <SheetTrigger asChild>
-              <Button type="button" variant="outline" size="icon" aria-label={t.nav.openMenu}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label={t.nav.openMenu}
+                className="min-h-10 min-w-10"
+              >
                 <Menu />
               </Button>
             </SheetTrigger>
@@ -138,12 +156,15 @@ export function Navbar({
                 <SheetTitle>{t.nav.menuTitle}</SheetTitle>
                 <SheetDescription>{t.nav.menuDescription}</SheetDescription>
               </SheetHeader>
-              <nav aria-label={t.nav.mobileNavLabel} className="flex flex-col gap-1">
+              <nav
+                aria-label={t.nav.mobileNavLabel}
+                className="flex flex-col gap-1"
+              >
                 {navItems.map((item) => (
                   <SheetClose asChild key={item.href}>
                     <a
                       href={item.href}
-                      className="inline-flex min-h-11 items-center rounded-md px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent"
+                      className="type-body inline-flex min-h-11 items-center rounded-lg px-3 font-medium text-foreground transition-colors duration-150 hover:bg-accent"
                     >
                       {item.label}
                     </a>
@@ -156,15 +177,15 @@ export function Navbar({
                   type="button"
                   variant="outline"
                   onClick={onCycleLocale}
-                  className="justify-between"
+                  className="min-h-11 justify-between"
                 >
                   <span className="inline-flex items-center gap-2">
-                    <Globe />
+                    <Globe className="size-4" aria-hidden="true" />
                     {t.nav.switchLanguage}
                   </span>
-                  <span className="font-mono uppercase">{locale}</span>
+                  <span className="uppercase tabular-nums">{locale}</span>
                 </Button>
-                <Button variant="default" asChild>
+                <Button variant="default" asChild className="min-h-11">
                   <a
                     href="https://github.com/MehmetCanWT/sonata"
                     target="_blank"
@@ -180,11 +201,7 @@ export function Navbar({
         </div>
       </div>
 
-      <motion.div
-        aria-hidden="true"
-        className="h-px w-full origin-left bg-mint/70"
-        style={{ scaleX: progressScale }}
-      />
+      <div aria-hidden="true" className="scroll-progress" />
     </header>
   );
 }

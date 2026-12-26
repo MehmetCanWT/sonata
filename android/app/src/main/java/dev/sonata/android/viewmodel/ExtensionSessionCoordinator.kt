@@ -79,7 +79,7 @@ internal class AndroidExtensionNetworkMonitor(
         }
         val registered = runCatching { connectivity.registerDefaultNetworkCallback(callback) }.isSuccess
         awaitClose {
-            if (registered) runCatching { connectivity.unregisterNetworkCallback(callback) }
+            if (registered) dev.sonata.android.data.runCatchingUnit { connectivity.unregisterNetworkCallback(callback) }
         }
     }
 }

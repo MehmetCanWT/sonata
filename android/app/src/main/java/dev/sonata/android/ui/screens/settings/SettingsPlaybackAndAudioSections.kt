@@ -1,6 +1,8 @@
 /*
  * Downloads, Playback, and Content Preferences sections for Sonata Settings.
  */
+@file:Suppress("DEPRECATION") // Preserve stable Compose/Media3/Android API signatures
+
 package dev.sonata.android.ui.screens.settings
 
 import androidx.compose.foundation.background
@@ -244,6 +246,38 @@ internal fun DownloadsCategoryContent(
                 secondaryText = secondaryText,
                 onCheckedChange = { enabled ->
                     onUpdateSettings { it.copy(smartSyncWifiOnly = enabled) }
+                },
+            )
+            SettingsSwitchRow(
+                title = strings.smartSyncPersonalMixes,
+                subtitle = strings.smartSyncPersonalMixesDesc,
+                checked = settings.smartSyncPersonalMixes,
+                enabled = settings.smartOfflineSyncEnabled,
+                primaryText = primaryText,
+                secondaryText = secondaryText,
+                onCheckedChange = { enabled ->
+                    onUpdateSettings { it.copy(smartSyncPersonalMixes = enabled) }
+                },
+            )
+            SettingsSwitchRow(
+                title = strings.smartSyncRequireCharging,
+                subtitle = strings.smartSyncRequireChargingDesc,
+                checked = settings.smartSyncRequireCharging,
+                enabled = settings.smartOfflineSyncEnabled,
+                primaryText = primaryText,
+                secondaryText = secondaryText,
+                onCheckedChange = { enabled ->
+                    onUpdateSettings { it.copy(smartSyncRequireCharging = enabled) }
+                },
+            )
+            SettingsSwitchRow(
+                title = strings.backgroundChargingAnalysis,
+                subtitle = strings.backgroundChargingAnalysisDesc,
+                checked = settings.backgroundChargingAnalysisEnabled,
+                primaryText = primaryText,
+                secondaryText = secondaryText,
+                onCheckedChange = { enabled ->
+                    onUpdateSettings { it.copy(backgroundChargingAnalysisEnabled = enabled) }
                 },
             )
 

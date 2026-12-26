@@ -728,7 +728,7 @@ impl Detail {
                     id: id.to_owned(),
                     name: mix.title,
                     owner,
-                    cover: mix.cover_url,
+                    cover: Some(crate::home::mix_cover_asset_url(mix.slug)),
                     track_count: mix.tracks.len() as u32,
                     read_only: true,
                     ..Playlist::default()

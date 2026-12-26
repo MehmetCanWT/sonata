@@ -541,6 +541,9 @@ async fn obtain_apple_jwt(http: &Client) -> Option<String> {
 }
 
 async fn apple_amp_get(http: &Client, url: &str, jwt: &str) -> Option<Value> {
+    if crate::http::check_host_cooldown("amp-api.music.apple.com").is_some() {
+        return None;
+    }
     let resp = http
         .get(url)
         .header("Authorization", format!("Bearer {jwt}"))
@@ -552,6 +555,12 @@ async fn apple_amp_get(http: &Client, url: &str, jwt: &str) -> Option<Value> {
         .send()
         .await
         .ok()?;
+    if resp.status().as_u16() == 429 {
+        let cooldown =
+            crate::http::parse_retry_after(resp.headers()).unwrap_or(Duration::from_secs(30));
+        crate::http::record_host_cooldown("amp-api.music.apple.com", cooldown);
+        return None;
+    }
     if resp.status().as_u16() == 401 {
         let mut guard = apple_jwt_mutex().lock().await;
         if !guard.rejected.iter().any(|r| r == jwt) {

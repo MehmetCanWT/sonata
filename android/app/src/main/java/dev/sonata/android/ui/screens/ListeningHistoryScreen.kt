@@ -1,6 +1,8 @@
 /*
  * Editorial, theme-adaptive Listening History screen across Basic, Crimson Reliquary, and Material 3.
  */
+@file:Suppress("DEPRECATION") // Preserve stable Compose/Media3/Android API signatures
+
 package dev.sonata.android.ui.screens
 
 import androidx.compose.foundation.background
@@ -102,7 +104,7 @@ internal fun ListeningHistoryScreen(
             tracks.filter { tr ->
                 tr.title.lowercase(Locale.getDefault()).contains(normalizedQuery) ||
                     tr.artist.lowercase(Locale.getDefault()).contains(normalizedQuery) ||
-                    (tr.album?.lowercase(Locale.getDefault())?.contains(normalizedQuery) == true)
+                    tr.album.lowercase(Locale.getDefault()).contains(normalizedQuery)
             }
         }
     }

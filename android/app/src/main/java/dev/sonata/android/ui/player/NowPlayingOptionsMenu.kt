@@ -391,7 +391,7 @@ fun NowPlayingOptionsMenu(
                 PopoverActionRow(
                     icon = SonataIcons.MusicNote,
                     title = strings.openAlbum,
-                    subtitle = track.album?.takeIf { it.isNotBlank() } ?: track.title,
+                    subtitle = track.album.takeIf { it.isNotBlank() } ?: track.title,
                     onClick = {
                         onDismiss()
                         onOpenAlbum()

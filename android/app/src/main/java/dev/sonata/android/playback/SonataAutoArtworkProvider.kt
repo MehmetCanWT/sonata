@@ -1,3 +1,5 @@
+@file:Suppress("DEPRECATION") // Preserve stable Compose/Media3/Android API signatures
+
 package dev.sonata.android.playback
 
 import android.content.ContentProvider
@@ -20,6 +22,7 @@ import androidx.core.content.ContextCompat
 import dev.sonata.android.BuildConfig
 import dev.sonata.android.R
 import dev.sonata.android.data.SonataThumbnailInterceptor
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
@@ -64,7 +67,7 @@ class SonataAutoArtworkProvider : ContentProvider() {
         val target = decodeTarget(encoded) ?: return null
         return runCatching { serveTarget(ctx, target) }.getOrNull()
             ?: (if (!target.startsWith(RES_PREFIX)) {
-                runBlocking {
+                runBlocking(Dispatchers.IO) {
                     withTimeoutOrNull(ARTWORK_LOOKUP_MS) { SonataThumbnailInterceptor.preferredArtwork(target) }
                 }?.let { runCatching { serveTarget(ctx, it) }.getOrNull() }
             } else null)
@@ -104,7 +107,7 @@ class SonataAutoArtworkProvider : ContentProvider() {
         return cachedImage(ctx, target) {
             val request = Request.Builder().url(target).build()
             httpClient.newCall(request).execute().use { response ->
-                if (response.isSuccessful) response.body?.bytes() else null
+                if (response.isSuccessful) response.body.bytes() else null
             }
         }
     }
@@ -257,7 +260,7 @@ class SonataAutoArtworkProvider : ContentProvider() {
                 pruneCacheIfNeeded(dir)
             }
         } else {
-            runCatching { file.setLastModified(System.currentTimeMillis()) }
+            dev.sonata.android.data.runCatchingUnit { file.setLastModified(System.currentTimeMillis()) }
         }
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
     }

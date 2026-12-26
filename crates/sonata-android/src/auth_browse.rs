@@ -28,7 +28,6 @@ use sonata_core::providers::servers::{parse_server_item_id, webdav, ServerKind};
 use sonata_core::providers::ytmusic::YtMusicClient;
 use sonata_core::providers::{CatalogProvider, StreamQualityTier, Track};
 use sonata_core::scrobble::ScrobbleClient;
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock};
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -93,8 +92,6 @@ impl SonataAndroidEngine {
             scrobble_client,
             stats_db: Arc::new(std::sync::Mutex::new(None)),
             automix_download_lock: Arc::new(tokio::sync::Mutex::new(())),
-            automix_downloading: Arc::new(AtomicBool::new(false)),
-            automix_last_error: Arc::new(RwLock::new(None)),
             extensions,
         })
     }

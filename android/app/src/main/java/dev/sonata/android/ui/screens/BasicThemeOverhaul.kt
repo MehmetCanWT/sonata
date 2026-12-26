@@ -12,10 +12,12 @@
 package dev.sonata.android.ui.screens
 
 import androidx.annotation.DrawableRes
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,6 +56,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -65,6 +68,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -87,6 +92,7 @@ import dev.sonata.android.resolveShelfTrackItems
 import dev.sonata.android.ui.CARD_ART_PX
 import dev.sonata.android.ui.HEADER_ART_PX
 import dev.sonata.android.ui.PAGE_GUTTER
+import dev.sonata.android.ui.ROW_ART_PX
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.artworkAt
 import dev.sonata.android.ui.components.SonataArtistCircleCard
@@ -95,6 +101,8 @@ import dev.sonata.android.ui.i18n.homeChart
 import dev.sonata.android.ui.i18n.localizeHomeSubtitle
 import dev.sonata.android.ui.i18n.localizeShelfTitle
 import dev.sonata.android.ui.rememberArtworkRequest
+import dev.sonata.android.ui.rememberLayoutBoundsHolder
+import dev.sonata.android.ui.sonataThemeAccent
 import dev.sonata.android.ui.theme.BasicPalette
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import uniffi.sonata_android.AndroidHomeCard
@@ -121,28 +129,187 @@ private val BasicArtistSideButton = 52.dp
 private val BasicArtistActionGap = 24.dp
 
 /**
- * Large Home display heading ("Home") rendered at top of Home feed in Basic theme.
+ * Clean Sonata Signature masthead rendered at the top of the Home feed.
  */
 @Composable
 fun BasicHomeTitle(
     title: String = dev.sonata.android.ui.i18n.LocalSonataStrings.current.homeHeading,
+    subtitle: String = "",
     modifier: Modifier = Modifier,
 ) {
-    Text(
-        text = title,
-        style = MaterialTheme.typography.displayLarge.copy(
-            fontSize = 34.sp,
-            fontWeight = FontWeight.ExtraBold,
-            letterSpacing = (-0.5).sp,
-        ),
-        color = MaterialTheme.colorScheme.onBackground,
+    Column(
         modifier = modifier.padding(
             start = PAGE_GUTTER,
             end = PAGE_GUTTER,
             top = 8.dp,
-            bottom = 10.dp,
+            bottom = 12.dp,
         ),
-    )
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.displayLarge.copy(
+                fontSize = 36.sp,
+                lineHeight = 40.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = (-1.1).sp,
+            ),
+            color = MaterialTheme.colorScheme.onBackground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (subtitle.isNotBlank()) {
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/**
+ * Compact 2-column (3-column on tablets) bento quick-resume grid placed right below the Home
+ * masthead for immediate one-tap listening above the fold.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun SonataQuickResumeBentoGrid(
+    tracks: List<AndroidTrack>,
+    activeTrackId: String?,
+    onPlayTrack: (AndroidTrack, List<AndroidTrack>) -> Unit,
+    onTrackLongClick: (AndroidTrack, Rect?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val items = remember(tracks) { tracks.take(6) }
+    if (items.isEmpty()) return
+    val tokens = LocalLunariaColors.current
+    val accent = sonataThemeAccent()
+    val haptics = LocalHapticFeedback.current
+    val columns = if (LocalConfiguration.current.screenWidthDp >= 600) 3 else 2
+    val rows = remember(items, columns) { items.chunked(columns) }
+    val tileShape = remember { RoundedCornerShape(14.dp) }
+    val artShape = remember { RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp) }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = PAGE_GUTTER),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        rows.forEach { rowItems ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                rowItems.forEach { track ->
+                    val isCurrent = activeTrackId != null && track.id == activeTrackId
+                    val bounds = rememberLayoutBoundsHolder()
+                    val thumb = remember(track.id, track.thumbnailUrl) {
+                        track.effectiveArtworkAt(ROW_ART_PX)
+                    }
+                    val req = rememberArtworkRequest(thumb, 180, 180)
+
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(58.dp)
+                            .onGloballyPositioned { bounds.coordinates = it }
+                            .then(
+                                if (isCurrent) {
+                                    Modifier.shadow(
+                                        elevation = 6.dp,
+                                        shape = tileShape,
+                                        spotColor = tokens.activeGlowColor,
+                                        ambientColor = tokens.activeGlowColor,
+                                    )
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .clip(tileShape)
+                            .background(
+                                if (isCurrent) {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.86f)
+                                },
+                            )
+                            .border(
+                                width = if (isCurrent) 1.5.dp else 0.5.dp,
+                                color = if (isCurrent) {
+                                    tokens.petalLavender
+                                } else {
+                                    tokens.cardStroke.copy(alpha = 0.55f)
+                                },
+                                shape = tileShape,
+                            )
+                            .combinedClickable(
+                                onClick = { onPlayTrack(track, tracks) },
+                                onLongClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onTrackLongClick(track, bounds.boundsInRoot())
+                                },
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(58.dp)
+                                .clip(artShape)
+                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (req != null) {
+                                AsyncImage(
+                                    model = req,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = SonataIcons.MusicNote,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                        Text(
+                            text = track.title,
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontSize = 13.sp,
+                                lineHeight = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = if (isCurrent) accent else MaterialTheme.colorScheme.onBackground,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(start = 10.dp, end = if (isCurrent) 6.dp else 10.dp),
+                        )
+                        if (isCurrent) {
+                            Icon(
+                                imageVector = SonataIcons.GraphicEq,
+                                contentDescription = null,
+                                tint = accent,
+                                modifier = Modifier
+                                    .padding(end = 10.dp)
+                                    .size(16.dp),
+                            )
+                        }
+                    }
+                }
+                repeat(columns - rowItems.size) {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
 }
 
 /**
@@ -452,14 +619,8 @@ fun BasicExploreScreen(
                     if (layout == HomeShelfLayout.LIST && listTracks.isNotEmpty()) {
                         val cols = remember(listTracks) { listTracks.chunked(HOME_TRACK_ROWS) }
                         Column(Modifier.padding(bottom = 20.dp)) {
-                            Text(
-                                text = localizeShelfTitle(shelf.title, strings),
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontSize = 19.sp,
-                                    fontWeight = FontWeight.Bold,
-                                ),
-                                color = MaterialTheme.colorScheme.onBackground,
-                                modifier = Modifier.padding(horizontal = PAGE_GUTTER, vertical = 6.dp),
+                            dev.sonata.android.SectionHeader(
+                                title = localizeShelfTitle(shelf.title, strings),
                             )
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
@@ -543,14 +704,8 @@ fun BasicExploreScreen(
                             isMusicVideoShelfTitle(shelf.title)
                         }
                         Column(Modifier.padding(bottom = 20.dp)) {
-                            Text(
-                                text = localizeShelfTitle(shelf.title, strings),
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontSize = 19.sp,
-                                    fontWeight = FontWeight.Bold,
-                                ),
-                                color = MaterialTheme.colorScheme.onBackground,
-                                modifier = Modifier.padding(horizontal = PAGE_GUTTER, vertical = 6.dp),
+                            dev.sonata.android.SectionHeader(
+                                title = localizeShelfTitle(shelf.title, strings),
                             )
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = PAGE_GUTTER),

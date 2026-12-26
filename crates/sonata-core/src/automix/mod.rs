@@ -62,6 +62,22 @@ pub use stretch::compute_tempo_ramp_ratio;
 pub const AUTOMIX_ANALYSIS_VERSION: u32 = 1;
 /// Maximum audio window duration (seconds) decoded for partial intro/outro Automix analysis.
 pub const AUTOMIX_DECODE_WINDOW_SECS: f64 = 45.0;
+/// Default streaming loudness target (dBFS / LUFS equivalent) used for RMS fallback normalization.
+pub const DEFAULT_TARGET_LUFS: f64 = -14.0;
+
+/// Computes a clamped fallback gain adjustment (dB) from a track's analyzed `loudness_rms_db`
+/// when embedded ReplayGain / R128 tags are absent.
+///
+/// Returns `None` for non-finite values or silence/clipping outliers outside `[-45.0, -1.0]`.
+pub fn lufs_fallback_gain_db(loudness_rms_db: f64, target_lufs: f64) -> Option<f64> {
+    if !loudness_rms_db.is_finite()
+        || !target_lufs.is_finite()
+        || !(-45.0..=-1.0).contains(&loudness_rms_db)
+    {
+        return None;
+    }
+    Some((target_lufs - loudness_rms_db).clamp(-12.0, 9.0))
+}
 
 /// Persisted beat, downbeat, vocal-activity, structural cue, and loudness analysis for a track.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -701,5 +717,22 @@ mod tests {
         };
         let merged = merge_track_analyses(existing, incoming.clone(), true);
         assert_eq!(merged, incoming);
+    }
+
+    #[test]
+    fn lufs_fallback_gain_clamps_and_rejects_outliers() {
+        assert_eq!(lufs_fallback_gain_db(f64::NAN, DEFAULT_TARGET_LUFS), None);
+        assert_eq!(
+            lufs_fallback_gain_db(f64::INFINITY, DEFAULT_TARGET_LUFS),
+            None
+        );
+        assert_eq!(lufs_fallback_gain_db(-60.0, DEFAULT_TARGET_LUFS), None);
+        assert_eq!(lufs_fallback_gain_db(-0.5, DEFAULT_TARGET_LUFS), None);
+        assert_eq!(lufs_fallback_gain_db(-8.0, DEFAULT_TARGET_LUFS), Some(-6.0));
+        assert_eq!(lufs_fallback_gain_db(-30.0, DEFAULT_TARGET_LUFS), Some(9.0));
+        assert_eq!(
+            lufs_fallback_gain_db(-1.5, DEFAULT_TARGET_LUFS),
+            Some(-12.0)
+        );
     }
 }

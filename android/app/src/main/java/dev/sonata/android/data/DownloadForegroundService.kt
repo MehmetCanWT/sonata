@@ -120,7 +120,7 @@ class DownloadForegroundService : Service() {
 
     override fun onDestroy() {
         updateWakeLock(applicationContext, active = false)
-        runCatching {
+        dev.sonata.android.data.runCatchingUnit {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         }
         super.onDestroy()
@@ -147,7 +147,7 @@ class DownloadForegroundService : Service() {
         fun stop(context: Context) {
             updateWakeLock(context, active = false)
             val appContext = context.applicationContext
-            runCatching {
+            dev.sonata.android.data.runCatchingUnit {
                 appContext.stopService(Intent(appContext, DownloadForegroundService::class.java))
             }
         }
@@ -160,12 +160,12 @@ class DownloadForegroundService : Service() {
                         ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKELOCK_TAG)
                         ?.apply { setReferenceCounted(false) }
                         ?.also { wakeLock = it }
-                    runCatching {
+                    dev.sonata.android.data.runCatchingUnit {
                         wl?.acquire(WAKELOCK_TIMEOUT_MS)
                     }
                 } else {
                     val wl = wakeLock ?: return
-                    runCatching {
+                    dev.sonata.android.data.runCatchingUnit {
                         if (wl.isHeld) {
                             wl.release()
                         }
@@ -195,7 +195,7 @@ object DownloadResumeScheduler {
             .setMinimumLatency(MIN_LATENCY_MS)
             .setPersisted(false)
             .build()
-        runCatching {
+        dev.sonata.android.data.runCatchingUnit {
             scheduler.schedule(jobInfo)
         }
     }
@@ -204,7 +204,7 @@ object DownloadResumeScheduler {
         val scheduler = context.applicationContext
             .getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler
             ?: return
-        runCatching {
+        dev.sonata.android.data.runCatchingUnit {
             scheduler.cancel(JOB_ID)
         }
     }
@@ -411,7 +411,7 @@ class DownloadResumeJobService : JobService() {
             if (pendingItems.isEmpty()) {
                 notifications.onQueueIdle()
             }
-            runCatching { rawEngine?.close() }
+            dev.sonata.android.data.runCatchingUnit { rawEngine?.close() }
             downloadManager.close()
         }
     }

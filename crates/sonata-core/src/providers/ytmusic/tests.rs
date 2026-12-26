@@ -135,7 +135,8 @@ fn normalizes_playback_playlist_ids_and_builds_videostats_urls() {
 
 #[tokio::test]
 async fn set_language_normalizes_codes_and_clears_caches_on_change() {
-    let client = YtMusicClient::new(Client::new(), ExtractedCookies::default());
+    let client =
+        YtMusicClient::new(Client::new(), ExtractedCookies::default()).with_language("en-US");
     assert_eq!(client.language.read().await.as_str(), "en");
     assert_eq!(accept_language_header("en"), "en-US,en;q=0.9");
     assert_eq!(accept_language_header("tr"), "tr-TR,tr;q=0.9");

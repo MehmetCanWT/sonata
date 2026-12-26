@@ -40,7 +40,7 @@ internal fun <K : Any, V : Any> putBounded(
         val it = map.keys.iterator()
         var removed = 0
         while (it.hasNext() && removed < targetEvict) {
-            it.next()
+            val _ = it.next()
             it.remove()
             removed++
         }

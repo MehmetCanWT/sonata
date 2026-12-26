@@ -1000,6 +1000,9 @@ async fn query_lrclib(
     clean_title: &str,
     track: &Track,
 ) -> Option<LrclibParsed> {
+    if crate::http::check_host_cooldown("lrclib.net").is_some() {
+        return None;
+    }
     let mut get_fallback: Option<LrclibParsed> = None;
     if !artist.is_empty() && !clean_title.is_empty() {
         let mut req = http
@@ -1014,6 +1017,12 @@ async fn query_lrclib(
             req = req.query(&[("duration", dur.to_string().as_str())]);
         }
         if let Ok(resp) = req.send().await {
+            if matches!(resp.status().as_u16(), 429 | 503) {
+                let cooldown = crate::http::parse_retry_after(resp.headers())
+                    .unwrap_or(Duration::from_secs(15));
+                crate::http::record_host_cooldown("lrclib.net", cooldown);
+                return None;
+            }
             if resp.status().is_success() {
                 if let Ok(val) = crate::providers::read_response_json_limited::<Value>(
                     resp,
@@ -1063,6 +1072,12 @@ async fn query_lrclib(
         .send()
         .await
     {
+        Ok(resp) if matches!(resp.status().as_u16(), 429 | 503) => {
+            let cooldown =
+                crate::http::parse_retry_after(resp.headers()).unwrap_or(Duration::from_secs(15));
+            crate::http::record_host_cooldown("lrclib.net", cooldown);
+            None
+        }
         Ok(resp) if resp.status().is_success() => crate::providers::read_response_json_limited::<
             Vec<Value>,
         >(resp, MAX_LRCLIB_JSON_BYTES, "lrclib")

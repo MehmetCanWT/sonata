@@ -276,7 +276,7 @@ class UsbBitPerfectController(
                 ),
             )
         }
-        runCatching {
+        dev.sonata.android.data.runCatchingUnit {
             am.addOnPreferredMixerAttributesChangedListener(executor, listener)
             api34Listener = listener
         }
@@ -285,13 +285,13 @@ class UsbBitPerfectController(
     @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
     private fun unregisterApi34Listener(am: AudioManager) {
         val listener = api34Listener as? AudioManager.OnPreferredMixerAttributesChangedListener ?: return
-        runCatching { am.removeOnPreferredMixerAttributesChangedListener(listener) }
+        dev.sonata.android.data.runCatchingUnit { am.removeOnPreferredMixerAttributesChangedListener(listener) }
         api34Listener = null
     }
 
     @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
     private fun clearPreferredApi34(am: AudioManager, device: AudioDeviceInfo) {
-        runCatching { am.clearPreferredMixerAttributes(musicAttributes, device) }
+        dev.sonata.android.data.runCatchingUnit { am.clearPreferredMixerAttributes(musicAttributes, device) }
     }
 
     @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)

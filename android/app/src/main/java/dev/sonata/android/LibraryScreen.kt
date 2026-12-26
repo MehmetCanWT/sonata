@@ -69,6 +69,7 @@ import dev.sonata.android.ui.ReplayCreditCard
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import dev.sonata.android.ui.artworkAt
+import dev.sonata.android.ui.effectiveArtworkAt
 import dev.sonata.android.ui.contrastingForegroundFor
 import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.rememberLayoutBoundsHolder
@@ -765,7 +766,7 @@ internal fun LibraryTabContent(
                                 key = { idx, album -> "lib_album_${album.id}_$idx" },
                                 contentType = { _, _ -> "saved_album_card" },
                             ) { _, album ->
-                                val artUrl = remember(album.thumbnailUrl) { album.thumbnailUrl.artworkAt(CARD_ART_PX) }
+                                val artUrl = remember(album.id, album.thumbnailUrl) { album.effectiveArtworkAt(CARD_ART_PX) }
                                 val artReq = rememberArtworkRequest(artUrl, CARD_ART_PX, CARD_ART_PX)
                                 Column(
                                     modifier = Modifier

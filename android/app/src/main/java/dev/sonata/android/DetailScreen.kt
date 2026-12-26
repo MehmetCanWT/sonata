@@ -113,10 +113,23 @@ internal fun CompactTrackRow(
     val primaryInk = if (onArtworkWash) Color.White else MaterialTheme.colorScheme.onBackground
     val secondaryInk = if (onArtworkWash) Color.White.copy(alpha = 0.72f) else MaterialTheme.colorScheme.onSurfaceVariant
     val thumbBorder = if (onArtworkWash) Color.White.copy(alpha = 0.16f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+    val rowBg = if (isCurrent) {
+        if (onArtworkWash) Color.White.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.74f)
+    } else {
+        Color.Transparent
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(Shape10)
+            .clip(Shape14)
+            .background(rowBg, Shape14)
+            .then(
+                if (isCurrent) {
+                    Modifier.border(1.dp, accentColor.copy(alpha = 0.38f), Shape14)
+                } else {
+                    Modifier
+                },
+            )
             .onGloballyPositioned { rowBounds.coordinates = it }
             .combinedClickable(
                 onClick = onClick,
@@ -127,13 +140,13 @@ internal fun CompactTrackRow(
                     }
                 },
             )
-            .padding(vertical = 6.dp, horizontal = 2.dp),
+            .padding(vertical = 8.dp, horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (leadingIndex != null) {
             Text(
                 text = leadingIndex.toString(),
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                style = MaterialTheme.typography.labelMedium,
                 color = if (isCurrent) accentColor else secondaryInk,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.width(26.dp),
@@ -143,9 +156,9 @@ internal fun CompactTrackRow(
         Box(
             modifier = Modifier
                 .size(48.dp)
-                .clip(Shape10)
+                .clip(Shape12)
                 .background(MaterialTheme.colorScheme.surfaceVariant)
-                .border(0.5.dp, thumbBorder, Shape10),
+                .border(0.5.dp, thumbBorder, Shape12),
             contentAlignment = Alignment.Center,
         ) {
             val thumb = remember(track.id, track.thumbnailUrl) { track.effectiveArtworkAt(ROW_ART_PX) }
@@ -214,13 +227,13 @@ internal fun CompactTrackRow(
                 trackId = track.id,
                 likedTint = accentColor,
                 unlikedTint = secondaryInk.copy(alpha = 0.72f),
-                buttonSize = 32.dp,
-                iconSize = 17.dp,
+                buttonSize = 40.dp,
+                iconSize = 18.dp,
             )
         }
         Box(
             modifier = Modifier
-                .size(32.dp)
+                .size(40.dp)
                 .clip(CircleShape)
                 .onGloballyPositioned { optionsBounds.coordinates = it }
                 .then(

@@ -10,6 +10,7 @@ pub mod deezer;
 pub mod hifi;
 pub mod jiosaavn;
 pub mod local;
+pub mod local_tags;
 pub mod profile;
 pub mod qobuz;
 pub mod servers;

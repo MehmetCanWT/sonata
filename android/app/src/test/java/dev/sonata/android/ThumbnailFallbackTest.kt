@@ -229,9 +229,9 @@ class ThumbnailFallbackTest {
             }
             val initialRequest = ImageRequest.Builder(fakeContext).data(synthUrl).build()
             val fakeImage = object : Image {
-                override val size: Long = 1L
-                override val width: Int = 1
-                override val height: Int = 1
+                override val size: Long = 100L * 100L
+                override val width: Int = 100
+                override val height: Int = 100
                 override val shareable: Boolean = true
                 override fun draw(canvas: Canvas) {}
             }
@@ -342,5 +342,217 @@ class ThumbnailFallbackTest {
             thumbnailUrl = existingUrl,
         )
         assertNull(SonataThumbnailInterceptor.syntheticFallbackUrlFor(noMeta))
+    }
+
+    @Test
+    fun effectiveCoverUrlReturnsYtimgForValidYtmIdAndSynthesizesForOthers() {
+        val ytmNoArt = sampleTrack(id = "testVidId01", thumbnailUrl = null)
+        val ytmBlankArt = sampleTrack(id = "testVidId02", thumbnailUrl = "  ")
+        assertEquals(
+            "https://i.ytimg.com/vi/testVidId01/hqdefault.jpg",
+            SonataThumbnailInterceptor.effectiveCoverUrl(ytmNoArt),
+        )
+        assertEquals(
+            "https://i.ytimg.com/vi/testVidId02/hqdefault.jpg",
+            SonataThumbnailInterceptor.effectiveCoverUrl(ytmBlankArt),
+        )
+        val smbNoArt = sampleTrack(id = "smb:track:99", thumbnailUrl = null)
+        assertTrue(SonataThumbnailInterceptor.effectiveCoverUrl(smbNoArt)?.startsWith("sonata-itunes://track/") == true)
+    }
+
+    @Test
+    fun interceptFallsBackToYtimgWhenGoogleUserContentFails() = runTest {
+        val badUrl = "https://lh3.googleusercontent.com/testMissingCover01=w544-h544-l90-rj"
+        val expectedYt = "https://i.ytimg.com/vi/testVidId03/hqdefault.jpg"
+        val track = sampleTrack(id = "testVidId03", title = "Test Track", artist = "Test Artist", thumbnailUrl = badUrl)
+        SonataThumbnailInterceptor.registerTrackHint(track)
+
+        val fakeContext: Context = object : ContextWrapper(null) {
+            override fun getApplicationContext(): Context = this
+        }
+        val fakeImage = object : Image {
+            override val size: Long = 120L * 90L
+            override val width: Int = 480
+            override val height: Int = 360
+            override val shareable: Boolean = true
+            override fun draw(canvas: Canvas) {}
+        }
+        fun makeChain(req: ImageRequest, sz: Size): Interceptor.Chain = object : Interceptor.Chain {
+            override val request: ImageRequest = req
+            override val size: Size = sz
+            override fun withRequest(request: ImageRequest): Interceptor.Chain = makeChain(request, size)
+            override fun withSize(size: Size): Interceptor.Chain = makeChain(request, size)
+            override suspend fun proceed(): ImageResult =
+                if (request.data == expectedYt) {
+                    SuccessResult(fakeImage, request, DataSource.NETWORK)
+                } else {
+                    ErrorResult(null, request, IllegalStateException("HTTP 404: ${request.data}"))
+                }
+        }
+        val result = SonataThumbnailInterceptor.intercept(
+            makeChain(ImageRequest.Builder(fakeContext).data(badUrl).build(), Size.ORIGINAL),
+        )
+        assertTrue(result is SuccessResult)
+        assertEquals(expectedYt, (result as SuccessResult).request.data)
+    }
+
+    @Test
+    fun interceptRetriesOnceOnTransientIoException() = runTest {
+        val url = "https://example.test/transient-cover-retry.jpg"
+        var attempts = 0
+        val fakeContext: Context = object : ContextWrapper(null) {
+            override fun getApplicationContext(): Context = this
+        }
+        val fakeImage = object : Image {
+            override val size: Long = 100L * 100L
+            override val width: Int = 100
+            override val height: Int = 100
+            override val shareable: Boolean = true
+            override fun draw(canvas: Canvas) {}
+        }
+        fun makeChain(req: ImageRequest, sz: Size): Interceptor.Chain = object : Interceptor.Chain {
+            override val request: ImageRequest = req
+            override val size: Size = sz
+            override fun withRequest(request: ImageRequest): Interceptor.Chain = makeChain(request, size)
+            override fun withSize(size: Size): Interceptor.Chain = makeChain(request, size)
+            override suspend fun proceed(): ImageResult {
+                attempts++
+                return if (attempts == 1) {
+                    ErrorResult(null, request, java.io.IOException("simulated timeout"))
+                } else {
+                    SuccessResult(fakeImage, request, DataSource.NETWORK)
+                }
+            }
+        }
+        val result = SonataThumbnailInterceptor.intercept(
+            makeChain(ImageRequest.Builder(fakeContext).data(url).build(), Size.ORIGINAL),
+        )
+        assertEquals(2, attempts)
+        assertTrue(result is SuccessResult)
+    }
+
+    @Test
+    fun interceptRejectsTinyFallbackImage() = runTest {
+        val track = sampleTrack(
+            id = "deezer:track:555111222",
+            title = "Tiny Fallback Probe",
+            artist = "Test Artist",
+            album = "Test Album",
+            thumbnailUrl = null,
+        )
+        val synthUrl = SonataThumbnailInterceptor.effectiveCoverUrl(track)!!
+        val badFallbackUrl = "https://example.test/tiny-1x1.jpg"
+        val previousResolver = SonataThumbnailInterceptor.rustFallbackResolver
+        SonataThumbnailInterceptor.rustFallbackResolver = { badFallbackUrl }
+        try {
+            val fakeContext: Context = object : ContextWrapper(null) {
+                override fun getApplicationContext(): Context = this
+            }
+            val tinyImage = object : Image {
+                override val size: Long = 1L
+                override val width: Int = 1
+                override val height: Int = 1
+                override val shareable: Boolean = true
+                override fun draw(canvas: Canvas) {}
+            }
+            fun makeChain(req: ImageRequest, sz: Size): Interceptor.Chain = object : Interceptor.Chain {
+                override val request: ImageRequest = req
+                override val size: Size = sz
+                override fun withRequest(request: ImageRequest): Interceptor.Chain = makeChain(request, size)
+                override fun withSize(size: Size): Interceptor.Chain = makeChain(request, size)
+                override suspend fun proceed(): ImageResult =
+                    if (request.data == badFallbackUrl) {
+                        SuccessResult(tinyImage, request, DataSource.NETWORK)
+                    } else {
+                        ErrorResult(null, request, IllegalStateException("Unexpected: ${request.data}"))
+                    }
+            }
+            val result = SonataThumbnailInterceptor.intercept(
+                makeChain(ImageRequest.Builder(fakeContext).data(synthUrl).build(), Size.ORIGINAL),
+            )
+            assertTrue(result is ErrorResult)
+        } finally {
+            SonataThumbnailInterceptor.rustFallbackResolver = previousResolver
+        }
+    }
+
+    @Test
+    fun stripModifiersRemovesDashModifiersAndPreservesYear() {
+        assertEquals("Terranova", SonataThumbnailInterceptor.stripModifiers("Terranova - Slowed Down"))
+        assertEquals("Pulse", SonataThumbnailInterceptor.stripModifiers("Pulse - Sped Up"))
+        assertEquals("Night Drive", SonataThumbnailInterceptor.stripModifiers("Night Drive (Slowed + Reverb)"))
+        assertEquals("Song (1999)", SonataThumbnailInterceptor.stripModifiers("Song (1999)"))
+    }
+
+    @Test
+    fun publishResolvedCoverPropagatesAcrossSizesAndTrackId() {
+        val smallUrl = "https://lh3.googleusercontent.com/testSyncCover01=w160-h160-l90-rj"
+        val largeUrl = "https://lh3.googleusercontent.com/testSyncCover01=w1200-h1200-l90-rj"
+        val resolved = "https://is1-ssl.mzstatic.com/image/thumb/Music/v4/aa/bb/cc/1200x1200bb.jpg"
+        val track = sampleTrack(id = "testSyncVid1", title = "Sync Song", artist = "Test Artist", thumbnailUrl = smallUrl)
+        SonataThumbnailInterceptor.registerTrackHint(track)
+        val beforeRev = SonataThumbnailInterceptor.resolvedCoverRevision.intValue
+
+        SonataThumbnailInterceptor.publishResolvedCover(largeUrl, track.id, resolved)
+
+        assertTrue(SonataThumbnailInterceptor.resolvedCoverRevision.intValue > beforeRev)
+        assertEquals(resolved, SonataThumbnailInterceptor.resolvedOverrideFor(smallUrl))
+        assertEquals(resolved, SonataThumbnailInterceptor.resolvedOverrideFor(null, track.id))
+        assertEquals(resolved, SonataThumbnailInterceptor.effectiveCoverUrl(track))
+    }
+
+    @Test
+    fun interceptTransientEngineNotReadyDoesNotPoisonNegativeCache() = runTest {
+        val track = sampleTrack(
+            id = "deezer:track:888999000",
+            title = "Engine Warmup Probe",
+            artist = "Test Artist",
+            album = "Test Album",
+            thumbnailUrl = null,
+        )
+        val synthUrl = SonataThumbnailInterceptor.effectiveCoverUrl(track)!!
+        val previousResolver = SonataThumbnailInterceptor.rustFallbackResolver
+        var calls = 0
+        val resolved = "https://cdn-images.dzcdn.net/images/cover/warmup888/1000x1000-000000-80-0-0.jpg"
+        SonataThumbnailInterceptor.rustFallbackResolver = {
+            calls++
+            if (calls == 1) throw java.io.IOException("Engine not ready")
+            resolved
+        }
+        try {
+            val fakeContext: Context = object : ContextWrapper(null) {
+                override fun getApplicationContext(): Context = this
+            }
+            val fakeImage = object : Image {
+                override val size: Long = 100L * 100L
+                override val width: Int = 100
+                override val height: Int = 100
+                override val shareable: Boolean = true
+                override fun draw(canvas: Canvas) {}
+            }
+            fun makeChain(req: ImageRequest, sz: Size): Interceptor.Chain = object : Interceptor.Chain {
+                override val request: ImageRequest = req
+                override val size: Size = sz
+                override fun withRequest(request: ImageRequest): Interceptor.Chain = makeChain(request, size)
+                override fun withSize(size: Size): Interceptor.Chain = makeChain(request, size)
+                override suspend fun proceed(): ImageResult =
+                    if (request.data == resolved) {
+                        SuccessResult(fakeImage, request, DataSource.NETWORK)
+                    } else {
+                        ErrorResult(null, request, IllegalStateException("Unexpected: ${request.data}"))
+                    }
+            }
+            val first = SonataThumbnailInterceptor.intercept(
+                makeChain(ImageRequest.Builder(fakeContext).data(synthUrl).build(), Size.ORIGINAL),
+            )
+            assertTrue(first is ErrorResult)
+            val second = SonataThumbnailInterceptor.intercept(
+                makeChain(ImageRequest.Builder(fakeContext).data(synthUrl).build(), Size.ORIGINAL),
+            )
+            assertTrue(second is SuccessResult)
+            assertEquals(2, calls)
+        } finally {
+            SonataThumbnailInterceptor.rustFallbackResolver = previousResolver
+        }
     }
 }

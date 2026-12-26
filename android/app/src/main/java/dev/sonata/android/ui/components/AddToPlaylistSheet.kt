@@ -5,6 +5,8 @@
  * (#B79CED) multi-select rings, live search filtering, and real YouTube Music
  * playlist mutation + offline local playlist fallback.
  */
+@file:Suppress("DEPRECATION") // Preserve stable Compose/Media3/Android API signatures
+
 package dev.sonata.android.ui.components
 
 import androidx.activity.compose.BackHandler

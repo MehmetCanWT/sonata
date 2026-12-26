@@ -379,7 +379,7 @@ internal fun SonataShareSheet(
                                         putExtra(Intent.EXTRA_SUBJECT, target.shareTitle)
                                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                     }
-                                    runCatching {
+                                    dev.sonata.android.data.runCatchingUnit {
                                         context.startActivity(Intent.createChooser(send, strings.share))
                                     }
                                 }

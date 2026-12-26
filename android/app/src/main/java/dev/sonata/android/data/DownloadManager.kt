@@ -553,10 +553,10 @@ class SonataDownloadManager(private val context: Context) {
             it.localVideoAudioUri?.let(::deleteBackedMedia)
         }
         privateVideoDownloadsDir().listFiles()?.forEach { file ->
-            runCatching { file.delete() }
+            dev.sonata.android.data.runCatchingUnit { file.delete() }
         }
         privateDownloadsDir().listFiles()?.forEach { file ->
-            if (file.isFile) runCatching { file.delete() }
+            if (file.isFile) dev.sonata.android.data.runCatchingUnit { file.delete() }
         }
     }
 
@@ -852,16 +852,16 @@ class SonataDownloadManager(private val context: Context) {
                 ),
             )
         } catch (ce: CancellationException) {
-            runCatching { partVideoFile?.delete() }
-            runCatching { finalVideoFile?.delete() }
-            runCatching { partVideoAudioFile?.delete() }
-            runCatching { finalVideoAudioFile?.delete() }
+            dev.sonata.android.data.runCatchingUnit { partVideoFile?.delete() }
+            dev.sonata.android.data.runCatchingUnit { finalVideoFile?.delete() }
+            dev.sonata.android.data.runCatchingUnit { partVideoAudioFile?.delete() }
+            dev.sonata.android.data.runCatchingUnit { finalVideoAudioFile?.delete() }
             throw ce
         } catch (t: Throwable) {
-            runCatching { partVideoFile?.delete() }
-            runCatching { finalVideoFile?.delete() }
-            runCatching { partVideoAudioFile?.delete() }
-            runCatching { finalVideoAudioFile?.delete() }
+            dev.sonata.android.data.runCatchingUnit { partVideoFile?.delete() }
+            dev.sonata.android.data.runCatchingUnit { finalVideoFile?.delete() }
+            dev.sonata.android.data.runCatchingUnit { partVideoAudioFile?.delete() }
+            dev.sonata.android.data.runCatchingUnit { finalVideoAudioFile?.delete() }
             Result.failure(t)
         } finally {
             cancelFlags.remove(slotKey)
@@ -1032,7 +1032,7 @@ class SonataDownloadManager(private val context: Context) {
                 lastLosslessCheckAtMs = if (fellBackFromLossless) nowMs else 0L,
             )
         } catch (t: Throwable) {
-            runCatching { resolver.delete(itemUri, null, null) }
+            dev.sonata.android.data.runCatchingUnit { resolver.delete(itemUri, null, null) }
             throw t
         }
     }
@@ -1435,7 +1435,7 @@ class SonataDownloadManager(private val context: Context) {
     }
 
     private fun deleteBackedMedia(uriString: String) {
-        runCatching {
+        dev.sonata.android.data.runCatchingUnit {
             val trimmed = uriString.trim()
             if (trimmed.startsWith("/")) {
                 File(trimmed).delete()

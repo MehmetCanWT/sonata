@@ -12,11 +12,13 @@ use anyhow::{Context as _, Result, bail};
 use async_trait::async_trait;
 use engine::Loudness;
 use music::cover::{self, CoverLimits};
-use music::features::{CollectionRadio, IsrcLookup, PlaylistCovers, PlaylistOrder, Radio};
+use music::features::{
+    CollectionRadio, EditorsPicks, IsrcLookup, PlaylistCovers, PlaylistOrder, Radio,
+};
 use music::{
     AccountChoice, Album, AlbumCatalogue, AlbumDetail, Artist, ArtistCatalogue, ArtistProfile,
-    ArtistRef, Encoding, Genre, GenreDetail, GenreItem, GenreSection, HomeFeed, Isrc, ItemId,
-    MediaKind, MusicApi, Offer, Page, Pages, Playlist, PlaylistDetail, Quality, RadioSeed,
+    ArtistRef, Encoding, Featured, Genre, GenreDetail, GenreItem, GenreSection, HomeFeed, Isrc,
+    ItemId, MediaKind, MusicApi, Offer, Page, Pages, Playlist, PlaylistDetail, Quality, RadioSeed,
     ReleaseDate, SUGGESTIONS, SavedArtist, Track, UpcomingRelease, UserProfile, distinct_covers,
     escape,
 };
@@ -217,7 +219,8 @@ impl Session {
     /// The `Cookie` header a gateway call carries: the arl, the sid once there is one, and
     /// everything in the jar.
     fn cookies(&self) -> String {
-        let mut header = format!("arl={}", self.arl);
+        let lang = active_lang();
+        let mut header = format!("arl={}; dz_lang={lang}", self.arl);
         if !self.sid.is_empty() {
             header.push_str(&format!("; sid={}", self.sid));
         }
@@ -658,11 +661,13 @@ impl DeezerClient {
             escape::component(api_token)
         );
         let cookies = self.inner.session.read().await.cookies();
+        let accept_lang = accept_language_header();
         let response = self
             .inner
             .http
             .post(url)
             .header("Cookie", cookies)
+            .header("Accept-Language", accept_lang)
             .header("Content-Type", "text/plain;charset=UTF-8")
             .body(body.to_string())
             .send()
@@ -808,6 +813,7 @@ impl DeezerClient {
             .inner
             .http
             .get(&url)
+            .header("Accept-Language", accept_language_header())
             .send()
             .await
             .with_context(|| format!("cannot reach {url}"))?;
@@ -899,7 +905,7 @@ impl DeezerClient {
         if day.full_day()? < jiff::ZonedDateTime::now().date() {
             return None;
         }
-        let page = json!({ "alb_id": album_id, "lang": "en", "header": true, "tab": 0 });
+        let page = json!({ "alb_id": album_id, "lang": active_lang(), "header": true, "tab": 0 });
         match self.gw("deezer.pageAlbum", page).await {
             Ok(page) => wire::unlocks_at(&page["SONGS"]["data"]),
             Err(error) => {
@@ -995,7 +1001,7 @@ impl DeezerClient {
         support.insert("filterable-grid".to_owned(), json!(["flow"]));
         self.gw(
             "page.get",
-            json!({ "PAGE": page, "VERSION": "2.5", "SUPPORT": support, "LANG": "en" }),
+            json!({ "PAGE": page, "VERSION": "2.5", "SUPPORT": support, "LANG": active_lang() }),
         )
         .await
         .with_context(|| format!("cannot load the deezer page {page}"))
@@ -1799,7 +1805,7 @@ impl MusicApi for DeezerClient {
                     "playlist_id": playlist_id,
                     "start": 0,
                     "nb": LIBRARY_PAGE,
-                    "lang": "en",
+                    "lang": active_lang(),
                     "tab": 0,
                     "tags": true,
                     "header": true,
@@ -1916,9 +1922,24 @@ impl MusicApi for DeezerClient {
             .collect())
     }
 
-    /// The web player's home page, shelf for shelf.
+    /// The web player's home page, enriched strictly from the listener's taste profile.
     async fn home(&self) -> Result<HomeFeed> {
-        let (_, sections) = self.shelves("home").await?;
+        let (home_res, taste_res) = tokio::join!(
+            self.shelves("home"),
+            self.taste_discovery_sections(),
+        );
+        let (_, mut sections) = home_res?;
+        if let Ok((taste_sections, _)) = taste_res {
+            let existing: HashSet<String> = sections
+                .iter()
+                .map(|s| s.title.trim().to_ascii_lowercase())
+                .collect();
+            for section in taste_sections {
+                if !existing.contains(&section.title.trim().to_ascii_lowercase()) {
+                    sections.push(section);
+                }
+            }
+        }
         Ok(HomeFeed {
             sections,
             ..HomeFeed::default()
@@ -1945,6 +1966,287 @@ impl MusicApi for DeezerClient {
             featured: Vec::new(),
             sections,
         })
+    }
+}
+
+impl DeezerClient {
+    async fn taste_discovery_sections(&self) -> Result<(Vec<GenreSection>, Vec<Featured>)> {
+        let (user_id, loved_id) = {
+            let s = self.inner.session.read().await;
+            (s.profile.id.clone(), s.loved.clone())
+        };
+        let flow_fut = self.gw(
+            "radio.getUserRadio",
+            json!({ "user_id": user_id, "config_id": "" }),
+        );
+        let loved_fut = async {
+            if loved_id.is_empty() {
+                Ok(Value::Null)
+            } else {
+                self.public(&format!(
+                    "/playlist/{}/tracks?limit=25",
+                    escape::component(&loved_id)
+                ))
+                .await
+            }
+        };
+        let (flow_res, loved_res) = tokio::join!(flow_fut, loved_fut);
+        let flow_tracks = flow_res
+            .ok()
+            .map(|v| wire::track_list(&v))
+            .unwrap_or_default();
+        let loved_tracks = loved_res
+            .ok()
+            .map(|v| wire::track_list(&v))
+            .unwrap_or_default();
+
+        let mut seed_artist_ids: Vec<String> = Vec::new();
+        let mut seen_seeds = HashSet::new();
+        for track in loved_tracks.iter().chain(flow_tracks.iter()) {
+            if let Some(artist) = track.artist_refs.first()
+                && let Some(id) = artist.id.as_ref()
+            {
+                let raw = id.as_str().to_owned();
+                if !raw.is_empty() && seen_seeds.insert(raw.clone()) {
+                    seed_artist_ids.push(raw);
+                    if seed_artist_ids.len() >= 3 {
+                        break;
+                    }
+                }
+            }
+        }
+
+        let mut related_artists: Vec<(String, String)> = Vec::new();
+        let mut seen_rel = HashSet::new();
+        let mut radio_tracks: Vec<Track> = Vec::new();
+        let mut album_items: Vec<Album> = Vec::new();
+        let mut seen_albums = HashSet::new();
+
+        for aid in &seed_artist_ids {
+            let p_rel = format!("/artist/{}/related?limit=6", escape::component(aid));
+            let p_rad = format!("/artist/{}/radio?limit=15", escape::component(aid));
+            let p_alb = format!("/artist/{}/albums?limit=6", escape::component(aid));
+            let (rel_res, rad_res, alb_res) = tokio::join!(
+                self.public(&p_rel),
+                self.public(&p_rad),
+                self.public(&p_alb),
+            );
+            if let Ok(rel) = rel_res
+                && let Some(arr) = rel.get("data").and_then(Value::as_array)
+            {
+                for item in arr {
+                    if let Some(id) = item.get("id").and_then(wire::id)
+                        && let Some(name) = wire::plain(item, &["name"])
+                        && seen_rel.insert(id.clone())
+                    {
+                        related_artists.push((id, name));
+                    }
+                }
+            }
+            if let Ok(rad) = rad_res {
+                radio_tracks.extend(wire::track_list(&rad));
+            }
+            if let Ok(alb) = alb_res
+                && let Some(arr) = alb.get("data").and_then(Value::as_array)
+            {
+                for item in arr {
+                    if let Some(album) = wire::album(item)
+                        && seen_albums.insert(album.id.clone())
+                    {
+                        album_items.push(album);
+                    }
+                }
+            }
+        }
+
+        let mut related_top_tracks: Vec<Track> = Vec::new();
+        for (rid, _) in related_artists.iter().take(3) {
+            if let Ok(top) = self
+                .public(&format!("/artist/{}/top?limit=5", escape::component(rid)))
+                .await
+            {
+                related_top_tracks.extend(wire::track_list(&top));
+            }
+        }
+
+        // Assemble diversified taste tracks (max 2 per artist, deduplicated)
+        let mut seen_track_ids = HashSet::new();
+        let mut seen_track_keys = HashSet::new();
+        let mut artist_counts: HashMap<String, usize> = HashMap::new();
+        let mut tracks: Vec<Track> = Vec::new();
+        for track in related_top_tracks
+            .into_iter()
+            .chain(radio_tracks)
+            .chain(flow_tracks)
+        {
+            if let Some(ref id) = track.id
+                && !seen_track_ids.insert(id.clone())
+            {
+                continue;
+            }
+            let key = format!(
+                "{}|{}",
+                track.name.trim().to_lowercase(),
+                track.artists.trim().to_lowercase()
+            );
+            if key != "|" && !seen_track_keys.insert(key) {
+                continue;
+            }
+            let artist_key = track
+                .artists
+                .split([',', '&', '/'])
+                .next()
+                .unwrap_or(&track.artists)
+                .trim()
+                .to_lowercase();
+            let count = artist_counts.entry(artist_key).or_insert(0);
+            if *count >= 2 {
+                continue;
+            }
+            *count += 1;
+            tracks.push(track);
+            if tracks.len() >= 20 {
+                break;
+            }
+        }
+
+        let mut sections = Vec::new();
+        let mut featured = Vec::new();
+        if !tracks.is_empty() {
+            for (idx, track) in tracks.iter().take(4).enumerate() {
+                featured.push(Featured {
+                    badge: format!("#{}", idx + 1),
+                    item: GenreItem::Track(track.clone()),
+                });
+            }
+            sections.push(GenreSection {
+                title: "home-taste-tracks".to_owned(),
+                items: tracks.into_iter().map(GenreItem::Track).collect(),
+                more: None,
+            });
+        }
+
+        if !related_artists.is_empty() {
+            let ids: Vec<String> = related_artists
+                .iter()
+                .take(12)
+                .map(|(id, _)| id.clone())
+                .collect();
+            let covers = self.artist_images(ids).await.unwrap_or_default();
+            let artists = related_artists
+                .into_iter()
+                .take(12)
+                .map(|(id, name)| {
+                    let cover = covers.get(&id).cloned();
+                    GenreItem::Artist(SavedArtist {
+                        id: ItemId::provider(id),
+                        name,
+                        cover,
+                        added_at: None,
+                    })
+                })
+                .collect();
+            sections.push(GenreSection {
+                title: "home-taste-artists".to_owned(),
+                items: artists,
+                more: None,
+            });
+        }
+
+        if !album_items.is_empty() {
+            sections.push(GenreSection {
+                title: "home-taste-albums".to_owned(),
+                items: album_items
+                    .into_iter()
+                    .take(16)
+                    .map(GenreItem::Album)
+                    .collect(),
+                more: None,
+            });
+        }
+
+        Ok((sections, featured))
+    }
+}
+
+#[async_trait]
+impl EditorsPicks for DeezerClient {
+    async fn editors_picks(&self) -> Result<GenreDetail> {
+        let (taste_res, home_res) = tokio::join!(
+            self.taste_discovery_sections(),
+            self.shelves("home"),
+        );
+        let mut sections = Vec::new();
+        let mut featured = Vec::new();
+        let mut seen_titles = HashSet::new();
+
+        if let Ok((taste_sections, taste_featured)) = taste_res {
+            featured = taste_featured;
+            for section in taste_sections {
+                if seen_titles.insert(section.title.trim().to_ascii_lowercase()) {
+                    sections.push(section);
+                }
+            }
+        }
+        if let Ok((_, home_sections)) = home_res {
+            for section in home_sections {
+                if seen_titles.insert(section.title.trim().to_ascii_lowercase()) {
+                    sections.push(section);
+                }
+            }
+        }
+        Ok(GenreDetail {
+            name: String::new(),
+            featured,
+            sections,
+        })
+    }
+}
+
+fn active_lang() -> &'static str {
+    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(val) = std::env::var(key) {
+            let lower = val.trim().to_ascii_lowercase();
+            if lower.starts_with("tr") {
+                return "tr";
+            }
+            if lower.starts_with("ru") {
+                return "ru";
+            }
+            if lower.starts_with("de") {
+                return "de";
+            }
+            if lower.starts_with("fr") {
+                return "fr";
+            }
+            if lower.starts_with("es") {
+                return "es";
+            }
+            if lower.starts_with("pt") {
+                return "pt";
+            }
+            if lower.starts_with("it") {
+                return "it";
+            }
+            if lower.starts_with("ja") {
+                return "ja";
+            }
+        }
+    }
+    "en"
+}
+
+fn accept_language_header() -> String {
+    match active_lang() {
+        "tr" => "tr-TR,tr;q=0.9,en;q=0.5".to_owned(),
+        "ru" => "ru-RU,ru;q=0.9,en;q=0.5".to_owned(),
+        "de" => "de-DE,de;q=0.9,en;q=0.5".to_owned(),
+        "fr" => "fr-FR,fr;q=0.9,en;q=0.5".to_owned(),
+        "es" => "es-ES,es;q=0.9,en;q=0.5".to_owned(),
+        "pt" => "pt-BR,pt;q=0.9,en;q=0.5".to_owned(),
+        "it" => "it-IT,it;q=0.9,en;q=0.5".to_owned(),
+        "ja" => "ja-JP,ja;q=0.9,en;q=0.5".to_owned(),
+        _ => "en-US,en;q=0.9".to_owned(),
     }
 }
 

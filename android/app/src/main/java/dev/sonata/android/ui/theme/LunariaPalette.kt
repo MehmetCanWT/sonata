@@ -83,16 +83,15 @@ data class LunariaThemeTokens(
 /** CompositionLocal supplying the active [LunariaThemeTokens]. */
 val LocalLunariaColors = staticCompositionLocalOf { BasicDarkTokens }
 
-/** Draws theme-specific subtle atmospheric backdrop washes (Basic remains a pure solid canvas). */
-@Suppress("UNUSED_PARAMETER")
+/** Draws theme-specific subtle atmospheric backdrop washes. */
 fun DrawScope.drawThemeAtmosphericBackdrop(
     designTheme: DesignTheme,
     isDark: Boolean,
     accent: Color,
-    mist: Color,
+    @Suppress("UNUSED_PARAMETER") mist: Color,
 ) {
     when (designTheme) {
-        DesignTheme.BASIC -> Unit
+        DesignTheme.BASIC -> drawBasicAtmosphericBackdrop(isDark = isDark)
         DesignTheme.CRIMSON_RELIQUARY -> drawCrimsonAtmosphericBackdrop(isDark = isDark)
         DesignTheme.MATERIAL_3 -> drawMaterial3AtmosphericBackdrop(primaryContainer = accent, isDark = isDark)
     }
@@ -146,50 +145,50 @@ val SonataTypography: Typography = Typography(
         fontFamily = SonataAppFontFamily,
         fontWeight = FontWeight.ExtraBold,
         fontSize = 34.sp,
-        lineHeight = 40.sp,
-        letterSpacing = (-0.5).sp,
+        lineHeight = 39.sp,
+        letterSpacing = (-0.95).sp,
     ),
     displayMedium = TextStyle(
         fontFamily = SonataAppFontFamily,
         fontWeight = FontWeight.Bold,
         fontSize = 28.sp,
-        lineHeight = 34.sp,
-        letterSpacing = (-0.35).sp,
+        lineHeight = 33.sp,
+        letterSpacing = (-0.65).sp,
     ),
     displaySmall = TextStyle(
         fontFamily = SonataAppFontFamily,
         fontWeight = FontWeight.Bold,
         fontSize = 24.sp,
-        lineHeight = 30.sp,
-        letterSpacing = (-0.25).sp,
+        lineHeight = 29.sp,
+        letterSpacing = (-0.45).sp,
     ),
     headlineLarge = TextStyle(
         fontFamily = SonataAppFontFamily,
         fontWeight = FontWeight.ExtraBold,
         fontSize = 30.sp,
-        lineHeight = 36.sp,
-        letterSpacing = (-0.4).sp,
+        lineHeight = 35.sp,
+        letterSpacing = (-0.75).sp,
     ),
     headlineMedium = TextStyle(
         fontFamily = SonataAppFontFamily,
         fontWeight = FontWeight.Bold,
         fontSize = 22.sp,
-        lineHeight = 28.sp,
-        letterSpacing = (-0.25).sp,
+        lineHeight = 27.sp,
+        letterSpacing = (-0.4).sp,
     ),
     headlineSmall = TextStyle(
         fontFamily = SonataAppFontFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 20.sp,
-        lineHeight = 26.sp,
-        letterSpacing = (-0.15).sp,
+        lineHeight = 25.sp,
+        letterSpacing = (-0.25).sp,
     ),
     titleLarge = TextStyle(
         fontFamily = SonataAppFontFamily,
         fontWeight = FontWeight.Bold,
         fontSize = 20.sp,
         lineHeight = 25.sp,
-        letterSpacing = (-0.2).sp,
+        letterSpacing = (-0.25).sp,
     ),
     titleMedium = TextStyle(
         fontFamily = SonataAppFontFamily,
@@ -203,48 +202,51 @@ val SonataTypography: Typography = Typography(
         fontWeight = FontWeight.SemiBold,
         fontSize = 14.sp,
         lineHeight = 20.sp,
-        letterSpacing = 0.05.sp,
+        letterSpacing = 0.sp,
     ),
     bodyLarge = TextStyle(
         fontFamily = SonataAppFontFamily,
         fontWeight = FontWeight.Normal,
-        fontSize = 16.sp,
-        lineHeight = 23.sp,
-        letterSpacing = 0.1.sp,
+        fontSize = 15.sp,
+        lineHeight = 22.sp,
+        letterSpacing = 0.sp,
     ),
     bodyMedium = TextStyle(
         fontFamily = SonataAppFontFamily,
         fontWeight = FontWeight.Normal,
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
-        letterSpacing = 0.15.sp,
+        fontSize = 13.5.sp,
+        lineHeight = 19.sp,
+        letterSpacing = 0.sp,
     ),
     bodySmall = TextStyle(
         fontFamily = SonataAppFontFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 12.sp,
         lineHeight = 16.sp,
-        letterSpacing = 0.2.sp,
+        letterSpacing = 0.1.sp,
     ),
     labelLarge = TextStyle(
         fontFamily = SonataAppFontFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 14.sp,
-        lineHeight = 20.sp,
-        letterSpacing = 0.1.sp,
+        lineHeight = 19.sp,
+        letterSpacing = 0.05.sp,
+        fontFeatureSettings = "tnum",
     ),
     labelMedium = TextStyle(
         fontFamily = SonataAppFontFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 12.sp,
         lineHeight = 16.sp,
-        letterSpacing = 0.2.sp,
+        letterSpacing = 0.15.sp,
+        fontFeatureSettings = "tnum",
     ),
     labelSmall = TextStyle(
         fontFamily = SonataAppFontFamily,
         fontWeight = FontWeight.Medium,
         fontSize = 11.sp,
         lineHeight = 14.sp,
-        letterSpacing = 0.25.sp,
+        letterSpacing = 0.2.sp,
+        fontFeatureSettings = "tnum",
     ),
 )

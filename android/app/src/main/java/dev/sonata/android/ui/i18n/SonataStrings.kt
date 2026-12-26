@@ -672,6 +672,25 @@ data class SettingsStrings(
     val clearAudioCache: String,
     val clearAudioCacheDesc: String,
     val pageCacheLabel: String,
+    val cacheLimitLabel: String,
+    val cacheBreakdownAudio: String,
+    val cacheBreakdownArtwork: String,
+    val cacheBreakdownCanvas: String,
+    val cacheBreakdownTotal: String,
+    val editLocalMetadata: String,
+    val metadataTitle: String,
+    val metadataArtist: String,
+    val metadataAlbum: String,
+    val metadataAlbumArtist: String,
+    val metadataYear: String,
+    val metadataGenre: String,
+    val metadataTrackNumber: String,
+    val metadataComment: String,
+    val metadataChooseCover: String,
+    val metadataRemoveCover: String,
+    val metadataSaveSuccess: String,
+    val metadataSaveFailed: String,
+    val metadataReadFailed: String,
     val clearImageCache: String,
     val clearImageCacheDesc: String,
     val hdrPlayerSystem: String,
@@ -844,6 +863,12 @@ data class SmartSyncStrings(
     val smartSyncLikedSongsDesc: String,
     val smartSyncWifiOnly: String,
     val smartSyncWifiOnlyDesc: String,
+    val smartSyncPersonalMixes: String,
+    val smartSyncPersonalMixesDesc: String,
+    val smartSyncRequireCharging: String,
+    val smartSyncRequireChargingDesc: String,
+    val backgroundChargingAnalysis: String,
+    val backgroundChargingAnalysisDesc: String,
     val smartSyncStorageLimit: String,
     val smartSyncIntervalLabel: String,
     val smartSyncIntervalHoursChip: (Int) -> String,
@@ -1156,6 +1181,9 @@ data class ProviderAuthAndDownloadStrings(
     val providerAuthSwitchAccount: String,
     val providerAuthConnectedBadge: String,
     val providerAuthAutoDetected: String,
+    val providerAuthAlreadyLoggedInHint: String,
+    val providerAuthUseCurrentSession: String,
+    val providerAuthResetWebSession: String,
     val providerAuthArlCookie: String,
     val providerAuthWebSignIn: String,
     val providerAuthArlToken: String,
@@ -1957,6 +1985,9 @@ private val EnglishProviderAuthAndDownloadStrings = ProviderAuthAndDownloadStrin
     providerAuthSwitchAccount = "Switch Account",
     providerAuthConnectedBadge = "Connected",
     providerAuthAutoDetected = "Existing session detected, signing in…",
+    providerAuthAlreadyLoggedInHint = "Deezer is already signed in inside the browser.",
+    providerAuthUseCurrentSession = "Use current session",
+    providerAuthResetWebSession = "Reset & sign in fresh",
     providerAuthArlCookie = "ARL Cookie",
     providerAuthWebSignIn = "Web Sign-In",
     providerAuthArlToken = "ARL Token",
@@ -2000,6 +2031,9 @@ private val TurkishProviderAuthAndDownloadStrings = ProviderAuthAndDownloadStrin
     providerAuthSwitchAccount = "Farklı Hesap",
     providerAuthConnectedBadge = "Bağlı",
     providerAuthAutoDetected = "Açık oturum algılandı, giriş yapılıyor…",
+    providerAuthAlreadyLoggedInHint = "Deezer tarayıcı içinde zaten giriş yapılı.",
+    providerAuthUseCurrentSession = "Mevcut oturumu kullan",
+    providerAuthResetWebSession = "Sıfırla ve yeniden giriş yap",
     providerAuthArlCookie = "ARL Çerezi",
     providerAuthWebSignIn = "Web Girişi",
     providerAuthArlToken = "ARL Jetonu",
@@ -2043,6 +2077,9 @@ private val RussianProviderAuthAndDownloadStrings = ProviderAuthAndDownloadStrin
     providerAuthSwitchAccount = "Другой аккаунт",
     providerAuthConnectedBadge = "Подключено",
     providerAuthAutoDetected = "Найдена активная сессия, выполняется вход…",
+    providerAuthAlreadyLoggedInHint = "В браузере уже выполнен вход в Deezer.",
+    providerAuthUseCurrentSession = "Использовать сессию",
+    providerAuthResetWebSession = "Сбросить и войти заново",
     providerAuthArlCookie = "Cookie ARL",
     providerAuthWebSignIn = "Вход через веб",
     providerAuthArlToken = "Токен ARL",
@@ -2661,6 +2698,12 @@ data class SonataStrings(
     val smartSyncLikedSongsDesc: String get() = smartSync.smartSyncLikedSongsDesc
     val smartSyncWifiOnly: String get() = smartSync.smartSyncWifiOnly
     val smartSyncWifiOnlyDesc: String get() = smartSync.smartSyncWifiOnlyDesc
+    val smartSyncPersonalMixes: String get() = smartSync.smartSyncPersonalMixes
+    val smartSyncPersonalMixesDesc: String get() = smartSync.smartSyncPersonalMixesDesc
+    val smartSyncRequireCharging: String get() = smartSync.smartSyncRequireCharging
+    val smartSyncRequireChargingDesc: String get() = smartSync.smartSyncRequireChargingDesc
+    val backgroundChargingAnalysis: String get() = smartSync.backgroundChargingAnalysis
+    val backgroundChargingAnalysisDesc: String get() = smartSync.backgroundChargingAnalysisDesc
     val smartSyncStorageLimit: String get() = smartSync.smartSyncStorageLimit
     val smartSyncIntervalLabel: String get() = smartSync.smartSyncIntervalLabel
     fun smartSyncIntervalHoursChip(hours: Int): String = smartSync.smartSyncIntervalHoursChip(hours)
@@ -2769,6 +2812,25 @@ data class SonataStrings(
     val clearAudioCache: String get() = settings.clearAudioCache
     val clearAudioCacheDesc: String get() = settings.clearAudioCacheDesc
     val pageCacheLabel: String get() = settings.pageCacheLabel
+    val cacheLimitLabel: String get() = settings.cacheLimitLabel
+    val cacheBreakdownAudio: String get() = settings.cacheBreakdownAudio
+    val cacheBreakdownArtwork: String get() = settings.cacheBreakdownArtwork
+    val cacheBreakdownCanvas: String get() = settings.cacheBreakdownCanvas
+    val cacheBreakdownTotal: String get() = settings.cacheBreakdownTotal
+    val editLocalMetadata: String get() = settings.editLocalMetadata
+    val metadataTitle: String get() = settings.metadataTitle
+    val metadataArtist: String get() = settings.metadataArtist
+    val metadataAlbum: String get() = settings.metadataAlbum
+    val metadataAlbumArtist: String get() = settings.metadataAlbumArtist
+    val metadataYear: String get() = settings.metadataYear
+    val metadataGenre: String get() = settings.metadataGenre
+    val metadataTrackNumber: String get() = settings.metadataTrackNumber
+    val metadataComment: String get() = settings.metadataComment
+    val metadataChooseCover: String get() = settings.metadataChooseCover
+    val metadataRemoveCover: String get() = settings.metadataRemoveCover
+    val metadataSaveSuccess: String get() = settings.metadataSaveSuccess
+    val metadataSaveFailed: String get() = settings.metadataSaveFailed
+    val metadataReadFailed: String get() = settings.metadataReadFailed
     val clearImageCache: String get() = settings.clearImageCache
     val clearImageCacheDesc: String get() = settings.clearImageCacheDesc
     val hdrPlayerSystem: String get() = settings.hdrPlayerSystem
@@ -3002,6 +3064,9 @@ data class SonataStrings(
     val providerAuthSwitchAccount: String get() = providerAuth.providerAuthSwitchAccount
     val providerAuthConnectedBadge: String get() = providerAuth.providerAuthConnectedBadge
     val providerAuthAutoDetected: String get() = providerAuth.providerAuthAutoDetected
+    val providerAuthAlreadyLoggedInHint: String get() = providerAuth.providerAuthAlreadyLoggedInHint
+    val providerAuthUseCurrentSession: String get() = providerAuth.providerAuthUseCurrentSession
+    val providerAuthResetWebSession: String get() = providerAuth.providerAuthResetWebSession
     val providerAuthArlCookie: String get() = providerAuth.providerAuthArlCookie
     val providerAuthWebSignIn: String get() = providerAuth.providerAuthWebSignIn
     val providerAuthArlToken: String get() = providerAuth.providerAuthArlToken
@@ -3727,6 +3792,25 @@ val EnglishSonataStrings = SonataStrings(
         clearAudioCache = "Clear Audio & Lyrics Cache",
         clearAudioCacheDesc = "Free cached audio segments and synced lyrics",
         pageCacheLabel = "Page Cache",
+        cacheLimitLabel = "Cache Budget",
+        cacheBreakdownAudio = "Audio Streams",
+        cacheBreakdownArtwork = "Artwork",
+        cacheBreakdownCanvas = "Animated Covers",
+        cacheBreakdownTotal = "Total Cache",
+        editLocalMetadata = "Edit Metadata",
+        metadataTitle = "Title",
+        metadataArtist = "Artist",
+        metadataAlbum = "Album",
+        metadataAlbumArtist = "Album Artist",
+        metadataYear = "Year",
+        metadataGenre = "Genre",
+        metadataTrackNumber = "Track #",
+        metadataComment = "Comment",
+        metadataChooseCover = "Choose Cover",
+        metadataRemoveCover = "Remove Cover",
+        metadataSaveSuccess = "Metadata saved",
+        metadataSaveFailed = "Failed to save metadata",
+        metadataReadFailed = "Failed to read file metadata",
         clearImageCache = "Clear Image Cache",
         clearImageCacheDesc = "Clear cached album covers and thumbnails from memory and disk",
         hdrPlayerSystem = "Player & System",
@@ -3928,6 +4012,12 @@ val EnglishSonataStrings = SonataStrings(
         smartSyncLikedSongsDesc = "Keep your YouTube Music Liked Songs available offline",
         smartSyncWifiOnly = "Sync on Wi-Fi only",
         smartSyncWifiOnlyDesc = "Pause background sync on metered mobile networks",
+        smartSyncPersonalMixes = "Personal Mixes",
+        smartSyncPersonalMixesDesc = "Keep generated mixes cached and prune old rotated tracks",
+        smartSyncRequireCharging = "Only while charging",
+        smartSyncRequireChargingDesc = "Wait until the device is plugged in to sync",
+        backgroundChargingAnalysis = "Analyze while charging",
+        backgroundChargingAnalysisDesc = "Quietly analyze local tracks while idle and plugged in (offline)",
         smartSyncStorageLimit = "Storage budget",
         smartSyncIntervalLabel = "Sync interval",
         smartSyncIntervalHoursChip = { h -> if (h == 1) "1h" else "${h}h" },
@@ -4640,6 +4730,25 @@ val TurkishSonataStrings = SonataStrings(
         clearAudioCache = "Ses ve Söz Önbelleğini Temizle",
         clearAudioCacheDesc = "Önbelleğe alınmış ses parçalarını ve şarkı sözlerini temizle",
         pageCacheLabel = "Sayfa Önbelleği",
+        cacheLimitLabel = "Önbellek Limiti",
+        cacheBreakdownAudio = "Ses Akışı",
+        cacheBreakdownArtwork = "Kapak Görselleri",
+        cacheBreakdownCanvas = "Hareketli Kapaklar",
+        cacheBreakdownTotal = "Toplam Önbellek",
+        editLocalMetadata = "Etiketleri Düzenle",
+        metadataTitle = "Başlık",
+        metadataArtist = "Sanatçı",
+        metadataAlbum = "Albüm",
+        metadataAlbumArtist = "Albüm Sanatçısı",
+        metadataYear = "Yıl",
+        metadataGenre = "Tür",
+        metadataTrackNumber = "Parça #",
+        metadataComment = "Yorum",
+        metadataChooseCover = "Kapak Seç",
+        metadataRemoveCover = "Kapağı Kaldır",
+        metadataSaveSuccess = "Etiketler kaydedildi",
+        metadataSaveFailed = "Etiketler kaydedilemedi",
+        metadataReadFailed = "Dosya etiketleri okunamadı",
         clearImageCache = "Görsel Önbelleğini Temizle",
         clearImageCacheDesc = "Bellekteki ve diskteki albüm kapaklarını temizle",
         hdrPlayerSystem = "Oynatıcı ve Sistem",
@@ -4841,6 +4950,12 @@ val TurkishSonataStrings = SonataStrings(
         smartSyncLikedSongsDesc = "YouTube Music Beğenilen Şarkıları çevrimdışı tut",
         smartSyncWifiOnly = "Yalnızca Wi-Fi ile eşitle",
         smartSyncWifiOnlyDesc = "Tarifeli mobil ağlarda arka plan eşitlemesini duraklat",
+        smartSyncPersonalMixes = "Kişisel Karışımlar",
+        smartSyncPersonalMixesDesc = "Oluşturulan karışımları çevrimdışı tut ve eski dönen parçaları temizle",
+        smartSyncRequireCharging = "Yalnızca şarjdayken",
+        smartSyncRequireChargingDesc = "Eşitleme için cihazın şarja takılmasını bekle",
+        backgroundChargingAnalysis = "Şarjda sessiz analiz",
+        backgroundChargingAnalysisDesc = "Cihaz boştayken ve şarjdayken yerel parçaları çevrimdışı analiz et",
         smartSyncStorageLimit = "Depolama sınırı",
         smartSyncIntervalLabel = "Eşitleme aralığı",
         smartSyncIntervalHoursChip = { h -> "${h} sa" },
@@ -5600,6 +5715,25 @@ val RussianSonataStrings = SonataStrings(
         clearAudioCache = "Очистить кэш аудио и текстов",
         clearAudioCacheDesc = "Удалить кэшированные аудиосегменты и тексты песен",
         pageCacheLabel = "Кэш страниц",
+        cacheLimitLabel = "Лимит кэша",
+        cacheBreakdownAudio = "Аудиопотоки",
+        cacheBreakdownArtwork = "Обложки",
+        cacheBreakdownCanvas = "Анимация обложек",
+        cacheBreakdownTotal = "Всего кэша",
+        editLocalMetadata = "Изменить теги",
+        metadataTitle = "Название",
+        metadataArtist = "Исполнитель",
+        metadataAlbum = "Альбом",
+        metadataAlbumArtist = "Исполнитель альбома",
+        metadataYear = "Год",
+        metadataGenre = "Жанр",
+        metadataTrackNumber = "№ трека",
+        metadataComment = "Комментарий",
+        metadataChooseCover = "Выбрать обложку",
+        metadataRemoveCover = "Удалить обложку",
+        metadataSaveSuccess = "Теги сохранены",
+        metadataSaveFailed = "Не удалось сохранить теги",
+        metadataReadFailed = "Не удалось прочитать теги",
         clearImageCache = "Очистить кэш обложек",
         clearImageCacheDesc = "Удалить кэшированные обложки из памяти и с диска",
         hdrPlayerSystem = "Плеер и система",
@@ -5801,6 +5935,12 @@ val RussianSonataStrings = SonataStrings(
         smartSyncLikedSongsDesc = "Сохранять понравившиеся треки YouTube Music офлайн",
         smartSyncWifiOnly = "Синхронизация только по Wi-Fi",
         smartSyncWifiOnlyDesc = "Ставить на паузу в мобильных сетях",
+        smartSyncPersonalMixes = "Персональные миксы",
+        smartSyncPersonalMixesDesc = "Кэшировать миксы и очищать устаревшие ротированные треки",
+        smartSyncRequireCharging = "Только на зарядке",
+        smartSyncRequireChargingDesc = "Синхронизировать только при подключённом питании",
+        backgroundChargingAnalysis = "Анализ на зарядке",
+        backgroundChargingAnalysisDesc = "Тихий офлайн-анализ локальных треков во время простоя и зарядки",
         smartSyncStorageLimit = "Лимит памяти",
         smartSyncIntervalLabel = "Интервал синхронизации",
         smartSyncIntervalHoursChip = { h -> "${h} ч" },

@@ -8,9 +8,10 @@
 
 use crate::config::resolve_distro_binary;
 use reqwest::Client;
+use sonata_core::cache::CacheDb;
 use sonata_core::media::motion_cache_key_hex;
 use sonata_core::motion::{
-    fetch_byte_range, is_safe_public_https_url, parse_variant_m3u8, resolve_motion_media_url,
+    fetch_byte_range, is_safe_public_https_url, parse_variant_m3u8, resolve_motion_media,
     resolve_url_against, select_motion_hls_variant_url, DESKTOP_UA, MAX_DOWNLOAD_BYTES,
     MIN_VALID_MP4_BYTES, SAFARI_UA,
 };
@@ -25,6 +26,8 @@ use tokio::io::AsyncReadExt as _;
 static MOTION_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 const MAX_MOTION_M3U8_BYTES: usize = 2 * 1024 * 1024;
 const MAX_CACHED_MOTION_MP4S: usize = 48;
+const MOTION_POSITIVE_TTL_SECS: u64 = 6 * 60 * 60;
+const MOTION_NEGATIVE_TTL_SECS: u64 = 30 * 60;
 
 fn prune_motion_cache_dir(cache_dir: &Path) {
     let Ok(entries) = std::fs::read_dir(cache_dir) else {
@@ -120,11 +123,25 @@ pub struct MotionCover {
     pub frames_rgba: Vec<Vec<u8>>,
 }
 
-/// Resolves and caches (`motion_<hex>.mp4`) an animated motion cover without decoding raw frames.
+/// Resolves and caches (`motion_<hex>.mp4`) an animated motion cover without decoding raw frames,
+/// backing lookups with SQLite `motion_cache` when available.
 pub async fn resolve_motion_cover_path(
     http: &Client,
     track: &Track,
     paths: &CorePaths,
+    enabled: bool,
+) -> Option<PathBuf> {
+    let cache_db = CacheDb::open_with_paths(paths, true);
+    resolve_motion_cover_path_with_cache(http, track, paths, cache_db.as_ref(), enabled).await
+}
+
+/// Resolves and caches (`motion_<hex>.mp4`) an animated motion cover using a caller-supplied
+/// `CacheDb` handle for persistent positive/negative `motion_cache` lookup.
+pub async fn resolve_motion_cover_path_with_cache(
+    http: &Client,
+    track: &Track,
+    paths: &CorePaths,
+    cache_db: Option<&CacheDb>,
     enabled: bool,
 ) -> Option<PathBuf> {
     if !enabled || track.artist.trim().is_empty() || track.title.trim().is_empty() {
@@ -141,11 +158,15 @@ pub async fn resolve_motion_cover_path(
         .unwrap_or(false);
 
     if has_valid_cache {
-        if !is_normalized_motion_mp4_file(&cache_path).await {
+        if !is_normalized_motion_mp4_file(&cache_path).await
+            && download_and_cache_motion_mp4(http, track, &cache_path, cache_db, &hex)
+                .await
+                .is_none()
+        {
             let _ = normalize_motion_mp4(&cache_path, &cache_path).await;
         }
     } else {
-        download_and_cache_motion_mp4(http, track, &cache_path).await?;
+        download_and_cache_motion_mp4(http, track, &cache_path, cache_db, &hex).await?;
         let prune_dir = cache_dir.clone();
         let _ = tokio::task::spawn_blocking(move || prune_motion_cache_dir(&prune_dir)).await;
     }
@@ -173,12 +194,37 @@ pub async fn resolve_motion_cover_with_path(
     Some((cache_path, cover))
 }
 
+async fn resolve_cached_or_remote_motion_url(
+    http: &Client,
+    track: &Track,
+    cache_db: Option<&CacheDb>,
+    cache_key: &str,
+) -> Option<String> {
+    if let Some(db) = cache_db {
+        if let Some(cached) = db.get_motion_cache(cache_key) {
+            return cached.map(|m| m.url);
+        }
+    }
+    let resolved = resolve_motion_media(http, track, None, None).await;
+    if let Some(db) = cache_db {
+        let ttl = if resolved.is_some() {
+            MOTION_POSITIVE_TTL_SECS
+        } else {
+            MOTION_NEGATIVE_TTL_SECS
+        };
+        db.set_motion_cache(cache_key, resolved.as_ref(), ttl);
+    }
+    resolved.map(|m| m.url)
+}
+
 async fn download_and_cache_motion_mp4(
     http: &Client,
     track: &Track,
     cache_path: &Path,
+    cache_db: Option<&CacheDb>,
+    cache_key: &str,
 ) -> Option<()> {
-    let master_url = resolve_motion_media_url(http, track).await?;
+    let master_url = resolve_cached_or_remote_motion_url(http, track, cache_db, cache_key).await?;
 
     if !master_url.to_ascii_lowercase().contains(".m3u8") {
         let resp = http
@@ -281,11 +327,11 @@ async fn download_and_cache_motion_mp4(
 
 const FFMPEG_HLS_PROTOCOL_WHITELIST: &str = "https,tls,tcp,crypto";
 const FFMPEG_LOCAL_MP4_PROTOCOL_WHITELIST: &str = "file,pipe";
-const SONATA_LOOP_MARKER: &[u8] = b"sonata-loop-v2";
+const SONATA_LOOP_MARKER: &[u8] = b"sonata-loop-v3";
 
 fn build_ffmpeg_hls_remux_attempts(hls_url: &str, out_path: &Path) -> Vec<Vec<String>> {
     let out = out_path.to_string_lossy().into_owned();
-    let vf = "fps=24,scale=480:480:force_original_aspect_ratio=increase:flags=lanczos,crop=480:480";
+    let vf = "fps=24,scale=540:540:force_original_aspect_ratio=increase:flags=lanczos,crop=540:540";
     vec![
         vec![
             "-y".to_string(),
@@ -315,13 +361,13 @@ fn build_ffmpeg_hls_remux_attempts(hls_url: &str, out_path: &Path) -> Vec<Vec<St
             "-x264-params".to_string(),
             "repeat-headers=1:open-gop=0".to_string(),
             "-crf".to_string(),
-            "24".to_string(),
+            "18".to_string(),
             "-pix_fmt".to_string(),
             "yuv420p".to_string(),
             "-vf".to_string(),
             vf.to_string(),
             "-metadata".to_string(),
-            "comment=sonata-loop-v2".to_string(),
+            "comment=sonata-loop-v3".to_string(),
             "-movflags".to_string(),
             "+faststart".to_string(),
             "-f".to_string(),
@@ -350,7 +396,7 @@ fn build_ffmpeg_hls_remux_attempts(hls_url: &str, out_path: &Path) -> Vec<Vec<St
             "-vf".to_string(),
             vf.to_string(),
             "-metadata".to_string(),
-            "comment=sonata-loop-v2".to_string(),
+            "comment=sonata-loop-v3".to_string(),
             "-movflags".to_string(),
             "+faststart".to_string(),
             "-f".to_string(),
@@ -375,11 +421,11 @@ fn build_ffmpeg_hls_remux_attempts(hls_url: &str, out_path: &Path) -> Vec<Vec<St
             "-g".to_string(),
             "1".to_string(),
             "-q:v".to_string(),
-            "5".to_string(),
+            "3".to_string(),
             "-vf".to_string(),
             vf.to_string(),
             "-metadata".to_string(),
-            "comment=sonata-loop-v2".to_string(),
+            "comment=sonata-loop-v3".to_string(),
             "-movflags".to_string(),
             "+faststart".to_string(),
             "-f".to_string(),
@@ -400,7 +446,7 @@ fn build_ffmpeg_hls_remux_attempts(hls_url: &str, out_path: &Path) -> Vec<Vec<St
             "-c:v".to_string(),
             "copy".to_string(),
             "-metadata".to_string(),
-            "comment=sonata-loop-v2".to_string(),
+            "comment=sonata-loop-v3".to_string(),
             "-movflags".to_string(),
             "+faststart".to_string(),
             "-f".to_string(),
@@ -541,7 +587,7 @@ fn build_ffmpeg_mp4_normalize_attempts(src: &Path, tmp: &Path) -> Vec<Vec<String
     let tmp_str = tmp.to_string_lossy().into_owned();
     // All-intra Baseline H.264 (`-g 1` + `repeat-headers=1`) makes every frame an independent
     // IDR keyframe, eliminating WebKitGTK/GStreamer gray inter-frame glitches on seamless loop wraps.
-    let vf = "fps=24,scale='min(540,iw)':'min(540,ih)':force_original_aspect_ratio=decrease:flags=lanczos,pad=ceil(iw/2)*2:ceil(ih/2)*2";
+    let vf = "fps=24,scale='min(640,iw)':'min(640,ih)':force_original_aspect_ratio=decrease:flags=lanczos,pad=ceil(iw/2)*2:ceil(ih/2)*2";
     vec![
         vec![
             "-y".to_string(),
@@ -575,13 +621,13 @@ fn build_ffmpeg_mp4_normalize_attempts(src: &Path, tmp: &Path) -> Vec<Vec<String
             "-x264-params".to_string(),
             "repeat-headers=1:open-gop=0".to_string(),
             "-crf".to_string(),
-            "24".to_string(),
+            "18".to_string(),
             "-pix_fmt".to_string(),
             "yuv420p".to_string(),
             "-vf".to_string(),
             vf.to_string(),
             "-metadata".to_string(),
-            "comment=sonata-loop-v2".to_string(),
+            "comment=sonata-loop-v3".to_string(),
             "-movflags".to_string(),
             "+faststart".to_string(),
             "-avoid_negative_ts".to_string(),
@@ -616,7 +662,7 @@ fn build_ffmpeg_mp4_normalize_attempts(src: &Path, tmp: &Path) -> Vec<Vec<String
             "-vf".to_string(),
             vf.to_string(),
             "-metadata".to_string(),
-            "comment=sonata-loop-v2".to_string(),
+            "comment=sonata-loop-v3".to_string(),
             "-movflags".to_string(),
             "+faststart".to_string(),
             "-avoid_negative_ts".to_string(),
@@ -643,7 +689,7 @@ fn build_ffmpeg_mp4_normalize_attempts(src: &Path, tmp: &Path) -> Vec<Vec<String
             "-c:v".to_string(),
             "copy".to_string(),
             "-metadata".to_string(),
-            "comment=sonata-loop-v2".to_string(),
+            "comment=sonata-loop-v3".to_string(),
             "-movflags".to_string(),
             "+faststart".to_string(),
             "-avoid_negative_ts".to_string(),
@@ -766,7 +812,7 @@ async fn decode_mp4_via_ffmpeg_pipe(
     let frame_bytes = (dim as usize) * (dim as usize) * 4;
     let mut frames_rgba: Vec<Vec<u8>> = Vec::with_capacity(max_frames.min(144));
 
-    let read_res = tokio::time::timeout(Duration::from_secs(8), async {
+    let read_res = tokio::time::timeout(Duration::from_secs(12), async {
         while frames_rgba.len() < max_frames {
             let mut frame = vec![0u8; frame_bytes];
             match stdout.read_exact(&mut frame).await {
@@ -827,6 +873,8 @@ mod tests {
         assert!(attempts[0].windows(2).any(|w| w == ["-bf", "0"]));
         assert!(attempts[0].windows(2).any(|w| w == ["-g", "1"]));
         assert!(attempts[0].windows(2).any(|w| w == ["-pix_fmt", "yuv420p"]));
+        assert!(attempts[0].windows(2).any(|w| w == ["-crf", "18"]));
+        assert!(attempts[0].iter().any(|arg| arg.contains("scale=540:540:")));
         assert!(attempts[1].windows(2).any(|w| w == ["-c:v", "libopenh264"]));
         assert!(attempts[1].windows(2).any(|w| w == ["-pix_fmt", "yuv420p"]));
         assert!(attempts[2].windows(2).any(|w| w == ["-c:v", "mpeg4"]));
@@ -835,7 +883,7 @@ mod tests {
         for attempt in &attempts {
             assert!(attempt
                 .windows(2)
-                .any(|w| w == ["-metadata", "comment=sonata-loop-v2"]));
+                .any(|w| w == ["-metadata", "comment=sonata-loop-v3"]));
         }
     }
 
@@ -849,13 +897,13 @@ mod tests {
             b"\x00\x00\x00\x20ftypisom\x00\x00\x02\x00isomiso2avc1moov"
         ));
         assert!(is_normalized_motion_mp4_header(
+            b"\x00\x00\x00\x20ftypisom\x00\x00moov...sonata-loop-v3"
+        ));
+        assert!(!is_normalized_motion_mp4_header(
             b"\x00\x00\x00\x20ftypisom\x00\x00moov...sonata-loop-v2"
         ));
         assert!(!is_normalized_motion_mp4_header(
-            b"\x00\x00\x00\x20ftypisom\x00\x00moov...sonata-loop-v1"
-        ));
-        assert!(!is_normalized_motion_mp4_header(
-            b"\x00\x00\x00\x1cftypiso5hlsfsonata-loop-v2"
+            b"\x00\x00\x00\x1cftypiso5hlsfsonata-loop-v3"
         ));
     }
 
@@ -882,10 +930,17 @@ mod tests {
     fn ffmpeg_local_mp4_commands_restrict_protocol_whitelist_and_disable_drefs() {
         let src = Path::new("/tmp/raw.mp4");
         let tmp = Path::new("/tmp/norm.mp4.tmp");
-        for args in build_ffmpeg_mp4_normalize_attempts(src, tmp) {
+        let normalize_attempts = build_ffmpeg_mp4_normalize_attempts(src, tmp);
+        assert!(normalize_attempts[0]
+            .windows(2)
+            .any(|w| w == ["-crf", "18"]));
+        assert!(normalize_attempts[0]
+            .iter()
+            .any(|arg| arg.contains("min(640,iw)")));
+        for args in normalize_attempts {
             assert!(args
                 .windows(2)
-                .any(|w| w == ["-metadata", "comment=sonata-loop-v2"]));
+                .any(|w| w == ["-metadata", "comment=sonata-loop-v3"]));
             let wl_pos = args
                 .windows(2)
                 .position(|w| w == ["-protocol_whitelist", FFMPEG_LOCAL_MP4_PROTOCOL_WHITELIST])
@@ -919,5 +974,56 @@ mod tests {
             .position(|a| a == "-i")
             .expect("decode -i present");
         assert!(wl_pos < input_pos && dref_pos < input_pos);
+    }
+
+    #[tokio::test]
+    async fn motion_cache_serves_positive_and_negative_hits_without_network() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "sonata_motion_cache_test_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let db = CacheDb::open_at(&dir.join("cache.db")).expect("temp cache db");
+        let http = Client::builder().build().expect("http client");
+        let track = Track {
+            id: "test-motion-1".to_string(),
+            title: "Test Motion Title".to_string(),
+            artist: "Test Motion Artist".to_string(),
+            album: "Test Motion Album".to_string(),
+            duration_secs: Some(180),
+            thumbnail_url: None,
+            source: sonata_core::providers::ProviderSource::YouTubeMusic,
+            audio_badge: None,
+            set_video_id: None,
+            liked: false,
+            album_id: None,
+            is_explicit: false,
+        };
+        let key = motion_cache_key_hex(&track);
+
+        db.set_motion_cache(&key, None, 3600);
+        assert_eq!(
+            resolve_cached_or_remote_motion_url(&http, &track, Some(&db), &key).await,
+            None
+        );
+
+        let media = sonata_core::motion::MotionMedia {
+            url: "https://example.invalid/motion/loop.mp4".to_string(),
+            fallback_url: None,
+            portrait_url: None,
+            kind: sonata_core::motion::MotionMediaKind::Mp4,
+            source: sonata_core::motion::MotionMediaSource::Tidal,
+        };
+        db.set_motion_cache(&key, Some(&media), 3600);
+        assert_eq!(
+            resolve_cached_or_remote_motion_url(&http, &track, Some(&db), &key).await,
+            Some("https://example.invalid/motion/loop.mp4".to_string())
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

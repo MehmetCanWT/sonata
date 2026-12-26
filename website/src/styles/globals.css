@@ -36,68 +36,110 @@
 
 :root,
 html.dark {
-  --background: #050608;
-  --foreground: #f4f7fa;
-  --card: #0b0e13;
-  --card-foreground: #f4f7fa;
-  --popover: #0b0e13;
-  --popover-foreground: #f4f7fa;
-  --primary: #ffffff;
-  --primary-foreground: #050608;
-  --secondary: #11161e;
-  --secondary-foreground: #f4f7fa;
-  --muted: #11161e;
-  --muted-foreground: #8c97a6;
-  --accent: #171e29;
-  --accent-foreground: #f4f7fa;
-  --destructive: #e5484d;
-  --destructive-foreground: #ffffff;
-  --brand: #8ed0c8;
-  --mint: #8ed0c8;
-  --sonata-indigo: #7c9aff;
-  --sonata-indigo-soft: #94b8ff;
-  --tui-emerald: #34d399;
-  --border: rgba(255, 255, 255, 0.085);
-  --border-strong: rgba(255, 255, 255, 0.17);
-  --input: rgba(255, 255, 255, 0.12);
-  --ring: #8ed0c8;
-  --glass-bg: rgba(5, 6, 8, 0.86);
-  --glass-highlight: rgba(255, 255, 255, 0.08);
-  --radius: 0.875rem;
+  color-scheme: dark;
+  --background: #0a0e17;
+  --surface-void: #060910;
+  --surface-low: #0e1420;
+  --card: #131b2b;
+  --card-foreground: #f0f4fc;
+  --surface-high: #1a2438;
+  --surface-highest: #222f47;
+  --popover: #1a2438;
+  --popover-foreground: #f0f4fc;
+  --foreground: #f0f4fc;
+  --muted-foreground: #9aa8c2;
+  --primary: #6ce5ff;
+  --primary-foreground: #041520;
+  --secondary: #131b2b;
+  --secondary-foreground: #f0f4fc;
+  --muted: #131b2b;
+  --accent: #1a2438;
+  --accent-foreground: #f0f4fc;
+  --destructive: #ff6b7a;
+  --destructive-foreground: #210408;
+  --brand: #6ce5ff;
+  --cobalt: #7c9bff;
+  --aurora: #b68cff;
+  --emerald: #3ee69c;
+  --border: rgba(220, 238, 255, 0.1);
+  --border-strong: rgba(220, 238, 255, 0.2);
+  --input: rgba(220, 238, 255, 0.16);
+  --ring: #6ce5ff;
+  --glass-bg: rgba(10, 14, 23, 0.78);
+  --glass-rim: rgba(220, 238, 255, 0.16);
+  --pool-a: rgba(22, 50, 74, 0.56);
+  --pool-b: rgba(27, 33, 72, 0.44);
+  --pool-c: rgba(108, 229, 255, 0.11);
+  --scrollbar-thumb: rgba(154, 168, 194, 0.45);
+  --scrollbar-track: #0a0e17;
+  --radius: 0.75rem;
 
-  --m-in: 180ms;
-  --m-press: 90ms;
+  /* Strict 3-size body scale below hero */
+  --text-heading: clamp(1.75rem, 3.1vw, 2.45rem);
+  --text-body: 1rem;
+  --text-sm: 0.875rem;
+
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  accent-color: #6ce5ff;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 }
 
 html.light {
-  --background: #f6f7f9;
-  --foreground: #0b0e13;
+  color-scheme: light;
+  --background: #f4f7fc;
+  --surface-void: #e2e9f5;
+  --surface-low: #ebf0f8;
   --card: #ffffff;
-  --card-foreground: #0b0e13;
+  --card-foreground: #0d1320;
+  --surface-high: #e2e9f5;
+  --surface-highest: #d5dfee;
   --popover: #ffffff;
-  --popover-foreground: #0b0e13;
-  --primary: #0b0e13;
+  --popover-foreground: #0d1320;
+  --foreground: #0d1320;
+  --muted-foreground: #4b5872;
+  --primary: #00688c;
   --primary-foreground: #ffffff;
-  --secondary: #ebeff3;
-  --secondary-foreground: #0b0e13;
-  --muted: #ebeff3;
-  --muted-foreground: #525d6d;
-  --accent: #e2e8ef;
-  --accent-foreground: #0b0e13;
-  --destructive: #d93848;
+  --secondary: #e2e9f5;
+  --secondary-foreground: #0d1320;
+  --muted: #e2e9f5;
+  --accent: #dbe5f3;
+  --accent-foreground: #0d1320;
+  --destructive: #c92a3e;
   --destructive-foreground: #ffffff;
-  --brand: #0f766e;
-  --mint: #0f766e;
-  --sonata-indigo: #3b5bdb;
-  --sonata-indigo-soft: #4f6ef7;
-  --tui-emerald: #059669;
-  --border: rgba(11, 14, 19, 0.09);
-  --border-strong: rgba(11, 14, 19, 0.18);
-  --input: rgba(11, 14, 19, 0.12);
-  --ring: #0f766e;
-  --glass-bg: rgba(246, 247, 249, 0.88);
-  --glass-highlight: rgba(11, 14, 19, 0.05);
+  --brand: #00688c;
+  --cobalt: #3258d6;
+  --aurora: #6d3fd6;
+  --emerald: #0f7b4e;
+  --border: rgba(13, 19, 32, 0.1);
+  --border-strong: rgba(13, 19, 32, 0.2);
+  --input: rgba(13, 19, 32, 0.16);
+  --ring: #00688c;
+  --glass-bg: rgba(244, 247, 252, 0.84);
+  --glass-rim: rgba(13, 19, 32, 0.12);
+  --pool-a: rgba(212, 241, 252, 0.82);
+  --pool-b: rgba(221, 230, 255, 0.72);
+  --pool-c: rgba(0, 104, 140, 0.08);
+  --scrollbar-thumb: rgba(75, 88, 114, 0.45);
+  --scrollbar-track: #f4f7fc;
+
+  accent-color: #00688c;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+@supports not (scrollbar-color: auto) {
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 9999px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
 }
 
 @theme inline {
@@ -118,10 +160,9 @@ html.light {
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
   --color-brand: var(--brand);
-  --color-mint: var(--mint);
-  --color-indigo: var(--sonata-indigo);
-  --color-indigo-soft: var(--sonata-indigo-soft);
-  --color-emerald: var(--tui-emerald);
+  --color-cobalt: var(--cobalt);
+  --color-aurora: var(--aurora);
+  --color-emerald: var(--emerald);
   --color-border: var(--border);
   --color-border-strong: var(--border-strong);
   --color-input: var(--input);
@@ -146,6 +187,7 @@ html.light {
     margin: 0;
     min-height: 100%;
     font-family: var(--font-sans);
+    font-size: var(--text-body);
     background-color: var(--background);
     color: var(--foreground);
     -webkit-font-smoothing: antialiased;
@@ -158,9 +200,9 @@ html.light {
     cursor: pointer;
   }
 
-  :focus-visible {
+  :where(a:any-link, button, [role="tab"], [role="switch"]):focus-visible {
     outline: 2px solid var(--ring);
-    outline-offset: 2px;
+    outline-offset: 3px;
   }
 }
 
@@ -168,42 +210,145 @@ html.light {
   font-variant-numeric: tabular-nums;
 }
 
-.sonata-glass {
-  background: var(--glass-bg);
-  box-shadow: inset 0 -1px 0 0 var(--border);
+.type-heading {
+  font-size: var(--text-heading);
+  line-height: 1.12;
+  letter-spacing: -0.03em;
 }
 
-.media-frame {
-  background: #080b10;
-  border: 1px solid var(--border);
+.type-body {
+  font-size: var(--text-body);
+  line-height: 1.55;
+}
+
+.type-sm {
+  font-size: var(--text-sm);
+  line-height: 1.48;
+}
+
+/* Dual atmospheric corner pools behind the hero stage */
+.obsidian-atmosphere {
+  background-image:
+    radial-gradient(64rem 38rem at 12% 0%, var(--pool-a) 0%, transparent 66%),
+    radial-gradient(56rem 34rem at 92% 4%, var(--pool-b) 0%, transparent 62%),
+    radial-gradient(40rem 20rem at 50% 62%, var(--pool-c) 0%, transparent 72%);
+}
+
+/* Borderless header at y=0 transitioning to frosted glass when scrolled */
+.sonata-header {
+  background-color: transparent;
+  border-bottom: 1px solid transparent;
+  transition:
+    background-color 220ms var(--ease),
+    border-color 220ms var(--ease),
+    backdrop-filter 220ms var(--ease);
+}
+
+.sonata-header-scrolled {
+  background-color: var(--glass-bg);
+  border-bottom-color: var(--glass-rim);
+  backdrop-filter: blur(18px) saturate(150%);
+}
+
+/* Pure CSS scroll-driven progress hairline */
+.scroll-progress {
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 1px;
+  transform-origin: left center;
+  transform: scaleX(0);
+  background: linear-gradient(90deg, var(--brand) 0%, var(--cobalt) 55%, var(--aurora) 100%);
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @supports (animation-timeline: scroll()) {
+    .scroll-progress {
+      animation: sonata-scroll-progress linear both;
+      animation-timeline: scroll(root);
+    }
+  }
+}
+
+@keyframes sonata-scroll-progress {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+/* Accessible single-row tab underline (survives forced colors, zero layout shift) */
+.sonata-tab {
+  position: relative;
+  transition: color 180ms var(--ease);
+}
+
+.sonata-tab[aria-selected="true"] {
+  color: var(--foreground);
+}
+
+.sonata-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -1px 0;
+  border-block-end: 2px solid var(--primary);
+}
+
+/* Sculptural artwork/screenshot stage */
+.media-stage {
+  background: #060910;
+  border: 1px solid var(--glass-rim);
   box-shadow:
-    0 24px 64px -24px rgba(0, 0, 0, 0.72),
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.09);
+    0 28px 72px -28px rgba(0, 0, 0, 0.78),
+    inset 0 1px 0 0 rgba(220, 238, 255, 0.14);
 }
 
-html.light .media-frame {
-  background: #0b0e13;
-  border: 1px solid rgba(11, 14, 19, 0.12);
-  box-shadow: 0 24px 56px -24px rgba(11, 14, 19, 0.22);
+html.light .media-stage {
+  background: #0d1320;
+  border: 1px solid rgba(13, 19, 32, 0.14);
+  box-shadow: 0 26px 60px -26px rgba(13, 19, 32, 0.24);
 }
 
-.surface-panel {
-  background: var(--card);
-  border: 1px solid var(--border);
+/* Always-dark void surface for terminal/code command blocks */
+.code-void {
+  color-scheme: dark;
+  background: #060910;
+  color: #f0f4fc;
+  border: 1px solid rgba(220, 238, 255, 0.12);
+  accent-color: #6ce5ff;
 }
 
-.hardware-panel {
-  background: #07090d;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+/* Subtle horizontal scroller without harsh bars on mobile tabs */
+.tabs-scroll {
+  overflow-x: auto;
+  scrollbar-width: none;
+  scroll-snap-type: inline proximity;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
+.tabs-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+/* Subtle hero entrance that stays legible even without JS/motion */
+.hero-fade-in {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hero-fade-in {
+    animation: sonata-hero-rise 420ms var(--ease) both;
+  }
+}
+
+@keyframes sonata-hero-rise {
+  from {
+    opacity: 0.01;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
   }
 }

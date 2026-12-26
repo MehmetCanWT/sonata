@@ -6,6 +6,8 @@
  * Wi-Fi / Export toggles. Fully theme-adaptive across Violet & Moonflower
  * Dark, Light, and AMOLED modes.
  */
+@file:Suppress("DEPRECATION") // Preserve stable Compose/Media3/Android API signatures
+
 package dev.sonata.android.ui.screens
 
 import androidx.compose.foundation.background

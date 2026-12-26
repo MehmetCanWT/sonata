@@ -162,7 +162,7 @@ class DownloadNotificationController(
     fun onAllCancelled() {
         pauseState = DownloadNetworkState.AVAILABLE
         tracker.reset()
-        runCatching {
+        dev.sonata.android.data.runCatchingUnit {
             NotificationManagerCompat.from(appContext).cancel(NOTIFICATION_ID)
         }
     }
@@ -185,13 +185,13 @@ class DownloadNotificationController(
                     ),
                 )
             } else {
-                runCatching {
+                dev.sonata.android.data.runCatchingUnit {
                     NotificationManagerCompat.from(appContext).cancel(NOTIFICATION_ID)
                 }
             }
         } else if (!(snapshot.isFinished && snapshot.completedCount > 0)) {
             tracker.reset()
-            runCatching {
+            dev.sonata.android.data.runCatchingUnit {
                 NotificationManagerCompat.from(appContext).cancel(NOTIFICATION_ID)
             }
         }
@@ -231,7 +231,7 @@ class DownloadNotificationController(
             enableLights(false)
             enableVibration(false)
         }
-        runCatching {
+        dev.sonata.android.data.runCatchingUnit {
             nm.createNotificationChannel(channel)
             channelCreated = true
         }
@@ -338,7 +338,7 @@ class DownloadNotificationController(
                 notifySafely(manager, notification)
             }
             else -> {
-                runCatching { manager.cancel(NOTIFICATION_ID) }
+                dev.sonata.android.data.runCatchingUnit { manager.cancel(NOTIFICATION_ID) }
             }
         }
     }

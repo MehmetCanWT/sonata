@@ -85,7 +85,7 @@ pub use equalizer::{DeviceRule, Equalizer, RuleDevice, Sound};
 pub use folder::FolderShuffle;
 pub use genre::{BrowsePage, GenreDetails, Genres};
 pub use history::{History, HistoryState};
-pub use home::{Home, PersonalMixCard, PersonalMixTrackItem};
+pub use home::{Home, PersonalMixCard, PersonalMixTrackItem, mix_cover_asset_url};
 pub use library::{
     Addition, CoverEdit, Leaving, Library, LibraryEvent, LibraryPart, LibraryState, Problem, Ready,
     Shelf, cover_problem,

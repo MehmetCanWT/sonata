@@ -413,7 +413,7 @@ fun TidalLoginScreen(
                     Spacer(Modifier.height(22.dp))
                     Button(
                         onClick = {
-                            runCatching {
+                            dev.sonata.android.data.runCatchingUnit {
                                 val intent = Intent(Intent.ACTION_VIEW, Uri.parse(sess.verificationUriComplete))
                                 context.startActivity(intent)
                             }

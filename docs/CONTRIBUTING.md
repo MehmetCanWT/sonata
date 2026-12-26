@@ -11,7 +11,7 @@ Thank you for your interest in contributing to **Sonata**!
   - Terminal client lives in `crates/sonata-tui` (`sonata`).
   - The standalone GPU-accelerated GPUI desktop client lives in `crates/sonata-gpui` (installed as `sonata-desktop`).
   - UniFFI Android bridge lives in `crates/sonata-android`, and the Kotlin/Jetpack Compose client lives in `android/`.
-- **Module headers**: Every Rust source file (`*.rs`) must begin with a `//!` overview and numbered component breakdown (see [codebase-analysis.md](codebase-analysis.md)).
+- **Module headers**: Every Rust source file (`*.rs`) must begin with a `//!` overview and numbered component breakdown (see [architecture.md](architecture.md)).
 - **Theme & localization parity**: Keep Android **`Basic`** (default), **`Crimson Reliquary`**, and **`Material 3`** structurally distinct across `System`, `Light`, and true-black `Dark` modes. Keep `en`/`tr`/`ru` strings synchronized across `crates/sonata-gpui/vendor/sonata/assets/i18n/`, `crates/sonata-runtime/src/i18n/`, and `android/app/src/main/java/dev/sonata/android/ui/i18n/SonataStrings.kt`.
 - **Security**: Create cookie/auth files with `0o600` permissions, private cache/runtime directories with `0o700`, keep secrets out of settings backups, and scrub URLs/tokens through `sonata_core::redaction` before logging.
 

@@ -6,19 +6,19 @@ use crate::theme::ActiveTheme as _;
 use crate::wallpaper::Backed;
 
 /// How much of the popover colour a glass control keeps over what it blurs.
-pub const GLASS_FILL: f32 = 0.2;
+pub const GLASS_FILL: f32 = 0.24;
 /// How hard a glass control blurs what is behind it.
-pub const GLASS_BLUR: Pixels = px(8.);
+pub const GLASS_BLUR: Pixels = px(12.);
 /// Raised surfaces retain contrast even over bright artwork, while a faint backdrop remains visible.
-const POPOVER_FILL: f32 = 0.82;
+const POPOVER_FILL: f32 = 0.84;
 /// How far a frosted bar mixes what passes under it towards the popover colour, how far it
 /// blurs it and how much it saturates it first. The fill and the blur are thicker than a
 /// menu's, since a bar sits over the page for good and its text has to read over whatever
 /// scrolls by. The saturation lets the colours under the fill come through as a glow, so the
 /// bar still reads as glass.
-pub const BAR_FILL: f32 = 0.7;
-const BAR_BLUR: Pixels = px(18.);
-const BAR_SATURATION: f32 = 1.8;
+pub const BAR_FILL: f32 = 0.66;
+const BAR_BLUR: Pixels = px(20.);
+const BAR_SATURATION: f32 = 1.65;
 
 /// Whether a surface that only frosts for the look of it should frost at all. A backdrop blur
 /// is the priciest thing the renderer does per frame, so the setting turns those off and each

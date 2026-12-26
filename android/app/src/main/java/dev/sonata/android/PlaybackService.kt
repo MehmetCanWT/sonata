@@ -1,3 +1,5 @@
+@file:Suppress("DEPRECATION") // Preserve stable Compose/Media3/Android API signatures
+
 package dev.sonata.android
 
 import android.app.PendingIntent
@@ -418,9 +420,9 @@ open class PlaybackService : MediaLibraryService(), AudioServicePort {
     private fun clearCarSessionStoreOnMain() {
         val mainLooper = android.os.Looper.getMainLooper()
         if (android.os.Looper.myLooper() == mainLooper) {
-            runCatching { carSessionStore.clear() }
+            dev.sonata.android.data.runCatchingUnit { carSessionStore.clear() }
         } else {
-            Handler(mainLooper).post { runCatching { carSessionStore.clear() } }
+            Handler(mainLooper).post { dev.sonata.android.data.runCatchingUnit { carSessionStore.clear() } }
         }
     }
 
@@ -443,7 +445,7 @@ open class PlaybackService : MediaLibraryService(), AudioServicePort {
                 androidx.media3.session.MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM,
             )
         }
-        runCatching { session.setSessionExtras(extras) }
+        dev.sonata.android.data.runCatchingUnit { session.setSessionExtras(extras) }
     }
 
     private suspend fun resolveResumptionForCar(
@@ -498,7 +500,7 @@ open class PlaybackService : MediaLibraryService(), AudioServicePort {
             if (player.playbackState != Player.STATE_IDLE || player.playerError != null) return
             if (player.playWhenReady) return
             carQuietPrepare = true
-            runCatching { player.prepare() }
+            dev.sonata.android.data.runCatchingUnit { player.prepare() }
             return
         }
         if (carSeedJob?.isActive == true) return
@@ -643,7 +645,7 @@ open class PlaybackService : MediaLibraryService(), AudioServicePort {
                 CarSessionButton.AHEAD_30 -> btn(CommandButton.ICON_SKIP_FORWARD_30, strings.autoAhead30Action, SonataMediaSessionController.CMD_AHEAD_30)
             }
         }
-        runCatching { session.setMediaButtonPreferences(configured) }
+        dev.sonata.android.data.runCatchingUnit { session.setMediaButtonPreferences(configured) }
     }
 
     @OptIn(UnstableApi::class)
@@ -770,8 +772,8 @@ open class PlaybackService : MediaLibraryService(), AudioServicePort {
         }
 
         override fun promoteActiveDeck(newDeck: DeckHandle, outgoingPlayer: ExoPlayer?) {
-            runCatching { outgoingPlayer?.setAudioAttributes(musicAudioAttributes, false) }
-            runCatching { newDeck.player.setAudioAttributes(musicAudioAttributes, true) }
+            dev.sonata.android.data.runCatchingUnit { outgoingPlayer?.setAudioAttributes(musicAudioAttributes, false) }
+            dev.sonata.android.data.runCatchingUnit { newDeck.player.setAudioAttributes(musicAudioAttributes, true) }
             exoPlayerInstance = newDeck.player
             dspProcessor = newDeck.dsp
             endedTransitionGuard.clear()
@@ -1130,7 +1132,7 @@ open class PlaybackService : MediaLibraryService(), AudioServicePort {
     override fun applyPlaybackSpeedInternal(speed: Float) {
         val clamped = speed.coerceIn(0.5f, 2.0f)
         postOnPlayer {
-            runCatching { exoPlayerInstance?.setPlaybackSpeed(clamped) }
+            dev.sonata.android.data.runCatchingUnit { exoPlayerInstance?.setPlaybackSpeed(clamped) }
             crossfadeController?.applyPlaybackSpeed(clamped)
         }
     }
@@ -1139,7 +1141,7 @@ open class PlaybackService : MediaLibraryService(), AudioServicePort {
     override fun applySkipSilenceInternal(enabled: Boolean) {
         postOnPlayer {
             val effective = if (coordinator.engineConfig.value.videoModeActive) false else enabled
-            runCatching { exoPlayerInstance?.skipSilenceEnabled = effective }
+            dev.sonata.android.data.runCatchingUnit { exoPlayerInstance?.skipSilenceEnabled = effective }
             crossfadeController?.applySkipSilence(effective)
         }
     }
@@ -1148,7 +1150,7 @@ open class PlaybackService : MediaLibraryService(), AudioServicePort {
     override fun setVideoModePlaybackInternal(active: Boolean) {
         postOnPlayer {
             val player = exoPlayerInstance ?: return@postOnPlayer
-            runCatching {
+            dev.sonata.android.data.runCatchingUnit {
                 player.skipSilenceEnabled = if (active) false else coordinator.engineConfig.value.skipSilenceEnabled
                 if (!active) {
                     player.clearVideoSurface()
@@ -1161,7 +1163,7 @@ open class PlaybackService : MediaLibraryService(), AudioServicePort {
     @OptIn(UnstableApi::class)
     override fun applyGaplessInternal(enabled: Boolean) {
         postOnPlayer {
-            runCatching { exoPlayerInstance?.pauseAtEndOfMediaItems = !enabled }
+            dev.sonata.android.data.runCatchingUnit { exoPlayerInstance?.pauseAtEndOfMediaItems = !enabled }
             crossfadeController?.applyGapless(enabled)
         }
     }
@@ -1178,7 +1180,7 @@ open class PlaybackService : MediaLibraryService(), AudioServicePort {
         postOnPlayer {
             if (isServiceDestroyed) return@postOnPlayer
             val player = exoPlayerInstance ?: return@postOnPlayer
-            runCatching {
+            dev.sonata.android.data.runCatchingUnit {
                 if (player.isScrubbingModeEnabled != enabled) {
                     player.isScrubbingModeEnabled = enabled
                 }
@@ -1232,7 +1234,7 @@ open class PlaybackService : MediaLibraryService(), AudioServicePort {
         val player = exoPlayerInstance
         if (hadUsb && usbDevice == null && coordinator.engineConfig.value.usbBitPerfectEnabled && player?.isPlaying == true) {
             // Unplug safety: pause playback so headphone/DAC volume never blasts phone speakers.
-            runCatching { player.pause() }
+            dev.sonata.android.data.runCatchingUnit { player.pause() }
         }
         syncUsbBitPerfectPlayerState(usbDevice)
     }
@@ -1244,10 +1246,10 @@ open class PlaybackService : MediaLibraryService(), AudioServicePort {
         dspProcessor?.setBitPerfectBypass(bypassDsp)
         val player = exoPlayerInstance
         if (player != null) {
-            runCatching {
+            dev.sonata.android.data.runCatchingUnit {
                 player.setPreferredAudioDevice(if (cfg.usbBitPerfectEnabled) usbDev else null)
             }
-            runCatching {
+            dev.sonata.android.data.runCatchingUnit {
                 player.skipSilenceEnabled = if (bypassDsp) false else cfg.skipSilenceEnabled
                 player.setPlaybackSpeed(if (bypassDsp) 1.0f else cfg.playbackSpeed)
             }
@@ -1405,12 +1407,12 @@ open class PlaybackService : MediaLibraryService(), AudioServicePort {
         val handler = playerHandler ?: return
         if (handler.looper.isCurrentThread) {
             if (!isServiceDestroyed && exoPlayerInstance != null) {
-                runCatching { block() }
+                dev.sonata.android.data.runCatchingUnit { block() }
             }
         } else {
             handler.post {
                 if (!isServiceDestroyed && exoPlayerInstance != null) {
-                    runCatching { block() }
+                    dev.sonata.android.data.runCatchingUnit { block() }
                 }
             }
         }
@@ -1441,7 +1443,7 @@ open class PlaybackService : MediaLibraryService(), AudioServicePort {
             }
         }
         if (coordinator.stopMusicOnClose) {
-            runCatching {
+            dev.sonata.android.data.runCatchingUnit {
                 player?.pause()
                 player?.stop()
             }
@@ -1494,10 +1496,10 @@ open class PlaybackService : MediaLibraryService(), AudioServicePort {
         exoPlayerInstance = null
         activeSessionPlayer = null
         mediaSession?.run {
-            runCatching { release() }
+            dev.sonata.android.data.runCatchingUnit { release() }
         }
         mediaSession = null
-        runCatching {
+        dev.sonata.android.data.runCatchingUnit {
             activePlayer?.stop()
             activePlayer?.release()
         }

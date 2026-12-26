@@ -1805,6 +1805,16 @@ internal fun NowPlayingPortraitLayout(
                                     )
                                 } else {
                                 val portraitArtSize = portraitWantArt.coerceIn(260.dp, 460.dp)
+                                val plinthAccent = nowPlayingAccent()
+                                val plinthRim = remember(plinthAccent) {
+                                    Brush.linearGradient(
+                                        listOf(
+                                            Color.White.copy(alpha = 0.30f),
+                                            plinthAccent.copy(alpha = 0.16f),
+                                            Color.White.copy(alpha = 0.06f),
+                                        ),
+                                    )
+                                }
                                 Box(
                                     modifier = Modifier
                                         .size(portraitArtSize)
@@ -1812,15 +1822,15 @@ internal fun NowPlayingPortraitLayout(
                                             scaleX = coverScale
                                             scaleY = coverScale
                                             if (hasArtwork) {
-                                                shadowElevation = 18.dp.toPx()
-                                                ambientShadowColor = Color.Black.copy(alpha = 0.65f)
-                                                spotShadowColor = Color.Black.copy(alpha = 0.75f)
+                                                shadowElevation = 28.dp.toPx()
+                                                ambientShadowColor = Color.Black.copy(alpha = 0.72f)
+                                                spotShadowColor = washColor.copy(alpha = 0.55f)
                                             }
-                                            shape = Shape12
+                                            shape = Shape22
                                             clip = true
                                         }
                                         .background(elevatedColor)
-                                        .border(0.5.dp, Color.White.copy(alpha = 0.08f), Shape12),
+                                        .border(1.dp, plinthRim, Shape22),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     if (heroRequest != null) {
@@ -1934,6 +1944,7 @@ internal fun NowPlayingPortraitLayout(
                 clock = clock,
                 onClick = onOpenLyrics,
             )
+            Spacer(Modifier.height(8.dp))
         } else {
             Spacer(Modifier.height(8.dp))
         }
@@ -2080,7 +2091,7 @@ internal fun shareYouTubeMusicUrl(
 ) {
     val cleanUrl = url.trim()
     if (cleanUrl.isBlank()) return
-    runCatching { context.startActivity(musicShareChooser(cleanUrl, title, chooserFallback)) }
+    dev.sonata.android.data.runCatchingUnit { context.startActivity(musicShareChooser(cleanUrl, title, chooserFallback)) }
 }
 
 private fun musicShareChooser(url: String, title: String, chooserFallback: String = ""): Intent {

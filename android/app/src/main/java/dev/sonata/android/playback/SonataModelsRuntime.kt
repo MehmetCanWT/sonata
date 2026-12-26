@@ -197,7 +197,7 @@ class SonataOnnxModelOwner : SonataModelsRunner, Closeable {
                 "CLAP inputFeatures too small: got ${inputFeatures.size}, need ${frames * nMels}"
             }
             val session = if (shouldReloadSession(clapSession, clapPath, clapLastModified, modelFile)) {
-                runCatching { clapSession?.close() }
+                dev.sonata.android.data.runCatchingUnit { clapSession?.close() }
                 createSession(HF_KIND_CLAP_AUDIO, modelFile).also {
                     clapSession = it
                     clapPath = modelFile.absolutePath
@@ -283,7 +283,7 @@ class SonataOnnxModelOwner : SonataModelsRunner, Closeable {
                     embedding
                 }
             } finally {
-                tensorsToClose.forEach { tensor -> runCatching { tensor.close() } }
+                tensorsToClose.forEach { tensor -> dev.sonata.android.data.runCatchingUnit { tensor.close() } }
             }
         }
     }
@@ -300,7 +300,7 @@ class SonataOnnxModelOwner : SonataModelsRunner, Closeable {
                 "Beat This! mel buffer too small: got ${mel.size}, need ${frames * nMels}"
             }
             val session = if (shouldReloadSession(beatThisSession, beatThisPath, beatThisLastModified, modelFile)) {
-                runCatching { beatThisSession?.close() }
+                dev.sonata.android.data.runCatchingUnit { beatThisSession?.close() }
                 createSession(HF_KIND_BEAT_THIS, modelFile).also {
                     beatThisSession = it
                     beatThisPath = modelFile.absolutePath
@@ -374,7 +374,7 @@ class SonataOnnxModelOwner : SonataModelsRunner, Closeable {
         withContext(Dispatchers.Default) {
             if (mono16k.isEmpty()) return@withContext FloatArray(0)
             val session = if (shouldReloadSession(sileroVadSession, sileroVadPath, sileroVadLastModified, modelFile)) {
-                runCatching { sileroVadSession?.close() }
+                dev.sonata.android.data.runCatchingUnit { sileroVadSession?.close() }
                 createSession(HF_KIND_SILERO_VAD, modelFile).also {
                     sileroVadSession = it
                     sileroVadPath = modelFile.absolutePath
@@ -582,20 +582,20 @@ class SonataOnnxModelOwner : SonataModelsRunner, Closeable {
     override suspend fun unloadModel(kind: String) {
         when (kind) {
             HF_KIND_CLAP_AUDIO -> clapMutex.withLock {
-                runCatching { clapSession?.close() }
+                dev.sonata.android.data.runCatchingUnit { clapSession?.close() }
                 clapSession = null
                 clapPath = null
                 clapLastModified = -1L
                 synchronized(anchorsLock) { cachedAnchors = null }
             }
             HF_KIND_BEAT_THIS -> beatThisMutex.withLock {
-                runCatching { beatThisSession?.close() }
+                dev.sonata.android.data.runCatchingUnit { beatThisSession?.close() }
                 beatThisSession = null
                 beatThisPath = null
                 beatThisLastModified = -1L
             }
             HF_KIND_SILERO_VAD -> sileroVadMutex.withLock {
-                runCatching { sileroVadSession?.close() }
+                dev.sonata.android.data.runCatchingUnit { sileroVadSession?.close() }
                 sileroVadSession = null
                 sileroVadPath = null
                 sileroVadLastModified = -1L
@@ -610,9 +610,9 @@ class SonataOnnxModelOwner : SonataModelsRunner, Closeable {
     }
 
     override fun close() {
-        runCatching { clapSession?.close() }
-        runCatching { beatThisSession?.close() }
-        runCatching { sileroVadSession?.close() }
+        dev.sonata.android.data.runCatchingUnit { clapSession?.close() }
+        dev.sonata.android.data.runCatchingUnit { beatThisSession?.close() }
+        dev.sonata.android.data.runCatchingUnit { sileroVadSession?.close() }
         clapSession = null
         beatThisSession = null
         sileroVadSession = null

@@ -383,7 +383,7 @@ class LyricFontRepository internal constructor(
                 if (!response.isSuccessful) {
                     null
                 } else {
-                    response.body?.string()
+                    response.body.string()
                 }
             }
             if (!body.isNullOrBlank()) {
@@ -414,7 +414,7 @@ class LyricFontRepository internal constructor(
             if (!response.isSuccessful) {
                 throw IOException("Font download HTTP ${response.code}")
             }
-            val body = response.body ?: throw IOException("Empty font response")
+            val body = response.body
             val contentLength = body.contentLength()
             if (contentLength > MAX_FONT_FILE_BYTES) {
                 throw IOException("Font file exceeds 16 MB safety cap")
@@ -540,7 +540,7 @@ class LyricFontRepository internal constructor(
         resolver: android.content.ContentResolver,
         uri: Uri,
     ): String? {
-        runCatching {
+        dev.sonata.android.data.runCatchingUnit {
             resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) {
                     val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)

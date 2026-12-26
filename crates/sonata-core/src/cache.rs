@@ -34,13 +34,14 @@ pub const MIN_LYRIC_OFFSET_MS: i32 = -5_000;
 pub const MAX_LYRIC_OFFSET_MS: i32 = 5_000;
 pub const LYRIC_OFFSET_STEP_MS: i32 = 100;
 
-const CACHE_SCHEMA_VERSION: i64 = 8;
+const CACHE_SCHEMA_VERSION: i64 = 9;
 const MAX_CACHE_DB_PAGES: i64 = 32_768;
 const MAX_CACHED_STREAMS: i64 = 2_048;
 const MAX_CACHED_PLAYLISTS: i64 = 500;
 const MAX_CACHED_LIBRARIES: i64 = 64;
 const MAX_CACHED_ENRICHMENTS: i64 = 4_000;
 const MAX_CACHED_ANALYSES: i64 = 8_000;
+const MAX_CACHED_MOTION: i64 = 1_000;
 const IN_QUERY_CHUNK_SIZE: usize = 400;
 const MAX_PLAYLIST_JSON_BYTES: usize = 16 * 1024 * 1024;
 const PRUNE_WRITE_INTERVAL: usize = 32;
@@ -225,6 +226,16 @@ impl CacheDb {
                  fetched_at_unix     INTEGER NOT NULL,
                  expires_at_unix     INTEGER NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS motion_cache (
+                 cache_key           TEXT PRIMARY KEY,
+                 url                 TEXT,
+                 fallback_url        TEXT,
+                 portrait_url        TEXT,
+                 is_hls              INTEGER NOT NULL DEFAULT 0,
+                 source              TEXT NOT NULL DEFAULT 'none',
+                 fetched_at_unix     INTEGER NOT NULL,
+                 expires_at_unix     INTEGER NOT NULL
+             );
              CREATE INDEX IF NOT EXISTS stream_cache_expiry_idx ON stream_cache(expires_at);
              CREATE INDEX IF NOT EXISTS playlist_cache_updated_idx ON playlist_cache(updated_at);
              CREATE INDEX IF NOT EXISTS library_cache_updated_idx ON library_cache(updated_at);
@@ -234,7 +245,8 @@ impl CacheDb {
              CREATE INDEX IF NOT EXISTS clap_embeddings_canonical_idx ON clap_embeddings(canonical_key);
              CREATE INDEX IF NOT EXISTS clap_embeddings_analyzed_idx ON clap_embeddings(analyzed_at_unix);
              CREATE INDEX IF NOT EXISTS external_graph_cache_expires_idx ON external_graph_cache(expires_at_unix);
-             PRAGMA user_version = 8;
+             CREATE INDEX IF NOT EXISTS motion_cache_expires_idx ON motion_cache(expires_at_unix);
+             PRAGMA user_version = 9;
              COMMIT;",
         ) {
             tracing::warn!(
@@ -297,6 +309,11 @@ impl CacheDb {
             "DELETE FROM external_graph_cache WHERE expires_at_unix <= ?1",
             params![now],
         );
+        let _ = conn.execute(
+            "DELETE FROM motion_cache WHERE expires_at_unix <= ?1",
+            params![now],
+        );
+        prune_motion_cache_to(&conn, MAX_CACHED_MOTION);
         Some(Self {
             conn: Arc::new(Mutex::new(conn)),
             enabled: Arc::new(AtomicBool::new(true)),
@@ -1211,6 +1228,138 @@ impl CacheDb {
             .map_err(|err| CoreError::cache(err.to_string()))
     }
 
+    /// Reads a fresh animated-artwork entry from `motion_cache`.
+    /// Returns `None` on miss/expiry, `Some(None)` on fresh negative hit, `Some(Some(media))` on hit.
+    pub fn get_motion_cache(&self, cache_key: &str) -> Option<Option<crate::motion::MotionMedia>> {
+        let key = cache_key.trim();
+        if !self.enabled.load(Ordering::Relaxed) || key.is_empty() {
+            return None;
+        }
+        let now = now_secs() as i64;
+        let guard = self.lock_conn();
+        type MotionCacheRow = (Option<String>, Option<String>, Option<String>, i64, String);
+        let row: Option<MotionCacheRow> = guard
+            .prepare_cached(
+                "SELECT url, fallback_url, portrait_url, is_hls, source
+                 FROM motion_cache
+                 WHERE cache_key = ?1 AND expires_at_unix > ?2",
+            )
+            .and_then(|mut stmt| {
+                stmt.query_row(params![key, now], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })
+                .optional()
+            })
+            .ok()
+            .flatten();
+        let (url_opt, fallback_url, portrait_url, is_hls, source_str) = row?;
+        let Some(url) = url_opt.filter(|u| !u.trim().is_empty()) else {
+            return Some(None);
+        };
+        let source = match source_str.as_str() {
+            "apple_music" => crate::motion::MotionMediaSource::AppleMusic,
+            "apple_music_html" => crate::motion::MotionMediaSource::AppleMusicHtml,
+            "tidal" => crate::motion::MotionMediaSource::Tidal,
+            _ => crate::motion::MotionMediaSource::Community,
+        };
+        let kind = if is_hls != 0 {
+            crate::motion::MotionMediaKind::Hls
+        } else {
+            crate::motion::MotionMediaKind::Mp4
+        };
+        Some(Some(crate::motion::MotionMedia {
+            url,
+            fallback_url,
+            portrait_url,
+            kind,
+            source,
+        }))
+    }
+
+    /// Persists a positive or negative animated-artwork result in `motion_cache`.
+    pub fn set_motion_cache(
+        &self,
+        cache_key: &str,
+        media: Option<&crate::motion::MotionMedia>,
+        ttl_secs: u64,
+    ) {
+        let key = cache_key.trim();
+        if !self.enabled.load(Ordering::Relaxed) || key.is_empty() || ttl_secs == 0 {
+            return;
+        }
+        let now = now_secs() as i64;
+        let expires_at = now.saturating_add(ttl_secs as i64);
+        let guard = self.lock_conn();
+        let (url, fallback_url, portrait_url, is_hls, source) = match media {
+            Some(m) => (
+                Some(m.url.as_str()),
+                m.fallback_url.as_deref(),
+                m.portrait_url.as_deref(),
+                if m.kind == crate::motion::MotionMediaKind::Hls {
+                    1i64
+                } else {
+                    0i64
+                },
+                match m.source {
+                    crate::motion::MotionMediaSource::AppleMusic => "apple_music",
+                    crate::motion::MotionMediaSource::AppleMusicHtml => "apple_music_html",
+                    crate::motion::MotionMediaSource::Tidal => "tidal",
+                    crate::motion::MotionMediaSource::Community => "community",
+                },
+            ),
+            None => (None, None, None, 0i64, "none"),
+        };
+        if let Err(error) = guard
+            .prepare_cached(
+                "INSERT INTO motion_cache (
+                     cache_key, url, fallback_url, portrait_url, is_hls, source,
+                     fetched_at_unix, expires_at_unix
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(cache_key) DO UPDATE SET
+                     url = excluded.url,
+                     fallback_url = excluded.fallback_url,
+                     portrait_url = excluded.portrait_url,
+                     is_hls = excluded.is_hls,
+                     source = excluded.source,
+                     fetched_at_unix = excluded.fetched_at_unix,
+                     expires_at_unix = excluded.expires_at_unix",
+            )
+            .and_then(|mut stmt| {
+                stmt.execute(params![
+                    key,
+                    url,
+                    fallback_url,
+                    portrait_url,
+                    is_hls,
+                    source,
+                    now,
+                    expires_at,
+                ])
+            })
+        {
+            tracing::warn!("[sonata:cache] motion-cache-upsert failed error={error}");
+        }
+        if self
+            .write_ops
+            .fetch_add(1, Ordering::Relaxed)
+            .is_multiple_of(PRUNE_WRITE_INTERVAL)
+        {
+            let _ = guard.execute(
+                "DELETE FROM motion_cache WHERE expires_at_unix <= ?1",
+                params![now],
+            );
+            prune_motion_cache_to(&guard, MAX_CACHED_MOTION);
+        }
+    }
+
+    /// Clears all persisted animated-artwork cache entries.
+    pub fn clear_motion_cache(&self) {
+        let guard = self.lock_conn();
+        if let Err(error) = guard.execute("DELETE FROM motion_cache", []) {
+            tracing::warn!("[sonata:cache] motion-clear failed error={error}");
+        }
+    }
+
     /// Batch-loads cached `TrackAnalysis` records for the provided track IDs (chunked `IN`).
     pub fn get_track_analyses_for_ids(
         &self,
@@ -1375,6 +1524,25 @@ pub fn lyric_offset_storage_key(track_id: &str, video_mode: bool) -> String {
     } else {
         track_id.to_string()
     }
+}
+
+impl Drop for CacheDb {
+    fn drop(&mut self) {
+        if Arc::strong_count(&self.conn) == 1 {
+            if let Ok(conn) = self.conn.lock() {
+                let _ = conn.execute_batch("PRAGMA optimize; PRAGMA wal_checkpoint(PASSIVE);");
+            }
+        }
+    }
+}
+
+fn prune_motion_cache_to(conn: &Connection, limit: i64) {
+    let _ = conn.execute(
+        "DELETE FROM motion_cache WHERE cache_key NOT IN (
+             SELECT cache_key FROM motion_cache ORDER BY fetched_at_unix DESC LIMIT ?1
+         )",
+        params![limit],
+    );
 }
 
 fn prune_library_cache_to(conn: &Connection, limit: i64) {
@@ -2160,6 +2328,22 @@ mod tests {
             None
         );
         assert_eq!(db.prune_external_graph_cache(1060).unwrap(), 1);
+
+        // Round-trip motion_cache positive, negative, and clear.
+        let media = crate::motion::MotionMedia {
+            url: "https://example.test/motion.m3u8".to_owned(),
+            fallback_url: Some("https://example.test/fallback.mp4".to_owned()),
+            portrait_url: None,
+            kind: crate::motion::MotionMediaKind::Hls,
+            source: crate::motion::MotionMediaSource::AppleMusic,
+        };
+        db.set_motion_cache("motion-key-1", Some(&media), 3600);
+        assert_eq!(db.get_motion_cache("motion-key-1"), Some(Some(media)));
+        db.set_motion_cache("motion-key-miss", None, 600);
+        assert_eq!(db.get_motion_cache("motion-key-miss"), Some(None));
+        db.clear_motion_cache();
+        assert_eq!(db.get_motion_cache("motion-key-1"), None);
+        assert_eq!(db.get_motion_cache("motion-key-miss"), None);
 
         cleanup_test_db(&tmp);
     }

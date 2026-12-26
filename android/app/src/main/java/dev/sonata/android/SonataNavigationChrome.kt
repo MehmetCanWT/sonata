@@ -255,7 +255,7 @@ internal fun FloatingTopChrome(
         if (showBack) {
             Box(
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(48.dp)
                     .adaptiveLiquidGlass(shape = pillShape, chromaticAberration = false)
                     .clip(pillShape)
                     .clickable(onClick = onBack),
@@ -356,7 +356,7 @@ internal fun FloatingTopChrome(
             Box {
                 Row(
                     modifier = Modifier
-                        .height(44.dp)
+                        .height(48.dp)
                         .adaptiveLiquidGlass(shape = capsuleShape, chromaticAberration = false)
                         .clip(capsuleShape)
                         .padding(horizontal = 6.dp),
@@ -481,7 +481,7 @@ internal fun FloatingTopChrome(
             val capsuleShape = remember { SquirclePillShape() }
             Row(
                 modifier = Modifier
-                    .height(44.dp)
+                    .height(48.dp)
                     .adaptiveLiquidGlass(shape = capsuleShape, chromaticAberration = false)
                     .clip(capsuleShape)
                     .padding(horizontal = 5.dp),
@@ -566,7 +566,7 @@ internal fun SonataFloatingTopBar(
 
         Row(
             modifier = Modifier
-                .height(44.dp)
+                .height(48.dp)
                 .adaptiveLiquidGlass(shape = capsuleShape, chromaticAberration = false)
                 .clip(capsuleShape)
                 .padding(horizontal = 6.dp),
@@ -745,8 +745,8 @@ internal fun SonataGlassNavBar(
     val glassSupported = LocalLiquidGlassEnabled.current && isGlassSupported()
     val reduceBlur = LocalReduceDynamicBlur.current
     val contentColor = glassContentColor()
-    val selectedColor = contentColor
-    val unselectedColor = contentColor.copy(alpha = 0.34f)
+    val selectedColor = dev.sonata.android.ui.sonataThemeAccent()
+    val unselectedColor = contentColor.copy(alpha = 0.58f)
     val fallbackSurface = themeTokens.eclipseSurface
     val strings = LocalSonataStrings.current
     val visibleTabs = remember(personalOnlyMode) {
@@ -999,7 +999,7 @@ internal fun GlassMiniPlayer(
     }
     val artSize = when {
         isInline -> 34.dp
-        else -> 38.dp
+        else -> 40.dp
     }
 
     Box(
@@ -1055,13 +1055,13 @@ internal fun GlassMiniPlayer(
                     bottom = 5.dp,
                 ),
         ) {
-            val artShape = RoundedCornerShape(10.dp)
+            val artShape = RoundedCornerShape(12.dp)
             Box(
                 modifier = Modifier
                     .size(artSize)
                     .clip(artShape)
                     .background(themeTokens.onSurfacePrimary.copy(alpha = 0.08f))
-                    .border(0.5.dp, themeTokens.cardStroke, artShape),
+                    .border(0.5.dp, themeTokens.cardStroke.copy(alpha = 0.65f), artShape),
                 contentAlignment = Alignment.Center,
             ) {
                 val thumb = remember(track.id, track.thumbnailUrl) { track.effectiveArtworkAt(ROW_ART_PX) }
@@ -1143,14 +1143,25 @@ internal fun GlassMiniPlayer(
                 }
             } else {
                 val miniStrings = LocalSonataStrings.current
+                val playAccent = dev.sonata.android.ui.sonataThemeAccent()
                 IconButton(
                     onClick = onPlayPause,
-                    modifier = Modifier.size(if (isInline) 34.dp else 40.dp),
+                    modifier = Modifier
+                        .size(if (isInline) 34.dp else 40.dp)
+                        .then(
+                            if (isPlaying && !isInline) {
+                                Modifier
+                                    .clip(CircleShape)
+                                    .background(playAccent.copy(alpha = 0.16f), CircleShape)
+                            } else {
+                                Modifier
+                            },
+                        ),
                 ) {
                     Icon(
                         imageVector = if (isPlaying) SonataIcons.Pause else SonataIcons.Play,
                         contentDescription = if (isPlaying) miniStrings.pause else miniStrings.play,
-                        tint = contentColor,
+                        tint = if (isPlaying) playAccent else contentColor,
                         modifier = Modifier.size(if (isInline) 18.dp else 20.dp),
                     )
                 }

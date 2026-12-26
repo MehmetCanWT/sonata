@@ -583,8 +583,12 @@ data class SonataSettingsState(
     val smartSyncPinnedPlaylists: Boolean = true,
     val smartSyncLikedSongs: Boolean = true,
     val smartSyncWifiOnly: Boolean = true,
+    val smartSyncPersonalMixes: Boolean = false,
+    val smartSyncRequireCharging: Boolean = false,
     val smartSyncStorageLimitGb: Int = DEFAULT_STORAGE_LIMIT_GB,
     val smartSyncIntervalHours: Int = DEFAULT_SMART_SYNC_INTERVAL_HOURS,
+    val cacheLimitGb: Int = DEFAULT_CACHE_LIMIT_GB,
+    val backgroundChargingAnalysisEnabled: Boolean = true,
 
     // Data & Privacy
     val anonymousUsageStatsEnabled: Boolean = true,
@@ -752,8 +756,12 @@ data class SonataSettingsState(
         smartSyncPinnedPlaylists = smartSyncPinnedPlaylists,
         smartSyncLikedSongs = smartSyncLikedSongs,
         smartSyncWifiOnly = smartSyncWifiOnly,
+        smartSyncPersonalMixes = smartSyncPersonalMixes,
+        smartSyncRequireCharging = smartSyncRequireCharging,
         smartSyncStorageLimitGb = smartSyncStorageLimitGb,
         smartSyncIntervalHours = smartSyncIntervalHours,
+        cacheLimitGb = cacheLimitGb,
+        backgroundChargingAnalysisEnabled = backgroundChargingAnalysisEnabled,
     )
 
     fun toSourcesContentSlice(): SettingsSourcesContentSlice = SettingsSourcesContentSlice(
@@ -1783,6 +1791,8 @@ class SonataPreferences internal constructor(
             boolField("smart_sync_pinned_playlists", { it.smartSyncPinnedPlaylists }, { s, v -> s.copy(smartSyncPinnedPlaylists = v) }),
             boolField("smart_sync_liked_songs", { it.smartSyncLikedSongs }, { s, v -> s.copy(smartSyncLikedSongs = v) }),
             boolField("smart_sync_wifi_only", { it.smartSyncWifiOnly }, { s, v -> s.copy(smartSyncWifiOnly = v) }),
+            boolField("smart_sync_personal_mixes", { it.smartSyncPersonalMixes }, { s, v -> s.copy(smartSyncPersonalMixes = v) }),
+            boolField("smart_sync_require_charging", { it.smartSyncRequireCharging }, { s, v -> s.copy(smartSyncRequireCharging = v) }),
             intField(
                 key = "smart_sync_storage_limit_gb",
                 get = { it.smartSyncStorageLimitGb },
@@ -1794,6 +1804,17 @@ class SonataPreferences internal constructor(
                 get = { it.smartSyncIntervalHours },
                 set = { s, v -> s.copy(smartSyncIntervalHours = v) },
                 transform = ::sanitizeSmartSyncIntervalHours,
+            ),
+            intField(
+                key = "cache_limit_gb",
+                get = { it.cacheLimitGb },
+                set = { s, v -> s.copy(cacheLimitGb = v) },
+                transform = ::sanitizeCacheLimitGb,
+            ),
+            boolField(
+                "background_charging_analysis_enabled",
+                { it.backgroundChargingAnalysisEnabled },
+                { s, v -> s.copy(backgroundChargingAnalysisEnabled = v) },
             ),
 
             // Data & Privacy

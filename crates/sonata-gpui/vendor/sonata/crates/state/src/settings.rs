@@ -932,8 +932,8 @@ struct Scrobbling {
 /// whether it floats as an island.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PlayerBarLayout {
-    #[default]
     Classic,
+    #[default]
     Centered,
     Compact,
     /// The transport, the track over a thin seek line that opens under the pointer, and the
@@ -979,11 +979,11 @@ impl PlayerBarLayout {
 /// the bar whatever the choice.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PlayerBarIsland {
-    #[default]
     Off,
     /// Only on a vast window, where a bar across the whole foot would stretch thin.
     Wide,
     /// As soon as the window has room for the layout as an island.
+    #[default]
     Fits,
 }
 
@@ -1124,7 +1124,7 @@ impl Default for Appearance {
     fn default() -> Self {
         Self {
             theme: "dark".to_owned(),
-            adaptive_theme: false,
+            adaptive_theme: true,
             ambient: true,
             ambient_motion: true,
             icons: icons::BASE.to_owned(),

@@ -33,7 +33,6 @@ class UiContrastPolarityTest {
             "pureWhite" to Color.White,
             "pureBlack" to Color.Black,
         )
-        val darkInk = Color(0xFF101014)
         val typicalDarkSchemeLowest = Color(0xFF0E0C11)
         val typicalLightSchemeHigh = Color(0xFFECE6F0)
 
@@ -50,13 +49,13 @@ class UiContrastPolarityTest {
                         schemeDarkSurface = schemeDarkSurface,
                         schemeLightSurface = schemeLightSurface,
                     )
-                    val expectedInk = if (darkSurface) Color.White else darkInk
-                    val expectedAlpha = if (darkSurface) 0.84f else 0.88f
+                    val expectedInk = if (darkSurface) Color(0xFFF0F4FC) else Color(0xFF0D1320)
+                    val expectedAlpha = if (darkSurface) 0.86f else 0.90f
                     assertEquals(
                         "alpha mismatch theme=$theme isThemeDark=$isThemeDark darkSurface=$darkSurface",
                         expectedAlpha,
                         tint.alpha,
-                        0.002f, // Compose packs sRGB Color alpha in 8 bits (224/255 = 0.8784314)
+                        0.004f, // Compose packs sRGB Color alpha in 8 bits
                     )
                     for ((bgName, bg) in backgrounds) {
                         val composited = compositeOver(tint, bg)

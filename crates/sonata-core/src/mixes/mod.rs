@@ -665,6 +665,9 @@ fn resolve_mix_cover(
             return Some(url.clone());
         }
     }
+    if crate::providers::is_valid_ytm_video_id(track_id) {
+        return Some(format!("https://i.ytimg.com/vi/{track_id}/hqdefault.jpg"));
+    }
     None
 }
 
@@ -3089,6 +3092,38 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hydrates_valid_ytm_video_id_cover_when_thumbnail_missing() {
+        let covers = HashMap::new();
+        assert_eq!(
+            resolve_mix_cover(
+                None,
+                "testVidId01",
+                "Slowed Track",
+                "Test Artist",
+                &covers,
+                &covers
+            )
+            .as_deref(),
+            Some("https://i.ytimg.com/vi/testVidId01/hqdefault.jpg")
+        );
+        assert_eq!(
+            resolve_mix_cover(None, "102", "Short ID", "Test Artist", &covers, &covers),
+            None
+        );
+        assert_eq!(
+            resolve_mix_cover(
+                None,
+                "deezer:track:102",
+                "Deezer Track",
+                "Test Artist",
+                &covers,
+                &covers
+            ),
+            None
+        );
     }
 
     #[test]

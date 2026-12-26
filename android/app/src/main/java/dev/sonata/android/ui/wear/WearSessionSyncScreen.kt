@@ -1,3 +1,5 @@
+@file:Suppress("DEPRECATION") // Preserve stable Compose/Media3/Android API signatures
+
 package dev.sonata.android.ui.wear
 
 import androidx.compose.foundation.background

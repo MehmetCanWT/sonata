@@ -130,11 +130,22 @@ private const val CANVAS_PLAYER_UA =
 @OptIn(UnstableApi::class)
 object CanvasCache {
 
-    private const val MAX_CACHE_BYTES = 150L * 1024L * 1024L
+    private const val DEFAULT_MAX_CACHE_BYTES = 150L * 1024L * 1024L
     private const val CACHE_DIR_NAME = "canvas_video"
 
     @Volatile
+    private var maxCacheBytes: Long = DEFAULT_MAX_CACHE_BYTES
+
+    @Volatile
     private var simpleCache: SimpleCache? = null
+
+    fun configureMaxBytes(bytes: Long) {
+        maxCacheBytes = bytes.coerceIn(16L * 1024L * 1024L, 1024L * 1024L * 1024L)
+    }
+
+    fun configureClipMaxBytes(bytes: Long, context: Context? = null) {
+        CanvasClipFileCache.configureMaxBytes(context = context, bytes = bytes)
+    }
 
     fun isReady(): Boolean = simpleCache != null
 
@@ -143,10 +154,22 @@ object CanvasCache {
         return synchronized(this) {
             simpleCache ?: SimpleCache(
                 File(context.applicationContext.cacheDir, CACHE_DIR_NAME),
-                LeastRecentlyUsedCacheEvictor(MAX_CACHE_BYTES),
+                LeastRecentlyUsedCacheEvictor(maxCacheBytes),
                 StandaloneDatabaseProvider(context.applicationContext),
             ).also { simpleCache = it }
         }
+    }
+
+    fun clear(context: Context) {
+        val active = simpleCache
+        if (active != null) {
+            active.keys.toList().forEach { key ->
+                dev.sonata.android.data.runCatchingUnit { active.removeResource(key) }
+            }
+        } else {
+            File(context.applicationContext.cacheDir, CACHE_DIR_NAME).deleteRecursively()
+        }
+        CanvasClipFileCache.clear(context)
     }
 
     fun dataSourceFactory(context: Context): DataSource.Factory {
@@ -182,9 +205,21 @@ private object CanvasClipFileCache {
 
     private const val DIR_NAME = "canvas_clips"
     private const val MAX_CLIP_BYTES = 25L * 1024L * 1024L
-    private const val MAX_DIR_BYTES = 150L * 1024L * 1024L
+    private const val DEFAULT_MAX_DIR_BYTES = 150L * 1024L * 1024L
+
+    @Volatile
+    private var maxDirBytes: Long = DEFAULT_MAX_DIR_BYTES
 
     private val downloadMutex = Mutex()
+
+    fun configureMaxBytes(context: Context? = null, bytes: Long) {
+        maxDirBytes = bytes.coerceIn(16L * 1024L * 1024L, 512L * 1024L * 1024L)
+        val ctx = context?.applicationContext ?: return
+        val dir = File(ctx.cacheDir, DIR_NAME)
+        if (dir.isDirectory) {
+            trimLru(dir)
+        }
+    }
 
     suspend fun getOrDownloadMp4(context: Context, url: String): File? = withContext(Dispatchers.IO) {
         if (!isSafePublicHttpsCanvasUrl(url)) return@withContext null
@@ -245,7 +280,7 @@ private object CanvasClipFileCache {
                     }
                     break
                 }
-                val activeConn = conn ?: return@withLock null
+                val activeConn = conn
                 val declaredLen = activeConn.contentLengthLong
                 if (declaredLen > MAX_CLIP_BYTES) {
                     Log.w(TAG, "mp4 exceeds max clip size ($declaredLen bytes)")
@@ -300,10 +335,15 @@ private object CanvasClipFileCache {
         var kept = 0L
         for (file in files) {
             kept += file.length()
-            if (kept > MAX_DIR_BYTES) {
+            if (kept > maxDirBytes) {
                 file.delete()
             }
         }
+    }
+
+    fun clear(context: Context) {
+        val dir = File(context.applicationContext.cacheDir, DIR_NAME)
+        dev.sonata.android.data.runCatchingUnit { dir.deleteRecursively() }
     }
 
     private fun sha256(value: String): String = MessageDigest.getInstance("SHA-256")
@@ -501,13 +541,13 @@ fun CanvasVideoSurface(
             mountedTexture.getAndSet(null)?.let { tv ->
                 exoPlayer.clearVideoTextureView(tv)
             }
-            runCatching {
+            dev.sonata.android.data.runCatchingUnit {
                 exoPlayer.pause()
                 exoPlayer.stop()
             }
             mainHandler.postDelayed(
                 {
-                    runCatching {
+                    dev.sonata.android.data.runCatchingUnit {
                         exoPlayer.release()
                     }
                 },
@@ -830,8 +870,8 @@ fun BundledMotionBackground(
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
             exoPlayer.removeListener(listener)
-            runCatching { exoPlayer.clearVideoTextureView(textureViewRef) }
-            runCatching { exoPlayer.release() }
+            dev.sonata.android.data.runCatchingUnit { exoPlayer.clearVideoTextureView(textureViewRef) }
+            dev.sonata.android.data.runCatchingUnit { exoPlayer.release() }
             textureViewRef = null
         }
     }
@@ -847,7 +887,7 @@ fun BundledMotionBackground(
                     applyCenterCropTransform(this, videoAspect, transformMemo)
                 }
                 textureViewRef = this
-                runCatching { exoPlayer.setVideoTextureView(this) }
+                dev.sonata.android.data.runCatchingUnit { exoPlayer.setVideoTextureView(this) }
             }
         },
         update = { view ->

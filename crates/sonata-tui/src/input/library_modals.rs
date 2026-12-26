@@ -163,6 +163,97 @@ pub(super) fn handle_local_music_manager_key(app: &mut App, key: KeyEvent) {
     }
 }
 
+pub(super) fn handle_personal_mixes_key(app: &mut App, key: KeyEvent) {
+    let mixes_len = app.personal_mixes.len();
+    let ActiveModal::PersonalMixes {
+        mut selected,
+        mut open_mix_idx,
+        mut track_cursor,
+    } = app.modal.clone()
+    else {
+        return;
+    };
+
+    if let Some(mix_idx) = open_mix_idx {
+        let Some(mix) = app.personal_mixes.get(mix_idx).cloned() else {
+            app.modal = ActiveModal::PersonalMixes {
+                selected: 0,
+                open_mix_idx: None,
+                track_cursor: 0,
+            };
+            return;
+        };
+        let track_len = mix.tracks.len();
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                open_mix_idx = None;
+                track_cursor = 0;
+            }
+            KeyCode::Down | KeyCode::Char('j') if track_len > 0 => {
+                track_cursor = (track_cursor + 1) % track_len;
+            }
+            KeyCode::Up | KeyCode::Char('k') if track_len > 0 => {
+                track_cursor = (track_cursor + track_len - 1) % track_len;
+            }
+            KeyCode::Char('r') => {
+                app.rotate_desktop_mix(&mix.id);
+                return;
+            }
+            KeyCode::Enter if track_len > 0 => {
+                let tracks: Vec<sonata_core::providers::Track> =
+                    mix.tracks.iter().map(|i| i.track.clone()).collect();
+                let start_index = track_cursor.min(tracks.len() - 1);
+                if let Some(picked) = tracks.get(start_index) {
+                    app.record_mix_track_exposure(picked, &mix.id, "play");
+                }
+                app.modal = ActiveModal::None;
+                app.enqueue_session_cmd(sonata_runtime::player::SessionCommand::PlayQueue {
+                    tracks,
+                    start_index,
+                    push_history: true,
+                });
+                return;
+            }
+            _ => {}
+        }
+    } else {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                app.modal = ActiveModal::None;
+                return;
+            }
+            KeyCode::Down | KeyCode::Char('j') if mixes_len > 0 => {
+                selected = (selected + 1) % mixes_len;
+            }
+            KeyCode::Up | KeyCode::Char('k') if mixes_len > 0 => {
+                selected = (selected + mixes_len - 1) % mixes_len;
+            }
+            KeyCode::Char('s') => {
+                app.refresh_desktop_mixes(true);
+                return;
+            }
+            KeyCode::Char('r') if mixes_len > 0 => {
+                if let Some(mix) = app.personal_mixes.get(selected) {
+                    let id = mix.id.clone();
+                    app.rotate_desktop_mix(&id);
+                }
+                return;
+            }
+            KeyCode::Enter if mixes_len > 0 => {
+                open_mix_idx = Some(selected.min(mixes_len - 1));
+                track_cursor = 0;
+            }
+            _ => {}
+        }
+    }
+
+    app.modal = ActiveModal::PersonalMixes {
+        selected,
+        open_mix_idx,
+        track_cursor,
+    };
+}
+
 pub(super) fn handle_help_key(app: &mut App, key: KeyEvent) {
     if matches!(
         key.code,

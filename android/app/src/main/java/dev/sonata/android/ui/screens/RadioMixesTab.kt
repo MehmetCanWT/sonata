@@ -9,6 +9,8 @@
  * - One-tap "Save to Library" syncing automatically to the active streaming platform account
  * - Per-track/artist "Don't recommend again" exclusions + Pause/Reset Listening History controls
  */
+@file:Suppress("DEPRECATION") // Preserve stable Compose/Media3/Android API signatures
+
 package dev.sonata.android.ui.screens
 
 import androidx.compose.foundation.background
@@ -50,6 +52,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -1278,7 +1281,15 @@ private fun PersonalMixTrackRow(
 ) {
     val tokens = LocalLunariaColors.current
     val track = mixTrack.track
-    val artUrl = remember(track.id, track.thumbnailUrl) { track.effectiveArtworkAt(ROW_ART_PX) }
+    val artUrl by remember(track.id, track.thumbnailUrl) {
+        derivedStateOf {
+            @Suppress("UNUSED_VARIABLE")
+            val rev = dev.sonata.android.data.SonataThumbnailInterceptor.resolvedCoverRevision.intValue
+            dev.sonata.android.data.SonataThumbnailInterceptor.resolvedOverrideFor(track.thumbnailUrl, track.id)
+                ?.artworkAt(ROW_ART_PX)
+                ?: track.effectiveArtworkAt(ROW_ART_PX)
+        }
+    }
     val artReq = rememberArtworkRequest(artUrl, 192, 192)
     val reasonText = remember(mixTrack.reason, strings) { localizeMixReason(mixTrack.reason, strings) }
     var menuOpen by remember { mutableStateOf(false) }

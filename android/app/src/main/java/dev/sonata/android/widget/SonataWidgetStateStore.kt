@@ -168,7 +168,7 @@ internal object SonataWidgetStateStore {
             dir.mkdirs()
         }
         val target = artworkFile(context, normalizedUrl)
-        runCatching {
+        dev.sonata.android.data.runCatchingUnit {
             val tmp = File.createTempFile("cover_", ".tmp", dir)
             try {
                 val encoded = FileOutputStream(tmp).use { out ->

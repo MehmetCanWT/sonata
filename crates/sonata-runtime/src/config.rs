@@ -1182,7 +1182,7 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            theme: "Catppuccin Mocha".to_string(),
+            theme: "Sonata Obsidian".to_string(),
             desktop_theme: "Imperial Violet Dark".to_string(),
             language: AppLanguage::En,
             volume: 85,

@@ -190,7 +190,7 @@ class CarState(
             addAction(UiModeManager.ACTION_EXIT_CAR_MODE)
             addAction(ACTION_CAR_CONNECTION_UPDATED)
         }
-        runCatching {
+        dev.sonata.android.data.runCatchingUnit {
             ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
             registered = true
         }
@@ -199,7 +199,7 @@ class CarState(
 
     fun stop() {
         if (registered) {
-            runCatching { context.unregisterReceiver(receiver) }
+            dev.sonata.android.data.runCatchingUnit { context.unregisterReceiver(receiver) }
         }
         registered = false
     }
@@ -772,7 +772,7 @@ internal class CarLyricsDriver(
         if (key == previous) return
 
         val now = android.os.SystemClock.elapsedRealtime()
-        if (sameLine && previous?.page == page && now - lastArtAt < 280L) return
+        if (sameLine && previous.page == page && now - lastArtAt < 280L) return
         val text = pages[page]
         // TEXT mode sends lyric text through native metadata while leaving base artwork untouched.
         val artJpeg = if (cfg.style == CarLyricsStyle.TEXT) {

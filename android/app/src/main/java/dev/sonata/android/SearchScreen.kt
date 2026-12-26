@@ -1168,7 +1168,7 @@ private fun SearchArtistCircleCard(
 ) {
     val tokens = LocalLunariaColors.current
     val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
-    val thumb = remember(card.thumbnailUrl) { card.thumbnailUrl.artworkAt(CARD_ART_PX) }
+    val thumb = remember(card.id, card.thumbnailUrl) { card.effectiveArtworkAt(CARD_ART_PX) }
     val request = rememberArtworkRequest(thumb, 360, 360)
     val sub = remember(card.subtitle, strings) {
         dev.sonata.android.ui.i18n.localizeHomeSubtitle(card.subtitle, card.kind, strings).trim().takeUnless {
@@ -1242,7 +1242,7 @@ private fun SearchCollectionSquareCard(
 ) {
     val tokens = LocalLunariaColors.current
     val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
-    val thumb = remember(card.thumbnailUrl) { card.thumbnailUrl.artworkAt(CARD_ART_PX) }
+    val thumb = remember(card.id, card.thumbnailUrl) { card.effectiveArtworkAt(CARD_ART_PX) }
     val request = rememberArtworkRequest(thumb, 360, 360)
     val artShape = when (tokens.designTheme) {
         DesignTheme.MATERIAL_3 -> RoundedCornerShape(16.dp)

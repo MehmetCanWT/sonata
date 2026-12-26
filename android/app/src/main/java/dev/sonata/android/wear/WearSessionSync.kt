@@ -204,8 +204,8 @@ internal fun readLocalYtmSessionCookie(context: Context): String? {
 
 internal fun resolveLocalLanIpv4(): String {
     val candidates = mutableListOf<String>()
-    runCatching {
-        val interfaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching
+    dev.sonata.android.data.runCatchingUnit {
+        val interfaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatchingUnit
         while (interfaces.hasMoreElements()) {
             val iface = interfaces.nextElement()
             if (!iface.isUp || iface.isLoopback) continue
@@ -320,7 +320,7 @@ class WearSessionSyncServer(
                 }
             } finally {
                 key.fill(0)
-                runCatching { sock.close() }
+                dev.sonata.android.data.runCatchingUnit { sock.close() }
                 if (!claimed.get() && _state.value.status == WearSyncServerStatus.WAITING) {
                     _state.value = _state.value.copy(
                         status = if (failedAttempts.get() >= WEAR_SYNC_MAX_ATTEMPTS) {
@@ -343,13 +343,13 @@ class WearSessionSyncServer(
                     put("salt", saltHex)
                 }.toString().toByteArray(Charsets.UTF_8)
 
-                runCatching {
+                dev.sonata.android.data.runCatchingUnit {
                     DatagramSocket().use { udp ->
                         udp.broadcast = true
                         while (isActive && !stopped.get() && !claimed.get() && System.currentTimeMillis() < deadlineMs) {
                             val targets = collectBroadcastAddresses()
                             for (target in targets) {
-                                runCatching {
+                                dev.sonata.android.data.runCatchingUnit {
                                     udp.send(DatagramPacket(payload, payload.size, target, discoveryPort))
                                 }
                             }
@@ -449,7 +449,7 @@ class WearSessionSyncServer(
         dataLayerJob = null
         countdownJob?.cancel()
         countdownJob = null
-        runCatching { serverSocket?.close() }
+        dev.sonata.android.data.runCatchingUnit { serverSocket?.close() }
         serverSocket = null
         if (!keepTerminalState) {
             _state.value = WearSyncServerState(status = WearSyncServerStatus.IDLE)
@@ -636,7 +636,7 @@ class WearSessionSyncServer(
             append("Content-Length: ").append(bodyBytes.size).append("\r\n")
             append("Connection: close\r\n\r\n")
         }.toByteArray(Charsets.US_ASCII)
-        runCatching {
+        dev.sonata.android.data.runCatchingUnit {
             val out = BufferedOutputStream(socket.getOutputStream())
             out.write(header)
             out.write(bodyBytes)
@@ -646,7 +646,7 @@ class WearSessionSyncServer(
 
     private fun collectBroadcastAddresses(): List<InetAddress> {
         val result = LinkedHashSet<InetAddress>()
-        runCatching {
+        dev.sonata.android.data.runCatchingUnit {
             val interfaces = NetworkInterface.getNetworkInterfaces()
             while (interfaces != null && interfaces.hasMoreElements()) {
                 val iface = interfaces.nextElement()
@@ -656,7 +656,7 @@ class WearSessionSyncServer(
                 }
             }
         }
-        runCatching { result.add(InetAddress.getByName("255.255.255.255")) }
+        dev.sonata.android.data.runCatchingUnit { result.add(InetAddress.getByName("255.255.255.255")) }
         return result.toList()
     }
 }
@@ -750,7 +750,7 @@ class WearSessionSyncClient(
             } catch (_: Exception) {
                 // Best-effort LAN discovery; caller can retry or connect directly.
             } finally {
-                runCatching { socket?.close() }
+                dev.sonata.android.data.runCatchingUnit { socket?.close() }
                 dataLayerCollector?.cancel()
             }
             synchronized(found) { found.values.toList() }
@@ -775,7 +775,7 @@ class WearSessionSyncClient(
                     if (!resp.isSuccessful) {
                         return@withContext Result.failure(WearSyncException(WearSyncError.UNREACHABLE))
                     }
-                    val body = resp.body?.string().orEmpty()
+                    val body = resp.body.string().orEmpty()
                     val obj = JSONObject(body)
                     if (obj.optString("proto") != WEAR_SYNC_PROTOCOL_ID) {
                         return@withContext Result.failure(WearSyncException(WearSyncError.INVALID_RESPONSE))
@@ -870,7 +870,7 @@ class WearSessionSyncClient(
             httpClient.newCall(req).execute().use { resp ->
                 when (resp.code) {
                     200 -> {
-                        val raw = resp.body?.string().orEmpty()
+                        val raw = resp.body.string().orEmpty()
                         val obj = JSONObject(raw)
                         decodeClaimEnvelope(
                             obj = obj,

@@ -98,7 +98,7 @@ object AndroidKeyStoreSecretCipher : SecretCipher {
             } catch (t: Throwable) {
                 lastError = t
                 if (attempt == 0) {
-                    runCatching { Thread.sleep(15L) }
+                    dev.sonata.android.data.runCatchingUnit { Thread.sleep(15L) }
                 }
             }
         }
@@ -131,7 +131,7 @@ object AndroidKeyStoreSecretCipher : SecretCipher {
             } catch (t: Throwable) {
                 lastError = t
                 if (attempt == 0) {
-                    runCatching { Thread.sleep(15L) }
+                    dev.sonata.android.data.runCatchingUnit { Thread.sleep(15L) }
                 }
             }
         }

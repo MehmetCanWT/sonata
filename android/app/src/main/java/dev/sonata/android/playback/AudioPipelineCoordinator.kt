@@ -487,6 +487,17 @@ object AudioPipelineReducer {
         )
     }
 
+    internal const val DEFAULT_TARGET_LUFS: Double = -14.0
+
+    internal fun computeLufsFallbackGainDb(
+        loudnessRmsDb: Double,
+        targetLufs: Double = DEFAULT_TARGET_LUFS,
+    ): Float? {
+        if (!loudnessRmsDb.isFinite() || !targetLufs.isFinite()) return null
+        if (loudnessRmsDb < -45.0 || loudnessRmsDb > -1.0) return null
+        return (targetLufs - loudnessRmsDb).coerceIn(-12.0, 9.0).toFloat()
+    }
+
     internal fun computeReportedNormalizationGainDb(
         mode: NormalizationMode,
         replayGain: ReplayGainState,

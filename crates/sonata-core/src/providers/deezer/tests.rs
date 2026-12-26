@@ -501,15 +501,8 @@ fn deezer_quality_tiers_and_hires_metadata_work() {
 }
 
 #[test]
-fn deezer_regional_chart_playlist_and_chart_artist_album_extraction_work() {
-    use super::feeds::{
-        deezer_regional_chart_playlist_id, extract_chart_album_cards, extract_chart_artist_seeds,
-    };
-
-    assert_eq!(deezer_regional_chart_playlist_id("TR", "en"), "1116189071");
-    assert_eq!(deezer_regional_chart_playlist_id("US", "tr"), "1313621735");
-    assert_eq!(deezer_regional_chart_playlist_id("", "tr"), "1116189071");
-    assert_eq!(deezer_regional_chart_playlist_id("ZZ", "en"), "3155776842");
+fn deezer_chart_artist_and_album_extraction_work() {
+    use super::feeds::{extract_chart_album_cards, extract_chart_artist_seeds};
 
     let playlist_tracks = json!({
         "data": [
@@ -546,4 +539,100 @@ fn deezer_regional_chart_playlist_and_chart_artist_album_extraction_work() {
     assert_eq!(albums[0].id, "deezer:album:100");
     assert_eq!(albums[0].title, "Album One");
     assert_eq!(albums[1].id, "deezer:album:200");
+}
+
+#[test]
+fn deezer_pure_taste_ranking_and_diversification_work() {
+    use super::feeds::{
+        build_taste_artist_weights, diversify_taste_tracks, rank_cards_for_taste,
+        rank_regional_tracks_for_taste,
+    };
+    use crate::providers::catalog::{HomeCard, HomeCardKind};
+    use crate::providers::{ProviderSource, Track};
+    use std::collections::HashSet;
+
+    let mk = |id: &str, title: &str, artist: &str| Track {
+        id: id.to_string(),
+        title: title.to_string(),
+        artist: artist.to_string(),
+        album: "Test Album".to_string(),
+        duration_secs: Some(180),
+        thumbnail_url: None,
+        source: ProviderSource::Deezer,
+        audio_badge: None,
+        set_video_id: None,
+        liked: false,
+        album_id: None,
+        is_explicit: false,
+    };
+
+    let history = vec![mk("deezer:track:1", "Test Fav", "Test Artist Alpha")];
+    let favorites = vec![mk("deezer:track:2", "Test Liked", "Test Artist Beta")];
+    let flow = vec![mk("deezer:track:3", "Test Flow", "Test Artist Delta")];
+    let (weights, seed_ids) = build_taste_artist_weights(&history, &favorites, &flow);
+    assert_eq!(
+        seed_ids,
+        vec!["1".to_string(), "2".to_string(), "3".to_string()]
+    );
+    assert!(weights.get("test artist alpha").copied().unwrap_or(0) > 0);
+    assert!(weights.get("test artist beta").copied().unwrap_or(0) > 0);
+
+    let related: HashSet<String> = ["test artist gamma".to_string()].into_iter().collect();
+    let pool = vec![
+        mk(
+            "deezer:track:10",
+            "Merry Christmas Test",
+            "Test Artist Holiday",
+        ),
+        mk("deezer:track:11", "Test Track Hit", "Test Artist Neutral"),
+        mk("deezer:track:12", "Test Related Hit", "Test Artist Gamma"),
+        mk("deezer:track:13", "Test Taste Hit", "Test Artist Alpha"),
+    ];
+    let ranked = rank_regional_tracks_for_taste(pool.clone(), &weights, &related, false);
+    assert_eq!(ranked[0].id, "deezer:track:13");
+    assert_eq!(ranked[1].id, "deezer:track:12");
+    assert_eq!(ranked[2].id, "deezer:track:11");
+    assert_eq!(ranked[3].id, "deezer:track:10");
+
+    let exclude: HashSet<String> = ["deezer:track:11".to_string()].into_iter().collect();
+    let diverse = diversify_taste_tracks(
+        vec![
+            mk(
+                "deezer:track:10",
+                "Merry Christmas Test",
+                "Test Artist Holiday",
+            ),
+            mk("deezer:track:11", "Excluded Track", "Test Artist Neutral"),
+            mk("deezer:track:21", "One", "Test Artist Same"),
+            mk("deezer:track:22", "Two", "Test Artist Same"),
+            mk("deezer:track:23", "Three", "Test Artist Same"),
+        ],
+        &exclude,
+        false,
+        10,
+    );
+    assert_eq!(diverse.len(), 2);
+    assert_eq!(diverse[0].id, "deezer:track:21");
+    assert_eq!(diverse[1].id, "deezer:track:22");
+
+    let cards = vec![
+        HomeCard {
+            kind: HomeCardKind::Artist,
+            id: "deezer:artist:1".to_string(),
+            title: "Test Artist Neutral".to_string(),
+            subtitle: "Artist".to_string(),
+            thumbnail_url: None,
+            track: None,
+        },
+        HomeCard {
+            kind: HomeCardKind::Artist,
+            id: "deezer:artist:2".to_string(),
+            title: "Test Artist Alpha".to_string(),
+            subtitle: "Artist".to_string(),
+            thumbnail_url: None,
+            track: None,
+        },
+    ];
+    let ranked_cards = rank_cards_for_taste(cards, &weights, &related);
+    assert_eq!(ranked_cards[0].id, "deezer:artist:2");
 }

@@ -6,9 +6,9 @@
 //!    and local file ReplayGain tag extraction.
 
 use crate::domain_types::{
-    AndroidDeduplicateResult, AndroidDiscoveryCandidate, AndroidDiscoverySeed, AndroidMixExclusion,
-    AndroidPersonalMix, AndroidPersonalPlaylist, AndroidScrobbleCheckResult, AndroidScrobbleConfig,
-    AndroidStatsSummary, AndroidStatsWindow,
+    AndroidDeduplicateResult, AndroidDiscoveryCandidate, AndroidDiscoverySeed,
+    AndroidLocalTrackTags, AndroidMixExclusion, AndroidPersonalMix, AndroidPersonalPlaylist,
+    AndroidScrobbleCheckResult, AndroidScrobbleConfig, AndroidStatsSummary, AndroidStatsWindow,
 };
 use crate::error::SonataAndroidError;
 use crate::media_types::{AndroidReplayGain, AndroidTrack};
@@ -847,6 +847,55 @@ impl SonataAndroidEngine {
         .await
         .ok()
         .flatten()
+    }
+
+    /// Reads editable metadata tags and embedded cover presence from a local audio file via `lofty`.
+    pub async fn read_local_track_tags(
+        &self,
+        file_path: String,
+    ) -> Result<AndroidLocalTrackTags, SonataAndroidError> {
+        let trimmed = file_path.trim();
+        let plain = trimmed.strip_prefix("file://").unwrap_or(trimmed).trim();
+        if plain.is_empty() {
+            return Err(SonataAndroidError::Io {
+                reason: "File path is empty".to_string(),
+            });
+        }
+        let path = PathBuf::from(plain);
+        run_blocking("Local tag read", move || {
+            sonata_core::providers::local_tags::read_local_track_tags(&path)
+                .map(AndroidLocalTrackTags::from)
+        })
+        .await
+    }
+
+    /// Atomically writes metadata tags and optional front cover art to a local audio file via `lofty`.
+    pub async fn write_local_track_tags(
+        &self,
+        file_path: String,
+        tags: AndroidLocalTrackTags,
+        cover_bytes: Option<Vec<u8>>,
+        remove_cover: bool,
+    ) -> Result<(), SonataAndroidError> {
+        let trimmed = file_path.trim();
+        let plain = trimmed.strip_prefix("file://").unwrap_or(trimmed).trim();
+        if plain.is_empty() {
+            return Err(SonataAndroidError::Io {
+                reason: "File path is empty".to_string(),
+            });
+        }
+        let path = PathBuf::from(plain);
+        let core_tags: sonata_core::providers::local_tags::LocalTrackTags = tags.into();
+        run_blocking("Local tag write", move || {
+            sonata_core::providers::local_tags::write_local_track_tags(
+                &path,
+                &core_tags,
+                cover_bytes.as_deref(),
+                remove_cover,
+                true,
+            )
+        })
+        .await
     }
 }
 

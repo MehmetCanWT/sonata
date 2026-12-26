@@ -1788,7 +1788,7 @@ private fun M3ExpressiveControlStack(
     val shownMs = (shownFrac * dur).toLong()
 
     val subtitle = remember(track.artist, track.album, track.title) {
-        val album = track.album?.trim().orEmpty()
+        val album = track.album.trim().orEmpty()
         if (album.isNotEmpty() && !album.equals(track.artist.trim(), ignoreCase = true)) {
             "${track.artist} - $album"
         } else {

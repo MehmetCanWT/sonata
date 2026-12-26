@@ -138,6 +138,16 @@ pub(super) fn handle_global_key(app: &mut App, key: KeyEvent) {
                 selected: 0,
             });
         }
+        KeyCode::Char('X') => {
+            if app.personal_mixes.is_empty() {
+                app.refresh_desktop_mixes(false);
+            }
+            app.modal = ActiveModal::PersonalMixes {
+                selected: 0,
+                open_mix_idx: None,
+                track_cursor: 0,
+            };
+        }
         KeyCode::Char('m') => app.toggle_mini_mode(),
         KeyCode::Char('R') => app.refresh_account(),
         _ => {}

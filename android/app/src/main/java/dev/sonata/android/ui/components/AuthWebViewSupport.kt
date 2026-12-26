@@ -14,6 +14,9 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.net.URI
 import java.nio.charset.StandardCharsets
@@ -21,6 +24,7 @@ import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
 
 /**
  * Shared hardened WebView helpers for in-app authentication flows, cookie persistence,
@@ -170,8 +174,22 @@ object AuthWebViewSupport {
      */
     fun persistCookiesAsync(cookieManager: CookieManager) {
         cookieWriter.execute {
-            runCatching { cookieManager.flush() }
+            dev.sonata.android.data.runCatchingUnit { cookieManager.flush() }
         }
+    }
+
+    /**
+     * Resolves the isolated per-provider [CookieManager] when MULTI_PROFILE is supported,
+     * falling back to the default [CookieManager].
+     */
+    fun resolveProviderCookieManager(providerId: String): CookieManager {
+        val profileName = providerProfileName(providerId)
+        if (runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }.getOrDefault(false)) {
+            runCatching {
+                ProfileStore.getInstance().getProfile(profileName)?.cookieManager
+            }.getOrNull()?.let { return it }
+        }
+        return CookieManager.getInstance()
     }
 
     /**
@@ -189,34 +207,83 @@ object AuthWebViewSupport {
             runCatching { CookieManager.getInstance() }.getOrNull()?.let { managers.add(it) }
 
             if (runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }.getOrDefault(false)) {
-                runCatching {
+                dev.sonata.android.data.runCatchingUnit {
                     val profile = ProfileStore.getInstance().getProfile(profileName)
                     if (profile != null) {
                         val pm = profile.cookieManager
                         managers.add(pm)
                         pm.removeAllCookies { persistCookiesAsync(pm) }
-                        runCatching { profile.webStorage.deleteAllData() }
+                        dev.sonata.android.data.runCatchingUnit { profile.webStorage.deleteAllData() }
                     }
                 }
             }
 
-            managers.forEach { cm ->
-                originsAndDomains.forEach { (origin, domainAttr) ->
-                    val raw = runCatching { cm.getCookie(origin) }.getOrNull().orEmpty()
-                    extractCookieNamesFromHeader(raw).forEach { name ->
-                        runCatching {
-                            cm.setCookie(origin, "$name=; Max-Age=0; Path=/")
-                            cm.setCookie(origin, "$name=; Max-Age=0; Path=/; Secure")
-                            if (domainAttr.isNotBlank()) {
-                                cm.setCookie(origin, "$name=; Max-Age=0; Path=/; Domain=$domainAttr")
-                                cm.setCookie(origin, "$name=; Max-Age=0; Path=/; Domain=$domainAttr; Secure")
-                            }
+            expireOriginCookiesAndFlush(managers, originsAndDomains)
+        }
+    }
+
+    /**
+     * Deterministically clears cookies and WebStorage for [providerId] and waits (with a 2s
+     * safety timeout) until removal callbacks and disk flush complete.
+     */
+    suspend fun clearProviderCookiesSuspend(
+        providerId: String,
+        originsAndDomains: List<Pair<String, String>>,
+    ) = withContext(Dispatchers.IO) {
+        val profileName = providerProfileName(providerId)
+        val managers = LinkedHashSet<CookieManager>()
+        runCatching { CookieManager.getInstance() }.getOrNull()?.let { managers.add(it) }
+
+        var profileManager: CookieManager? = null
+        if (runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }.getOrDefault(false)) {
+            dev.sonata.android.data.runCatchingUnit {
+                val profile = ProfileStore.getInstance().getProfile(profileName)
+                if (profile != null) {
+                    val pm = profile.cookieManager
+                    profileManager = pm
+                    managers.add(pm)
+                    dev.sonata.android.data.runCatchingUnit { profile.webStorage.deleteAllData() }
+                }
+            }
+        }
+
+        if (profileManager != null) {
+            withTimeoutOrNull(2_000L) {
+                suspendCancellableCoroutine<Unit> { cont ->
+                    runCatching {
+                        profileManager.removeAllCookies {
+                            if (cont.isActive) cont.resume(Unit)
+                        }
+                    }.onFailure {
+                        if (cont.isActive) cont.resume(Unit)
+                    }
+                }
+            }
+        }
+
+        expireOriginCookiesAndFlush(managers, originsAndDomains)
+    }
+
+    private fun expireOriginCookiesAndFlush(
+        managers: Set<CookieManager>,
+        originsAndDomains: List<Pair<String, String>>,
+    ) {
+        managers.forEach { cm ->
+            originsAndDomains.forEach { (origin, domainAttr) ->
+                val raw = runCatching { cm.getCookie(origin) }.getOrNull().orEmpty()
+                extractCookieNamesFromHeader(raw).forEach { name ->
+                    dev.sonata.android.data.runCatchingUnit {
+                        cm.setCookie(origin, "$name=; Max-Age=0; Path=/")
+                        cm.setCookie(origin, "$name=; Max-Age=0; Path=/; Secure")
+                        if (domainAttr.isNotBlank()) {
+                            cm.setCookie(origin, "$name=; Max-Age=0; Path=/; Domain=$domainAttr")
+                            cm.setCookie(origin, "$name=; Max-Age=0; Path=/; Domain=$domainAttr; Secure")
                         }
                     }
-                    runCatching { WebStorage.getInstance().deleteOrigin(origin) }
                 }
-                runCatching { cm.flush() }
+                dev.sonata.android.data.runCatchingUnit { WebStorage.getInstance().deleteOrigin(origin) }
             }
+            dev.sonata.android.data.runCatchingUnit { cm.flush() }
         }
     }
 
@@ -235,7 +302,7 @@ object AuthWebViewSupport {
         override fun onConsoleMessage(consoleMessage: android.webkit.ConsoleMessage?): Boolean = true
 
         override fun onPermissionRequest(request: PermissionRequest?) {
-            runCatching { request?.deny() }
+            dev.sonata.android.data.runCatchingUnit { request?.deny() }
         }
 
         override fun onJsAlert(
@@ -264,9 +331,9 @@ object AuthWebViewSupport {
             return
         }
         val view = webView ?: return
-        runCatching {
+        dev.sonata.android.data.runCatchingUnit {
             jsInterfaceNames.forEach { name ->
-                runCatching { view.removeJavascriptInterface(name) }
+                dev.sonata.android.data.runCatchingUnit { view.removeJavascriptInterface(name) }
             }
             view.webViewClient = WebViewClient()
             view.webChromeClient = WebChromeClient()

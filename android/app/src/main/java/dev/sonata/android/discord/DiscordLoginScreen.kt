@@ -1,3 +1,5 @@
+@file:Suppress("DEPRECATION") // Preserve stable Compose/Media3/Android API signatures
+
 package dev.sonata.android.discord
 
 import android.annotation.SuppressLint
@@ -483,7 +485,7 @@ internal fun validateDiscordUserToken(
                 response.code == 403 || response.code == 429 || !response.isSuccessful ->
                     DiscordTokenValidationResult.TransientFailure
                 else -> {
-                    val body = response.body?.string().orEmpty()
+                    val body = response.body.string().orEmpty()
                     val obj = runCatching { JSONObject(body) }.getOrNull()
                         ?: return DiscordTokenValidationResult.TransientFailure
                     val userId = obj.optString("id", "").trim()
@@ -684,16 +686,16 @@ fun DiscordLoginScreen(
                         onAuthenticatedRoute = false
                         val wv = activeWebView
                         if (wv != null && !webViewDestroyed.get()) {
-                            runCatching {
+                            dev.sonata.android.data.runCatchingUnit {
                                 wv.evaluateJavascript(
                                     "(function(){try{window.localStorage.removeItem('token');window.sessionStorage.clear();}catch(e){}})();",
                                     null,
                                 )
                             }
-                            runCatching { cm?.removeAllCookies { AuthWebViewSupport.persistCookiesAsync(cm) } }
-                            runCatching { android.webkit.WebStorage.getInstance().deleteOrigin("https://discord.com") }
-                            runCatching { android.webkit.WebStorage.getInstance().deleteOrigin("https://discordapp.com") }
-                            runCatching { wv.loadUrl(DISCORD_LOGIN_URL) }
+                            dev.sonata.android.data.runCatchingUnit { cm?.removeAllCookies { AuthWebViewSupport.persistCookiesAsync(cm) } }
+                            dev.sonata.android.data.runCatchingUnit { android.webkit.WebStorage.getInstance().deleteOrigin("https://discord.com") }
+                            dev.sonata.android.data.runCatchingUnit { android.webkit.WebStorage.getInstance().deleteOrigin("https://discordapp.com") }
+                            dev.sonata.android.data.runCatchingUnit { wv.loadUrl(DISCORD_LOGIN_URL) }
                         }
                     }
                 }
@@ -709,7 +711,7 @@ fun DiscordLoginScreen(
 
     fun probeWebViewForToken(webView: WebView?) {
         if (webView == null || capturedOnce.get() || webViewDestroyed.get()) return
-        runCatching {
+        dev.sonata.android.data.runCatchingUnit {
             webView.evaluateJavascript(DISCORD_TOKEN_READ_JS) { rawResult ->
                 if (webViewDestroyed.get() || capturedOnce.get()) return@evaluateJavascript
                 val candidate = extractTokenFromJsEvalResult(rawResult)
@@ -1065,7 +1067,7 @@ fun DiscordLoginScreen(
                                         if (webViewDestroyed.get()) return
                                         loadErrorDetail = null
                                         if (isAllowedDiscordOrigin(url)) {
-                                            runCatching { view?.evaluateJavascript(DISCORD_TOKEN_HOOK_JS, null) }
+                                            dev.sonata.android.data.runCatchingUnit { view?.evaluateJavascript(DISCORD_TOKEN_HOOK_JS, null) }
                                         }
                                         if (isDiscordAuthenticatedUrl(url)) {
                                             onAuthenticatedRoute = true
@@ -1105,7 +1107,7 @@ fun DiscordLoginScreen(
                                         super.doUpdateVisitedHistory(view, url, isReload)
                                         if (webViewDestroyed.get()) return
                                         if (isAllowedDiscordOrigin(url)) {
-                                            runCatching { view?.evaluateJavascript(DISCORD_TOKEN_HOOK_JS, null) }
+                                            dev.sonata.android.data.runCatchingUnit { view?.evaluateJavascript(DISCORD_TOKEN_HOOK_JS, null) }
                                             probeWebViewForToken(view)
                                         }
                                         if (isDiscordAuthenticatedUrl(url)) {
@@ -1117,7 +1119,7 @@ fun DiscordLoginScreen(
                                     override fun onPageCommitVisible(view: WebView?, url: String?) {
                                         if (webViewDestroyed.get()) return
                                         if (isAllowedDiscordOrigin(url)) {
-                                            runCatching { view?.evaluateJavascript(DISCORD_TOKEN_HOOK_JS, null) }
+                                            dev.sonata.android.data.runCatchingUnit { view?.evaluateJavascript(DISCORD_TOKEN_HOOK_JS, null) }
                                             probeWebViewForToken(view)
                                         }
                                         if (isDiscordAuthenticatedUrl(url)) {
@@ -1131,7 +1133,7 @@ fun DiscordLoginScreen(
                                         loadProgress = 100
                                         AuthWebViewSupport.persistCookiesAsync(cm)
                                         if (isAllowedDiscordOrigin(url)) {
-                                            runCatching { view?.evaluateJavascript(DISCORD_TOKEN_HOOK_JS, null) }
+                                            dev.sonata.android.data.runCatchingUnit { view?.evaluateJavascript(DISCORD_TOKEN_HOOK_JS, null) }
                                             probeWebViewForToken(view)
                                         }
                                         if (isDiscordAuthenticatedUrl(url)) {
@@ -1200,14 +1202,14 @@ fun DiscordLoginScreen(
                                         }
                                     }
                                 }
-                                runCatching {
+                                dev.sonata.android.data.runCatchingUnit {
                                     val profileStore = androidx.webkit.ProfileStore.getInstance()
                                     if (runCatching { androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.MULTI_PROFILE) }.getOrDefault(false)) {
                                         profileStore.getProfile(AuthWebViewSupport.providerProfileName("discord"))?.webStorage?.deleteAllData()
                                     }
                                 }
-                                runCatching { android.webkit.WebStorage.getInstance().deleteOrigin("https://discord.com") }
-                                runCatching { android.webkit.WebStorage.getInstance().deleteOrigin("https://discordapp.com") }
+                                dev.sonata.android.data.runCatchingUnit { android.webkit.WebStorage.getInstance().deleteOrigin("https://discord.com") }
+                                dev.sonata.android.data.runCatchingUnit { android.webkit.WebStorage.getInstance().deleteOrigin("https://discordapp.com") }
                                 runCatching {
                                     cm.removeAllCookies {
                                         AuthWebViewSupport.persistCookiesAsync(cm)

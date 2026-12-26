@@ -6,6 +6,8 @@
  * Step 2: YouTube Music Google sign-in prompt with translucent back navigation and
  *         skip option. Supports replay from Settings.
  */
+@file:Suppress("DEPRECATION") // Preserve stable Compose/Media3/Android API signatures
+
 package dev.sonata.android.ui.screens
 
 import androidx.activity.compose.BackHandler

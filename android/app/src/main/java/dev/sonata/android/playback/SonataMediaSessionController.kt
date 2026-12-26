@@ -1,3 +1,5 @@
+@file:Suppress("DEPRECATION", "OVERRIDE_DEPRECATION") // Preserve stable Compose/Media3/Android API signatures
+
 package dev.sonata.android.playback
 
 import android.content.Intent

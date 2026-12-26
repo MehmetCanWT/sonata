@@ -755,4 +755,8 @@ Net HD albüm kapakları için Ghostty, Kitty, WezTerm veya Foot kullanın.",
     tui_settings_tab_system: "Sistem",
     tui_settings_sec_integrations: "BAĞLANTILAR VE SİSTEM",
     tui_settings_hints_tab: "Tab: Kategori  ↑↓: Seç  ←→/Enter: Değiştir  r: Yenile  Esc: Kapat",
+    tui_mixes_modal_title: " Kişisel Karışımlar ",
+    tui_mixes_empty: "Henüz kişisel karışım yok. Yenilemek için s'ye bas veya birkaç parça dinle.",
+    tui_mixes_hints: "↑↓: Seç  Enter: Aç  r: Döndür  s: Yenile  Esc: Kapat",
+    tui_mixes_tracks_hints: "↑↓: Seç  Enter: Çal  r: Döndür  Esc: Geri",
 };

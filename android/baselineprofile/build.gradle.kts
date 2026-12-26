@@ -63,7 +63,7 @@ kotlin {
 
 baselineProfile {
     managedDevices += "pixel6Api35"
-    useConnectedDevices = false
+    useConnectedDevices = (project.findProperty("sonata.baseline.connected") as? String)?.toBoolean() ?: false
 }
 
 dependencies {

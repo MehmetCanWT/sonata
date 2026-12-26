@@ -1,5 +1,4 @@
-import { useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
+import { useId, useRef, useState, type KeyboardEvent } from "react";
 import type { ShowcaseSlideId, SiteStrings } from "@/i18n";
 import { cn } from "@/lib/utils";
 
@@ -15,40 +14,68 @@ const SLIDE_IMAGES: Record<Exclude<ShowcaseSlideId, "desktop">, string> = {
 
 export function ShowcaseSection({ t }: ShowcaseSectionProps) {
   const [activeId, setActiveId] = useState<ShowcaseSlideId>("themes");
-  const activeTab =
-    t.showcase.tabs.find((tab) => tab.id === activeId) ?? t.showcase.tabs[0];
+  const baseId = useId();
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const activeIndex = Math.max(
+    0,
+    t.showcase.tabs.findIndex((tab) => tab.id === activeId),
+  );
+  const activeTab = t.showcase.tabs[activeIndex] ?? t.showcase.tabs[0];
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    const count = t.showcase.tabs.length;
+    let next = idx;
+    if (event.key === "ArrowRight") next = (idx + 1) % count;
+    else if (event.key === "ArrowLeft") next = (idx - 1 + count) % count;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = count - 1;
+    else return;
+
+    event.preventDefault();
+    const target = t.showcase.tabs[next];
+    if (target) {
+      setActiveId(target.id);
+      const node = tabRefs.current[next];
+      node?.focus();
+      node?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  };
 
   return (
-    <section id="showcase" className="border-t border-border py-18 lg:py-24">
-      <div className="mx-auto flex w-full max-w-6xl flex-col gap-8 px-6">
-        <div className="flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
-          <div className="flex max-w-xl flex-col gap-2.5">
-            <h2 className="text-3xl font-bold tracking-[-0.03em] text-foreground sm:text-4xl">
-              {t.showcase.heading}
-            </h2>
-            <p className="text-sm leading-relaxed text-muted-foreground sm:text-base">
-              {t.showcase.lead}
-            </p>
-          </div>
+    <section id="showcase" className="border-t border-border py-20 lg:py-28">
+      <div className="mx-auto flex w-full max-w-6xl flex-col gap-10 px-6">
+        <div className="flex max-w-2xl flex-col gap-3">
+          <h2 className="type-heading font-bold text-foreground">
+            {t.showcase.heading}
+          </h2>
+          <p className="type-body text-muted-foreground">{t.showcase.lead}</p>
+        </div>
 
+        <div className="flex flex-col gap-6">
           <div
             role="tablist"
             aria-label={t.showcase.heading}
-            className="inline-flex w-fit flex-wrap items-center gap-1 rounded-full border border-border bg-secondary/70 p-1"
+            className="tabs-scroll flex flex-nowrap items-center gap-6 border-b border-border"
           >
-            {t.showcase.tabs.map((tab) => {
+            {t.showcase.tabs.map((tab, idx) => {
               const selected = tab.id === activeTab.id;
               return (
                 <button
                   key={tab.id}
+                  id={`${baseId}-tab-${tab.id}`}
+                  ref={(el) => {
+                    tabRefs.current[idx] = el;
+                  }}
                   type="button"
                   role="tab"
                   aria-selected={selected}
+                  tabIndex={selected ? 0 : -1}
                   onClick={() => setActiveId(tab.id)}
+                  onKeyDown={(event) => handleKeyDown(event, idx)}
                   className={cn(
-                    "rounded-full px-4 py-2 text-xs font-medium transition-colors sm:text-sm",
+                    "sonata-tab type-sm min-h-11 shrink-0 whitespace-nowrap pb-3 font-medium snap-start",
                     selected
-                      ? "bg-primary text-primary-foreground"
+                      ? "text-foreground"
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >
@@ -57,23 +84,19 @@ export function ShowcaseSection({ t }: ShowcaseSectionProps) {
               );
             })}
           </div>
-        </div>
 
-        <AnimatePresence mode="wait">
-          <motion.div
-            key={activeTab.id}
-            initial={{ opacity: 0, y: 6 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -6 }}
-            transition={{ duration: 0.22 }}
-            className="flex flex-col gap-4"
+          <div
+            role="tabpanel"
+            aria-labelledby={`${baseId}-tab-${activeTab.id}`}
+            tabIndex={0}
+            className="flex flex-col gap-5 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring"
           >
             {activeTab.id === "desktop" ? (
-              <div className="grid gap-4 lg:grid-cols-2">
+              <div className="grid gap-5 lg:grid-cols-2">
                 <figure className="flex flex-col gap-2.5">
-                  <div className="media-frame overflow-hidden rounded-[18px]">
+                  <div className="media-stage overflow-hidden rounded-[20px]">
                     <img
-                      src="./media/hyprland-desktop-real.webp"
+                      src="./media/desktop-app.webp"
                       alt={t.showcase.desktopLeftLabel}
                       width={1920}
                       height={1080}
@@ -81,15 +104,15 @@ export function ShowcaseSection({ t }: ShowcaseSectionProps) {
                       className="block aspect-video w-full object-cover"
                     />
                   </div>
-                  <figcaption className="text-xs font-medium text-muted-foreground">
+                  <figcaption className="type-sm font-medium text-muted-foreground">
                     {t.showcase.desktopLeftLabel}
                   </figcaption>
                 </figure>
 
                 <figure className="flex flex-col gap-2.5">
-                  <div className="media-frame overflow-hidden rounded-[18px]">
+                  <div className="media-stage overflow-hidden rounded-[20px]">
                     <img
-                      src="./media/hyprland-tui-real.webp"
+                      src="./media/terminal-tui.webp"
                       alt={t.showcase.desktopRightLabel}
                       width={1920}
                       height={1080}
@@ -97,13 +120,13 @@ export function ShowcaseSection({ t }: ShowcaseSectionProps) {
                       className="block aspect-video w-full object-cover"
                     />
                   </div>
-                  <figcaption className="text-xs font-medium text-muted-foreground">
+                  <figcaption className="type-sm font-medium text-muted-foreground">
                     {t.showcase.desktopRightLabel}
                   </figcaption>
                 </figure>
               </div>
             ) : (
-              <div className="media-frame overflow-hidden rounded-[22px]">
+              <div className="media-stage overflow-hidden rounded-[22px]">
                 <img
                   src={SLIDE_IMAGES[activeTab.id]}
                   alt={activeTab.alt}
@@ -115,23 +138,16 @@ export function ShowcaseSection({ t }: ShowcaseSectionProps) {
               </div>
             )}
 
-            <div className="flex flex-col justify-between gap-3 pt-1 sm:flex-row sm:items-center">
-              <p className="max-w-2xl text-sm text-muted-foreground">
+            <div className="flex flex-col gap-2 pt-1 lg:flex-row lg:items-baseline lg:justify-between lg:gap-8">
+              <p className="type-body max-w-[60ch] text-foreground/90">
                 {activeTab.caption}
               </p>
-              <div className="flex flex-wrap items-center gap-2">
-                {activeTab.tags.map((tag) => (
-                  <span
-                    key={tag}
-                    className="rounded-full border border-border bg-card px-3 py-1 font-mono text-[11px] text-foreground/85"
-                  >
-                    {tag}
-                  </span>
-                ))}
-              </div>
+              <p className="type-sm shrink-0 text-muted-foreground tabular-nums">
+                {activeTab.tags.join(" · ")}
+              </p>
             </div>
-          </motion.div>
-        </AnimatePresence>
+          </div>
+        </div>
       </div>
     </section>
   );

@@ -31,7 +31,7 @@ object ExtensionSessionKeepAliveScheduler {
         val scheduler = appContext.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler
             ?: return
         if (!enabled) {
-            runCatching { scheduler.cancel(JOB_ID) }
+            dev.sonata.android.data.runCatchingUnit { scheduler.cancel(JOB_ID) }
             return
         }
         if (scheduler.getPendingJob(JOB_ID) != null) return
@@ -41,7 +41,7 @@ object ExtensionSessionKeepAliveScheduler {
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
             .setPersisted(false)
             .build()
-        runCatching { scheduler.schedule(jobInfo) }
+        dev.sonata.android.data.runCatchingUnit { scheduler.schedule(jobInfo) }
     }
 }
 
@@ -92,7 +92,7 @@ class ExtensionSessionKeepAliveJobService : JobService() {
                 ExtensionSessionKeepAliveScheduler.syncSchedule(appContext, enabled = false)
             }
         } finally {
-            runCatching { rawEngine?.close() }
+            dev.sonata.android.data.runCatchingUnit { rawEngine?.close() }
         }
     }
 }

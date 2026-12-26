@@ -103,9 +103,11 @@ object CanvasResolver {
         }
     }
 
-    internal fun clearCacheForTest() {
+    internal fun clearCache() {
         synchronized(cache) { cache.clear() }
     }
+
+    internal fun clearCacheForTest() = clearCache()
 
     /**
      * Returns an already-cached [CanvasMedia] for [videoId] without hitting the network.
@@ -168,7 +170,7 @@ object CanvasResolver {
             } catch (ce: CancellationException) {
                 throw ce
             } catch (err: Exception) {
-                runCatching {
+                dev.sonata.android.data.runCatchingUnit {
                     Log.w("SonataCanvas", "Motion discovery failed: ${err.javaClass.simpleName}")
                 }
                 return@withKeyLock null

@@ -10,11 +10,15 @@ package dev.sonata.android.data
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteDatabaseCorruptException
 import android.database.sqlite.SQLiteOpenHelper
 import android.system.Os
+import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
+import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 enum class PageCacheKind(
     val freshTtlMs: Long,
@@ -157,34 +161,58 @@ class SqlitePageCacheBackend(
     private val context: Context,
     private val dbName: String = DEFAULT_DB_NAME,
 ) : PageCacheBackend {
-    private val helper = PageCacheSqliteHelper(context.applicationContext ?: context, dbName)
+    private val appContext: Context = context.applicationContext ?: context
+    private val helper = PageCacheSqliteHelper(appContext, dbName)
+    private val cachedTotalBytes = AtomicLong(-1L)
 
     @Volatile
     private var permissionsHardened = false
 
-    private fun writableDbOrNull(): SQLiteDatabase? = runCatching {
+    private fun handleDbException(op: String, err: Throwable) {
+        Log.w(TAG, "$op failed (${err.javaClass.simpleName})")
+        if (err is SQLiteDatabaseCorruptException) {
+            dev.sonata.android.data.runCatchingUnit {
+                helper.close()
+                val dbFile = appContext.getDatabasePath(dbName)
+                dbFile.delete()
+                File("${dbFile.path}-wal").delete()
+                File("${dbFile.path}-shm").delete()
+                permissionsHardened = false
+                cachedTotalBytes.set(-1L)
+                Log.w(TAG, "Recovered from corrupt page cache database: $dbName")
+            }
+        }
+    }
+
+    private fun writableDbOrNull(): SQLiteDatabase? = try {
         val db = helper.writableDatabase
         hardenDatabasePermissions(db.path)
         db
-    }.getOrNull()
+    } catch (err: Throwable) {
+        handleDbException("writableDb", err)
+        null
+    }
 
-    private fun readableDbOrNull(): SQLiteDatabase? = runCatching {
+    private fun readableDbOrNull(): SQLiteDatabase? = try {
         val db = helper.readableDatabase
         hardenDatabasePermissions(db.path)
         db
-    }.getOrNull()
+    } catch (err: Throwable) {
+        handleDbException("readableDb", err)
+        null
+    }
 
     private fun hardenDatabasePermissions(dbPath: String?) {
         if (permissionsHardened || dbPath.isNullOrBlank()) return
         permissionsHardened = true
-        runCatching { Os.chmod(dbPath, FILE_MODE_OWNER_RW) }
-        runCatching { Os.chmod("$dbPath-wal", FILE_MODE_OWNER_RW) }
-        runCatching { Os.chmod("$dbPath-shm", FILE_MODE_OWNER_RW) }
+        dev.sonata.android.data.runCatchingUnit { Os.chmod(dbPath, FILE_MODE_OWNER_RW) }
+        dev.sonata.android.data.runCatchingUnit { Os.chmod("$dbPath-wal", FILE_MODE_OWNER_RW) }
+        dev.sonata.android.data.runCatchingUnit { Os.chmod("$dbPath-shm", FILE_MODE_OWNER_RW) }
     }
 
     override fun get(key: String): PageCacheRecord? {
         val db = readableDbOrNull() ?: return null
-        return runCatching {
+        return try {
             db.query(
                 TABLE_NAME,
                 ALL_COLUMNS,
@@ -207,28 +235,42 @@ class SqlitePageCacheBackend(
                     sizeBytes = cursor.getInt(7),
                 )
             }
-        }.getOrNull()
+        } catch (err: Throwable) {
+            handleDbException("get", err)
+            null
+        }
     }
 
     override fun touch(key: String, nowMs: Long) {
         val db = writableDbOrNull() ?: return
-        runCatching {
+        try {
             val values = ContentValues(1).apply {
                 put(COL_LAST_ACCESSED_AT_MS, nowMs)
             }
             db.update(TABLE_NAME, values, "$COL_CACHE_KEY = ?", arrayOf(key))
+        } catch (err: Throwable) {
+            handleDbException("touch", err)
         }
     }
 
     override fun put(record: PageCacheRecord, maxKindEntries: Int, maxTotalBytes: Long) {
         val db = writableDbOrNull() ?: return
-        runCatching {
+        try {
             db.beginTransaction()
             try {
+                val previousSize = db.rawQuery(
+                    "SELECT $COL_SIZE_BYTES FROM $TABLE_NAME WHERE $COL_CACHE_KEY = ?",
+                    arrayOf(record.cacheKey),
+                ).use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getLong(0) else 0L
+                }
                 if (maxKindEntries <= 0 || maxTotalBytes <= 0L) {
                     db.delete(TABLE_NAME, "$COL_CACHE_KEY = ?", arrayOf(record.cacheKey))
+                    if (cachedTotalBytes.get() >= 0L) {
+                        cachedTotalBytes.updateAndGet { (it - previousSize).coerceAtLeast(0L) }
+                    }
                     db.setTransactionSuccessful()
-                    return@runCatching
+                    return
                 }
                 val values = ContentValues(8).apply {
                     put(COL_CACHE_KEY, record.cacheKey)
@@ -242,16 +284,32 @@ class SqlitePageCacheBackend(
                 }
                 db.insertWithOnConflict(TABLE_NAME, null, values, SQLiteDatabase.CONFLICT_REPLACE)
 
-                evictKindOverflow(db, record.kind, maxKindEntries)
-                evictTotalBytesOverflow(db, maxTotalBytes)
+                val knownTotal = currentTotalBytes(db)
+                val updatedTotal = (knownTotal - previousSize + record.sizeBytes.toLong()).coerceAtLeast(0L)
+                val evictedKindBytes = evictKindOverflow(db, record.kind, maxKindEntries)
+                var remainingTotal = (updatedTotal - evictedKindBytes).coerceAtLeast(0L)
+                if (remainingTotal > maxTotalBytes) {
+                    remainingTotal = evictTotalBytesOverflow(db, maxTotalBytes)
+                }
+                cachedTotalBytes.set(remainingTotal)
                 db.setTransactionSuccessful()
             } finally {
                 db.endTransaction()
             }
+        } catch (err: Throwable) {
+            handleDbException("put", err)
         }
     }
 
-    private fun evictKindOverflow(db: SQLiteDatabase, kind: String, maxKindEntries: Int) {
+    private fun currentTotalBytes(db: SQLiteDatabase): Long {
+        val current = cachedTotalBytes.get()
+        if (current >= 0L) return current
+        val queried = queryTotalBytes(db)
+        cachedTotalBytes.set(queried)
+        return queried
+    }
+
+    private fun evictKindOverflow(db: SQLiteDatabase, kind: String, maxKindEntries: Int): Long {
         val count = db.rawQuery(
             "SELECT COUNT(*) FROM $TABLE_NAME WHERE $COL_KIND = ?",
             arrayOf(kind),
@@ -259,24 +317,27 @@ class SqlitePageCacheBackend(
             if (cursor.moveToFirst()) cursor.getInt(0) else 0
         }
         val excess = count - maxKindEntries
-        if (excess <= 0) return
+        if (excess <= 0) return 0L
 
-        val keysToDelete = ArrayList<String>(excess)
+        val keysToDelete = ArrayList<Pair<String, Long>>(excess)
         db.rawQuery(
-            "SELECT $COL_CACHE_KEY FROM $TABLE_NAME WHERE $COL_KIND = ? " +
+            "SELECT $COL_CACHE_KEY, $COL_SIZE_BYTES FROM $TABLE_NAME WHERE $COL_KIND = ? " +
                 "ORDER BY $COL_LAST_ACCESSED_AT_MS ASC, $COL_CACHE_KEY ASC LIMIT ?",
             arrayOf(kind, excess.toString()),
         ).use { cursor ->
             while (cursor.moveToNext()) {
-                keysToDelete.add(cursor.getString(0))
+                keysToDelete.add(cursor.getString(0) to cursor.getLong(1))
             }
         }
-        for (key in keysToDelete) {
+        var freed = 0L
+        for ((key, sizeBytes) in keysToDelete) {
             db.delete(TABLE_NAME, "$COL_CACHE_KEY = ?", arrayOf(key))
+            freed += sizeBytes
         }
+        return freed
     }
 
-    private fun evictTotalBytesOverflow(db: SQLiteDatabase, maxTotalBytes: Long) {
+    private fun evictTotalBytesOverflow(db: SQLiteDatabase, maxTotalBytes: Long): Long {
         var total = queryTotalBytes(db)
         while (total > maxTotalBytes) {
             val batch = ArrayList<Pair<String, Int>>(EVICT_BATCH_SIZE)
@@ -296,6 +357,7 @@ class SqlitePageCacheBackend(
                 total -= sizeBytes.toLong()
             }
         }
+        return total.coerceAtLeast(0L)
     }
 
     private fun queryTotalBytes(db: SQLiteDatabase): Long =
@@ -305,43 +367,60 @@ class SqlitePageCacheBackend(
 
     override fun delete(key: String) {
         val db = writableDbOrNull() ?: return
-        runCatching {
-            db.delete(TABLE_NAME, "$COL_CACHE_KEY = ?", arrayOf(key))
+        try {
+            val deleted = db.delete(TABLE_NAME, "$COL_CACHE_KEY = ?", arrayOf(key))
+            if (deleted > 0) cachedTotalBytes.set(-1L)
+        } catch (err: Throwable) {
+            handleDbException("delete", err)
         }
     }
 
     override fun deleteByKind(kind: String, provider: String?) {
         val db = writableDbOrNull() ?: return
-        runCatching {
-            if (provider == null) {
-                db.delete(TABLE_NAME, "$COL_KIND = ?", arrayOf(kind))
-            } else {
+        try {
+            val deleted = if (provider != null) {
                 db.delete(
                     TABLE_NAME,
                     "$COL_KIND = ? AND $COL_PROVIDER = ?",
                     arrayOf(kind, provider),
                 )
+            } else {
+                db.delete(TABLE_NAME, "$COL_KIND = ?", arrayOf(kind))
             }
+            if (deleted > 0) cachedTotalBytes.set(-1L)
+        } catch (err: Throwable) {
+            handleDbException("deleteByKind", err)
         }
     }
 
     override fun deleteByProvider(provider: String) {
         val db = writableDbOrNull() ?: return
-        runCatching {
-            db.delete(TABLE_NAME, "$COL_PROVIDER = ?", arrayOf(provider))
+        try {
+            val deleted = db.delete(TABLE_NAME, "$COL_PROVIDER = ?", arrayOf(provider))
+            if (deleted > 0) cachedTotalBytes.set(-1L)
+        } catch (err: Throwable) {
+            handleDbException("deleteByProvider", err)
         }
     }
 
     override fun clearAll() {
         val db = writableDbOrNull() ?: return
-        runCatching {
+        try {
             db.delete(TABLE_NAME, null, null)
+            cachedTotalBytes.set(0L)
+        } catch (err: Throwable) {
+            handleDbException("clearAll", err)
         }
     }
 
     override fun totalBytes(): Long {
         val db = readableDbOrNull() ?: return 0L
-        return runCatching { queryTotalBytes(db) }.getOrDefault(0L)
+        return try {
+            currentTotalBytes(db)
+        } catch (err: Throwable) {
+            handleDbException("totalBytes", err)
+            0L
+        }
     }
 
     private class PageCacheSqliteHelper(
@@ -350,8 +429,12 @@ class SqlitePageCacheBackend(
     ) : SQLiteOpenHelper(context, dbName, null, DB_VERSION) {
         override fun onConfigure(db: SQLiteDatabase) {
             super.onConfigure(db)
-            runCatching { db.enableWriteAheadLogging() }
-            runCatching { db.rawQuery("PRAGMA synchronous = NORMAL", null).use { it.moveToFirst() } }
+            dev.sonata.android.data.runCatchingUnit { db.enableWriteAheadLogging() }
+            dev.sonata.android.data.runCatchingUnit { db.rawQuery("PRAGMA synchronous = NORMAL", null).use { it.moveToFirst() } }
+            dev.sonata.android.data.runCatchingUnit { db.rawQuery("PRAGMA busy_timeout = 5000", null).use { it.moveToFirst() } }
+            dev.sonata.android.data.runCatchingUnit { db.rawQuery("PRAGMA temp_store = MEMORY", null).use { it.moveToFirst() } }
+            dev.sonata.android.data.runCatchingUnit { db.rawQuery("PRAGMA cache_size = -4096", null).use { it.moveToFirst() } }
+            dev.sonata.android.data.runCatchingUnit { db.rawQuery("PRAGMA journal_size_limit = 4194304", null).use { it.moveToFirst() } }
         }
 
         override fun onCreate(db: SQLiteDatabase) {
@@ -377,17 +460,29 @@ class SqlitePageCacheBackend(
                 "CREATE INDEX IF NOT EXISTS idx_page_cache_lru " +
                     "ON $TABLE_NAME($COL_LAST_ACCESSED_AT_MS)",
             )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS idx_page_cache_kind_lru " +
+                    "ON $TABLE_NAME($COL_KIND, $COL_LAST_ACCESSED_AT_MS)",
+            )
         }
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-            db.execSQL("DROP TABLE IF EXISTS $TABLE_NAME")
-            onCreate(db)
+            if (oldVersion < 2) {
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS idx_page_cache_kind_lru " +
+                        "ON $TABLE_NAME($COL_KIND, $COL_LAST_ACCESSED_AT_MS)",
+                )
+            } else {
+                db.execSQL("DROP TABLE IF EXISTS $TABLE_NAME")
+                onCreate(db)
+            }
         }
     }
 
     companion object {
         const val DEFAULT_DB_NAME = "sonata_page_cache.db"
-        private const val DB_VERSION = 1
+        private const val TAG = "SonataPageCache"
+        private const val DB_VERSION = 2
         private const val TABLE_NAME = "page_cache"
         private const val COL_CACHE_KEY = "cache_key"
         private const val COL_KIND = "kind"
@@ -416,10 +511,16 @@ class PageCacheStore(
     private val backend: PageCacheBackend,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val l1MaxEntries: Int = 64,
-    private val maxTotalBytes: Long = DEFAULT_MAX_DISK_BYTES,
+    @Volatile
+    private var maxTotalBytes: Long = DEFAULT_MAX_DISK_BYTES,
+    private val touchThrottleMs: Long = DEFAULT_TOUCH_THROTTLE_MS,
 ) {
+    fun configureMaxBytes(bytes: Long) {
+        maxTotalBytes = bytes.coerceIn(8L * 1024L * 1024L, 256L * 1024L * 1024L)
+    }
     private val l1Lock = Any()
     private val l1 = LinkedHashMap<String, PageCacheRecord>(l1MaxEntries.coerceAtLeast(1), 0.75f, true)
+    private val lastDiskTouchMs = ConcurrentHashMap<String, Long>()
 
     fun get(key: String, kind: PageCacheKind): PageCacheEntry? {
         val now = clockMs()
@@ -430,6 +531,7 @@ class PageCacheStore(
         val ageMs = (now - record.fetchedAtMs).coerceAtLeast(0L)
         if (record.fetchedAtMs <= 0L || ageMs > kind.staleMaxMs) {
             synchronized(l1Lock) { l1.remove(key) }
+            lastDiskTouchMs.remove(key)
             backend.delete(key)
             return null
         }
@@ -438,7 +540,11 @@ class PageCacheStore(
         if (now > record.lastAccessedAtMs) {
             val touched = record.copy(lastAccessedAtMs = now)
             putInL1(touched)
-            backend.touch(key, now)
+            val prevDiskTouch = lastDiskTouchMs[key] ?: record.lastAccessedAtMs
+            if (touchThrottleMs <= 0L || (now - prevDiskTouch) >= touchThrottleMs) {
+                lastDiskTouchMs[key] = now
+                backend.touch(key, now)
+            }
         }
         return PageCacheEntry(
             payload = record.payload,
@@ -471,12 +577,14 @@ class PageCacheStore(
             sizeBytes = payload.toByteArray(Charsets.UTF_8).size,
         )
         putInL1(record)
+        lastDiskTouchMs[key] = now
         backend.put(record, kind.maxEntries, maxTotalBytes)
         return PageCachePutResult(payloadHash = payloadHash, changed = changed)
     }
 
     fun invalidate(key: String) {
         synchronized(l1Lock) { l1.remove(key) }
+        lastDiskTouchMs.remove(key)
         backend.delete(key)
     }
 
@@ -487,6 +595,7 @@ class PageCacheStore(
             while (iterator.hasNext()) {
                 val record = iterator.next().value
                 if (record.kind == kind.name && (normalizedProvider == null || record.provider == normalizedProvider)) {
+                    lastDiskTouchMs.remove(record.cacheKey)
                     iterator.remove()
                 }
             }
@@ -499,7 +608,9 @@ class PageCacheStore(
         synchronized(l1Lock) {
             val iterator = l1.entries.iterator()
             while (iterator.hasNext()) {
-                if (iterator.next().value.provider == normalizedProvider) {
+                val entry = iterator.next()
+                if (entry.value.provider == normalizedProvider) {
+                    lastDiskTouchMs.remove(entry.value.cacheKey)
                     iterator.remove()
                 }
             }
@@ -509,6 +620,7 @@ class PageCacheStore(
 
     fun clearAll() {
         synchronized(l1Lock) { l1.clear() }
+        lastDiskTouchMs.clear()
         backend.clearAll()
     }
 
@@ -521,7 +633,7 @@ class PageCacheStore(
             while (l1.size > l1MaxEntries) {
                 val iterator = l1.entries.iterator()
                 if (iterator.hasNext()) {
-                    iterator.next()
+                    val _ = iterator.next()
                     iterator.remove()
                 } else {
                     break
@@ -532,6 +644,7 @@ class PageCacheStore(
 
     companion object {
         const val DEFAULT_MAX_DISK_BYTES = 32L * 1024L * 1024L
+        const val DEFAULT_TOUCH_THROTTLE_MS = 60_000L
 
         private val NON_KEY_CHARS = Regex("[^a-z0-9_-]")
 

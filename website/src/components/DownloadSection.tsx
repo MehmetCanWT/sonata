@@ -1,6 +1,5 @@
-import { useState, type ReactNode } from "react";
+import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ArrowUpRight, Check, Copy, Download, ShieldCheck, Terminal } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
 import {
   AndroidIcon,
   AppleIcon,
@@ -14,7 +13,6 @@ import {
   RustIcon,
   WindowsIcon,
 } from "@/components/BrandIcons";
-import { Button } from "@/components/ui/button";
 import type { PlatformId, SiteStrings } from "@/i18n";
 import { detectPlatform, type ReleaseInfo } from "@/lib/release";
 import { cn } from "@/lib/utils";
@@ -45,30 +43,33 @@ function CommandBlock({
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
-      // Ignore clipboard errors.
+      // Ignore clipboard permission errors.
     }
   };
 
   return (
-    <div className="flex min-w-0 flex-col gap-1.5">
+    <div className="flex min-w-0 flex-col gap-2">
       <div className="flex items-center justify-between gap-2">
-        <span className="inline-flex items-center gap-2 text-xs font-medium text-muted-foreground">
+        <span className="type-sm inline-flex items-center gap-2 font-medium text-muted-foreground">
           {icon}
           {label}
         </span>
-        <Button
+        <button
           type="button"
-          variant="ghost"
-          size="sm"
           onClick={handleCopy}
+          aria-live="polite"
           aria-label={`${copyLabel}: ${label}`}
-          className="h-7 rounded-full px-2.5 text-xs"
+          className="type-sm inline-flex min-h-8 items-center gap-1.5 rounded-full px-3 font-medium text-muted-foreground transition-colors duration-150 hover:text-foreground"
         >
-          {copied ? <Check data-icon="inline-start" /> : <Copy data-icon="inline-start" />}
-          {copied ? copiedLabel : copyLabel}
-        </Button>
+          {copied ? (
+            <Check className="size-3.5 text-brand" aria-hidden="true" />
+          ) : (
+            <Copy className="size-3.5" aria-hidden="true" />
+          )}
+          <span>{copied ? copiedLabel : copyLabel}</span>
+        </button>
       </div>
-      <pre className="hardware-panel max-w-full overflow-x-auto rounded-xl px-4 py-3 font-mono text-xs leading-relaxed text-[#f4f7fa]">
+      <pre className="code-void max-w-full overflow-x-auto rounded-xl px-4 py-3.5 font-mono text-[13px] leading-relaxed">
         <code>{command}</code>
       </pre>
     </div>
@@ -77,6 +78,8 @@ function CommandBlock({
 
 export function DownloadSection({ t, release }: DownloadSectionProps) {
   const [platform, setPlatform] = useState<PlatformId>(() => detectPlatform());
+  const baseId = useId();
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const desktopCurl =
     "curl -fsSL https://raw.githubusercontent.com/MehmetCanWT/sonata/main/install-desktop.sh | sh";
@@ -116,419 +119,398 @@ export function DownloadSection({ t, release }: DownloadSectionProps) {
     <FlatpakIcon key="flatpak" size={16} />,
   ];
 
+  const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    const count = tabs.length;
+    let next = idx;
+    if (event.key === "ArrowRight") next = (idx + 1) % count;
+    else if (event.key === "ArrowLeft") next = (idx - 1 + count) % count;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = count - 1;
+    else return;
+
+    event.preventDefault();
+    const target = tabs[next];
+    if (target) {
+      setPlatform(target.id);
+      const node = tabRefs.current[next];
+      node?.focus();
+      node?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  };
+
   return (
-    <section id="download" className="border-t border-border py-18 lg:py-24">
-      <div className="mx-auto flex w-full max-w-6xl flex-col gap-8 px-6">
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div className="flex max-w-xl flex-col gap-2">
-            <div className="flex flex-wrap items-center gap-3">
-              <h2 className="text-3xl font-bold tracking-[-0.03em] text-foreground sm:text-4xl">
-                {t.download.heading}
-              </h2>
-              <a
-                href={release.androidReleaseUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-full border border-border-strong bg-card px-3 py-1 text-xs font-medium text-foreground transition-colors hover:border-mint/60"
-              >
-                <AndroidIcon size={13} />
-                <span>{t.download.androidBadgePrefix}</span>
-                <span className="font-mono font-semibold text-mint">{release.androidTag}</span>
-              </a>
-            </div>
-            <p className="text-sm text-muted-foreground sm:text-base">{t.download.lead}</p>
+    <section id="download" className="border-t border-border py-20 lg:py-28">
+      <div className="mx-auto flex w-full max-w-6xl flex-col gap-10 px-6">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+          <div className="flex max-w-2xl flex-col gap-3">
+            <h2 className="type-heading font-bold text-foreground">
+              {t.download.heading}
+            </h2>
+            <p className="type-body text-muted-foreground">{t.download.lead}</p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <Button variant="outline" size="sm" asChild className="rounded-full">
-              <a href={release.checksumsUrl} target="_blank" rel="noopener noreferrer">
-                {t.download.checksumsLabel}
-                <ArrowUpRight data-icon="inline-end" />
-              </a>
-            </Button>
-            <Button variant="ghost" size="sm" asChild className="rounded-full">
-              <a href={release.allReleasesUrl} target="_blank" rel="noopener noreferrer">
-                {t.download.allReleasesLabel}
-                <ArrowUpRight data-icon="inline-end" />
-              </a>
-            </Button>
-          </div>
-        </div>
-
-        <div
-          role="tablist"
-          aria-label={t.download.heading}
-          className="inline-flex w-fit flex-wrap items-center gap-1 rounded-full border border-border bg-secondary/70 p-1"
-        >
-          {tabs.map((tab) => {
-            const selected = platform === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={selected}
-                onClick={() => setPlatform(tab.id)}
-                className={cn(
-                  "inline-flex min-h-9 items-center gap-2 rounded-full px-4 py-1.5 text-xs font-medium transition-colors sm:text-sm",
-                  selected
-                    ? "bg-primary text-primary-foreground"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {tab.icon}
-                {tab.label}
-              </button>
-            );
-          })}
-        </div>
-
-        <AnimatePresence mode="wait">
-          {platform === "android" && (
-            <motion.div
-              key="dl-android"
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.2 }}
-              className="flex flex-col gap-5"
+          <div className="type-sm flex flex-wrap items-center gap-x-5 gap-y-2 text-muted-foreground tabular-nums">
+            <a
+              href={release.androidReleaseUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-medium text-brand transition-opacity duration-150 hover:opacity-80"
             >
-              <div className="grid gap-4 md:grid-cols-2">
-                <div className="surface-panel flex flex-col justify-between gap-5 rounded-[20px] p-6">
-                  <div className="flex flex-col gap-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-2.5 text-base font-semibold text-foreground">
+              {t.download.androidBadgePrefix} {release.androidTag}
+            </a>
+            <a
+              href={release.checksumsUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 transition-colors duration-150 hover:text-foreground"
+            >
+              {t.download.checksumsLabel}
+              <ArrowUpRight className="size-3.5" aria-hidden="true" />
+            </a>
+            <a
+              href={release.allReleasesUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 transition-colors duration-150 hover:text-foreground"
+            >
+              {t.download.allReleasesLabel}
+              <ArrowUpRight className="size-3.5" aria-hidden="true" />
+            </a>
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-6">
+          <div
+            role="tablist"
+            aria-label={t.download.heading}
+            className="tabs-scroll flex flex-nowrap items-center gap-6 border-b border-border"
+          >
+            {tabs.map((tab, idx) => {
+              const selected = platform === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  id={`${baseId}-tab-${tab.id}`}
+                  ref={(el) => {
+                    tabRefs.current[idx] = el;
+                  }}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  tabIndex={selected ? 0 : -1}
+                  onClick={() => setPlatform(tab.id)}
+                  onKeyDown={(event) => handleKeyDown(event, idx)}
+                  className={cn(
+                    "sonata-tab type-sm inline-flex min-h-11 shrink-0 items-center gap-2 whitespace-nowrap pb-3 font-medium snap-start",
+                    selected
+                      ? "text-foreground"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {tab.icon}
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div
+            role="tabpanel"
+            aria-labelledby={`${baseId}-tab-${platform}`}
+            tabIndex={0}
+            className="rounded-[20px] border border-border bg-[var(--surface-low)] p-6 sm:p-8 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring"
+          >
+            {platform === "android" && (
+              <div className="flex flex-col gap-8">
+                <div className="grid gap-8 md:grid-cols-2">
+                  <div className="flex flex-col justify-between gap-5">
+                    <div className="flex flex-col gap-2">
+                      <h3 className="type-body inline-flex items-center gap-2.5 font-semibold text-foreground">
                         <AndroidIcon size={18} />
                         {t.download.android.gmsTitle}
-                      </span>
-                      <span className="font-mono text-[11px] text-mint">dev.sonata.android</span>
+                      </h3>
+                      <p className="type-body text-muted-foreground">
+                        {t.download.android.gmsDesc}
+                      </p>
+                      <p className="type-sm text-muted-foreground tabular-nums">
+                        {release.assetNames.androidGmsApk}
+                      </p>
                     </div>
-                    <p className="text-sm text-muted-foreground">{t.download.android.gmsDesc}</p>
+                    <a
+                      href={release.assets.androidGmsApk}
+                      target={release.isLive ? undefined : "_blank"}
+                      rel="noopener noreferrer"
+                      className="type-sm inline-flex min-h-11 w-fit items-center gap-2 rounded-full bg-primary px-6 font-semibold text-primary-foreground transition-opacity duration-150 hover:opacity-90"
+                    >
+                      <Download className="size-4" aria-hidden="true" />
+                      <span>{t.download.android.gmsCta}</span>
+                    </a>
                   </div>
-                  <div className="flex flex-wrap items-center gap-3">
-                    <Button asChild className="rounded-full bg-primary font-semibold text-primary-foreground hover:bg-primary/90">
-                      <a
-                        href={release.assets.androidGmsApk}
-                        target={release.isLive ? undefined : "_blank"}
-                        rel="noopener noreferrer"
-                      >
-                        <Download data-icon="inline-start" />
-                        {t.download.android.gmsCta}
-                      </a>
-                    </Button>
-                    <span className="font-mono text-[11px] text-muted-foreground">
-                      {release.assetNames.androidGmsApk}
-                    </span>
-                  </div>
-                </div>
 
-                <div className="surface-panel flex flex-col justify-between gap-5 rounded-[20px] p-6">
-                  <div className="flex flex-col gap-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-2.5 text-base font-semibold text-foreground">
-                        <ShieldCheck className="size-4.5 text-emerald-400" />
+                  <div className="flex flex-col justify-between gap-5 border-t border-border pt-8 md:border-t-0 md:border-l md:pt-0 md:pl-8">
+                    <div className="flex flex-col gap-2">
+                      <h3 className="type-body inline-flex items-center gap-2.5 font-semibold text-foreground">
+                        <ShieldCheck className="size-4.5 text-emerald" aria-hidden="true" />
                         {t.download.android.fossTitle}
-                      </span>
-                      <span className="font-mono text-[11px] text-muted-foreground">
-                        dev.sonata.android.foss
-                      </span>
+                      </h3>
+                      <p className="type-body text-muted-foreground">
+                        {t.download.android.fossDesc}
+                      </p>
+                      <p className="type-sm text-muted-foreground tabular-nums">
+                        {release.assetNames.androidFossApk}
+                      </p>
                     </div>
-                    <p className="text-sm text-muted-foreground">{t.download.android.fossDesc}</p>
+                    <a
+                      href={release.assets.androidFossApk}
+                      target={release.isLive ? undefined : "_blank"}
+                      rel="noopener noreferrer"
+                      className="type-sm inline-flex min-h-11 w-fit items-center gap-2 rounded-full border border-border-strong px-6 font-medium text-foreground transition-colors duration-150 hover:bg-secondary"
+                    >
+                      <Download className="size-4" aria-hidden="true" />
+                      <span>{t.download.android.fossCta}</span>
+                    </a>
                   </div>
-                  <div className="flex flex-wrap items-center gap-3">
-                    <Button variant="outline" asChild className="rounded-full">
-                      <a
-                        href={release.assets.androidFossApk}
-                        target={release.isLive ? undefined : "_blank"}
-                        rel="noopener noreferrer"
-                      >
-                        <Download data-icon="inline-start" />
-                        {t.download.android.fossCta}
-                      </a>
-                    </Button>
-                    <span className="font-mono text-[11px] text-muted-foreground">
-                      {release.assetNames.androidFossApk}
-                    </span>
+                </div>
+
+                <div className="flex flex-col gap-4 border-t border-border pt-6">
+                  <h3 className="type-sm font-semibold text-foreground">
+                    {t.download.android.obtainiumTitle}
+                  </h3>
+                  <div className="grid gap-5 md:grid-cols-2">
+                    <CommandBlock
+                      label={t.download.android.obtainiumRepoLabel}
+                      command={obtainiumRepo}
+                      copyLabel={t.download.copyLabel}
+                      copiedLabel={t.download.copiedLabel}
+                    />
+                    <CommandBlock
+                      label={t.download.android.obtainiumFilterLabel}
+                      command={obtainiumFilter}
+                      copyLabel={t.download.copyLabel}
+                      copiedLabel={t.download.copiedLabel}
+                    />
                   </div>
                 </div>
               </div>
+            )}
 
-              <div className="surface-panel flex flex-col gap-4 rounded-[20px] p-6">
-                <h3 className="text-sm font-semibold text-foreground">
-                  {t.download.android.obtainiumTitle}
-                </h3>
-                <div className="grid gap-4 md:grid-cols-2">
-                  <CommandBlock
-                    label={t.download.android.obtainiumRepoLabel}
-                    command={obtainiumRepo}
-                    copyLabel={t.download.copyLabel}
-                    copiedLabel={t.download.copiedLabel}
-                  />
-                  <CommandBlock
-                    label={t.download.android.obtainiumFilterLabel}
-                    command={obtainiumFilter}
-                    copyLabel={t.download.copyLabel}
-                    copiedLabel={t.download.copiedLabel}
-                  />
-                </div>
-              </div>
-            </motion.div>
-          )}
-
-          {platform === "linux" && (
-            <motion.div
-              key="dl-linux"
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.2 }}
-              className="grid gap-5 lg:grid-cols-12"
-            >
-              <div className="surface-panel flex min-w-0 flex-col gap-4 rounded-[20px] p-6 lg:col-span-6">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-base font-semibold text-foreground">
+            {platform === "linux" && (
+              <div className="grid gap-10 lg:grid-cols-2">
+                <div className="flex min-w-0 flex-col gap-5">
+                  <h3 className="type-body inline-flex items-center gap-2.5 font-semibold text-foreground">
+                    <LinuxIcon size={18} />
                     {t.download.linux.oneLinersTitle}
                   </h3>
-                  <LinuxIcon size={18} />
-                </div>
-                <CommandBlock
-                  label={t.download.linux.desktopInstallLabel}
-                  command={desktopCurl}
-                  copyLabel={t.download.copyLabel}
-                  copiedLabel={t.download.copiedLabel}
-                />
-                <CommandBlock
-                  label={t.download.linux.tuiInstallLabel}
-                  command={tuiCurl}
-                  copyLabel={t.download.copyLabel}
-                  copiedLabel={t.download.copiedLabel}
-                />
-              </div>
-
-              <div className="surface-panel flex min-w-0 flex-col gap-4 rounded-[20px] p-6 lg:col-span-6">
-                <div className="flex flex-col gap-1">
-                  <h3 className="text-base font-semibold text-foreground">
-                    {t.download.linux.packagesTitle}
-                  </h3>
-                  <p className="text-xs text-muted-foreground">{t.download.linux.packagesHint}</p>
+                  <CommandBlock
+                    label={t.download.linux.desktopInstallLabel}
+                    command={desktopCurl}
+                    copyLabel={t.download.copyLabel}
+                    copiedLabel={t.download.copiedLabel}
+                  />
+                  <CommandBlock
+                    label={t.download.linux.tuiInstallLabel}
+                    command={tuiCurl}
+                    copyLabel={t.download.copyLabel}
+                    copiedLabel={t.download.copiedLabel}
+                  />
                 </div>
 
-                <div className="grid gap-2.5 sm:grid-cols-2">
-                  <Button asChild className="rounded-full bg-primary font-semibold text-primary-foreground hover:bg-primary/90">
+                <div className="flex min-w-0 flex-col gap-5 border-t border-border pt-8 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-10">
+                  <div className="flex flex-col gap-1.5">
+                    <h3 className="type-body font-semibold text-foreground">
+                      {t.download.linux.packagesTitle}
+                    </h3>
+                    <p className="type-sm text-muted-foreground">
+                      {t.download.linux.packagesHint}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-4">
                     <a
                       href={release.assets.linuxAppImage}
                       target={release.isLive ? undefined : "_blank"}
                       rel="noopener noreferrer"
+                      className="type-sm inline-flex min-h-11 items-center gap-2 rounded-full bg-primary px-6 font-semibold text-primary-foreground transition-opacity duration-150 hover:opacity-90"
                     >
-                      <Download data-icon="inline-start" />
-                      {t.download.linux.appImageLabel}
+                      <Download className="size-4" aria-hidden="true" />
+                      <span>{t.download.linux.appImageLabel}</span>
                     </a>
-                  </Button>
-                  <Button variant="outline" asChild className="rounded-full">
                     <a
                       href={release.assets.linuxDeb}
                       target={release.isLive ? undefined : "_blank"}
                       rel="noopener noreferrer"
+                      className="type-sm inline-flex min-h-10 items-center gap-1.5 font-medium text-muted-foreground transition-colors duration-150 hover:text-foreground"
                     >
                       <DebianIcon size={15} />
-                      {t.download.linux.debLabel}
+                      <span>{t.download.linux.debLabel}</span>
                     </a>
-                  </Button>
-                  <Button variant="outline" asChild className="rounded-full">
                     <a
                       href={release.assets.linuxRpm}
                       target={release.isLive ? undefined : "_blank"}
                       rel="noopener noreferrer"
+                      className="type-sm inline-flex min-h-10 items-center gap-1.5 font-medium text-muted-foreground transition-colors duration-150 hover:text-foreground"
                     >
                       <FedoraIcon size={15} />
-                      {t.download.linux.rpmLabel}
+                      <span>{t.download.linux.rpmLabel}</span>
                     </a>
-                  </Button>
-                  <Button variant="outline" asChild className="rounded-full">
                     <a
                       href={release.assets.linuxTarGz}
                       target={release.isLive ? undefined : "_blank"}
                       rel="noopener noreferrer"
+                      className="type-sm inline-flex min-h-10 items-center gap-1.5 font-medium text-muted-foreground transition-colors duration-150 hover:text-foreground"
                     >
-                      <Download data-icon="inline-start" />
-                      {t.download.linux.tarballLabel}
+                      <Download className="size-3.5" aria-hidden="true" />
+                      <span>{t.download.linux.tarballLabel}</span>
                     </a>
-                  </Button>
-                </div>
+                  </div>
 
-                <div className="flex flex-col gap-2 border-t border-border pt-3">
-                  {t.download.linux.distros.map((item, idx) => (
-                    <a
-                      key={item.label}
-                      href={item.href}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-secondary/45 px-3.5 py-2 text-xs transition-colors hover:bg-secondary"
-                    >
-                      <span className="inline-flex items-center gap-2 font-medium text-foreground">
-                        {distroIcons[idx]}
-                        {item.label}
-                      </span>
-                      <span className="font-mono text-muted-foreground">{item.detail}</span>
-                    </a>
-                  ))}
+                  <div className="flex flex-col divide-y divide-border border-t border-border pt-2">
+                    {t.download.linux.distros.map((item, idx) => (
+                      <a
+                        key={item.label}
+                        href={item.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="type-sm flex flex-wrap items-center justify-between gap-2 py-3 text-muted-foreground transition-colors duration-150 hover:text-foreground"
+                      >
+                        <span className="inline-flex items-center gap-2.5 font-medium text-foreground">
+                          {distroIcons[idx]}
+                          {item.label}
+                        </span>
+                        <span className="tabular-nums">{item.detail}</span>
+                      </a>
+                    ))}
+                  </div>
                 </div>
               </div>
-            </motion.div>
-          )}
+            )}
 
-          {platform === "macos" && (
-            <motion.div
-              key="dl-macos"
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.2 }}
-              className="surface-panel flex flex-col gap-5 rounded-[20px] p-6"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex flex-col gap-1">
-                  <h3 className="text-base font-semibold text-foreground">
+            {platform === "macos" && (
+              <div className="flex flex-col gap-6">
+                <div className="flex flex-col gap-2">
+                  <h3 className="type-body inline-flex items-center gap-2.5 font-semibold text-foreground">
+                    <AppleIcon size={18} />
                     {t.download.macos.title}
                   </h3>
-                  <p className="text-sm text-muted-foreground">{t.download.macos.description}</p>
+                  <p className="type-body text-muted-foreground">
+                    {t.download.macos.description}
+                  </p>
                 </div>
-                <AppleIcon size={20} />
-              </div>
 
-              <div className="flex flex-wrap gap-3">
-                <Button asChild className="rounded-full bg-primary font-semibold text-primary-foreground hover:bg-primary/90">
+                <div className="flex flex-wrap items-center gap-5">
                   <a
                     href={release.assets.macosDmg}
                     target={release.isLive ? undefined : "_blank"}
                     rel="noopener noreferrer"
+                    className="type-sm inline-flex min-h-11 items-center gap-2 rounded-full bg-primary px-6 font-semibold text-primary-foreground transition-opacity duration-150 hover:opacity-90"
                   >
-                    <Download data-icon="inline-start" />
-                    {t.download.macos.dmgLabel}
+                    <Download className="size-4" aria-hidden="true" />
+                    <span>{t.download.macos.dmgLabel}</span>
                   </a>
-                </Button>
-                <Button variant="outline" asChild className="rounded-full">
                   <a
                     href={release.assets.macosTarGz}
                     target={release.isLive ? undefined : "_blank"}
                     rel="noopener noreferrer"
+                    className="type-sm inline-flex min-h-10 items-center gap-1.5 font-medium text-muted-foreground transition-colors duration-150 hover:text-foreground"
                   >
-                    <Download data-icon="inline-start" />
-                    {t.download.macos.tarballLabel}
+                    <Download className="size-3.5" aria-hidden="true" />
+                    <span>{t.download.macos.tarballLabel}</span>
                   </a>
-                </Button>
-                <Button variant="outline" asChild className="rounded-full">
                   <a
                     href={release.assets.macosTuiTarGz}
                     target={release.isLive ? undefined : "_blank"}
                     rel="noopener noreferrer"
+                    className="type-sm inline-flex min-h-10 items-center gap-1.5 font-medium text-muted-foreground transition-colors duration-150 hover:text-foreground"
                   >
-                    <Terminal data-icon="inline-start" className="text-emerald-400" />
-                    {t.download.macos.tuiLabel}
+                    <Terminal className="size-4 text-emerald" aria-hidden="true" />
+                    <span>{t.download.macos.tuiLabel}</span>
                   </a>
-                </Button>
+                </div>
+
+                <div className="border-t border-border pt-5">
+                  <CommandBlock
+                    label={t.download.macos.brewLabel}
+                    command={macosBrewCmd}
+                    copyLabel={t.download.copyLabel}
+                    copiedLabel={t.download.copiedLabel}
+                    icon={<HomebrewIcon size={15} />}
+                  />
+                </div>
               </div>
+            )}
 
-              <CommandBlock
-                label={t.download.macos.brewLabel}
-                command={macosBrewCmd}
-                copyLabel={t.download.copyLabel}
-                copiedLabel={t.download.copiedLabel}
-                icon={<HomebrewIcon size={15} />}
-              />
-            </motion.div>
-          )}
-
-          {platform === "windows" && (
-            <motion.div
-              key="dl-windows"
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.2 }}
-              className="surface-panel flex flex-col gap-5 rounded-[20px] p-6"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex flex-col gap-1">
-                  <h3 className="text-base font-semibold text-foreground">
+            {platform === "windows" && (
+              <div className="flex flex-col gap-6">
+                <div className="flex flex-col gap-2">
+                  <h3 className="type-body inline-flex items-center gap-2.5 font-semibold text-foreground">
+                    <WindowsIcon size={17} />
                     {t.download.windows.title}
                   </h3>
-                  <p className="text-sm text-muted-foreground">{t.download.windows.description}</p>
+                  <p className="type-body text-muted-foreground">
+                    {t.download.windows.description}
+                  </p>
                 </div>
-                <WindowsIcon size={19} />
-              </div>
 
-              <div className="flex flex-wrap gap-3">
-                <Button asChild className="rounded-full bg-primary font-semibold text-primary-foreground hover:bg-primary/90">
+                <div className="flex flex-wrap items-center gap-5">
                   <a
                     href={release.assets.windowsSetup}
                     target={release.isLive ? undefined : "_blank"}
                     rel="noopener noreferrer"
+                    className="type-sm inline-flex min-h-11 items-center gap-2 rounded-full bg-primary px-6 font-semibold text-primary-foreground transition-opacity duration-150 hover:opacity-90"
                   >
-                    <Download data-icon="inline-start" />
-                    {t.download.windows.setupLabel}
+                    <Download className="size-4" aria-hidden="true" />
+                    <span>{t.download.windows.setupLabel}</span>
                   </a>
-                </Button>
-                <Button variant="outline" asChild className="rounded-full">
                   <a
                     href={release.assets.windowsMsi}
                     target={release.isLive ? undefined : "_blank"}
                     rel="noopener noreferrer"
+                    className="type-sm inline-flex min-h-10 items-center gap-1.5 font-medium text-muted-foreground transition-colors duration-150 hover:text-foreground"
                   >
-                    <Download data-icon="inline-start" />
-                    {t.download.windows.msiLabel}
+                    <Download className="size-3.5" aria-hidden="true" />
+                    <span>{t.download.windows.msiLabel}</span>
                   </a>
-                </Button>
-                <Button variant="outline" asChild className="rounded-full">
                   <a
                     href={release.assets.windowsExe}
                     target={release.isLive ? undefined : "_blank"}
                     rel="noopener noreferrer"
+                    className="type-sm inline-flex min-h-10 items-center gap-1.5 font-medium text-muted-foreground transition-colors duration-150 hover:text-foreground"
                   >
-                    <Download data-icon="inline-start" />
-                    {t.download.windows.portableLabel}
+                    <Download className="size-3.5" aria-hidden="true" />
+                    <span>{t.download.windows.portableLabel}</span>
                   </a>
-                </Button>
+                </div>
               </div>
-            </motion.div>
-          )}
+            )}
 
-          {platform === "source" && (
-            <motion.div
-              key="dl-source"
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.2 }}
-              className="surface-panel flex flex-col gap-4 rounded-[20px] p-6"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-base font-semibold text-foreground">
+            {platform === "source" && (
+              <div className="flex flex-col gap-6">
+                <h3 className="type-body inline-flex items-center gap-2.5 font-semibold text-foreground">
+                  <RustIcon size={18} />
                   {t.download.source.title}
                 </h3>
-                <RustIcon size={18} />
+                <CommandBlock
+                  label={t.download.source.rustLabel}
+                  command={rustBuildCmd}
+                  copyLabel={t.download.copyLabel}
+                  copiedLabel={t.download.copiedLabel}
+                />
+                <CommandBlock
+                  label={t.download.source.androidLabel}
+                  command={androidBuildCmd}
+                  copyLabel={t.download.copyLabel}
+                  copiedLabel={t.download.copiedLabel}
+                />
+                <CommandBlock
+                  label={t.download.source.verifyLabel}
+                  command={verifyCmd}
+                  copyLabel={t.download.copyLabel}
+                  copiedLabel={t.download.copiedLabel}
+                />
               </div>
-              <CommandBlock
-                label={t.download.source.rustLabel}
-                command={rustBuildCmd}
-                copyLabel={t.download.copyLabel}
-                copiedLabel={t.download.copiedLabel}
-              />
-              <CommandBlock
-                label={t.download.source.androidLabel}
-                command={androidBuildCmd}
-                copyLabel={t.download.copyLabel}
-                copiedLabel={t.download.copiedLabel}
-              />
-              <CommandBlock
-                label={t.download.source.verifyLabel}
-                command={verifyCmd}
-                copyLabel={t.download.copyLabel}
-                copiedLabel={t.download.copiedLabel}
-              />
-            </motion.div>
-          )}
-        </AnimatePresence>
+            )}
+          </div>
+        </div>
       </div>
     </section>
   );

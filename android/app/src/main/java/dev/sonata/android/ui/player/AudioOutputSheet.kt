@@ -4,6 +4,8 @@
  * Shows the active phone output device, Google Cast (via SonataPlatformBridge),
  * live AudioManager media volume slider, and live Audio Pipeline summary card opening AudioPipelineModal.
  */
+@file:Suppress("DEPRECATION") // Preserve stable Compose/Media3/Android API signatures
+
 package dev.sonata.android.ui.player
 
 import android.content.BroadcastReceiver
@@ -175,7 +177,7 @@ fun AudioOutputSheet(
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
         onDispose {
-            runCatching { context.unregisterReceiver(receiver) }
+            dev.sonata.android.data.runCatchingUnit { context.unregisterReceiver(receiver) }
         }
     }
 
@@ -200,7 +202,7 @@ fun AudioOutputSheet(
             val targetStep = (clamped * maxMusicVol).roundToInt().coerceIn(0, maxMusicVol)
             val currentStep = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
             if (targetStep != currentStep) {
-                runCatching {
+                dev.sonata.android.data.runCatchingUnit {
                     audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetStep, 0)
                 }
             }

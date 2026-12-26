@@ -1,3 +1,5 @@
+@file:Suppress("DEPRECATION") // Preserve stable Compose/Media3/Android API signatures
+
 package dev.sonata.android
 
 import android.Manifest
@@ -217,6 +219,13 @@ class MainActivity : ComponentActivity() {
                     .build(),
             )
         }
+        val initialCacheLimitGb = getSharedPreferences("sonata_prefs", android.content.Context.MODE_PRIVATE)
+            .getInt("cache_limit_gb", dev.sonata.android.data.DEFAULT_CACHE_LIMIT_GB)
+        val cacheBudget = dev.sonata.android.data.CacheBudgetManager.allocate(initialCacheLimitGb)
+        dev.sonata.android.playback.MediaPipelineStore.configureCacheMaxBytes(cacheBudget.exoMediaBytes)
+        dev.sonata.android.ui.player.CanvasCache.configureMaxBytes(cacheBudget.canvasVideoBytes)
+        dev.sonata.android.ui.player.CanvasCache.configureClipMaxBytes(cacheBudget.canvasClipsBytes, applicationContext)
+        dev.sonata.android.data.PageCacheStore.getInstance(applicationContext).configureMaxBytes(cacheBudget.pageCacheBytes)
         SingletonImageLoader.setSafe { appCtx ->
             ImageLoader.Builder(appCtx)
                 .components {
@@ -224,8 +233,8 @@ class MainActivity : ComponentActivity() {
                         OkHttpNetworkFetcherFactory(
                             callFactory = {
                                 OkHttpClient.Builder()
-                                    .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
-                                    .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+                                    .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+                                    .readTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
                                     .retryOnConnectionFailure(true)
                                     .dispatcher(
                                         Dispatcher().apply {
@@ -268,7 +277,7 @@ class MainActivity : ComponentActivity() {
                 .diskCache {
                     DiskCache.Builder()
                         .directory(File(appCtx.cacheDir, "image_cache"))
-                        .maxSizeBytes(200L * 1024L * 1024L)
+                        .maxSizeBytes(cacheBudget.imageCacheBytes)
                         .build()
                 }
                 .crossfade(false)
@@ -277,7 +286,7 @@ class MainActivity : ComponentActivity() {
                 .build()
         }
         lifecycleScope.launch(Dispatchers.IO) {
-            runCatching { SingletonImageLoader.get(applicationContext).diskCache }
+            dev.sonata.android.data.runCatchingUnit { SingletonImageLoader.get(applicationContext).diskCache }
         }
         if (!isWatchDevice(this)) {
             enableEdgeToEdge()
@@ -345,7 +354,7 @@ fun SonataApp(
 
     LaunchedEffect(settings.fpsLimit, supports120Hz) {
         val activity = context as? ComponentActivity ?: return@LaunchedEffect
-        runCatching {
+        dev.sonata.android.data.runCatchingUnit {
             val window = activity.window
             val params = window.attributes
             val currentDisplay = activity.display
@@ -505,6 +514,7 @@ private fun SonataAppContent(
     var detailSearchQuery by remember(collectionBrowseId) { mutableStateOf("") }
     var detailSortOrder by remember(collectionBrowseId) { mutableStateOf(DetailTrackSortOrder.DEFAULT) }
     var trackOptionsTarget by remember { mutableStateOf<TrackMenuRequest?>(null) }
+    var editMetadataTarget by remember { mutableStateOf<AndroidTrack?>(null) }
     var heldContextTarget by remember { mutableStateOf<HeldContextTarget?>(null) }
     var shareTarget by remember { mutableStateOf<SonataShareTarget?>(null) }
     var collectionPickerMeta by remember { mutableStateOf<HeldContextTarget.AlbumOrPlaylistCard?>(null) }
@@ -696,6 +706,11 @@ private fun SonataAppContent(
 
     if (navState.showLoginSheet) {
         LoginScreenHost(vm = vm)
+        return
+    }
+
+    val preferencesLoaded by vm.preferencesLoaded.collectAsStateWithLifecycle()
+    if (!preferencesLoaded) {
         return
     }
 
@@ -1323,6 +1338,15 @@ private fun SonataAppContent(
                 onDismiss = { trackOptionsTarget = null },
                 onShare = { shareTarget = it },
                 onShowAudioPipeline = { showAudioPipeline = true },
+                onEditMetadata = { editMetadataTarget = it },
+            )
+        }
+        editMetadataTarget?.let { metaTrack ->
+            dev.sonata.android.ui.components.LocalMetadataEditorDialog(
+                track = metaTrack,
+                onLoadTags = vm::readLocalTrackMetadata,
+                onSaveTags = vm::saveLocalTrackMetadata,
+                onDismiss = { editMetadataTarget = null },
             )
         }
 
@@ -2603,6 +2627,7 @@ private fun TrackOptionsHost(
     onDismiss: () -> Unit,
     onShare: (SonataShareTarget.Track) -> Unit,
     onShowAudioPipeline: () -> Unit,
+    onEditMetadata: ((AndroidTrack) -> Unit)? = null,
 ) {
     val libraryState by vm.libraryState.collectAsStateWithLifecycle()
     val detailState by vm.collectionDetailState.collectAsStateWithLifecycle()
@@ -2645,6 +2670,7 @@ private fun TrackOptionsHost(
         },
         onOpenArtist = { t -> vm.openArtist("", t.artist) },
         onSongInfo = { _ -> onShowAudioPipeline() },
+        onEditMetadata = onEditMetadata,
     )
 }
 

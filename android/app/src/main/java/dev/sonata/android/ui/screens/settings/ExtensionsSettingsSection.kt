@@ -5,6 +5,8 @@
  * Material 3 dropdown menus for quality & select settings, drag-to-reorder stream priority,
  * and in-app WebView session verification.
  */
+@file:Suppress("DEPRECATION") // Preserve stable Compose/Media3/Android API signatures
+
 package dev.sonata.android.ui.screens.settings
 
 import androidx.activity.compose.rememberLauncherForActivityResult

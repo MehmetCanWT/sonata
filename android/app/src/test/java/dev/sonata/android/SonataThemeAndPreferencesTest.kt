@@ -164,22 +164,28 @@ class SonataThemeAndPreferencesTest {
         assertEquals(BasicDarkTokens, lunariaTokens(darkTheme = true, amoled = false, designTheme = DesignTheme.BASIC))
         assertEquals(BasicDarkTokens, lunariaTokens(darkTheme = true, amoled = true, designTheme = DesignTheme.BASIC))
         assertEquals(BasicPalette.DarkBackground, BasicDarkTokens.eclipseBase)
-        assertEquals(Color.White, BasicLightTokens.eclipseBase)
+        assertEquals(BasicPalette.LightBackground, BasicLightTokens.eclipseBase)
         val basicDarkScheme = lunariaColorScheme(darkTheme = true, amoled = false, designTheme = DesignTheme.BASIC)
         assertEquals(BasicPalette.DarkBackground, basicDarkScheme.background)
-        assertEquals(Color.White, basicDarkScheme.primary)
+        assertEquals(BasicPalette.LuminousCyan, basicDarkScheme.primary)
         assertEquals(BasicPalette.DestructiveCoral, BasicDarkTokens.destructive)
-        assertEquals(Color.White, lunariaColorScheme(darkTheme = false, amoled = false, designTheme = DesignTheme.BASIC).background)
+        val basicLightScheme = lunariaColorScheme(darkTheme = false, amoled = false, designTheme = DesignTheme.BASIC)
+        assertEquals(BasicPalette.LightBackground, basicLightScheme.background)
+        assertEquals(BasicPalette.LightCyan, basicLightScheme.primary)
 
-        // Crystal-clear neutral Liquid Glass (zero pink/purple tint) in both Light & Dark.
+        // Atmospheric Obsidian & Daylight glass tokens keep translucent lift and WCAG AA contrast.
         for (token in listOf(BasicLightTokens, BasicDarkTokens)) {
-            assertEquals("Liquid Glass tint must be neutral (R == G)", token.glassTint.red, token.glassTint.green, 0.001f)
-            assertEquals("Liquid Glass tint must be neutral (G == B)", token.glassTint.green, token.glassTint.blue, 0.001f)
-            assertEquals("Glass pill indicator must be pure white", 1f, token.pillIndicatorColor.red, 0.001f)
-            assertEquals("Glass pill indicator must be pure white", 1f, token.pillIndicatorColor.green, 0.001f)
-            assertEquals("Glass pill indicator must be pure white", 1f, token.pillIndicatorColor.blue, 0.001f)
             assertTrue("Liquid Glass pill should remain translucent", token.pillIndicatorColor.alpha in 0.10f..0.55f)
+            assertTrue("Liquid Glass tint should remain translucent", token.glassTint.alpha in 0.45f..0.75f)
         }
+        assertTrue(wcagContrast(basicDarkScheme.onBackground, basicDarkScheme.background) >= 4.5)
+        assertTrue(wcagContrast(basicDarkScheme.onSurfaceVariant, basicDarkScheme.surfaceContainerHigh) >= 4.5)
+        assertTrue(wcagContrast(basicDarkScheme.primary, basicDarkScheme.background) >= 4.5)
+        assertTrue(wcagContrast(basicDarkScheme.secondary, basicDarkScheme.background) >= 4.5)
+        assertTrue(wcagContrast(basicLightScheme.onBackground, basicLightScheme.background) >= 4.5)
+        assertTrue(wcagContrast(basicLightScheme.onSurfaceVariant, basicLightScheme.surfaceContainerLow) >= 4.5)
+        assertTrue(wcagContrast(basicLightScheme.primary, basicLightScheme.background) >= 4.5)
+        assertTrue(wcagContrast(basicLightScheme.secondary, basicLightScheme.background) >= 4.5)
     }
 
     @Test
@@ -221,7 +227,7 @@ class SonataThemeAndPreferencesTest {
         assertFalse(BasicDarkTokens.isCrimsonReliquary)
         assertFalse(BasicDarkTokens.isMaterial3)
         assertEquals(BasicPalette.DarkBackground, BasicDarkTokens.eclipseBase)
-        assertEquals(Color.White, BasicLightTokens.eclipseBase)
+        assertEquals(BasicPalette.LightBackground, BasicLightTokens.eclipseBase)
 
         val basicDark = SonataSettingsState(themeMode = ThemeMode.DARK)
         assertEquals(DesignTheme.BASIC, basicDark.resolvedDesignTheme())
@@ -638,5 +644,111 @@ class SonataThemeAndPreferencesTest {
         assertEquals(AndroidAudioQualityTier.HIGH, AudioQualityTier.HIGH.toAndroidAudioQualityTier())
         assertEquals(AndroidAudioQualityTier.MEDIUM, AudioQualityTier.MEDIUM.toAndroidAudioQualityTier())
         assertEquals(AndroidAudioQualityTier.LOW, AudioQualityTier.LOW.toAndroidAudioQualityTier())
+    }
+
+    @Test
+    fun deduplicateExploreTrackShelves_dropsDuplicateChartsAndKeepsUniqueTracks() {
+        fun testTrack(id: String, title: String, artist: String) = uniffi.sonata_android.AndroidTrack(
+            id,
+            title,
+            artist,
+            "Test Album",
+            180uL,
+            null,
+            false,
+            null,
+            false,
+        )
+
+        val shared = (1..4).map { i -> testTrack("t-$i", "Test Track $i", "Test Artist $i") }
+        val fresh = (5..8).map { i -> testTrack("t-$i", "Test Track $i", "Test Artist $i") }
+        val albumCard = uniffi.sonata_android.AndroidHomeCard(
+            kind = uniffi.sonata_android.AndroidHomeCardKind.ALBUM,
+            id = "alb-1",
+            title = "Test Album",
+            subtitle = "Test Artist",
+            thumbnailUrl = null,
+            track = null,
+        )
+
+        val shelves = listOf(
+            uniffi.sonata_android.AndroidHomeShelf("Top Tracks", shared, emptyList()),
+            uniffi.sonata_android.AndroidHomeShelf(
+                "Top Worldwide",
+                listOf(
+                    testTrack("t-1", "Test Track 1", "Test Artist 1"),
+                    testTrack("t-alt-2", "test track 2", "TEST ARTIST 2"),
+                    testTrack("t-extra", "Test Extra", "Test Extra Artist"),
+                ),
+                emptyList(),
+            ),
+            uniffi.sonata_android.AndroidHomeShelf("Top Albums", emptyList(), listOf(albumCard)),
+            uniffi.sonata_android.AndroidHomeShelf(
+                "New Releases",
+                listOf(testTrack("t-1", "Test Track 1", "Test Artist 1")) + fresh,
+                emptyList(),
+            ),
+        )
+
+        val result = deduplicateExploreTrackShelves(shelves)
+        assertEquals(listOf("Top Tracks", "Top Albums", "New Releases"), result.map { it.title })
+        assertEquals(4, result[0].tracks.size)
+        assertEquals(listOf("alb-1"), result[1].cards.map { it.id })
+        assertEquals(listOf("t-5", "t-6", "t-7", "t-8"), result[2].tracks.map { it.id })
+    }
+
+    @Test
+    fun personalizeExploreShelves_promotesTasteTracksAndCardsPreservingRegionalTies() {
+        fun testTrack(id: String, title: String, artist: String) = uniffi.sonata_android.AndroidTrack(
+            id,
+            title,
+            artist,
+            "Test Album",
+            180uL,
+            null,
+            false,
+            null,
+            false,
+        )
+        val shelves = listOf(
+            uniffi.sonata_android.AndroidHomeShelf(
+                "Top Tracks",
+                listOf(
+                    testTrack("t-1", "Test Chart 1", "Test Artist Neutral"),
+                    testTrack("t-2", "Test Liked 2", "Test Artist Liked"),
+                    testTrack("t-3", "Test Taste 3", "Test Artist Fav"),
+                ),
+                emptyList(),
+            ),
+            uniffi.sonata_android.AndroidHomeShelf(
+                "Top Artists",
+                emptyList(),
+                listOf(
+                    uniffi.sonata_android.AndroidHomeCard(
+                        uniffi.sonata_android.AndroidHomeCardKind.ARTIST,
+                        "art-1",
+                        "Test Artist Neutral",
+                        "Artist",
+                        null,
+                        null,
+                    ),
+                    uniffi.sonata_android.AndroidHomeCard(
+                        uniffi.sonata_android.AndroidHomeCardKind.ARTIST,
+                        "art-2",
+                        "Test Artist Fav",
+                        "Artist",
+                        null,
+                        null,
+                    ),
+                ),
+            ),
+        )
+        val ranked = personalizeExploreShelves(
+            shelves = shelves,
+            preferredArtistWeights = mapOf("test artist fav" to 30),
+            likedTrackIds = setOf("t-2"),
+        )
+        assertEquals(listOf("t-3", "t-2", "t-1"), ranked[0].tracks.map { it.id })
+        assertEquals(listOf("art-2", "art-1"), ranked[1].cards.map { it.id })
     }
 }

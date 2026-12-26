@@ -17,8 +17,8 @@ android {
     }
     ndkVersion = "27.2.12479018"
 
-    val appVersionName = (project.findProperty("sonataVersion") as String?)?.trim().takeIf { !it.isNullOrEmpty() } ?: "1.2.3"
-    val appVersionCode = (project.findProperty("sonataVersionCode") as String?)?.toIntOrNull() ?: 10203
+    val appVersionName = (project.findProperty("sonataVersion") as String?)?.trim().takeIf { !it.isNullOrEmpty() } ?: "1.2.4"
+    val appVersionCode = (project.findProperty("sonataVersionCode") as String?)?.toIntOrNull() ?: 10204
     val sonataStatsUrl = (project.findProperty("sonataStatsUrl") as String?)?.trim()
         ?.takeIf { it.isNotEmpty() }
         ?: "https://sonata-stats.trwinner9.workers.dev/v1/heartbeat"

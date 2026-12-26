@@ -1,6 +1,6 @@
 # Maintainer: MehmetCanWT
 pkgname=sonata-desktop
-pkgver=1.2.3
+pkgver=1.2.4
 pkgrel=1
 pkgdesc="Cross-platform GPUI desktop music player for YouTube Music, Deezer, Tidal, Qobuz, and self-hosted servers"
 arch=('x86_64' 'aarch64')

@@ -1058,3 +1058,51 @@ impl From<MixExclusion> for AndroidMixExclusion {
         }
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct AndroidLocalTrackTags {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub album_artist: String,
+    pub genre: String,
+    pub year: Option<u32>,
+    pub track_number: Option<u32>,
+    pub disc_number: Option<u32>,
+    pub comment: String,
+    pub has_cover: bool,
+}
+
+impl From<sonata_core::providers::local_tags::LocalTrackTags> for AndroidLocalTrackTags {
+    fn from(t: sonata_core::providers::local_tags::LocalTrackTags) -> Self {
+        Self {
+            title: t.title,
+            artist: t.artist,
+            album: t.album,
+            album_artist: t.album_artist,
+            genre: t.genre,
+            year: t.year,
+            track_number: t.track_number,
+            disc_number: t.disc_number,
+            comment: t.comment,
+            has_cover: t.has_cover,
+        }
+    }
+}
+
+impl From<AndroidLocalTrackTags> for sonata_core::providers::local_tags::LocalTrackTags {
+    fn from(t: AndroidLocalTrackTags) -> Self {
+        Self {
+            title: t.title,
+            artist: t.artist,
+            album: t.album,
+            album_artist: t.album_artist,
+            genre: t.genre,
+            year: t.year,
+            track_number: t.track_number,
+            disc_number: t.disc_number,
+            comment: t.comment,
+            has_cover: t.has_cover,
+        }
+    }
+}

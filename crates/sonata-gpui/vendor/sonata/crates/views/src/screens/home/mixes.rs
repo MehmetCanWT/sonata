@@ -1,41 +1,97 @@
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, FontWeight, Pixels, SharedString, div};
+use gpui::{AnyElement, Context, FontWeight, Pixels, SharedString, Window, div, px};
+use i18n::t;
 use router::{Destination, navigate};
 use state::{PersonalMixCard, Playback};
-use ui::{ActiveTheme as _, Button, Card, PinKind, Text};
+use ui::{ActiveTheme as _, Button, Card, Label, PinKind, Text};
+
+use crate::shared::album_grid::CardGrid;
 
 use super::HomeView;
 
-pub(super) fn render_section(
+pub(super) fn render_header_actions(
     view: &HomeView,
-    width: Pixels,
     cx: &mut Context<HomeView>,
 ) -> AnyElement {
-    let theme = *cx.theme();
     let home = view.home.clone();
-    let playback = view.playback.clone();
-    let (mixes, mixes_loading, discovery_count, discovery_syncing) = {
+    let (mixes_loading, discovery_count, discovery_syncing) = {
         let state = home.read(cx);
         (
-            state.personal_mixes().to_vec(),
             state.mixes_loading(),
             state.discovery_candidate_count(),
             state.discovery_sync_inflight(),
         )
     };
-
-    let status_text: Option<SharedString> = if discovery_syncing {
-        Some("Syncing…".into())
-    } else if discovery_count > 0 {
-        Some(format!("{discovery_count} discovery").into())
-    } else if mixes_loading {
-        Some("Building…".into())
-    } else {
-        None
-    };
-
     let home_sync = home.clone();
     let home_refresh = home.clone();
+
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_2()
+        .when(discovery_count > 0 && !discovery_syncing, |this| {
+            this.child(
+                div()
+                    .px_2p5()
+                    .py_1()
+                    .rounded_full()
+                    .bg(cx.theme().secondary.opacity(0.65))
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .text_size(cx.theme().text(Text::Tiny))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(cx.theme().muted_foreground)
+                    .child(t!("home-mixes-discovery-count", count = discovery_count)),
+            )
+        })
+        .child(
+            Button::new("home-mixes-sync-discovery")
+                .label(if discovery_syncing {
+                    t!("home-mixes-syncing")
+                } else {
+                    t!("home-mixes-sync")
+                })
+                .small()
+                .outline()
+                .disabled(discovery_syncing)
+                .on_click(move |_, _, cx| {
+                    home_sync.update(cx, |h, cx| h.sync_discovery(true, cx));
+                }),
+        )
+        .child(
+            Button::new("home-mixes-refresh")
+                .label(t!("home-mixes-refresh"))
+                .small()
+                .ghost()
+                .icon("icons/refresh-cw.svg")
+                .disabled(mixes_loading)
+                .on_click(move |_, _, cx| {
+                    home_refresh.update(cx, |h, cx| h.refresh_personal_mixes(true, cx));
+                }),
+        )
+        .into_any_element()
+}
+
+pub(super) fn render_section(
+    view: &HomeView,
+    width: Pixels,
+    window: &Window,
+    cx: &mut Context<HomeView>,
+) -> AnyElement {
+    let theme = *cx.theme();
+    let home = view.home.clone();
+    let playback = view.playback.clone();
+    let (mixes, mixes_loading, discovery_syncing) = {
+        let state = home.read(cx);
+        (
+            state.personal_mixes().to_vec(),
+            state.mixes_loading(),
+            state.discovery_sync_inflight(),
+        )
+    };
+
+    let layout = CardGrid::layout(width, window, cx);
     let header = div()
         .flex()
         .items_center()
@@ -45,94 +101,62 @@ pub(super) fn render_section(
             div()
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap_2p5()
                 .child(
                     div()
-                        .text_size(theme.text(Text::Heading))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(theme.foreground)
-                        .child("Personal Mixes"),
+                        .w(px(3.))
+                        .h(px(18.))
+                        .rounded_full()
+                        .bg(theme.primary),
                 )
-                .when_some(status_text, |this, text| {
+                .child(
+                    Label::new(t!("home-personal-mixes"))
+                        .title()
+                        .heading("home-personal-mixes-heading", 2),
+                )
+                .when(mixes_loading || discovery_syncing, |this| {
                     this.child(
                         div()
-                            .px_2()
-                            .py_0p5()
-                            .rounded_full()
-                            .bg(theme.popover)
-                            .border_1()
-                            .border_color(theme.border)
-                            .text_size(theme.text(Text::Tiny))
+                            .text_size(theme.text(Text::Small))
                             .text_color(theme.muted_foreground)
-                            .child(text),
+                            .child(if discovery_syncing {
+                                t!("home-mixes-syncing")
+                            } else {
+                                t!("home-mixes-building")
+                            }),
                     )
                 }),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .child(
-                    Button::new("home-mixes-sync-discovery")
-                        .label(if discovery_syncing {
-                            "Syncing…"
-                        } else {
-                            "Sync discovery"
-                        })
-                        .small()
-                        .ghost()
-                        .disabled(discovery_syncing)
-                        .on_click(move |_, _, cx| {
-                            home_sync.update(cx, |h, cx| h.sync_discovery(true, cx));
-                        }),
-                )
-                .child(
-                    Button::new("home-mixes-refresh")
-                        .label("Refresh")
-                        .small()
-                        .ghost()
-                        .icon("icons/refresh-cw.svg")
-                        .disabled(mixes_loading)
-                        .on_click(move |_, _, cx| {
-                            home_refresh.update(cx, |h, cx| h.refresh_personal_mixes(true, cx));
-                        }),
-                ),
         );
-
-    let columns: u16 = if f32::from(width) >= 1240.0 {
-        6
-    } else if f32::from(width) >= 980.0 {
-        5
-    } else if f32::from(width) >= 720.0 {
-        4
-    } else if f32::from(width) >= 500.0 {
-        3
-    } else {
-        2
-    };
 
     let body = if mixes.is_empty() {
         div()
-            .py_4()
+            .px_4()
+            .py_5()
+            .rounded(theme.radius + px(2.))
+            .bg(theme.secondary.opacity(0.32))
+            .border_1()
+            .border_color(theme.border)
             .text_size(theme.text(Text::Small))
             .text_color(theme.muted_foreground)
             .child(if mixes_loading {
-                "Building your personalized mixes…"
+                t!("home-mixes-building")
             } else {
-                "Listen to a few tracks to build your mixes."
+                t!("home-mixes-empty")
             })
             .into_any_element()
     } else {
+        let rows = mixes.chunks(layout.columns.max(1)).map(|chunk| {
+            let cards = chunk
+                .iter()
+                .cloned()
+                .map(|mix| render_mix_playlist_card(mix, layout.card, &home, &playback).into_any_element());
+            CardGrid::new(layout).children(cards).into_any_element()
+        });
         div()
-            .grid()
-            .grid_cols(columns)
-            .gap_3()
-            .children(
-                mixes
-                    .into_iter()
-                    .map(|mix| render_mix_playlist_card(mix, &home, &playback)),
-            )
+            .flex()
+            .flex_col()
+            .gap_5()
+            .children(rows)
             .into_any_element()
     };
 
@@ -140,7 +164,7 @@ pub(super) fn render_section(
         .id("home-personal-mixes")
         .flex()
         .flex_col()
-        .gap_3()
+        .gap_3p5()
         .child(header)
         .child(body)
         .into_any_element()
@@ -148,14 +172,16 @@ pub(super) fn render_section(
 
 fn render_mix_playlist_card(
     mix: PersonalMixCard,
+    card_width: Pixels,
     home: &gpui::Entity<state::Home>,
     playback: &gpui::Entity<Playback>,
 ) -> Card {
     let route_id = SharedString::from(format!("mix:{}", mix.id));
+    let count_text = t!("home-mixes-tracks", count = mix.track_count);
     let meta = if mix.used_clap_count > 0 {
-        format!("{} tracks · CLAP", mix.track_count)
+        format!("{count_text} · CLAP")
     } else {
-        format!("{} tracks", mix.track_count)
+        count_text.to_string()
     };
     let tracks: Vec<music::Track> = mix.tracks.iter().map(|item| item.track.clone()).collect();
     let first = mix
@@ -170,9 +196,12 @@ fn render_mix_playlist_card(
         SharedString::from(format!("mix-card-{}", mix.id)),
         SharedString::from(mix.title),
     )
-    .aria_description(SharedString::from(mix.subtitle))
-    .cover(mix.cover_url)
+    .eyebrow(i18n::translate(mix.badge))
+    .description(SharedString::from(mix.subtitle))
+    .cover(Some(state::mix_cover_asset_url(mix.slug)))
     .fallback(PinKind::Playlist.icon())
+    .tile(card_width)
+    .flat()
     .weight(FontWeight::SEMIBOLD)
     .underline()
     .meta(ui::ClippedText::new("meta", meta))

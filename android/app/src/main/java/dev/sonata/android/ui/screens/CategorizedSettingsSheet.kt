@@ -1326,12 +1326,14 @@ private fun RenderSettingsSection(
         )
 
         SettingsSectionId.STORAGE -> StorageCategoryContent(
+            settings = settings,
             downloadStorageStats = downloads.downloadStorageStats,
             search = search,
             cardBg = cardBg,
             dividerColor = dividerColor,
             primaryText = primaryText,
             secondaryText = secondaryText,
+            onUpdateSettings = onUpdateSettings,
             onOpenDownloads = onOpenDownloads,
             onClearMediaCache = downloads.onClearMediaCache,
             onClearImageCache = downloads.onClearImageCache,

@@ -693,6 +693,11 @@ pub(crate) enum ActiveModal {
     Equalizer {
         selected_band: usize,
     },
+    PersonalMixes {
+        selected: usize,
+        open_mix_idx: Option<usize>,
+        track_cursor: usize,
+    },
     AudioPipeline,
     Help,
 }

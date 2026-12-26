@@ -724,7 +724,7 @@ class SonataAutoBrowser(
         val folder = Folder(folderId, title, tracks.toList(), shelf)
         val previous = cachedFolders.entries.firstOrNull { it.value == folder }?.key
         if (previous != null) {
-            cachedFolders[previous] // Refresh access order for pagination.
+            val _ = cachedFolders[previous] // Refresh access order for pagination.
             previous
         } else {
             UUID.randomUUID().toString().also { cachedFolders[it] = folder }

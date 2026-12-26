@@ -94,8 +94,12 @@ data class SettingsDownloadsStorageSlice(
     val smartSyncPinnedPlaylists: Boolean,
     val smartSyncLikedSongs: Boolean,
     val smartSyncWifiOnly: Boolean,
+    val smartSyncPersonalMixes: Boolean,
+    val smartSyncRequireCharging: Boolean,
     val smartSyncStorageLimitGb: Int,
     val smartSyncIntervalHours: Int,
+    val cacheLimitGb: Int,
+    val backgroundChargingAnalysisEnabled: Boolean,
 )
 
 @Immutable
@@ -200,6 +204,8 @@ data class SettingsReactions(
     val clapTurnedOn: Boolean = false,
     val discoveryTurnedOn: Boolean = false,
     val hfAutoUpdateTurnedOn: Boolean = false,
+    val cacheBudgetChanged: Boolean = false,
+    val syncBackgroundAnalysisSchedule: Boolean = false,
 )
 
 fun computeSettingsReactions(
@@ -252,6 +258,8 @@ fun computeSettingsReactions(
             prevDownloads.smartSyncPinnedPlaylists != curDownloads.smartSyncPinnedPlaylists ||
             prevDownloads.smartSyncLikedSongs != curDownloads.smartSyncLikedSongs ||
             prevDownloads.smartSyncWifiOnly != curDownloads.smartSyncWifiOnly ||
+            prevDownloads.smartSyncPersonalMixes != curDownloads.smartSyncPersonalMixes ||
+            prevDownloads.smartSyncRequireCharging != curDownloads.smartSyncRequireCharging ||
             prevDownloads.smartSyncStorageLimitGb != curDownloads.smartSyncStorageLimitGb ||
             prevDownloads.smartSyncIntervalHours != curDownloads.smartSyncIntervalHours
         )
@@ -337,5 +345,8 @@ fun computeSettingsReactions(
         clapTurnedOn = prevPlayback != null && !prevPlayback.clapEnabled && curPlayback.clapEnabled,
         discoveryTurnedOn = prevPlayback != null && !prevPlayback.discoveryEnabled && curPlayback.discoveryEnabled,
         hfAutoUpdateTurnedOn = prevPlayback != null && !prevPlayback.hfAutoUpdateModels && curPlayback.hfAutoUpdateModels,
+        cacheBudgetChanged = prevDownloads != null && prevDownloads.cacheLimitGb != curDownloads.cacheLimitGb,
+        syncBackgroundAnalysisSchedule = prevDownloads == null ||
+            prevDownloads.backgroundChargingAnalysisEnabled != curDownloads.backgroundChargingAnalysisEnabled,
     )
 }

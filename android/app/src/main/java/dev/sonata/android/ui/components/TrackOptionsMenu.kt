@@ -237,6 +237,7 @@ fun TrackOptionsMenu(
     onOpenAlbum: (AndroidTrack) -> Unit = {},
     onOpenArtist: (AndroidTrack) -> Unit = {},
     onSongInfo: (AndroidTrack) -> Unit = {},
+    onEditMetadata: ((AndroidTrack) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     if (track != null) {
@@ -525,7 +526,7 @@ fun TrackOptionsMenu(
                     TrackMenuRow(
                         icon = SonataIcons.MusicNote,
                         title = strings.openAlbum,
-                        subtitle = currentTrack.album?.takeIf { it.isNotBlank() } ?: currentTrack.title,
+                        subtitle = currentTrack.album.takeIf { it.isNotBlank() } ?: currentTrack.title,
                         onClick = {
                             onDismiss()
                             onOpenAlbum(currentTrack)
@@ -553,6 +554,16 @@ fun TrackOptionsMenu(
                             onSongInfo(currentTrack)
                         },
                     )
+                    if (onEditMetadata != null && currentTrack.id.startsWith("local:")) {
+                        TrackMenuRow(
+                            icon = TrackInfoIcon,
+                            title = strings.editLocalMetadata,
+                            onClick = {
+                                onDismiss()
+                                onEditMetadata(currentTrack)
+                            },
+                        )
+                    }
                 }
             }
         }

@@ -753,4 +753,8 @@ pub const RU: UiStrings = UiStrings {
     tui_settings_tab_system: "Система",
     tui_settings_sec_integrations: "ПОДКЛЮЧЕНИЯ И СИСТЕМА",
     tui_settings_hints_tab: "Tab: Категория  ↑↓: Выбор  ←→/Enter: Изменить  r: Обновить  Esc: Закрыть",
+    tui_mixes_modal_title: " Персональные миксы ",
+    tui_mixes_empty: "Пока нет миксов. Нажмите s для обновления или послушайте несколько треков.",
+    tui_mixes_hints: "↑↓: Выбор  Enter: Открыть  r: Обновить микс  s: Обновить все  Esc: Закрыть",
+    tui_mixes_tracks_hints: "↑↓: Выбор  Enter: Играть  r: Обновить микс  Esc: Назад",
 };

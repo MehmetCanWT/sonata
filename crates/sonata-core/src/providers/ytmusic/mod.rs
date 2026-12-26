@@ -14,6 +14,7 @@
 //!    covered by unit tests.
 
 use crate::auth::ExtractedCookies;
+use crate::error::CoreError;
 use crate::providers::Track;
 use anyhow::{anyhow, Result};
 use regex::Regex;
@@ -501,7 +502,25 @@ impl YtMusicClient {
             }
         }
 
+        if let Some(rem) = crate::http::check_host_cooldown("music.youtube.com") {
+            return Err(CoreError::rate_limited(
+                Some(rem),
+                "YouTube Music rate-limit cooldown active",
+            )
+            .into());
+        }
+
         let resp = req.send().await?;
+        if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            let retry_after = crate::http::parse_retry_after(resp.headers());
+            let cooldown = retry_after.unwrap_or(std::time::Duration::from_secs(15));
+            crate::http::record_host_cooldown("music.youtube.com", cooldown);
+            return Err(CoreError::rate_limited(
+                retry_after.or(Some(cooldown)),
+                "HTTP 429 from YouTube Music",
+            )
+            .into());
+        }
         if !resp.status().is_success() {
             return Err(anyhow!("YouTube Music API HTTP {}", resp.status()));
         }

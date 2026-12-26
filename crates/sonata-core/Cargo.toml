@@ -13,6 +13,7 @@ boa_engine.workspace = true
 flate2.workspace = true
 getrandom.workspace = true
 hmac.workspace = true
+lofty.workspace = true
 regex.workspace = true
 reqwest.workspace = true
 roxmltree.workspace = true

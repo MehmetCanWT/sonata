@@ -54,7 +54,9 @@ data class SmartSyncConfig(
     val enabled: Boolean,
     val syncPinnedPlaylists: Boolean,
     val syncLikedSongs: Boolean,
+    val syncPersonalMixes: Boolean = false,
     val wifiOnly: Boolean,
+    val requireCharging: Boolean = false,
     val storageLimitBytes: Long,
 )
 
@@ -62,7 +64,9 @@ fun SonataSettingsState.toSmartSyncConfig(): SmartSyncConfig = SmartSyncConfig(
     enabled = smartOfflineSyncEnabled,
     syncPinnedPlaylists = smartSyncPinnedPlaylists,
     syncLikedSongs = smartSyncLikedSongs,
+    syncPersonalMixes = smartSyncPersonalMixes,
     wifiOnly = smartSyncWifiOnly,
+    requireCharging = smartSyncRequireCharging,
     storageLimitBytes = SmartOfflineSyncPlanner.storageLimitBytesForGb(smartSyncStorageLimitGb),
 )
 
@@ -141,7 +145,7 @@ object SmartOfflineSyncPlanner {
                 blockedReason = SmartSyncStopReason.DISABLED,
             )
         }
-        if (!config.syncPinnedPlaylists && !config.syncLikedSongs) {
+        if (!config.syncPinnedPlaylists && !config.syncLikedSongs && !config.syncPersonalMixes) {
             return SmartSyncPlan(
                 pendingTracks = emptyList(),
                 alreadyDownloadedCount = 0,
@@ -200,6 +204,12 @@ object SmartOfflineSyncPlanner {
         )
     }
 
+    fun computeRotatedMixIdsToPrune(
+        previouslyManagedMixTrackIds: Set<String>,
+        currentMixTrackIds: Set<String>,
+        protectedTrackIds: Set<String>,
+    ): Set<String> = previouslyManagedMixTrackIds - currentMixTrackIds - protectedTrackIds
+
     fun canContinueDownloading(
         currentDownloadedBytes: Long,
         storageLimitBytes: Long,
@@ -247,9 +257,11 @@ object SmartOfflineSyncCoordinator {
     private const val TAG = "SonataSmartSync"
     private const val SONATA_PREFS_NAME = "sonata_prefs"
     private const val KEY_PINNED_COLLECTIONS = "pinned_collections_v1"
+    private const val KEY_MANAGED_MIX_TRACKS = "smart_sync_managed_mix_tracks_v1"
     private const val KEY_LAST_RUN_MS = "smart_sync_last_run_ms"
     private const val LIKED_SONGS_COLLECTION_ID = "VLLM"
     private const val LIKED_SONGS_PRIORITY = 1_000_000
+    private const val PERSONAL_MIX_PRIORITY_BASE = 2_000_000
 
     private data class PinnedSource(
         val id: String,
@@ -344,7 +356,7 @@ object SmartOfflineSyncCoordinator {
                     return@withLock stopped
                 }
 
-                if (!config.syncPinnedPlaylists && !config.syncLikedSongs) {
+                if (!config.syncPinnedPlaylists && !config.syncLikedSongs && !config.syncPersonalMixes) {
                     val stopped = SmartSyncStatus(
                         isRunning = false,
                         downloadedThisRun = 0,
@@ -453,6 +465,61 @@ object SmartOfflineSyncCoordinator {
                                 priority = LIKED_SONGS_PRIORITY,
                             ),
                         )
+                    }
+                }
+
+                val currentMixTrackIds = HashSet<String>()
+                if (config.syncPersonalMixes) {
+                    currentCoroutineContext().ensureActive()
+                    val scopeKey = "${runCatching { gateways.catalogAuth.getActiveProviderState().activeProvider.name }.getOrDefault("UNKNOWN")}:${settings.personalOnlyMode}"
+                    val mixes = runSuspendCatching {
+                        gateways.personalStats.getPersonalMixes(
+                            candidates = candidates.map { it.track },
+                            likedTrackIds = emptyList(),
+                            dislikedTrackIds = emptyList(),
+                            localHour = null,
+                            forceRefresh = false,
+                            scopeKey = scopeKey,
+                            clapEnabled = settings.clapEnabled,
+                        )
+                    }.getOrDefault(emptyList())
+                    mixes.forEachIndexed { mixIdx, mix ->
+                        mix.tracks.forEachIndexed { trackIdx, item ->
+                            val trackId = item.track.id
+                            if (trackId.isNotBlank() && !trackId.startsWith("local:", ignoreCase = true)) {
+                                currentMixTrackIds.add(trackId)
+                                candidates.add(
+                                    SmartSyncCandidate(
+                                        track = item.track,
+                                        collectionId = "mix:${mix.id}",
+                                        priority = PERSONAL_MIX_PRIORITY_BASE + mixIdx * 1000 + trackIdx,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+
+                    val previouslyManagedMixIds = prefsStore
+                        .getStringSet(KEY_MANAGED_MIX_TRACKS, emptySet())
+                        .orEmpty()
+                        .toSet()
+                    val protectedIds = candidates
+                        .asSequence()
+                        .filter { !it.collectionId.startsWith("mix:") }
+                        .map { it.track.id }
+                        .toMutableSet()
+                    downloadManager.downloads.value.forEach { rec ->
+                        if (rec.videoId !in previouslyManagedMixIds) {
+                            protectedIds.add(rec.videoId)
+                        }
+                    }
+                    val toPrune = SmartOfflineSyncPlanner.computeRotatedMixIdsToPrune(
+                        previouslyManagedMixTrackIds = previouslyManagedMixIds,
+                        currentMixTrackIds = currentMixTrackIds,
+                        protectedTrackIds = protectedIds,
+                    )
+                    toPrune.forEach { staleId ->
+                        dev.sonata.android.data.runCatchingUnit { downloadManager.removeDownload(staleId) }
                     }
                 }
 
@@ -577,6 +644,14 @@ object SmartOfflineSyncCoordinator {
                         if (result.isSuccess) {
                             downloadedThisRun++
                             currentBytes = downloadManager.totalBytes.value
+                            if (candidate.collectionId.startsWith("mix:")) {
+                                val nextManaged = prefsStore
+                                    .getStringSet(KEY_MANAGED_MIX_TRACKS, emptySet())
+                                    .orEmpty()
+                                    .toMutableSet()
+                                nextManaged.add(candidate.track.id)
+                                prefsStore.edit().putStringSet(KEY_MANAGED_MIX_TRACKS, nextManaged).apply()
+                            }
                             _status.update { it.copy(downloadedThisRun = downloadedThisRun) }
                         } else if (result.exceptionOrNull() !is SonataDownloadManager.DownloadAlreadyInProgressException) {
                             Log.w(
@@ -621,7 +696,7 @@ object SmartOfflineSyncCoordinator {
                 finished
             } finally {
                 activeJob = null
-                runCatching { ownedRawEngine?.close() }
+                dev.sonata.android.data.runCatchingUnit { ownedRawEngine?.close() }
                 ownedDownloadManager?.close()
             }
         }
@@ -690,6 +765,7 @@ object SmartOfflineSyncScheduler {
     const val JOB_ID: Int = 0x50A7A32
     private const val SONATA_PREFS_NAME = "sonata_prefs"
     private const val KEY_SCHEDULED_WIFI_ONLY = "smart_sync_scheduled_wifi_only"
+    private const val KEY_SCHEDULED_REQUIRE_CHARGING = "smart_sync_scheduled_require_charging"
     private const val KEY_SCHEDULED_INTERVAL_HOURS = "smart_sync_scheduled_interval_hours"
 
     fun intervalMsForHours(hours: Int): Long =
@@ -701,11 +777,12 @@ object SmartOfflineSyncScheduler {
             ?: return
         val prefs = appContext.getSharedPreferences(SONATA_PREFS_NAME, Context.MODE_PRIVATE)
         if (!settings.smartOfflineSyncEnabled ||
-            (!settings.smartSyncPinnedPlaylists && !settings.smartSyncLikedSongs)
+            (!settings.smartSyncPinnedPlaylists && !settings.smartSyncLikedSongs && !settings.smartSyncPersonalMixes)
         ) {
             scheduler.cancel(JOB_ID)
             prefs.edit()
                 .remove(KEY_SCHEDULED_WIFI_ONLY)
+                .remove(KEY_SCHEDULED_REQUIRE_CHARGING)
                 .remove(KEY_SCHEDULED_INTERVAL_HOURS)
                 .apply()
             return
@@ -716,6 +793,7 @@ object SmartOfflineSyncScheduler {
         if (existing != null &&
             prefs.contains(KEY_SCHEDULED_WIFI_ONLY) &&
             prefs.getBoolean(KEY_SCHEDULED_WIFI_ONLY, settings.smartSyncWifiOnly) == settings.smartSyncWifiOnly &&
+            prefs.getBoolean(KEY_SCHEDULED_REQUIRE_CHARGING, settings.smartSyncRequireCharging) == settings.smartSyncRequireCharging &&
             prefs.getInt(KEY_SCHEDULED_INTERVAL_HOURS, -1) == intervalHours
         ) {
             return
@@ -732,12 +810,14 @@ object SmartOfflineSyncScheduler {
         val jobInfo = JobInfo.Builder(JOB_ID, component)
             .setPeriodic(intervalMs, flexMs)
             .setRequiredNetworkType(networkType)
+            .setRequiresCharging(settings.smartSyncRequireCharging)
             .setRequiresStorageNotLow(true)
             .setPersisted(false)
             .build()
         if (scheduler.schedule(jobInfo) == JobScheduler.RESULT_SUCCESS) {
             prefs.edit()
                 .putBoolean(KEY_SCHEDULED_WIFI_ONLY, settings.smartSyncWifiOnly)
+                .putBoolean(KEY_SCHEDULED_REQUIRE_CHARGING, settings.smartSyncRequireCharging)
                 .putInt(KEY_SCHEDULED_INTERVAL_HOURS, intervalHours)
                 .apply()
         }

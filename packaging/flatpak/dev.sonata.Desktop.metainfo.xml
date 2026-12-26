@@ -64,15 +64,16 @@
   <screenshots>
     <screenshot type="default">
       <caption>Sonata Desktop Client</caption>
-      <image type="source" width="1920" height="1080">https://raw.githubusercontent.com/MehmetCanWT/sonata/main/assets/hyprland-glass-desktop.png</image>
+      <image type="source" width="1920" height="1080">https://raw.githubusercontent.com/MehmetCanWT/sonata/main/assets/desktop-app.png</image>
     </screenshot>
     <screenshot>
       <caption>Sonata Terminal TUI Client</caption>
-      <image type="source" width="1920" height="1080">https://raw.githubusercontent.com/MehmetCanWT/sonata/main/assets/hyprland-glass.png</image>
+      <image type="source" width="1920" height="1080">https://raw.githubusercontent.com/MehmetCanWT/sonata/main/assets/terminal-tui.png</image>
     </screenshot>
   </screenshots>
 
   <releases>
+    <release version="1.2.4" date="2026-12-26"/>
     <release version="1.2.3" date="2026-12-21"/>
     <release version="1.2.1" date="2026-12-16"/>
     <release version="1.2.0" date="2026-12-15"/>

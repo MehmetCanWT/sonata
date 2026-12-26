@@ -281,7 +281,7 @@ class AudioOutputDeviceRouter(
 
     fun unregister() {
         val cb = audioDeviceCallback ?: return
-        runCatching { audioManager?.unregisterAudioDeviceCallback(cb) }
+        dev.sonata.android.data.runCatchingUnit { audioManager?.unregisterAudioDeviceCallback(cb) }
         audioDeviceCallback = null
         audioManager = null
         registeredHandler = null

@@ -425,6 +425,15 @@ internal class PlaybackQueueController(
                         "Preferring explicit track id=${explicitTrack.id} title='${explicitTrack.title}' over id=${originalTrack.id}",
                     )
                     onRecordLastPlayed(explicitTrack)
+                    explicitTrack.thumbnailUrl?.takeIf {
+                        SonataThumbnailInterceptor.isUsableArtworkUrl(it)
+                    }?.let { explicitCover ->
+                        SonataThumbnailInterceptor.publishResolvedCover(
+                            originalTrack.thumbnailUrl,
+                            originalTrack.id,
+                            explicitCover,
+                        )
+                    }
                     resolveCanvasForTrack(explicitTrack, generation)
                     onProbeMusicVideoForTrack(explicitTrack, generation)
                     _playbackState.update { state ->
@@ -849,8 +858,8 @@ internal class PlaybackQueueController(
         }
         if (reactions.syncMediaControllerRepeatMode) {
             scope.launch(mainDispatcher) {
-                runCatching {
-                    val ctrl = controller ?: return@runCatching
+                dev.sonata.android.data.runCatchingUnit {
+                    val ctrl = controller ?: return@runCatchingUnit
                     if (ctrl.repeatMode != prefsState.repeatMode) {
                         ctrl.repeatMode = prefsState.repeatMode
                     }
@@ -989,7 +998,7 @@ internal class PlaybackQueueController(
             audioCoordinator.setVideoModePlayback(false)
             audioCoordinator.resetPipeline()
             scope.launch(mainDispatcher) {
-                runCatching {
+                dev.sonata.android.data.runCatchingUnit {
                     controller?.stop()
                     controller?.clearMediaItems()
                 }
@@ -1055,7 +1064,7 @@ internal class PlaybackQueueController(
                 audioCoordinator.resetPipeline()
                 onClearVideoState()
                 scope.launch(mainDispatcher) {
-                    runCatching {
+                    dev.sonata.android.data.runCatchingUnit {
                         controller?.stop()
                         controller?.clearMediaItems()
                     }
@@ -1617,7 +1626,7 @@ internal class PlaybackQueueController(
             if (!cipherWarmupScheduled && ytmActiveAndSignedIn) {
                 cipherWarmupScheduled = true
                 delay(300L)
-                runSuspendCatching { catalogAuth!!.warmCipherSolver() }
+                runSuspendCatching { catalogAuth.warmCipherSolver() }
             }
             delay(1_800L)
             val media = mediaProvider() ?: return@launch
@@ -1785,18 +1794,18 @@ internal class PlaybackQueueController(
             preferences.state.value.designTheme,
         )
         val token = SessionToken(application, ComponentName(application, targetService))
-        controllerFuture?.let { prev -> runCatching { MediaController.releaseFuture(prev) } }
+        controllerFuture?.let { prev -> dev.sonata.android.data.runCatchingUnit { MediaController.releaseFuture(prev) } }
         val future = MediaController.Builder(application, token).buildAsync()
         controllerFuture = future
         future.addListener({
             if (isCleared) {
-                runCatching { MediaController.releaseFuture(future) }
+                dev.sonata.android.data.runCatchingUnit { MediaController.releaseFuture(future) }
                 return@addListener
             }
-            runCatching {
+            dev.sonata.android.data.runCatchingUnit {
                 val ctrl = future.get()
                 if (isCleared) {
-                    runCatching { ctrl.release() }
+                    dev.sonata.android.data.runCatchingUnit { ctrl.release() }
                     return@addListener
                 }
                 controller = ctrl
@@ -1804,7 +1813,7 @@ internal class PlaybackQueueController(
                 val currentItem = ctrl.currentMediaItem
                 if (currentItem != null && currentItem.mediaId.isNotBlank()) {
                     if (preferences.state.value.personalOnlyMode && !isAllowedInPersonalMode(currentItem.mediaId)) {
-                        runCatching {
+                        dev.sonata.android.data.runCatchingUnit {
                             ctrl.stop()
                             ctrl.clearMediaItems()
                         }
@@ -2627,7 +2636,7 @@ internal class PlaybackQueueController(
                 val compactOfflineBadge = dev.sonata.android.data.formatCompactQualityBadge(offlineBadge)
                 saveActiveTrackToPrefs(track, compactOfflineBadge)
                 withContext(mainDispatcher) {
-                    if (playbackGeneration.isCurrent(generation)) runCatching { controller?.pause() }
+                    if (playbackGeneration.isCurrent(generation)) dev.sonata.android.data.runCatchingUnit { controller?.pause() }
                 }
                 if (!isActive || !playbackGeneration.isCurrent(generation)) return@launchPlayWork
                 _playbackState.update {
@@ -2746,8 +2755,30 @@ internal class PlaybackQueueController(
         track: AndroidTrack,
         generation: Long = playbackGeneration.current,
     ) {
+        val mode = preferences.state.value.normalizationMode
+        if (mode != NormalizationMode.REPLAYGAIN_TRACK && mode != NormalizationMode.REPLAYGAIN_ALBUM) return
         val offlineUri = downloadManager.localUriFor(track.id) ?: resolveLocalContentUri(track.id)
-        if (offlineUri != null) resolveReplayGainForOfflineUri(track, offlineUri, generation)
+        if (offlineUri != null) {
+            resolveReplayGainForOfflineUri(track, offlineUri, generation)
+            return
+        }
+        // Streaming track: fall back to cached LUFS/RMS analysis when embedded ReplayGain tags are unavailable.
+        replayGainJob?.cancel()
+        replayGainJob = scope.launch(ioDispatcher) {
+            val automix = automixProvider()
+            val analysis = automix?.let { runSuspendCatching { it.getCachedTrackAnalysis(track.id) }.getOrNull() }
+            val fallbackDb = analysis?.let {
+                dev.sonata.android.playback.AudioPipelineReducer.computeLufsFallbackGainDb(it.loudnessRmsDb)
+            }
+            if (!isActive || !isGenerationActive(generation, track.id)) return@launch
+            audioCoordinator.applyTrackReplayGain(
+                trackGainDb = fallbackDb,
+                albumGainDb = fallbackDb,
+                trackPeak = null,
+                albumPeak = null,
+                mediaId = track.id,
+            )
+        }
     }
 
     override fun resolveReplayGainForOfflineUri(
@@ -2759,15 +2790,35 @@ internal class PlaybackQueueController(
         if (mode != NormalizationMode.REPLAYGAIN_TRACK && mode != NormalizationMode.REPLAYGAIN_ALBUM) return
         replayGainJob?.cancel()
         replayGainJob = scope.launch(ioDispatcher) {
-            val filePath = resolveLocalFilePathForUri(uriString) ?: return@launch
-            val media = mediaProvider() ?: return@launch
-            val tags = media.readReplayGainTags(filePath) ?: return@launch
+            val filePath = resolveLocalFilePathForUri(uriString)
+            val tags = if (filePath != null) {
+                mediaProvider()?.let { runSuspendCatching { it.readReplayGainTags(filePath) }.getOrNull() }
+            } else {
+                null
+            }
+            if (tags != null) {
+                if (!isActive || !isGenerationActive(generation, track.id)) return@launch
+                audioCoordinator.applyTrackReplayGain(
+                    trackGainDb = tags.trackGainDb,
+                    albumGainDb = tags.albumGainDb,
+                    trackPeak = tags.trackPeak,
+                    albumPeak = tags.albumPeak,
+                    mediaId = track.id,
+                )
+                return@launch
+            }
+            val analysis = automixProvider()?.let {
+                runSuspendCatching { it.getCachedTrackAnalysis(track.id) }.getOrNull()
+            }
+            val fallbackDb = analysis?.let {
+                dev.sonata.android.playback.AudioPipelineReducer.computeLufsFallbackGainDb(it.loudnessRmsDb)
+            }
             if (!isActive || !isGenerationActive(generation, track.id)) return@launch
             audioCoordinator.applyTrackReplayGain(
-                trackGainDb = tags.trackGainDb,
-                albumGainDb = tags.albumGainDb,
-                trackPeak = tags.trackPeak,
-                albumPeak = tags.albumPeak,
+                trackGainDb = fallbackDb,
+                albumGainDb = fallbackDb,
+                trackPeak = null,
+                albumPeak = null,
                 mediaId = track.id,
             )
         }
@@ -3805,7 +3856,7 @@ internal class PlaybackQueueController(
             else ->
                 Player.REPEAT_MODE_OFF to false
         }
-        runCatching { controller?.repeatMode = nextRepeat }
+        dev.sonata.android.data.runCatchingUnit { controller?.repeatMode = nextRepeat }
         _playbackState.update { it.copy(repeatMode = nextRepeat) }
         preferences.update { it.copy(repeatMode = nextRepeat, autoplayEnabled = nextAutoplay) }
         stageCrossfadeNextIfEligible()
@@ -3888,7 +3939,7 @@ internal class PlaybackQueueController(
 
     fun seekTo(positionMs: Long) {
         val clamped = positionMs.coerceAtLeast(0L)
-        runCatching { controller?.seekTo(clamped) }
+        dev.sonata.android.data.runCatchingUnit { controller?.seekTo(clamped) }
         playbackClock.onSeek(clamped)
         onNotifyDiscordSeek()
         val ctrl = controller
@@ -4028,8 +4079,8 @@ internal class PlaybackQueueController(
         sleepTimerJob = null
         audioCoordinator.applySleepFadeMultiplier(1f)
         controllerFuture?.let { future ->
-            runCatching { MediaController.releaseFuture(future) }
-        } ?: runCatching { controller?.release() }
+            dev.sonata.android.data.runCatchingUnit { MediaController.releaseFuture(future) }
+        } ?: dev.sonata.android.data.runCatchingUnit { controller?.release() }
         controllerFuture = null
         controller = null
     }

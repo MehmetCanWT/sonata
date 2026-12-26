@@ -143,6 +143,11 @@ impl DeezerClient {
         path: &str,
         query: &[(&str, String)],
     ) -> Result<Value> {
+        if let Some(rem) = crate::http::check_host_cooldown("api.deezer.com") {
+            return Err(
+                CoreError::rate_limited(Some(rem), "Deezer rate-limit cooldown active").into(),
+            );
+        }
         let url = format!("{DEEZER_PUBLIC_API_BASE}/{}", path.trim_start_matches('/'));
         let accept_lang = self.language_header().await;
         let resp = self
@@ -161,7 +166,13 @@ impl DeezerClient {
                 .and_then(Value::as_str)
                 .unwrap_or("Deezer API error");
             if code == 4 {
-                return Err(CoreError::rate_limited(None, format!("Deezer quota: {msg}")).into());
+                let cooldown = std::time::Duration::from_secs(5);
+                crate::http::record_host_cooldown("api.deezer.com", cooldown);
+                return Err(CoreError::rate_limited(
+                    Some(cooldown),
+                    format!("Deezer quota: {msg}"),
+                )
+                .into());
             }
             return Err(anyhow!("Deezer {path} error ({code}): {msg}"));
         }
@@ -409,6 +420,7 @@ pub(crate) async fn parse_deezer_json_response(
 ) -> Result<Value> {
     let status = resp.status();
     if !status.is_success() {
+        let retry_after = crate::http::parse_retry_after(resp.headers());
         let body = read_response_bytes_limited(resp, 8192, "deezer")
             .await
             .unwrap_or_default();
@@ -417,7 +429,13 @@ pub(crate) async fn parse_deezer_json_response(
             return Err(CoreError::auth_required("Deezer session expired; sign in again").into());
         }
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            return Err(CoreError::rate_limited(None, "HTTP 429 from Deezer").into());
+            let cooldown = retry_after.unwrap_or(std::time::Duration::from_secs(5));
+            crate::http::record_host_cooldown("api.deezer.com", cooldown);
+            return Err(CoreError::rate_limited(
+                retry_after.or(Some(cooldown)),
+                "HTTP 429 from Deezer",
+            )
+            .into());
         }
         return Err(anyhow!("Deezer {path} failed ({status}): {text}"));
     }

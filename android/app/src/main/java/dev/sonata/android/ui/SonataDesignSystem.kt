@@ -3,6 +3,8 @@
  * gradients, custom vector icons, shimmer skeletons, station/mood/release
  * editorial artwork cards, and shared player/navigation chrome.
  */
+@file:Suppress("DEPRECATION") // Preserve stable Compose/Media3/Android API signatures
+
 package dev.sonata.android.ui
 
 import android.Manifest
@@ -87,6 +89,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -209,11 +212,12 @@ import dev.sonata.android.ui.i18n.resolveSonataStrings
 import dev.sonata.android.adaptiveLiquidGlass
 import dev.sonata.android.lightweightLiquidGlass
 import dev.sonata.android.ui.player.CardCanvasSurface
+import dev.sonata.android.ui.theme.BasicPalette
 import dev.sonata.android.ui.theme.CrimsonPalette
 import dev.sonata.android.ui.theme.CrimsonReliquaryTypography
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import dev.sonata.android.ui.theme.Material3ExpressiveTypography
-import dev.sonata.android.ui.theme.SonataAppFontFamily
+import dev.sonata.android.ui.theme.SonataTypography as SonataSignatureTypography
 import dev.sonata.android.ui.theme.lunariaColorScheme
 import dev.sonata.android.ui.theme.lunariaTokens
 import dev.sonata.android.ui.theme.material3Tokens
@@ -245,20 +249,20 @@ import kotlin.random.Random
 // 1. Theme, Colors & Typography
 // =============================================================================
 
-/** Monochrome signature accent for Basic theme interactive highlights. */
-val SonataAccent = Color.White
+/** Signature luminous ice-cyan accent for Sonata Signature interactive highlights. */
+val SonataAccent = BasicPalette.LuminousCyan
 
-/** Theme-aware primary accent color for interactive highlights (pure monochrome in Basic). */
+/** Theme-aware primary accent color for interactive highlights. */
 @Composable
 fun sonataThemeAccent(): Color = when (LocalLunariaColors.current.designTheme) {
-    DesignTheme.BASIC -> LocalLunariaColors.current.onSurfacePrimary
+    DesignTheme.BASIC -> MaterialTheme.colorScheme.primary
     DesignTheme.CRIMSON_RELIQUARY -> LocalLunariaColors.current.petalLavender
     DesignTheme.MATERIAL_3 -> MaterialTheme.colorScheme.primary
 }
 
 /** High-contrast foreground color (ink or white) for content placed on [background]. */
 fun contrastingForegroundFor(background: Color): Color =
-    if (background.luminance() > 0.48f) Color(0xFF111114) else Color.White
+    if (background.luminance() > 0.48f) BasicPalette.NeutralInk else Color.White
 
 /** High-contrast foreground color for content sitting on [sonataThemeAccent]. */
 @Composable
@@ -270,7 +274,7 @@ fun sonataOnAccent(): Color = contrastingForegroundFor(sonataThemeAccent())
  */
 @Composable
 fun nowPlayingAccent(): Color = when (LocalLunariaColors.current.designTheme) {
-    DesignTheme.BASIC -> Color.White
+    DesignTheme.BASIC -> BasicPalette.LuminousCyan
     DesignTheme.CRIMSON_RELIQUARY -> CrimsonPalette.CrimsonGlow
     DesignTheme.MATERIAL_3 -> {
         val primary = MaterialTheme.colorScheme.primary
@@ -293,7 +297,7 @@ fun SonataSectionDivider(
     val color: Color
     when (tokens.designTheme) {
         DesignTheme.BASIC -> {
-            thickness = 0.75.dp
+            thickness = 0.5.dp
             color = tokens.settingsDivider.copy(
                 alpha = (tokens.settingsDivider.alpha * alpha).coerceIn(0f, 1f),
             )
@@ -350,36 +354,6 @@ fun SonataThemeHeaderLogo(
     )
 }
 
-private fun Typography.withFamily(family: FontFamily) = Typography(
-    displayLarge = displayLarge.copy(fontFamily = family),
-    displayMedium = displayMedium.copy(fontFamily = family),
-    displaySmall = displaySmall.copy(fontFamily = family),
-    headlineLarge = headlineLarge.copy(fontFamily = family),
-    headlineMedium = headlineMedium.copy(fontFamily = family),
-    headlineSmall = headlineSmall.copy(fontFamily = family),
-    titleLarge = titleLarge.copy(fontFamily = family),
-    titleMedium = titleMedium.copy(fontFamily = family),
-    titleSmall = titleSmall.copy(fontFamily = family),
-    bodyLarge = bodyLarge.copy(fontFamily = family),
-    bodyMedium = bodyMedium.copy(fontFamily = family),
-    bodySmall = bodySmall.copy(fontFamily = family),
-    labelLarge = labelLarge.copy(fontFamily = family),
-    labelMedium = labelMedium.copy(fontFamily = family),
-    labelSmall = labelSmall.copy(fontFamily = family),
-)
-
-val SonataTypography = Typography(
-    displayLarge = TextStyle(fontWeight = FontWeight.W800, fontSize = 34.sp, letterSpacing = (-0.5).sp),
-    headlineLarge = TextStyle(fontWeight = FontWeight.W800, fontSize = 30.sp, letterSpacing = (-0.4).sp),
-    headlineMedium = TextStyle(fontWeight = FontWeight.W700, fontSize = 22.sp, letterSpacing = (-0.25).sp),
-    titleLarge = TextStyle(fontWeight = FontWeight.W700, fontSize = 20.sp, letterSpacing = (-0.2).sp),
-    titleMedium = TextStyle(fontWeight = FontWeight.W600, fontSize = 16.sp, letterSpacing = 0.05.sp),
-    bodyLarge = TextStyle(fontWeight = FontWeight.W400, fontSize = 16.sp, letterSpacing = 0.2.sp),
-    bodyMedium = TextStyle(fontWeight = FontWeight.W400, fontSize = 14.sp, letterSpacing = 0.3.sp),
-    labelMedium = TextStyle(fontWeight = FontWeight.W600, fontSize = 12.sp, letterSpacing = 0.25.sp),
-    labelSmall = TextStyle(fontWeight = FontWeight.W600, fontSize = 11.sp, letterSpacing = 0.3.sp),
-).withFamily(SonataAppFontFamily)
-
 @Composable
 fun SonataTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
@@ -420,7 +394,7 @@ fun SonataTheme(
         )
     }
     val typography = when (designTheme) {
-        DesignTheme.BASIC -> SonataTypography
+        DesignTheme.BASIC -> SonataSignatureTypography
         DesignTheme.CRIMSON_RELIQUARY -> CrimsonReliquaryTypography
         DesignTheme.MATERIAL_3 -> Material3ExpressiveTypography
     }
@@ -578,8 +552,18 @@ fun rememberArtworkRequest(
     placeholderKey: String? = null,
 ): ImageRequest? {
     val context = LocalPlatformContext.current
-    return remember(context, url, widthPx, heightPx, placeholderKey) {
-        val clean = url?.trim()?.takeIf { SonataThumbnailInterceptor.isUsableArtworkUrl(it) }
+    val effectiveUrl by remember(url, widthPx, heightPx) {
+        derivedStateOf {
+            // Read revision so rows update when another surface resolves a fallback cover;
+            // derivedStateOf suppresses recomposition when this row's URL is unchanged.
+            @Suppress("UNUSED_VARIABLE")
+            val rev = SonataThumbnailInterceptor.resolvedCoverRevision.intValue
+            val override = SonataThumbnailInterceptor.resolvedOverrideFor(url)
+            if (override != null) override.artworkAt(maxOf(widthPx, heightPx)) ?: override else url
+        }
+    }
+    return remember(context, effectiveUrl, widthPx, heightPx, placeholderKey) {
+        val clean = effectiveUrl?.trim()?.takeIf { SonataThumbnailInterceptor.isUsableArtworkUrl(it) }
             ?: return@remember null
         ImageRequest.Builder(context)
             .data(clean)

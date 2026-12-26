@@ -158,7 +158,7 @@ fun ExtensionVerificationDialog(
             delay(pollMs)
             if (capturedOnce.get() || webViewDestroyed.get() || wv !== activeWebView) break
             if (!sameExtensionAuthOrigin(wv.url.orEmpty(), authUrl)) continue
-            runCatching {
+            dev.sonata.android.data.runCatchingUnit {
                 wv.evaluateJavascript(GRANT_DOM_PROBE_JS) { raw ->
                     if (webViewDestroyed.get() || wv !== activeWebView) return@evaluateJavascript
                     val cleaned = raw

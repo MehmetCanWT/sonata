@@ -2,6 +2,8 @@
  * Redesigned vertical signal-path Audio Pipeline ("Ses Hattı") modal, plus Sleep Timer
  * and Audio Controls sheets for Sonata Android.
  */
+@file:Suppress("DEPRECATION") // Preserve stable Compose/Media3/Android API signatures
+
 package dev.sonata.android.ui.player
 
 import android.media.AudioManager

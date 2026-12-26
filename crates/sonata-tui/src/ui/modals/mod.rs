@@ -279,6 +279,18 @@ pub(crate) fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         ActiveModal::Equalizer { selected_band } => {
             audio::render_equalizer(frame, area, app, *selected_band)
         }
+        ActiveModal::PersonalMixes {
+            selected,
+            open_mix_idx,
+            track_cursor,
+        } => general::render_personal_mixes(
+            frame,
+            area,
+            app,
+            *selected,
+            *open_mix_idx,
+            *track_cursor,
+        ),
         ActiveModal::AudioPipeline => audio::render_audio_pipeline(frame, area, app),
         ActiveModal::Help => general::render_help(frame, area, app),
     }

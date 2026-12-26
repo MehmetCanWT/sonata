@@ -682,7 +682,15 @@ impl RenderOnce for Card {
                     .child(leading)
                     .child(control);
                 match tile {
-                    Some(_) => cover.into_any_element(),
+                    Some(_) => cover
+                        .rounded(corner)
+                        .border_1()
+                        .border_color(if playing {
+                            theme.primary.opacity(0.85)
+                        } else {
+                            theme.border.opacity(0.45)
+                        })
+                        .into_any_element(),
                     // The scrim fills the cover, so the cover is what takes the press: it keeps
                     // the press and the click from reaching the card, and shrinks as a whole,
                     // artwork and scrim together, the way a button does. What the click starts

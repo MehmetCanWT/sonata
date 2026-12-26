@@ -37,9 +37,9 @@
 
 <h2 id="showcase">Showcase</h2>
 
-<img src="assets/readme/three-themes.png" alt="Sonata Android — Material 3 Expressive, Basic OLED, and Crimson Reliquary Themes" width="100%" />
+<img src="assets/readme/three-themes.png" alt="Sonata Android — Material 3 Expressive, Sonata Obsidian (Basic), and Crimson Reliquary Themes" width="100%" />
 
-<sub><strong>Three Android Design Systems</strong> — Material 3 Expressive · Basic OLED · Crimson Reliquary (System, Light &amp; True-Black Dark)</sub>
+<sub><strong>Three Android Design Systems</strong> — Material 3 Expressive · Sonata Obsidian (Basic) · Crimson Reliquary (System, Light &amp; True-Black Dark)</sub>
 
 <br/><br/>
 
@@ -49,23 +49,23 @@
 
 <br/><br/>
 
-<img src="assets/readme/mobile-experience.png" alt="Sonata Material 3 Home, Explore, Synced Lyrics, and Basic OLED Home" width="100%" />
+<img src="assets/readme/mobile-experience.png" alt="Sonata Material 3 Home, Explore, Synced Lyrics, and Now Playing" width="100%" />
 
-<sub><strong>Mobile Experience</strong> — Multi-Source Home · Mood &amp; Radio Discovery · 60 FPS Word-Synced Lyrics · Pure Black OLED</sub>
+<sub><strong>Mobile Experience</strong> — Material 3 Home · Explore Discovery · 60 FPS Word-Synced Lyrics · Dynamic Now Playing</sub>
 
 <br/><br/>
 
 <table>
   <tr>
     <th width="50%">Desktop GUI (<code>sonata-desktop</code> — Linux · macOS · Windows)</th>
-    <th width="50%">Terminal Client (<code>sonata</code> — Linux · macOS)</th>
+    <th width="50%">Terminal TUI (<code>sonata</code> — Linux · macOS)</th>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="assets/hyprland-glass-desktop.png" alt="Sonata Cross-Platform Desktop GUI" width="100%" />
+      <img src="assets/desktop-app.png" alt="Sonata Cross-Platform Desktop GUI" width="100%" />
     </td>
     <td align="center" width="50%">
-      <img src="assets/hyprland-glass.png" alt="Sonata Ratatui Terminal TUI" width="100%" />
+      <img src="assets/terminal-tui.png" alt="Sonata Terminal TUI" width="100%" />
     </td>
   </tr>
 </table>
@@ -190,9 +190,6 @@ All project documentation, policies, changelogs, and architecture records live i
 | [Cross-Platform Guide](docs/cross-platform.md) | Feature matrix across Android, Desktop (`sonata-desktop`), and Terminal (`sonata`) |
 | [Architecture](docs/architecture.md) | Workspace crate boundaries, UniFFI bridge & playback session internals |
 | [How It Works](docs/how-it-works.md) | Streaming pipeline, cipher resolution, caching, and DSP flow |
-| [Codebase Analysis](docs/codebase-analysis.md) | Repository layout, module ownership, and maintenance conventions |
-| [Android Research](docs/android-research.md) | Android audio pipeline, Compose performance, and Wear OS notes |
-| [Architecture Decision Records](docs/adr/0002-core-runtime-android-boundary.md) | [ADR-0001 Baseline](docs/adr/0001-baseline.md) · [ADR-0002 Core/Runtime/Android Boundary](docs/adr/0002-core-runtime-android-boundary.md) |
 | [Flatpak & Flathub](docs/flathub.md) | `dev.sonata.Desktop` sandbox permissions, offline `cargo-sources.json` & validation |
 | [Active User Counter Worker](docs/active-users-worker.md) | Self-hostable Cloudflare Worker + D1 schema (`PRIMARY KEY (device_hash)`) |
 | [Privacy Policy](docs/PRIVACY.md) | Local-only storage, opt-out active user counter, and zero ad/analytics SDK guarantee |

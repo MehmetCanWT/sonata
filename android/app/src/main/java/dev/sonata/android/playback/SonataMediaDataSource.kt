@@ -184,7 +184,9 @@ fun computeReplayGainLinearGain(
  */
 @OptIn(UnstableApi::class)
 internal object MediaPipelineStore {
-    private const val EXO_CACHE_BYTES = 512L * 1024L * 1024L
+    private const val MIN_EXO_CACHE_BYTES = 256L * 1024L * 1024L
+    private const val DEFAULT_EXO_CACHE_BYTES = 512L * 1024L * 1024L
+    private const val MAX_EXO_CACHE_BYTES = 2048L * 1024L * 1024L
     internal const val LOSSLESS_PREWARM_MAX_BYTES = 3L * 1024L * 1024L
     internal const val LOSSY_PREWARM_MAX_BYTES = 2L * 1024L * 1024L
     internal const val PREWARM_SKIP_THRESHOLD_BYTES = 1536L * 1024L
@@ -259,12 +261,19 @@ internal object MediaPipelineStore {
     fun prewarmMaxBytesForBadge(badge: String): Long =
         if (isLosslessQualityBadge(badge)) LOSSLESS_PREWARM_MAX_BYTES else LOSSY_PREWARM_MAX_BYTES
 
+    @Volatile
+    private var maxExoCacheBytes: Long = DEFAULT_EXO_CACHE_BYTES
+
+    fun configureCacheMaxBytes(bytes: Long) {
+        maxExoCacheBytes = bytes.coerceIn(MIN_EXO_CACHE_BYTES, MAX_EXO_CACHE_BYTES)
+    }
+
     fun getOrCreateCache(context: Context): SimpleCache {
         sharedCache?.let { return it }
         return synchronized(this) {
             sharedCache ?: SimpleCache(
                 File(context.cacheDir, "exo_media").apply { mkdirs() },
-                LeastRecentlyUsedCacheEvictor(EXO_CACHE_BYTES),
+                LeastRecentlyUsedCacheEvictor(maxExoCacheBytes),
                 StandaloneDatabaseProvider(context.applicationContext),
             ).also { sharedCache = it }
         }
@@ -272,7 +281,7 @@ internal object MediaPipelineStore {
 
     fun evictCacheKey(cacheKey: String) {
         val active = sharedCache ?: return
-        runCatching { active.removeResource(cacheKey) }
+        dev.sonata.android.data.runCatchingUnit { active.removeResource(cacheKey) }
     }
 
     /**
@@ -288,7 +297,7 @@ internal object MediaPipelineStore {
         maxBytes: Long = LOSSY_PREWARM_MAX_BYTES,
     ) {
         if (!url.startsWith("http", ignoreCase = true) || cacheKey.isBlank() || maxBytes <= 0L) return
-        runCatching {
+        dev.sonata.android.data.runCatchingUnit {
             val cache = getOrCreateCache(context)
             val alreadyCached = cache.getCachedBytes(cacheKey, 0L, maxBytes)
             if (alreadyCached >= minOf(PREWARM_SKIP_THRESHOLD_BYTES, maxBytes)) return
@@ -323,7 +332,7 @@ internal object MediaPipelineStore {
         val active = sharedCache
         if (active != null) {
             active.keys.toList().forEach { key ->
-                runCatching { active.removeResource(key) }
+                dev.sonata.android.data.runCatchingUnit { active.removeResource(key) }
             }
         } else {
             File(context.cacheDir, "exo_media").deleteRecursively()
@@ -1030,7 +1039,7 @@ internal class ChunkedDataSource(
                 }
                 lastError = e
             }
-            runCatching { upstream.close() }
+            dev.sonata.android.data.runCatchingUnit { upstream.close() }
             try {
                 Thread.sleep(if (attempt == 0) 150L else 400L)
             } catch (ie: InterruptedException) {

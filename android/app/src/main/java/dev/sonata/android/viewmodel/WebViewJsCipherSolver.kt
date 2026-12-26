@@ -34,7 +34,7 @@ internal class WebViewJsCipherSolver(context: Context) : AndroidJsCipherSolver {
     private fun beginEvalOnMain(wv: WebView) {
         activeEvals += 1
         if (activeEvals == 1) {
-            runCatching {
+            dev.sonata.android.data.runCatchingUnit {
                 wv.onResume()
                 wv.resumeTimers()
             }
@@ -44,7 +44,7 @@ internal class WebViewJsCipherSolver(context: Context) : AndroidJsCipherSolver {
     private fun endEvalOnMain(wv: WebView) {
         activeEvals = (activeEvals - 1).coerceAtLeast(0)
         if (activeEvals == 0 && !disposed && webView === wv) {
-            runCatching {
+            dev.sonata.android.data.runCatchingUnit {
                 wv.onPause()
                 wv.pauseTimers()
             }
@@ -55,7 +55,7 @@ internal class WebViewJsCipherSolver(context: Context) : AndroidJsCipherSolver {
         val callbacks = pendingPageReadyCallbacks.toList()
         pendingPageReadyCallbacks.clear()
         for (cb in callbacks) {
-            runCatching { cb(ready) }
+            dev.sonata.android.data.runCatchingUnit { cb(ready) }
         }
     }
 
@@ -91,7 +91,7 @@ internal class WebViewJsCipherSolver(context: Context) : AndroidJsCipherSolver {
                             failedUntilElapsedMs = 0L
                             drainPageReadyCallbacks(false)
                         }
-                        runCatching { view?.destroy() }
+                        dev.sonata.android.data.runCatchingUnit { view?.destroy() }
                         return true
                     }
                 }
@@ -245,7 +245,7 @@ internal class WebViewJsCipherSolver(context: Context) : AndroidJsCipherSolver {
             webView = null
             loadedHash = null
             if (wv != null) {
-                runCatching {
+                dev.sonata.android.data.runCatchingUnit {
                     wv.webViewClient = WebViewClient()
                     wv.stopLoading()
                     wv.onPause()

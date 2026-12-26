@@ -15,8 +15,7 @@ use base64::Engine as _;
 use boa_engine::object::ObjectInitializer;
 use boa_engine::property::Attribute;
 use boa_engine::{
-    js_string, Context, JsArgs, JsError, JsNativeError, JsObject, JsResult, JsValue,
-    NativeFunction, Source,
+    js_string, Context, JsArgs, JsError, JsNativeError, JsObject, JsValue, NativeFunction, Source,
 };
 use hmac::{Hmac, Mac};
 use reqwest::Client;
@@ -1666,6 +1665,3 @@ pub fn load_extension_script(ext_dir: &Path) -> Result<String> {
     fs::read_to_string(&script_path)
         .with_context(|| format!("read extension script {}", script_path.display()))
 }
-
-#[allow(dead_code)]
-fn _assert_js_result(_: JsResult<JsValue>) {}

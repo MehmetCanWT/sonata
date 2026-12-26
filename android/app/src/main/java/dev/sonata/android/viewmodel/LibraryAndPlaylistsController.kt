@@ -1425,7 +1425,7 @@ internal class LibraryAndPlaylistsController(
             canonicalArtistSubscriptionKey(card.id).equals(key, ignoreCase = true) ||
                 card.id.equals(artistId.trim(), ignoreCase = true)
         }
-        val currentlySubscribed = (activeMatches && activePage?.isSubscribed == true) ||
+        val currentlySubscribed = (activeMatches && activePage.isSubscribed == true) ||
             key in currentSubs ||
             existingFollowedCard != null
         val nowSubscribed = !currentlySubscribed
@@ -2466,7 +2466,7 @@ internal class LibraryAndPlaylistsController(
 
             // Automatically save to the active streaming platform account (YTM, Tidal, Qobuz, Deezer)
             // whenever signed in and streamable tracks are present; otherwise save as Personal Playlist.
-            if (signedIn && engine != null && nonPersonalTracks.isNotEmpty()) {
+            if (signedIn && nonPersonalTracks.isNotEmpty()) {
                 _libraryState.update { it.copy(addToPlaylistStatus = s.creatingPlaylistStatus(cleanTitle), addToPlaylistStatusIsError = false) }
                 val resolvedTrackIds = resolvePlaylistTrackIds(engine, nonPersonalTracks)
                 if (resolvedTrackIds.isNotEmpty()) {
@@ -2999,7 +2999,7 @@ internal class LibraryAndPlaylistsController(
                 }
             }
             if (hasCover) {
-                val bytes = coverBytes!!
+                val bytes = coverBytes
                 val mime = mimeType?.takeIf { it.isNotBlank() } ?: "image/jpeg"
                 val coverRes = runSuspendCatching { engine.uploadPlaylistCover(cleanId, bytes, mime) }
                 if (coverRes.isFailure) {
@@ -3822,7 +3822,7 @@ internal class LibraryAndPlaylistsController(
                     }
                     _detailState.update { it.copy(artistLoading = false, artistPage = resolvedCachedArtist) }
                     statusMessageFlow.value = resolvedCachedArtist.name
-                    if (entry?.freshness == CacheFreshness.FRESH) {
+                    if (entry.freshness == CacheFreshness.FRESH) {
                         onPrefetchTracks(resolvedCachedArtist.popularTracks.take(2), 1_000L)
                         return@launch
                     }
@@ -3999,7 +3999,7 @@ internal class LibraryAndPlaylistsController(
                         it.title.equals(resolvedName, ignoreCase = true) || it.id == cleanBrowseId
                     }
                     if (metaAvatar == null && !matchedArtistCard?.thumbnailUrl.isNullOrBlank()) {
-                        metaAvatar = matchedArtistCard?.thumbnailUrl
+                        metaAvatar = matchedArtistCard.thumbnailUrl
                     }
                     collectedRelated.addAll(snap.artists.filterNot { it.title.equals(resolvedName, ignoreCase = true) })
                 }
@@ -4260,7 +4260,7 @@ internal class LibraryAndPlaylistsController(
         val hasCachedTracks = hasRamCache || storeSnap != null
         val fetchedAgeMs = SystemClock.elapsedRealtime() - (collectionFetchedAtMs[id] ?: 0L)
         if (hasCachedTracks) {
-            val cachedTracks = if (hasRamCache) cachedCollection!! else storeSnap!!.tracks
+            val cachedTracks = if (hasRamCache) cachedCollection else storeSnap!!.tracks
             if (!hasRamCache && storeSnap != null) {
                 putAutoPlaylistTracks(id, cachedTracks)
             }

@@ -28,6 +28,95 @@ pub fn http_client_builder() -> reqwest::ClientBuilder {
     builder
 }
 
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+const MAX_TRACKED_COOLDOWN_HOSTS: usize = 128;
+const MIN_COOLDOWN_SECS: u64 = 1;
+const MAX_COOLDOWN_SECS: u64 = 300;
+const MUSICBRAINZ_MIN_INTERVAL: Duration = Duration::from_secs(1);
+
+fn host_cooldowns() -> &'static Mutex<HashMap<String, Instant>> {
+    static MAP: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn musicbrainz_pacer() -> &'static tokio::sync::Mutex<Option<Instant>> {
+    static PACER: OnceLock<tokio::sync::Mutex<Option<Instant>>> = OnceLock::new();
+    PACER.get_or_init(|| tokio::sync::Mutex::new(None))
+}
+
+/// Parses a numeric `Retry-After` HTTP header value (seconds), clamped to `1..=300` seconds.
+pub fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let raw = headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim();
+    let secs = raw.parse::<u64>().ok()?;
+    Some(Duration::from_secs(
+        secs.clamp(MIN_COOLDOWN_SECS, MAX_COOLDOWN_SECS),
+    ))
+}
+
+/// Returns the remaining cooldown duration for `host`, if currently rate-limited.
+pub fn check_host_cooldown(host: &str) -> Option<Duration> {
+    let key = host.trim().to_ascii_lowercase();
+    if key.is_empty() {
+        return None;
+    }
+    let mut map = host_cooldowns().lock().unwrap_or_else(|e| e.into_inner());
+    let until = map.get(&key).copied()?;
+    let now = Instant::now();
+    if now < until {
+        Some(until.duration_since(now))
+    } else {
+        map.remove(&key);
+        None
+    }
+}
+
+/// Records a bounded (`1..=300s`) rate-limit cooldown for `host`.
+pub fn record_host_cooldown(host: &str, duration: Duration) {
+    let key = host.trim().to_ascii_lowercase();
+    if key.is_empty() {
+        return;
+    }
+    let clamped = duration.clamp(
+        Duration::from_secs(MIN_COOLDOWN_SECS),
+        Duration::from_secs(MAX_COOLDOWN_SECS),
+    );
+    let now = Instant::now();
+    let until = now + clamped;
+    let mut map = host_cooldowns().lock().unwrap_or_else(|e| e.into_inner());
+    if map.len() >= MAX_TRACKED_COOLDOWN_HOSTS && !map.contains_key(&key) {
+        map.retain(|_, exp| *exp > now);
+        if map.len() >= MAX_TRACKED_COOLDOWN_HOSTS {
+            if let Some(oldest) = map
+                .iter()
+                .min_by_key(|(_, exp)| **exp)
+                .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest);
+            }
+        }
+    }
+    map.insert(key, until);
+}
+
+/// Enforces MusicBrainz's 1 request/second pacing across all callers (discovery & cover lookup).
+pub async fn pace_musicbrainz_request() {
+    let mut last = musicbrainz_pacer().lock().await;
+    if let Some(prev) = *last {
+        let elapsed = prev.elapsed();
+        if elapsed < MUSICBRAINZ_MIN_INTERVAL {
+            tokio::time::sleep(MUSICBRAINZ_MIN_INTERVAL - elapsed).await;
+        }
+    }
+    *last = Some(Instant::now());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -37,5 +126,31 @@ mod tests {
         assert!(http_client_builder().build().is_ok());
         #[cfg(target_os = "android")]
         assert!(android_root_certs().len() > 100);
+    }
+
+    #[test]
+    fn parse_retry_after_clamps_and_rejects_invalid() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        assert_eq!(parse_retry_after(&headers), None);
+        headers.insert(reqwest::header::RETRY_AFTER, "0".parse().unwrap());
+        assert_eq!(parse_retry_after(&headers), Some(Duration::from_secs(1)));
+        headers.insert(reqwest::header::RETRY_AFTER, "42".parse().unwrap());
+        assert_eq!(parse_retry_after(&headers), Some(Duration::from_secs(42)));
+        headers.insert(reqwest::header::RETRY_AFTER, "9999".parse().unwrap());
+        assert_eq!(parse_retry_after(&headers), Some(Duration::from_secs(300)));
+        headers.insert(
+            reqwest::header::RETRY_AFTER,
+            "Wed, 21 Oct 2015 07:28:00 GMT".parse().unwrap(),
+        );
+        assert_eq!(parse_retry_after(&headers), None);
+    }
+
+    #[test]
+    fn host_cooldown_records_checks_and_normalizes_case() {
+        let host = "Cooldown-Unit-Test.example";
+        record_host_cooldown(host, Duration::from_secs(2));
+        let rem = check_host_cooldown("cooldown-unit-test.example");
+        assert!(rem.is_some());
+        assert!(rem.unwrap() <= Duration::from_secs(2));
     }
 }

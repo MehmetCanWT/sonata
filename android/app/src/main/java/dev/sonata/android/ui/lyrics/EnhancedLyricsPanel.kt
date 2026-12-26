@@ -7,6 +7,8 @@
  * - On-demand secondary translation & romanization lines via LyricsTranslator
  * - Clean minimal Translate control pill inside Lyrics view
  */
+@file:Suppress("DEPRECATION") // Preserve stable Compose/Media3/Android API signatures
+
 package dev.sonata.android.ui.lyrics
 
 import androidx.compose.animation.AnimatedVisibility

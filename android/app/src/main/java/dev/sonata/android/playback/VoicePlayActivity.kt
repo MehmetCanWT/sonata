@@ -43,7 +43,7 @@ class VoicePlayActivity : Activity() {
                         if (isPlaying) controller.release()
                     }
                 })
-                Handler(app.mainLooper).postDelayed({ runCatching { controller.release() } }, 20_000L)
+                Handler(app.mainLooper).postDelayed({ dev.sonata.android.data.runCatchingUnit { controller.release() } }, 20_000L)
             },
             ContextCompat.getMainExecutor(app),
         )

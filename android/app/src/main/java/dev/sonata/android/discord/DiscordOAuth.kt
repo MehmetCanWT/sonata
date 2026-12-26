@@ -191,7 +191,7 @@ object DiscordOAuth {
             .post(formBody)
             .build()
         httpClient.newCall(request).execute().use { response ->
-            val raw = response.body?.string().orEmpty()
+            val raw = response.body.string().orEmpty()
             if (!response.isSuccessful) {
                 val safe = DiscordApplication.redactSensitiveText(raw.replace('\n', ' ').take(200))
                 Log.w(TAG, "Discord OAuth2 $grantType failed HTTP ${response.code}: $safe")

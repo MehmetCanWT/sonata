@@ -119,7 +119,7 @@ impl HomeView {
     /// and its picks after them, a skeleton while they are on their way.
     fn quick_picks(&mut self, width: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let items = self.home.read(cx).quick_picks();
-        let shape = Shape::new(width, items.len());
+        let shape = Shape::deep(width, items.len(), 4);
         let pages = shape.pages;
         let page = self.quick_picks.fit(shape.columns, shape.pages);
         let opened = items.clone();
@@ -128,6 +128,7 @@ impl HomeView {
         Picks::mixed("quick-picks", items, self.playback.clone(), width, page)
             .title("home-quick-picks")
             .vacancy("home-quick-picks-empty")
+            .rows(4)
             .loading(self.home.read(cx).is_loading(cx))
             .on_previous(cx.listener(|this, _, _, cx| {
                 this.quick_picks.page = this.quick_picks.page.saturating_sub(1);
@@ -218,7 +219,10 @@ impl Render for HomeView {
                 || home.mixes_loading()
                 || home.discovery_sync_inflight()
         };
-        let mixes_section = show_mixes.then(|| mixes::render_section(self, available, cx));
+        let greeting_key = self.home.read(cx).greeting_key();
+        let eyebrow_text = i18n::translate(greeting_key);
+        let masthead_actions = show_mixes.then(|| mixes::render_header_actions(self, cx));
+        let mixes_section = show_mixes.then(|| mixes::render_section(self, available, window, cx));
         let sections = self.home.read(cx).sections();
         let feeding = self.home.read(cx).is_feeding();
         let width = self.width.get();
@@ -239,6 +243,35 @@ impl Render for HomeView {
                     .flex()
                     .flex_col()
                     .gap_8()
+                    .child(
+                        div()
+                            .flex()
+                            .items_end()
+                            .justify_between()
+                            .gap_4()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_size(cx.theme().text(ui::Text::Tiny))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(cx.theme().primary)
+                                            .child(eyebrow_text),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(cx.theme().text(ui::Text::Display))
+                                            .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                                            .text_color(cx.theme().foreground)
+                                            .child(t!("nav-home")),
+                                    ),
+                            )
+                            .when_some(masthead_actions, |this, actions| this.child(actions)),
+                    )
                     .when_some(mixes_section, |this, section| this.child(section))
                     .child(ui::held("home-quick-picks", picks))
                     .children(shelves),

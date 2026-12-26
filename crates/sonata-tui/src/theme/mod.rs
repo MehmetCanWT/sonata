@@ -119,7 +119,7 @@ pub(crate) fn parse_color(input: &str) -> Option<RgbColor> {
 
 impl Default for Theme {
     fn default() -> Self {
-        Self::catppuccin_mocha()
+        Self::sonata_obsidian()
     }
 }
 
@@ -127,6 +127,8 @@ impl Theme {
     /// Built-in terminal themes tailored for `sonata` (TUI).
     pub(crate) fn tui_builtins() -> Vec<Self> {
         vec![
+            Self::sonata_obsidian(),
+            Self::sonata_daylight(),
             Self::catppuccin_mocha(),
             Self::ghostty_dark(),
             Self::tokyo_night(),
@@ -148,7 +150,7 @@ impl Theme {
     pub(crate) fn from_toml_str(name: String, content: &str) -> Option<Self> {
         let parsed: ThemeFile = toml::from_str(content).ok()?;
         let raw = parsed.colors.unwrap_or_default();
-        let base = Self::catppuccin_mocha();
+        let base = Self::sonata_obsidian();
         let pick = |opt: Option<String>, fallback: RgbColor| -> RgbColor {
             opt.and_then(|s| parse_color(&s)).unwrap_or(fallback)
         };
@@ -245,7 +247,7 @@ mod tests {
         assert_eq!(theme.bg, RgbColor::Rgb(0, 0, 0));
         assert_eq!(theme.accent, RgbColor::Rgb(0xff, 0x55, 0x00));
         assert_eq!(theme.lyrics_active, RgbColor::Rgb(0x00, 0xff, 0xaa));
-        assert_eq!(theme.fg, Theme::catppuccin_mocha().fg);
+        assert_eq!(theme.fg, Theme::sonata_obsidian().fg);
     }
 
     #[test]
@@ -271,8 +273,10 @@ mod tests {
             .into_iter()
             .map(|theme| theme.name)
             .collect();
+        assert_eq!(tui_names[0], "Sonata Obsidian");
+        assert_eq!(tui_names[1], "Sonata Daylight");
         assert!(tui_names.contains(&"Catppuccin Mocha".to_string()));
         assert!(tui_names.contains(&"Tokyo Night".to_string()));
-        assert_eq!(tui_names.len(), 6);
+        assert_eq!(tui_names.len(), 8);
     }
 }

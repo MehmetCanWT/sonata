@@ -5,6 +5,7 @@ import dev.sonata.android.data.CollectionDetailCacheSnapshot
 import dev.sonata.android.data.HomeSwrSnapshot
 import dev.sonata.android.data.InFlightCoalescer
 import dev.sonata.android.data.InMemoryPageCacheBackend
+import dev.sonata.android.data.PageCacheBackend
 import dev.sonata.android.data.PageCacheCodecs
 import dev.sonata.android.data.PageCacheKind
 import dev.sonata.android.data.PageCacheStore
@@ -167,6 +168,7 @@ class PageCacheStoreTest {
             clockMs = { clock.get() },
             l1MaxEntries = 4,
             maxTotalBytes = 10_000L,
+            touchThrottleMs = 0L,
         )
 
         // HOME maxEntries is 12: insert 15 entries while touching k1 so k2 is evicted first.
@@ -198,6 +200,7 @@ class PageCacheStoreTest {
             clockMs = { clock.get() },
             l1MaxEntries = 8,
             maxTotalBytes = 100L,
+            touchThrottleMs = 0L,
         )
         val payload40 = "a".repeat(40)
         clock.set(100L)
@@ -324,5 +327,37 @@ class PageCacheStoreTest {
             listTitle = "Results for synthwave",
         )
         assertEquals(search, PageCacheCodecs.decodeSearchSnapshot(PageCacheCodecs.encodeSearchSnapshot(search)))
+    }
+
+    @Test
+    fun `touch updates are throttled within touchThrottleMs window`() {
+        val touchCount = AtomicInteger(0)
+        val inner = InMemoryPageCacheBackend()
+        val countingBackend = object : PageCacheBackend by inner {
+            override fun touch(key: String, nowMs: Long) {
+                touchCount.incrementAndGet()
+                inner.touch(key, nowMs)
+            }
+        }
+        val clock = AtomicLong(1_000L)
+        val store = PageCacheStore(
+            backend = countingBackend,
+            clockMs = { clock.get() },
+            touchThrottleMs = 60_000L,
+        )
+        val key = PageCacheStore.buildKey("ytm", true, "en", PageCacheKind.HOME)
+        store.put(key, PageCacheKind.HOME, "ytm", "payload")
+
+        clock.set(5_000L)
+        assertNotNull(store.get(key, PageCacheKind.HOME))
+        assertEquals(0, touchCount.get())
+
+        clock.set(61_000L)
+        assertNotNull(store.get(key, PageCacheKind.HOME))
+        assertEquals(1, touchCount.get())
+
+        clock.set(70_000L)
+        assertNotNull(store.get(key, PageCacheKind.HOME))
+        assertEquals(1, touchCount.get())
     }
 }

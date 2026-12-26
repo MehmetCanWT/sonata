@@ -289,6 +289,41 @@ pub fn write_date(path: &Path, value: &str) -> Result<()> {
     update(path, |tag| set_date(tag, value))
 }
 
+/// Replaces or removes the front cover picture embedded in `path`.
+pub fn write_cover(path: &Path, image_bytes: Option<&[u8]>) -> Result<()> {
+    use lofty::picture::{MimeType, Picture, PictureType};
+
+    let picture = match image_bytes {
+        Some(bytes) if !bytes.is_empty() => {
+            let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+                MimeType::Png
+            } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+                MimeType::from_str("image/webp")
+            } else {
+                MimeType::Jpeg
+            };
+            Some(
+                Picture::unchecked(bytes.to_vec())
+                    .pic_type(PictureType::CoverFront)
+                    .mime_type(mime)
+                    .build(),
+            )
+        }
+        _ => None,
+    };
+
+    update(path, |tag| {
+        tag.remove_picture_type(PictureType::CoverFront);
+        if let Some(ref pic) = picture {
+            tag.push_picture(pic.clone());
+        } else {
+            while !tag.pictures().is_empty() {
+                tag.remove_picture(0);
+            }
+        }
+    })
+}
+
 /// Runs `write` on the file at `path`. With `keep_dates` the file gets back the access and
 /// modification times it had before, so its date added in the library stays where it was.
 pub fn rewrite(

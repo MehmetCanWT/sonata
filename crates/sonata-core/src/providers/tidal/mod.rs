@@ -309,6 +309,7 @@ pub(crate) async fn parse_tidal_json_response(
 ) -> Result<Value> {
     let status = resp.status();
     if !status.is_success() {
+        let retry_after = crate::http::parse_retry_after(resp.headers());
         let body = read_response_bytes_limited(resp, 8192, "tidal")
             .await
             .unwrap_or_default();
@@ -317,7 +318,13 @@ pub(crate) async fn parse_tidal_json_response(
             return Err(CoreError::auth_required("Tidal session expired; sign in again").into());
         }
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            return Err(CoreError::rate_limited(None, "HTTP 429 from Tidal").into());
+            let cooldown = retry_after.unwrap_or(std::time::Duration::from_secs(10));
+            crate::http::record_host_cooldown("api.tidal.com", cooldown);
+            return Err(CoreError::rate_limited(
+                retry_after.or(Some(cooldown)),
+                "HTTP 429 from Tidal",
+            )
+            .into());
         }
         return Err(anyhow!("Tidal GET {path} failed ({status}): {text}"));
     }

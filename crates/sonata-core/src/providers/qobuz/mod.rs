@@ -199,6 +199,7 @@ pub(crate) async fn parse_qobuz_json_response(
 ) -> Result<Value> {
     let status = resp.status();
     if !status.is_success() {
+        let retry_after = crate::http::parse_retry_after(resp.headers());
         let body = read_response_bytes_limited(resp, 8192, "qobuz")
             .await
             .unwrap_or_default();
@@ -207,7 +208,13 @@ pub(crate) async fn parse_qobuz_json_response(
             return Err(CoreError::auth_required("Qobuz session expired; sign in again").into());
         }
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            return Err(CoreError::rate_limited(None, "HTTP 429 from Qobuz").into());
+            let cooldown = retry_after.unwrap_or(std::time::Duration::from_secs(10));
+            crate::http::record_host_cooldown("www.qobuz.com", cooldown);
+            return Err(CoreError::rate_limited(
+                retry_after.or(Some(cooldown)),
+                "HTTP 429 from Qobuz",
+            )
+            .into());
         }
         return Err(anyhow!("Qobuz {path} failed ({status}): {text}"));
     }

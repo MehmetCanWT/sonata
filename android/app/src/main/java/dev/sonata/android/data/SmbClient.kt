@@ -190,7 +190,7 @@ object SmbClient {
 
     fun initCacheDir(baseCacheDir: File) {
         val dir = File(baseCacheDir, "smb_art")
-        runCatching { dir.mkdirs() }
+        dev.sonata.android.data.runCatchingUnit { dir.mkdirs() }
         smbArtCacheDir = dir
     }
 
@@ -225,7 +225,7 @@ object SmbClient {
             val it = map.keys.iterator()
             var removed = 0
             while (it.hasNext() && removed < evictCount) {
-                it.next()
+                val _ = it.next()
                 it.remove()
                 removed++
             }
@@ -235,7 +235,7 @@ object SmbClient {
 
     fun clearArtworkCache() {
         smbArtCacheDir?.listFiles()?.forEach { file ->
-            runCatching { file.delete() }
+            dev.sonata.android.data.runCatchingUnit { file.delete() }
         }
     }
 
@@ -424,10 +424,10 @@ object SmbClient {
         val share: DiskShare,
     ) {
         fun closeQuietly() {
-            runCatching { share.close() }
-            runCatching { session.close() }
-            runCatching { connection.close() }
-            runCatching { client.close() }
+            dev.sonata.android.data.runCatchingUnit { share.close() }
+            dev.sonata.android.data.runCatchingUnit { session.close() }
+            dev.sonata.android.data.runCatchingUnit { connection.close() }
+            dev.sonata.android.data.runCatchingUnit { client.close() }
         }
     }
 
@@ -465,10 +465,10 @@ object SmbClient {
                 share = diskShare,
             )
         } catch (err: Throwable) {
-            runCatching { diskShare?.close() }
-            runCatching { session?.close() }
-            runCatching { connection?.close() }
-            runCatching { client.close() }
+            dev.sonata.android.data.runCatchingUnit { diskShare?.close() }
+            dev.sonata.android.data.runCatchingUnit { session?.close() }
+            dev.sonata.android.data.runCatchingUnit { connection?.close() }
+            dev.sonata.android.data.runCatchingUnit { client.close() }
             throw err
         }
     }
@@ -565,7 +565,7 @@ object SmbClient {
                         sampleNote = "${totalRead / 1024} KB sampled from ${sampleRel.substringAfterLast('/')}",
                     )
                 } finally {
-                    runCatching { smbFile.close() }
+                    dev.sonata.android.data.runCatchingUnit { smbFile.close() }
                 }
             }
         }.getOrElse { err ->
@@ -1086,14 +1086,14 @@ object SmbClient {
             }
             return out.toByteArray()
         } finally {
-            runCatching { smbFile.close() }
+            dev.sonata.android.data.runCatchingUnit { smbFile.close() }
         }
     }
 
     private fun cacheArtworkBytes(cacheKey: String, ext: String, bytes: ByteArray): String? {
         if (bytes.isEmpty()) return null
         val dir = smbArtCacheDir ?: return null
-        runCatching { if (!dir.exists()) dir.mkdirs() }
+        dev.sonata.android.data.runCatchingUnit { if (!dir.exists()) dir.mkdirs() }
         val digest = MessageDigest.getInstance("SHA-256")
             .digest(cacheKey.toByteArray(StandardCharsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
@@ -1362,7 +1362,7 @@ object SmbClient {
                 length = totalBytes,
             )
         } catch (err: Throwable) {
-            runCatching { smbFile?.close() }
+            dev.sonata.android.data.runCatchingUnit { smbFile?.close() }
             conn.closeQuietly()
             throw err
         }
@@ -1382,11 +1382,11 @@ object SmbClient {
         val length: Long,
     ) : AutoCloseable {
         override fun close() {
-            runCatching { file.close() }
-            runCatching { share.close() }
-            runCatching { session.close() }
-            runCatching { connection.close() }
-            runCatching { client.close() }
+            dev.sonata.android.data.runCatchingUnit { file.close() }
+            dev.sonata.android.data.runCatchingUnit { share.close() }
+            dev.sonata.android.data.runCatchingUnit { session.close() }
+            dev.sonata.android.data.runCatchingUnit { connection.close() }
+            dev.sonata.android.data.runCatchingUnit { client.close() }
         }
     }
 }

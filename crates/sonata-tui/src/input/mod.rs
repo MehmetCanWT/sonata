@@ -118,6 +118,10 @@ pub(crate) fn handle_key(app: &mut App, key: KeyEvent) {
             settings::handle_equalizer_key(app, key);
             return;
         }
+        ActiveModal::PersonalMixes { .. } => {
+            library_modals::handle_personal_mixes_key(app, key);
+            return;
+        }
         ActiveModal::AudioPipeline => {
             settings::handle_audio_pipeline_key(app, key);
             return;

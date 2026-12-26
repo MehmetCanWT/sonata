@@ -117,10 +117,10 @@ pub(crate) fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let block = Block::default()
         .title(sidebar_title)
         .title_style(title_style)
-        .title_alignment(Alignment::Center)
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .padding(Padding::horizontal(1))
+        .title_alignment(Alignment::Left)
+        .borders(Borders::LEFT)
+        .border_type(BorderType::Plain)
+        .padding(Padding::new(1, 1, 1, 0))
         .border_style(Style::default().fg(border_color))
         .style(Style::default().bg(app.theme.surface).fg(app.theme.fg));
 
@@ -130,7 +130,11 @@ pub(crate) fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let sources = app.active_library_sources();
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(1)])
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(1),
+        ])
         .split(inner);
 
     let mut tab_spans = Vec::new();
@@ -144,10 +148,10 @@ pub(crate) fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         let label = app.library_source_label(*src);
         let active = *src == app.active_source;
         let span = Span::styled(
-            format!("[{label}]"),
+            format!(" {label} "),
             if active {
                 Style::default()
-                    .fg(app.theme.highlight_fg)
+                    .fg(app.theme.bg)
                     .bg(app.theme.accent)
                     .add_modifier(Modifier::BOLD)
             } else {
@@ -179,11 +183,17 @@ pub(crate) fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         Paragraph::new(Line::from(tab_spans)).style(Style::default().bg(app.theme.surface)),
         chunks[0],
     );
+    frame.render_widget(
+        Paragraph::new("─".repeat(chunks[1].width as usize))
+            .style(Style::default().fg(app.theme.border).bg(app.theme.surface)),
+        chunks[1],
+    );
 
-    app.ui_rects.sidebar_inner = chunks[1];
+    app.ui_rects.sidebar_inner = chunks[2];
 
     let list = List::new(items)
         .style(Style::default().bg(app.theme.surface).fg(app.theme.fg))
+        .highlight_symbol("▎ ")
         .highlight_style(
             Style::default()
                 .bg(app.theme.highlight_bg)
@@ -192,5 +202,5 @@ pub(crate) fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         );
 
     app.sidebar_state.select(Some(app.sidebar_idx));
-    frame.render_stateful_widget(list, chunks[1], &mut app.sidebar_state);
+    frame.render_stateful_widget(list, chunks[2], &mut app.sidebar_state);
 }

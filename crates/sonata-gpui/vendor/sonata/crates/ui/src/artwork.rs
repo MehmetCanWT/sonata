@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 const FILE_PREFIX: &str = "file://";
+const ASSET_PREFIX: &str = "asset://";
 
 const FALLBACK_ICON: &str = "icons/music.svg";
 /// How much of a veiled cover its glyph spans, and the least it may be.
@@ -1139,9 +1140,12 @@ fn near(held: u32, edge: u32) -> bool {
 
 pub(crate) fn resource(url: impl Into<SharedString>) -> Resource {
     let url = url.into();
-    match url.strip_prefix(FILE_PREFIX) {
-        Some(path) => Resource::Path(Arc::from(Path::new(path))),
-        None => Resource::Uri(SharedUri::from(url)),
+    if let Some(path) = url.strip_prefix(FILE_PREFIX) {
+        Resource::Path(Arc::from(Path::new(path)))
+    } else if let Some(path) = url.strip_prefix(ASSET_PREFIX) {
+        Resource::Embedded(SharedString::from(path.to_owned()))
+    } else {
+        Resource::Uri(SharedUri::from(url))
     }
 }
 
@@ -1851,6 +1855,22 @@ mod tests {
 
     /// A blur the cache gave up on in a clear, landing after a new one for the same cover
     /// started, neither stores its copy nor takes the new job's place.
+    #[test]
+    fn resource_parses_file_asset_and_uri_schemes() {
+        assert!(matches!(
+            resource("file:///tmp/cover.png"),
+            Resource::Path(_)
+        ));
+        assert!(matches!(
+            resource("asset://mixes/mix_cover_on_repeat_tr.webp"),
+            Resource::Embedded(ref path) if path.as_ref() == "mixes/mix_cover_on_repeat_tr.webp"
+        ));
+        assert!(matches!(
+            resource("https://example.com/cover.jpg"),
+            Resource::Uri(_)
+        ));
+    }
+
     #[test]
     fn a_blur_given_up_in_a_clear_leaves_the_next_one_alone() {
         let key: ArtworkKey = (Resource::Path(Arc::from(Path::new("/cover.png"))), 64);

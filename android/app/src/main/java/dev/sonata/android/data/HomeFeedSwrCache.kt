@@ -49,13 +49,13 @@ internal object HomeFeedSwrCache {
         val dir = cacheDir ?: return
         synchronized(fileLock) {
             for (key in listOf("ytm", "tidal", "qobuz", "deezer")) {
-                runCatching { homeCacheFile(dir, key).delete() }
-                runCatching { File(dir, "${HOME_CACHE_FILE_PREFIX}_$key.json.tmp").delete() }
+                dev.sonata.android.data.runCatchingUnit { homeCacheFile(dir, key).delete() }
+                dev.sonata.android.data.runCatchingUnit { File(dir, "${HOME_CACHE_FILE_PREFIX}_$key.json.tmp").delete() }
             }
-            runCatching { File(dir, "sonata_home_swr.json").delete() }
-            runCatching { File(dir, "sonata_home_swr.json.tmp").delete() }
-            runCatching { File(dir, ARTIST_CACHE_FILE).delete() }
-            runCatching { File(dir, "$ARTIST_CACHE_FILE.tmp").delete() }
+            dev.sonata.android.data.runCatchingUnit { File(dir, "sonata_home_swr.json").delete() }
+            dev.sonata.android.data.runCatchingUnit { File(dir, "sonata_home_swr.json.tmp").delete() }
+            dev.sonata.android.data.runCatchingUnit { File(dir, ARTIST_CACHE_FILE).delete() }
+            dev.sonata.android.data.runCatchingUnit { File(dir, "$ARTIST_CACHE_FILE.tmp").delete() }
         }
     }
 
@@ -171,12 +171,12 @@ internal object HomeFeedSwrCache {
         val dir = cacheDir ?: return
         synchronized(fileLock) {
             if (providerKey != null) {
-                runCatching { homeCacheFile(dir, providerKey).delete() }
+                dev.sonata.android.data.runCatchingUnit { homeCacheFile(dir, providerKey).delete() }
             } else {
                 for (key in listOf("ytm", "tidal", "qobuz", "deezer")) {
-                    runCatching { homeCacheFile(dir, key).delete() }
+                    dev.sonata.android.data.runCatchingUnit { homeCacheFile(dir, key).delete() }
                 }
-                runCatching { File(dir, "sonata_home_swr.json").delete() }
+                dev.sonata.android.data.runCatchingUnit { File(dir, "sonata_home_swr.json").delete() }
             }
         }
     }
@@ -239,7 +239,7 @@ internal object HomeFeedSwrCache {
         val now = System.currentTimeMillis()
         val encodedPage = encodeArtistPage(page)
         synchronized(fileLock) {
-            runCatching {
+            dev.sonata.android.data.runCatchingUnit {
                 val file = File(dir, ARTIST_CACHE_FILE)
                 val root = if (file.exists()) {
                     runCatching { JSONObject(file.readText(Charsets.UTF_8)) }.getOrNull() ?: JSONObject()
@@ -284,7 +284,7 @@ internal object HomeFeedSwrCache {
         pageCacheStore?.invalidateKind(PageCacheKind.ARTIST)
         val dir = cacheDir ?: return
         synchronized(fileLock) {
-            runCatching { File(dir, ARTIST_CACHE_FILE).delete() }
+            dev.sonata.android.data.runCatchingUnit { File(dir, ARTIST_CACHE_FILE).delete() }
         }
     }
 
@@ -295,11 +295,11 @@ internal object HomeFeedSwrCache {
     }
 
     private fun writeRestrictedJsonLocked(file: File, payload: String) {
-        runCatching {
+        dev.sonata.android.data.runCatchingUnit {
             file.parentFile?.let { parent ->
                 if (!parent.exists()) {
                     parent.mkdirs()
-                    runCatching { Os.chmod(parent.absolutePath, 448) } // 0o700
+                    dev.sonata.android.data.runCatchingUnit { Os.chmod(parent.absolutePath, 448) } // 0o700
                 }
             }
             val tmp = File(file.parentFile, "${file.name}.tmp")
@@ -318,7 +318,7 @@ internal object HomeFeedSwrCache {
                 }
             } else {
                 tmp.writeText(payload, Charsets.UTF_8)
-                runCatching { Os.chmod(tmp.absolutePath, 384) }
+                dev.sonata.android.data.runCatchingUnit { Os.chmod(tmp.absolutePath, 384) }
             }
             if (!tmp.renameTo(file)) {
                 tmp.copyTo(file, overwrite = true)

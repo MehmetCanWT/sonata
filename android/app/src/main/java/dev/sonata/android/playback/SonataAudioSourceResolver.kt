@@ -31,7 +31,7 @@ data class ResolvedAutomixAudioSource(
 ) : Closeable {
     override fun close() {
         val tmp = tempFileToDelete ?: return
-        runCatching { tmp.delete() }
+        dev.sonata.android.data.runCatchingUnit { tmp.delete() }
     }
 }
 
@@ -124,7 +124,7 @@ object SonataAudioSourceResolver {
     internal fun createPrivateTempFile(context: Context, prefix: String): File? {
         val tmpDir = File(context.cacheDir, AUTOMIX_TMP_DIR_NAME)
         if (!tmpDir.exists() && !tmpDir.mkdirs()) return null
-        runCatching {
+        dev.sonata.android.data.runCatchingUnit {
             Files.setPosixFilePermissions(
                 tmpDir.toPath(),
                 PosixFilePermissions.fromString("rwx------"),
@@ -200,7 +200,7 @@ object SonataAudioSourceResolver {
                     }
                 }.getOrDefault(false)
                 if (ok) return@runCatching tmp
-                runCatching { tmp.delete() }
+                dev.sonata.android.data.runCatchingUnit { tmp.delete() }
             }
             null
         }.onFailure { err ->
@@ -224,7 +224,7 @@ object SonataAudioSourceResolver {
         return try {
             SmbClient.openReadSession(profile, relPath).use { handle ->
                 if (handle.length <= 0L || handle.length > MAX_SMB_COPY_BYTES) {
-                    runCatching { tmp.delete() }
+                    dev.sonata.android.data.runCatchingUnit { tmp.delete() }
                     Log.w(TAG, "SMB file size (${handle.length}) outside copy bounds for track=$trackId")
                     return null
                 }
@@ -240,14 +240,14 @@ object SonataAudioSourceResolver {
                     }
                 }
                 if (offset <= 0L) {
-                    runCatching { tmp.delete() }
+                    dev.sonata.android.data.runCatchingUnit { tmp.delete() }
                     null
                 } else {
                     tmp
                 }
             }
         } catch (err: Throwable) {
-            runCatching { tmp.delete() }
+            dev.sonata.android.data.runCatchingUnit { tmp.delete() }
             Log.w(TAG, "SMB temp copy failed for track=$trackId: ${err.message}")
             null
         }

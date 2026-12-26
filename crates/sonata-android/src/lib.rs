@@ -28,14 +28,14 @@ pub use domain_types::{
     AndroidAlbumStat, AndroidAnchorScore, AndroidArtistStat, AndroidClapAnalysis,
     AndroidDeduplicateResult, AndroidDiscoveryCandidate, AndroidDiscoverySeed,
     AndroidHfModelStatus, AndroidHfUpdateResult, AndroidIntroOutroAndRms, AndroidLastFmConfig,
-    AndroidListenBrainzConfig, AndroidMelFeatures, AndroidMixExclusion, AndroidMixKind,
-    AndroidMixReason, AndroidMixTrack, AndroidModelAnalysisCounts, AndroidPersonalMix,
-    AndroidPersonalPlaylist, AndroidScrobbleCheckResult, AndroidScrobbleConfig, AndroidServerAlbum,
-    AndroidServerHealthReport, AndroidServerKind, AndroidServerLibrary, AndroidServerProfile,
-    AndroidServerSearchResult, AndroidServerSpeedTestReport, AndroidSolvedCipher, AndroidSonataMel,
-    AndroidSourceStat, AndroidStatsSummary, AndroidStatsWindow, AndroidTasteClusterSummary,
-    AndroidTimeBucket, AndroidTrackAnalysis, AndroidTrackStat, AndroidTransitionPlan,
-    AndroidWebDavListing,
+    AndroidListenBrainzConfig, AndroidLocalTrackTags, AndroidMelFeatures, AndroidMixExclusion,
+    AndroidMixKind, AndroidMixReason, AndroidMixTrack, AndroidModelAnalysisCounts,
+    AndroidPersonalMix, AndroidPersonalPlaylist, AndroidScrobbleCheckResult, AndroidScrobbleConfig,
+    AndroidServerAlbum, AndroidServerHealthReport, AndroidServerKind, AndroidServerLibrary,
+    AndroidServerProfile, AndroidServerSearchResult, AndroidServerSpeedTestReport,
+    AndroidSolvedCipher, AndroidSonataMel, AndroidSourceStat, AndroidStatsSummary,
+    AndroidStatsWindow, AndroidTasteClusterSummary, AndroidTimeBucket, AndroidTrackAnalysis,
+    AndroidTrackStat, AndroidTransitionPlan, AndroidWebDavListing,
 };
 pub use error::SonataAndroidError;
 pub use extensions_types::{
@@ -82,7 +82,6 @@ use sonata_core::scrobble::{ScrobbleClient, ScrobbleConfig};
 use sonata_core::stats::StatsDb;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -224,12 +223,7 @@ pub struct SonataAndroidEngine {
     scrobble_lock: Arc<tokio::sync::Mutex<()>>,
     scrobble_client: ScrobbleClient,
     stats_db: Arc<std::sync::Mutex<Option<StatsDb>>>,
-    #[allow(dead_code)]
     automix_download_lock: Arc<tokio::sync::Mutex<()>>,
-    #[allow(dead_code)]
-    automix_downloading: Arc<AtomicBool>,
-    #[allow(dead_code)]
-    automix_last_error: Arc<RwLock<Option<String>>>,
     extensions: Arc<ExtensionManager>,
 }
 

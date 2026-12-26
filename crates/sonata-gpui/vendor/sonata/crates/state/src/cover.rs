@@ -30,7 +30,10 @@ pub fn is_usable_cover_url(raw: &str) -> bool {
     if lower.contains("d41d8cd98f00b204e9800998ecf8427e") || lower.contains("/images/cover//") {
         return false;
     }
-    lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("file://")
+    lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("file://")
+        || lower.starts_with("asset://")
 }
 
 /// The artwork of one album: the large cover, and the full-resolution one when the provider
@@ -451,6 +454,7 @@ mod tests {
             "https://e-cdns-images.dzcdn.net/images/cover/abc123/500x500.jpg",
             "http://example.com/art.png",
             "file:///home/user/cover.jpg",
+            "asset://mixes/mix_cover_on_repeat_tr.webp",
             "  https://i.ytimg.com/vi/abc/hqdefault.jpg  ",
         ] {
             assert!(is_usable_cover_url(good), "expected accept for {good:?}");

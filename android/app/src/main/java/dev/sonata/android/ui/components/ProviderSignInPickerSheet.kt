@@ -199,8 +199,8 @@ fun ProviderSignInPickerSheet(
                             AndroidCatalogProvider.QOBUZ -> strings.providerAuthQobuzSubtitle
                             AndroidCatalogProvider.YOU_TUBE_MUSIC -> strings.providerAuthYtmSubtitle
                         }
-                        val secondaryLine = if (connected && !account?.profile?.name.isNullOrBlank()) {
-                            "${account?.profile?.name} · $subtitle"
+                        val secondaryLine = if (connected && !account.profile?.name.isNullOrBlank()) {
+                            "${account.profile?.name} · $subtitle"
                         } else {
                             subtitle
                         }

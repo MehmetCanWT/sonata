@@ -731,7 +731,12 @@ pub async fn resolve_fallback_artwork_url(
     }
 
     if track.artist.trim().is_empty() || track.title.trim().is_empty() {
-        return None;
+        return crate::providers::is_valid_ytm_video_id(&track.id).then(|| {
+            (
+                format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", track.id.trim()),
+                "ytm".to_owned(),
+            )
+        });
     }
 
     let found = if let Some(url) = fetch_deezer_cover(http, track).await {
@@ -755,8 +760,17 @@ pub async fn resolve_fallback_artwork_url(
             })
             .await;
         }
+        return Some((url.clone(), source.to_owned()));
     }
-    found.map(|(url, source)| (url, source.to_owned()))
+
+    if crate::providers::is_valid_ytm_video_id(&track.id) {
+        return Some((
+            format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", track.id.trim()),
+            "ytm".to_owned(),
+        ));
+    }
+
+    None
 }
 
 pub fn motion_cache_key_hex(track: &Track) -> String {
@@ -976,7 +990,7 @@ async fn fetch_deezer_cover(http: &Client, track: &Track) -> Option<String> {
         let endpoint = format!("https://api.deezer.com/track/{raw_id}");
         if let Ok(response) = http
             .get(&endpoint)
-            .timeout(std::time::Duration::from_secs(3))
+            .timeout(std::time::Duration::from_secs(5))
             .send()
             .await
         {
@@ -1026,7 +1040,7 @@ async fn fetch_deezer_cover(http: &Client, track: &Track) -> Option<String> {
         let Ok(response) = http
             .get(endpoint)
             .query(&[("q", query.as_str()), ("limit", "8")])
-            .timeout(std::time::Duration::from_secs(3))
+            .timeout(std::time::Duration::from_secs(5))
             .send()
             .await
         else {
@@ -1055,55 +1069,70 @@ async fn fetch_deezer_cover(http: &Client, track: &Track) -> Option<String> {
         } else {
             clean_title.clone()
         };
-        let matched = results.iter().find_map(|candidate| {
-            let artist = candidate
-                .pointer("/artist/name")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("");
-            let title = candidate
-                .get("title")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("");
-            if !artist_matches_relaxed(&track.artist, artist)
-                || !modifier_versions_match(&wanted_title, title)
-            {
-                return None;
-            }
-            let norm_w = normalize_for_match(&wanted_title);
-            let norm_t = normalize_for_match(&clean_cover_title(title));
-            if norm_w.is_empty()
-                || norm_t.is_empty()
-                || (similarity(&norm_w, &norm_t) < 0.78
-                    && !norm_t.contains(&norm_w)
-                    && !norm_w.contains(&norm_t))
-            {
-                return None;
-            }
-            if !is_album {
-                if let (Some(req_dur), Some(cand_dur)) = (
-                    track.duration_secs,
-                    candidate
-                        .get("duration")
-                        .and_then(serde_json::Value::as_u64),
-                ) {
-                    if req_dur > 0 && cand_dur > 0 && req_dur.abs_diff(cand_dur) > 10 {
-                        return None;
+        let eval_candidate =
+            |candidate: &serde_json::Value, strict_modifiers: bool| -> Option<String> {
+                let artist = candidate
+                    .pointer("/artist/name")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                let title = candidate
+                    .get("title")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                if !artist_matches_relaxed(&track.artist, artist) {
+                    return None;
+                }
+                let mod_ok = if strict_modifiers {
+                    modifier_versions_match(&wanted_title, title)
+                } else {
+                    is_base_candidate_compatible(&wanted_title, title)
+                };
+                if !mod_ok {
+                    return None;
+                }
+                let norm_w = normalize_for_match(&wanted_title);
+                let norm_t = normalize_for_match(&clean_cover_title(title));
+                if norm_w.is_empty()
+                    || norm_t.is_empty()
+                    || (similarity(&norm_w, &norm_t) < 0.78
+                        && !norm_t.contains(&norm_w)
+                        && !norm_w.contains(&norm_t))
+                {
+                    return None;
+                }
+                if !is_album {
+                    if let (Some(req_dur), Some(cand_dur)) = (
+                        track.duration_secs,
+                        candidate
+                            .get("duration")
+                            .and_then(serde_json::Value::as_u64),
+                    ) {
+                        if req_dur > 0 && cand_dur > 0 && req_dur.abs_diff(cand_dur) > 10 {
+                            return None;
+                        }
                     }
                 }
-            }
-            let art_obj = if is_album {
-                Some(candidate)
-            } else {
-                candidate.get("album")
-            }?;
-            let url = art_obj
-                .get("cover_xl")
-                .or_else(|| art_obj.get("cover_big"))
-                .and_then(serde_json::Value::as_str)
-                .map(str::trim)
-                .filter(|u| u.starts_with("https://") && !is_deezer_placeholder(u))?;
-            Some(url.replace("e-cdns-images.dzcdn.net", "cdn-images.dzcdn.net"))
-        });
+                let art_obj = if is_album {
+                    Some(candidate)
+                } else {
+                    candidate.get("album")
+                }?;
+                let url = art_obj
+                    .get("cover_xl")
+                    .or_else(|| art_obj.get("cover_big"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|u| u.starts_with("https://") && !is_deezer_placeholder(u))?;
+                Some(url.replace("e-cdns-images.dzcdn.net", "cdn-images.dzcdn.net"))
+            };
+        let matched = results
+            .iter()
+            .find_map(|candidate| eval_candidate(candidate, true))
+            .or_else(|| {
+                results
+                    .iter()
+                    .find_map(|candidate| eval_candidate(candidate, false))
+            });
         if matched.is_some() {
             return matched;
         }
@@ -1116,6 +1145,10 @@ async fn fetch_musicbrainz_cover(http: &Client, track: &Track) -> Option<String>
     if album.is_empty() {
         return None;
     }
+    if crate::http::check_host_cooldown("musicbrainz.org").is_some() {
+        return None;
+    }
+    crate::http::pace_musicbrainz_request().await;
     let artist = primary_artist_token(&track.artist);
     let safe_album = album.replace('\\', "\\\\").replace('"', "\\\"");
     let safe_artist = artist.replace('\\', "\\\\").replace('"', "\\\"");
@@ -1124,10 +1157,16 @@ async fn fetch_musicbrainz_cover(http: &Client, track: &Track) -> Option<String>
         .get("https://musicbrainz.org/ws/2/release-group")
         .header(reqwest::header::USER_AGENT, crate::SONATA_REPO_USER_AGENT)
         .query(&[("query", query.as_str()), ("fmt", "json"), ("limit", "5")])
-        .timeout(std::time::Duration::from_secs(3))
+        .timeout(std::time::Duration::from_secs(5))
         .send()
         .await
         .ok()?;
+    if matches!(response.status().as_u16(), 429 | 503) {
+        let cooldown = crate::http::parse_retry_after(response.headers())
+            .unwrap_or(std::time::Duration::from_secs(15));
+        crate::http::record_host_cooldown("musicbrainz.org", cooldown);
+        return None;
+    }
     if !response.status().is_success() {
         return None;
     }
@@ -1164,7 +1203,7 @@ async fn fetch_musicbrainz_cover(http: &Client, track: &Track) -> Option<String>
     let head = http
         .head(&cover_url)
         .header(reqwest::header::USER_AGENT, crate::SONATA_REPO_USER_AGENT)
-        .timeout(std::time::Duration::from_secs(3))
+        .timeout(std::time::Duration::from_secs(5))
         .send()
         .await
         .ok()?;
@@ -1183,7 +1222,7 @@ async fn fetch_itunes_cover(http: &Client, track: &Track) -> Option<String> {
     let response = http
         .get("https://itunes.apple.com/search")
         .query(&[("term", query.as_str()), ("entity", "song"), ("limit", "5")])
-        .timeout(std::time::Duration::from_secs(3))
+        .timeout(std::time::Duration::from_secs(5))
         .send()
         .await
         .ok()?;
@@ -1196,15 +1235,24 @@ async fn fetch_itunes_cover(http: &Client, track: &Track) -> Option<String> {
             .ok()?;
     let results = payload.get("results")?.as_array()?;
     let duration_ms = track.duration_secs.map(|s| s.saturating_mul(1000));
+    let extract_art = |candidate: &serde_json::Value| -> Option<String> {
+        candidate
+            .get("artworkUrl100")
+            .and_then(serde_json::Value::as_str)
+            .filter(|url| is_apple_artwork(url))
+            .map(upscale_artwork_url)
+    };
     results
         .iter()
         .filter(|candidate| itunes_candidate_matches(candidate, track, duration_ms))
-        .find_map(|candidate| {
-            candidate
-                .get("artworkUrl100")
-                .and_then(serde_json::Value::as_str)
-                .filter(|url| is_apple_artwork(url))
-                .map(upscale_artwork_url)
+        .find_map(extract_art)
+        .or_else(|| {
+            results
+                .iter()
+                .filter(|candidate| {
+                    itunes_candidate_matches_with_modifiers(candidate, track, duration_ms, false)
+                })
+                .find_map(extract_art)
         })
 }
 
@@ -1212,6 +1260,15 @@ fn itunes_candidate_matches(
     candidate: &serde_json::Value,
     track: &Track,
     duration_ms: Option<u64>,
+) -> bool {
+    itunes_candidate_matches_with_modifiers(candidate, track, duration_ms, true)
+}
+
+fn itunes_candidate_matches_with_modifiers(
+    candidate: &serde_json::Value,
+    track: &Track,
+    duration_ms: Option<u64>,
+    strict_modifiers: bool,
 ) -> bool {
     if let Some(expected_ms) = duration_ms {
         if let Some(candidate_duration) = candidate
@@ -1239,7 +1296,12 @@ fn itunes_candidate_matches(
     }) {
         return false;
     }
-    if !modifier_versions_match(&track.title, title) {
+    let modifiers_ok = if strict_modifiers {
+        modifier_versions_match(&track.title, title)
+    } else {
+        is_base_candidate_compatible(&track.title, title)
+    };
+    if !modifiers_ok {
         return false;
     }
     artist_matches_relaxed(&track.artist, artist)
@@ -1247,30 +1309,53 @@ fn itunes_candidate_matches(
 }
 
 fn clean_cover_title(title: &str) -> String {
-    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(
-            r"(?i)\s*[\[(]\s*(?:official\s+(?:audio|video)|lyrics?|visualizer|(?:\d{4}\s+)?remaster(?:ed)?(?:\s+version)?|\d+(?:st|nd|rd|th)\s+anniversary[^)\]]*|(?:deluxe|special|expanded|collector'?s?|bonus\s+track)\s*(?:edition|version)?[^)\]]*|explicit|clean)\s*[\])]",
-        )
-        .expect("cover title pattern is valid")
-    })
-    .replace_all(title, " ")
-    .split_whitespace()
-    .collect::<Vec<_>>()
-    .join(" ")
+    static RE_PAREN: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static RE_DASH: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let without_paren = RE_PAREN
+        .get_or_init(|| {
+            Regex::new(
+                r"(?i)\s*[\[(]\s*(?:official\s+(?:audio|video)|lyrics?|visualizer|(?:ultra\s+|super\s+)?slowed(?:\s*(?:\+|&|and)\s*reverb|\s+down)?|sped\s+up(?:\s*(?:\+|&|and)\s*reverb)?|nightcore|reverb|(?:\d{4}\s+)?remaster(?:ed)?(?:\s+version)?|\d+(?:st|nd|rd|th)\s+anniversary[^)\]]*|(?:deluxe|special|expanded|collector'?s?|bonus\s+track)\s*(?:edition|version)?[^)\]]*|explicit|clean)\s*[\])]",
+            )
+            .expect("cover title pattern is valid")
+        })
+        .replace_all(title, " ");
+    let without_dash = RE_DASH
+        .get_or_init(|| {
+            Regex::new(
+                r"(?i)\s+-\s+(?:(?:ultra\s+|super\s+)?slowed|sped\s+up|nightcore|remix|edit|radio\s+edit|live|acoustic|instrumental|explicit|clean|deluxe|remaster(?:ed)?).*$",
+            )
+            .expect("cover title dash pattern is valid")
+        })
+        .replace(&without_paren, " ");
+    without_dash
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
+const VERSION_MODIFIERS: [&str; 6] = [
+    "remix",
+    "live",
+    "acoustic",
+    "instrumental",
+    "sped up",
+    "slowed",
+];
+
 fn modifier_versions_match(source: &str, candidate: &str) -> bool {
-    [
-        "remix",
-        "live",
-        "acoustic",
-        "instrumental",
-        "sped up",
-        "slowed",
-    ]
-    .iter()
-    .all(|keyword| contains_phrase(source, keyword) == contains_phrase(candidate, keyword))
+    VERSION_MODIFIERS
+        .iter()
+        .all(|keyword| contains_phrase(source, keyword) == contains_phrase(candidate, keyword))
+}
+
+fn is_base_candidate_compatible(source: &str, candidate: &str) -> bool {
+    let source_has_modifier = VERSION_MODIFIERS
+        .iter()
+        .any(|keyword| contains_phrase(source, keyword));
+    let candidate_has_modifier = VERSION_MODIFIERS
+        .iter()
+        .any(|keyword| contains_phrase(candidate, keyword));
+    source_has_modifier && !candidate_has_modifier
 }
 
 fn contains_phrase(text: &str, phrase: &str) -> bool {
@@ -1678,5 +1763,86 @@ mod tests {
             "Album"
         );
         assert_eq!(clean_cover_title("Song [Deluxe Edition]"), "Song");
+        assert_eq!(clean_cover_title("Terranova (Slowed Down)"), "Terranova");
+        assert_eq!(
+            clean_cover_title("Night Drive (Slowed + Reverb)"),
+            "Night Drive"
+        );
+        assert_eq!(clean_cover_title("Terranova - Slowed Down"), "Terranova");
+        assert_eq!(clean_cover_title("Pulse - Sped Up"), "Pulse");
+    }
+
+    #[test]
+    fn itunes_candidate_matches_allows_base_cover_fallback_for_modified_titles() {
+        let slowed_track = Track {
+            id: "testVidId01".to_owned(),
+            title: "Terranova (Slowed Down)".to_owned(),
+            artist: "Test Artist".to_owned(),
+            album: String::new(),
+            duration_secs: None,
+            thumbnail_url: None,
+            source: ProviderSource::YouTubeMusic,
+            audio_badge: None,
+            set_video_id: None,
+            liked: false,
+            album_id: None,
+            is_explicit: false,
+        };
+        let base_cand = serde_json::json!({
+            "artistName": "Test Artist",
+            "trackName": "Terranova",
+            "trackTimeMillis": 180_000u64,
+        });
+        let slowed_cand = serde_json::json!({
+            "artistName": "Test Artist",
+            "trackName": "Terranova (Slowed Down)",
+            "trackTimeMillis": 210_000u64,
+        });
+        let karaoke_cand = serde_json::json!({
+            "artistName": "Test Artist Karaoke",
+            "trackName": "Terranova",
+            "trackTimeMillis": 180_000u64,
+        });
+        assert!(itunes_candidate_matches(&slowed_cand, &slowed_track, None));
+        assert!(!itunes_candidate_matches(&base_cand, &slowed_track, None));
+        assert!(itunes_candidate_matches_with_modifiers(
+            &base_cand,
+            &slowed_track,
+            None,
+            false
+        ));
+        assert!(!itunes_candidate_matches_with_modifiers(
+            &karaoke_cand,
+            &slowed_track,
+            None,
+            false
+        ));
+    }
+
+    #[tokio::test]
+    async fn resolve_fallback_artwork_url_uses_ytimg_for_valid_ytm_id() {
+        let track = Track {
+            id: "testVidId01".to_owned(),
+            title: "".to_owned(),
+            artist: "".to_owned(),
+            album: String::new(),
+            duration_secs: None,
+            thumbnail_url: None,
+            source: ProviderSource::YouTubeMusic,
+            audio_badge: None,
+            set_video_id: None,
+            liked: false,
+            album_id: None,
+            is_explicit: false,
+        };
+        let http = Client::new();
+        let resolved = resolve_fallback_artwork_url(&http, None, &track).await;
+        assert_eq!(
+            resolved,
+            Some((
+                "https://i.ytimg.com/vi/testVidId01/hqdefault.jpg".to_owned(),
+                "ytm".to_owned()
+            ))
+        );
     }
 }

@@ -41,6 +41,12 @@
         <domain includeSubdomains="true">spotify.com</domain>
         <domain includeSubdomains="true">scdn.co</domain>
         <domain includeSubdomains="true">tidal.com</domain>
+        <domain includeSubdomains="true">qobuz.com</domain>
+        <domain includeSubdomains="true">huggingface.co</domain>
+        <domain includeSubdomains="true">cdn-lfs.huggingface.co</domain>
+        <domain includeSubdomains="true">cdn-lfs-us-1.huggingface.co</domain>
+        <domain includeSubdomains="true">musicbrainz.org</domain>
+        <domain includeSubdomains="true">coverartarchive.org</domain>
         <domain includeSubdomains="true">workers.dev</domain>
     </domain-config>
 </network-security-config>

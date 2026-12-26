@@ -2,6 +2,8 @@
  * Scrobbling, Discord Rich Presence, Account & Updates,
  * and single-choice selection subpages for Sonata Settings.
  */
+@file:Suppress("DEPRECATION") // Preserve stable Compose/Media3/Android API signatures
+
 package dev.sonata.android.ui.screens.settings
 
 import androidx.compose.foundation.background

@@ -503,7 +503,36 @@ internal fun ExploreTabContent(
                 playlists.mapNotNull { it.thumbnailUrl }
             ).distinct()
     }
-    val orderedExploreShelves = remember(mergedSourceShelves) {
+    val preferredArtistWeights = remember(lastPlayedTracks, likedTrackIds, mergedSourceShelves, homeState.tracks) {
+        val weights = HashMap<String, Int>()
+        fun primaryArtist(raw: String): String =
+            raw.substringBefore(",").substringBefore("&").substringBefore(" feat.").trim().lowercase()
+        lastPlayedTracks.take(40).forEachIndexed { idx, track ->
+            val artist = primaryArtist(track.artist)
+            if (artist.isNotBlank()) {
+                weights[artist] = (weights[artist] ?: 0) + (40 - idx).coerceAtLeast(2)
+            }
+        }
+        (homeState.tracks + mergedSourceShelves.flatMap { it.tracks })
+            .filter { it.id in likedTrackIds }
+            .forEach { track ->
+                val artist = primaryArtist(track.artist)
+                if (artist.isNotBlank()) {
+                    weights[artist] = (weights[artist] ?: 0) + 14
+                }
+            }
+        homeState.tracks.take(25).forEach { track ->
+            val artist = primaryArtist(track.artist)
+            if (artist.isNotBlank()) {
+                weights[artist] = (weights[artist] ?: 0) + 4
+            }
+        }
+        weights
+    }
+    val recentTrackIds = remember(lastPlayedTracks) {
+        lastPlayedTracks.take(3).map { it.id }.toSet()
+    }
+    val orderedExploreShelves = remember(mergedSourceShelves, preferredArtistWeights, likedTrackIds, recentTrackIds) {
         val raw = mergedSourceShelves.filter { shelf ->
             val t = shelf.title.lowercase()
             "forgotten" !in t && "unutulan" !in t && "забыт" !in t &&
@@ -518,9 +547,16 @@ internal fun ExploreTabContent(
                         }
                     )
         }
-        orderedHomeShelves(raw)
+        val ordered = orderedHomeShelves(raw)
             .filter { it.cards.isNotEmpty() || it.tracks.isNotEmpty() }
             .distinctBy { it.title.trim().lowercase() }
+        val personalized = personalizeExploreShelves(
+            shelves = ordered,
+            preferredArtistWeights = preferredArtistWeights,
+            likedTrackIds = likedTrackIds,
+            recentTrackIds = recentTrackIds,
+        )
+        deduplicateExploreTrackShelves(personalized)
     }
     val topReleaseAndChartShelves = remember(orderedExploreShelves) {
         orderedExploreShelves.filter { shelf ->
@@ -532,27 +568,6 @@ internal fun ExploreTabContent(
     }
     val lowerExploreShelves = remember(orderedExploreShelves, topReleaseAndChartShelves) {
         orderedExploreShelves.filter { it !in topReleaseAndChartShelves }
-    }
-
-    val preferredArtistWeights = remember(lastPlayedTracks, likedTrackIds, mergedSourceShelves) {
-        val weights = HashMap<String, Int>()
-        fun primaryArtist(raw: String): String =
-            raw.substringBefore(",").substringBefore("&").substringBefore(" feat.").trim().lowercase()
-        lastPlayedTracks.take(25).forEachIndexed { idx, track ->
-            val artist = primaryArtist(track.artist)
-            if (artist.isNotBlank()) {
-                weights[artist] = (weights[artist] ?: 0) + (25 - idx).coerceAtLeast(2)
-            }
-        }
-        mergedSourceShelves.flatMap { it.tracks }
-            .filter { it.id in likedTrackIds }
-            .forEach { track ->
-                val artist = primaryArtist(track.artist)
-                if (artist.isNotBlank()) {
-                    weights[artist] = (weights[artist] ?: 0) + 10
-                }
-            }
-        weights
     }
 
     // Editorial featured hero cards (Playlists, New Releases & Charts with rich artwork, deduplicated + personalized)
@@ -575,8 +590,16 @@ internal fun ExploreTabContent(
         primary
     }
 
-    // Trending / Viral Hits 4-row horizontal paging song columns (strictly from Explore charts/shelves)
-    val viralHitsTracks = remember(mergedSourceShelves, lastPlayedTracks, preferredArtistWeights) {
+    // Trending / Viral Hits 4-row horizontal paging song columns (suppressed when a ranked track shelf already renders)
+    val viralHitsTracks = remember(orderedExploreShelves, mergedSourceShelves, lastPlayedTracks, preferredArtistWeights) {
+        val hasRankedTrackShelf = orderedExploreShelves.any { shelf ->
+            val nonMoodCards = shelf.cards.filter { it.kind != AndroidHomeCardKind.MOOD }
+            classifyHomeShelfLayout(shelf, nonMoodCards) == HomeShelfLayout.LIST &&
+                resolveShelfTrackItems(shelf).isNotEmpty()
+        }
+        if (hasRankedTrackShelf) {
+            return@remember emptyList()
+        }
         val recentPlayedIds = lastPlayedTracks.take(4).map { it.id }.toSet()
         val trendShelves = mergedSourceShelves.filter { shelf ->
             val t = shelf.title.lowercase()
@@ -1156,5 +1179,117 @@ internal fun ExploreViralHitRow(
             )
         }
     }
+}
+
+/**
+ * Re-ranks Explore shelves (tracks and cards) using the user's preferred artist weights and likes
+ * while preserving original regional chart order on ties.
+ */
+internal fun personalizeExploreShelves(
+    shelves: List<AndroidHomeShelf>,
+    preferredArtistWeights: Map<String, Int>,
+    likedTrackIds: Set<String> = emptySet(),
+    recentTrackIds: Set<String> = emptySet(),
+): List<AndroidHomeShelf> {
+    if (preferredArtistWeights.isEmpty() && likedTrackIds.isEmpty() && recentTrackIds.isEmpty()) {
+        return shelves
+    }
+    fun primaryArtist(raw: String): String =
+        raw.substringBefore(",").substringBefore("&").substringBefore(" feat.").trim().lowercase()
+
+    fun trackTasteScore(track: AndroidTrack): Int {
+        var score = preferredArtistWeights[primaryArtist(track.artist)] ?: 0
+        if (track.id in likedTrackIds) score += 16
+        if (track.id in recentTrackIds && score > 0) score -= 6
+        return score
+    }
+
+    fun cardTasteScore(card: AndroidHomeCard): Int {
+        card.track?.let { return trackTasteScore(it) }
+        val titleKey = primaryArtist(card.title)
+        val subtitleKey = primaryArtist(card.subtitle)
+        var score = maxOf(
+            preferredArtistWeights[titleKey] ?: 0,
+            preferredArtistWeights[subtitleKey] ?: 0,
+        )
+        if (score == 0) {
+            val haystack = "${card.title} ${card.subtitle}".lowercase()
+            for ((artist, weight) in preferredArtistWeights) {
+                if (artist.length >= 3 && haystack.contains(artist)) {
+                    score = maxOf(score, weight)
+                }
+            }
+        }
+        return score
+    }
+
+    return shelves.map { shelf ->
+        val rankedTracks = if (shelf.tracks.size <= 1) {
+            shelf.tracks
+        } else {
+            shelf.tracks
+                .withIndex()
+                .sortedWith(compareByDescending<IndexedValue<AndroidTrack>> { trackTasteScore(it.value) }.thenBy { it.index })
+                .map { it.value }
+        }
+        val rankedCards = if (shelf.cards.size <= 1) {
+            shelf.cards
+        } else {
+            shelf.cards
+                .withIndex()
+                .sortedWith(compareByDescending<IndexedValue<AndroidHomeCard>> { cardTasteScore(it.value) }.thenBy { it.index })
+                .map { it.value }
+        }
+        shelf.copy(tracks = rankedTracks, cards = rankedCards)
+    }
+}
+
+/**
+ * Deduplicates tracks across Explore track-list shelves (e.g. regional `Top Tracks` vs overlapping
+ * `Top Worldwide`). Drops any later track-list shelf that retains fewer than 4 unique songs while
+ * passing non-list card shelves through untouched.
+ */
+internal fun deduplicateExploreTrackShelves(shelves: List<AndroidHomeShelf>): List<AndroidHomeShelf> {
+    val seenTrackIds = HashSet<String>()
+    val seenTitleArtist = HashSet<String>()
+    fun trackKey(track: AndroidTrack): String =
+        "${track.title.trim().lowercase()}|${track.artist.trim().lowercase()}"
+
+    val out = ArrayList<AndroidHomeShelf>(shelves.size)
+    for (shelf in shelves) {
+        val nonMoodCards = shelf.cards.filter { it.kind != AndroidHomeCardKind.MOOD }
+        if (classifyHomeShelfLayout(shelf, nonMoodCards) != HomeShelfLayout.LIST) {
+            out += shelf
+            continue
+        }
+        val shelfSeenIds = HashSet<String>()
+        val shelfSeenKeys = HashSet<String>()
+        fun isFresh(track: AndroidTrack): Boolean {
+            val id = track.id.trim()
+            val key = trackKey(track)
+            if (id.isNotEmpty() && (id in seenTrackIds || id in shelfSeenIds)) return false
+            if (key != "|" && (key in seenTitleArtist || key in shelfSeenKeys)) return false
+            if (id.isNotEmpty()) shelfSeenIds += id
+            if (key != "|") shelfSeenKeys += key
+            return true
+        }
+        val uniqueTracks = shelf.tracks.filter(::isFresh)
+        val uniqueCards = shelf.cards.filter { card ->
+            val track = card.track
+            if (card.kind == AndroidHomeCardKind.SONG && track != null) {
+                isFresh(track)
+            } else {
+                true
+            }
+        }
+        val uniqueSongCount = uniqueTracks.size + uniqueCards.count { it.kind == AndroidHomeCardKind.SONG && it.track != null }
+        if (uniqueSongCount < 4) {
+            continue
+        }
+        seenTrackIds += shelfSeenIds
+        seenTitleArtist += shelfSeenKeys
+        out += shelf.copy(tracks = uniqueTracks, cards = uniqueCards)
+    }
+    return out
 }
 

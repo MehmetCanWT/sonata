@@ -115,11 +115,23 @@ fun SonataLastPlayedSquareCard(
         Box(
             modifier = Modifier
                 .size(cardSize)
+                .then(
+                    if (isCurrent) {
+                        Modifier.shadow(
+                            elevation = 8.dp,
+                            shape = cardShape,
+                            spotColor = themeTokens.activeGlowColor,
+                            ambientColor = themeTokens.activeGlowColor,
+                        )
+                    } else {
+                        Modifier
+                    },
+                )
                 .clip(cardShape)
                 .background(MaterialTheme.colorScheme.surfaceVariant)
                 .border(
-                    width = if (isCurrent) 1.5.dp else 0.75.dp,
-                    color = if (isCurrent) themeTokens.petalLavender else themeTokens.cardStroke,
+                    width = if (isCurrent) 1.5.dp else 0.5.dp,
+                    color = if (isCurrent) themeTokens.petalLavender else themeTokens.cardStroke.copy(alpha = 0.55f),
                     shape = cardShape,
                 ),
             contentAlignment = Alignment.Center,
@@ -203,7 +215,7 @@ fun SonataEditorialCard(
                     if (request == null) {
                         Modifier
                             .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .border(0.75.dp, themeTokens.cardStroke, cardShape)
+                            .border(0.5.dp, themeTokens.cardStroke.copy(alpha = 0.55f), cardShape)
                     } else {
                         Modifier
                     },

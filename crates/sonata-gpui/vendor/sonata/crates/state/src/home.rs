@@ -10,7 +10,7 @@ use music::{
     TrackId,
 };
 use serde::{Deserialize, Serialize};
-use sonata_core::mixes::{MixReason, MixSnapshot, TimeBucket};
+use sonata_core::mixes::{MixKind, MixReason, MixSnapshot, TimeBucket};
 use sonata_core::stats::TasteClusterSummary;
 
 use crate::releases::account;
@@ -49,7 +49,7 @@ const KEEP_EDITORS: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// The Fluent keys the added shelves are titled with, the names of the pages they open.
 const RELEASES_TITLE: &str = "nav-releases";
 const EDITORS_TITLE: &str = "nav-new";
-const MADE_FOR_YOU_TITLE: &str = "home-made-for-you";
+const MADE_FOR_YOU_TITLE: &str = "home-songs-for-you";
 const MIX_CANDIDATE_CAP: usize = 2_500;
 
 type MixSignature = (Shelf, usize, bool, bool, usize, i64, i64);
@@ -64,12 +64,51 @@ pub struct PersonalMixTrackItem {
 #[derive(Clone, Debug)]
 pub struct PersonalMixCard {
     pub id: String,
+    pub slug: &'static str,
     pub title: String,
     pub subtitle: String,
+    /// Fluent i18n key naming the mix category badge (e.g. `home-mix-badge-daily`).
+    pub badge: &'static str,
     pub cover_url: Option<String>,
     pub track_count: usize,
     pub used_clap_count: u32,
     pub tracks: Vec<PersonalMixTrackItem>,
+}
+
+/// Resolves the canonical Android/Desktop cover slug for a personal mix.
+pub fn resolve_mix_slug(id: &str, kind: MixKind) -> &'static str {
+    match id.trim().to_ascii_lowercase().as_str() {
+        "on_repeat" => "on_repeat",
+        "forgotten" => "forgotten",
+        "discovery" => "discovery",
+        "time_of_day" => "time_of_day",
+        "daily_1" | "cluster:0" => "daily_1",
+        "daily_2" | "cluster:1" => "daily_2",
+        "chill_focus" => "chill_focus",
+        "energy_boost" => "energy_boost",
+        _ => match kind {
+            MixKind::OnRepeat => "on_repeat",
+            MixKind::ForgottenFavorites => "forgotten",
+            MixKind::Discovery => "discovery",
+            MixKind::TimeOfDay => "time_of_day",
+            MixKind::TasteCluster => "daily_1",
+            MixKind::ChillFocus => "chill_focus",
+            MixKind::EnergyBoost => "energy_boost",
+        },
+    }
+}
+
+/// Returns the embedded `asset://` URL for the active UI language (`en`, `tr`, or `ru`).
+pub fn mix_cover_asset_url(slug: &str) -> String {
+    let id = i18n::language().id();
+    let lang = if id.starts_with("tr") {
+        "tr"
+    } else if id.starts_with("ru") {
+        "ru"
+    } else {
+        "en"
+    };
+    format!("asset://mixes/mix_cover_{slug}_{lang}.webp")
 }
 
 pub struct Home {
@@ -93,6 +132,10 @@ pub struct Home {
     personalized_sections: Rc<Vec<GenreSection>>,
     /// Latest persisted taste cluster summary loaded from `StatsDb`.
     taste_clusters: Option<TasteClusterSummary>,
+    /// Normalized primary-artist taste weights derived from listening history and likes.
+    taste_artist_weights: HashMap<String, i32>,
+    /// Whether the listener's recent history/likes include seasonal holiday tracks.
+    taste_likes_holiday: bool,
     /// `sections` with the shelves Sonata adds among them, which is what the page draws.
     page: Rc<Vec<GenreSection>>,
     releases: Entity<Releases>,
@@ -233,6 +276,8 @@ impl Home {
             sections: Rc::new(Vec::new()),
             personalized_sections: Rc::new(Vec::new()),
             taste_clusters: None,
+            taste_artist_weights: HashMap::new(),
+            taste_likes_holiday: false,
             page: Rc::new(Vec::new()),
             releases,
             released: Rc::new(Vec::new()),
@@ -301,6 +346,15 @@ impl Home {
 
     pub fn mixes_loading(&self) -> bool {
         self.mixes_loading
+    }
+
+    pub fn greeting_key(&self) -> &'static str {
+        match local_hour().unwrap_or(12) {
+            5..=11 => "home-greeting-morning",
+            12..=17 => "home-greeting-afternoon",
+            18..=22 => "home-greeting-evening",
+            _ => "home-greeting-night",
+        }
     }
 
     pub fn sync_discovery(&mut self, force: bool, cx: &mut Context<Self>) {
@@ -467,6 +521,8 @@ impl Home {
         self.sections = Rc::new(Vec::new());
         self.personalized_sections = Rc::new(Vec::new());
         self.taste_clusters = None;
+        self.taste_artist_weights.clear();
+        self.taste_likes_holiday = false;
         self.page = Rc::new(Vec::new());
         self.editors = None;
         self.feeding = false;
@@ -745,6 +801,17 @@ impl Home {
                 page.insert((insert_at + offset).min(page.len()), section);
             }
         }
+        if !self.taste_artist_weights.is_empty() {
+            for section in &mut page {
+                if should_taste_rank_section(section) {
+                    *section = rank_section_for_taste(
+                        section,
+                        &self.taste_artist_weights,
+                        self.taste_likes_holiday,
+                    );
+                }
+            }
+        }
         self.page = Rc::new(page);
     }
 
@@ -966,26 +1033,50 @@ impl Home {
                         .summarize_taste_clusters(&scope_key)
                         .ok()
                         .filter(|summary| summary.cluster_count > 0 || summary.total_samples > 0);
-                    Some((sig, personalized, taste_clusters))
+                    let (artist_weights, likes_holiday) =
+                        compute_taste_artist_weights(&tracks, &liked_ids);
+                    Some((sig, personalized, taste_clusters, artist_weights, likes_holiday))
                 })
                 .await
                 .ok()
                 .flatten();
-            let Some((sig, personalized, taste_clusters)) = built else {
+            let Some((sig, personalized, taste_clusters, artist_weights, likes_holiday)) = built
+            else {
                 return;
             };
             this.update(cx, |this, cx| {
                 this.mix_signature = Some(sig);
                 this.taste_clusters = taste_clusters;
+                this.taste_artist_weights = artist_weights;
+                this.taste_likes_holiday = likes_holiday;
                 if this.personal_mixes_signature != Some(sig) {
                     this.refresh_personal_mixes(false, cx);
                 }
                 if let Some(personalized) = personalized
                     && !personalized.is_empty()
                 {
+                    let quick_ids: HashSet<TrackId> = this
+                        .quick_picks
+                        .iter()
+                        .filter_map(|item| match item {
+                            GenreItem::Track(track) => track.id.clone(),
+                            _ => None,
+                        })
+                        .collect();
+                    let deduped_personalized: Vec<Track> = personalized
+                        .iter()
+                        .filter(|track| {
+                            track
+                                .id
+                                .as_ref()
+                                .is_none_or(|id| !quick_ids.contains(id))
+                        })
+                        .take(ADDED_LIMIT)
+                        .cloned()
+                        .collect();
                     let now_unix = now() as i64;
                     let mut exposures_to_record = Vec::new();
-                    for track in personalized.iter().take(ADDED_LIMIT) {
+                    for track in &deduped_personalized {
                         if let Some(ref id) = track.id {
                             let dedup_key = format!("made_for_you:{id}");
                             if this.recorded_mix_exposures.insert(dedup_key) {
@@ -1015,17 +1106,19 @@ impl Home {
                             }
                         }));
                     }
-                    let section = GenreSection {
-                        title: MADE_FOR_YOU_TITLE.to_owned(),
-                        items: personalized
-                            .iter()
-                            .take(ADDED_LIMIT)
-                            .cloned()
-                            .map(GenreItem::Track)
-                            .collect(),
-                        more: None,
-                    };
-                    this.personalized_sections = Rc::new(vec![section]);
+                    if deduped_personalized.is_empty() {
+                        this.personalized_sections = Rc::new(Vec::new());
+                    } else {
+                        let section = GenreSection {
+                            title: MADE_FOR_YOU_TITLE.to_owned(),
+                            items: deduped_personalized
+                                .into_iter()
+                                .map(GenreItem::Track)
+                                .collect(),
+                            more: None,
+                        };
+                        this.personalized_sections = Rc::new(vec![section]);
+                    }
                     if !this.picks_from_provider || this.picks.is_empty() {
                         this.picks = Rc::new(personalized);
                         this.merge();
@@ -1583,22 +1676,160 @@ fn snapshot_to_card(snapshot: MixSnapshot, by_id: &HashMap<String, Track>) -> Pe
             }
         })
         .collect::<Vec<_>>();
-    let cover_url = tracks.iter().find_map(|item| {
-        item.track
-            .cover
-            .as_deref()
-            .filter(|url| crate::is_usable_cover_url(url))
-            .map(str::to_owned)
-    });
+    let slug = resolve_mix_slug(&snapshot.id, snapshot.kind);
+    let cover_url = Some(mix_cover_asset_url(slug));
+    let badge = mix_badge_key(&snapshot.id, &snapshot.title);
     let track_count = tracks.len();
     PersonalMixCard {
         id: snapshot.id,
+        slug,
         title: snapshot.title,
         subtitle: snapshot.subtitle,
+        badge,
         cover_url,
         track_count,
         used_clap_count: snapshot.used_clap_count,
         tracks,
+    }
+}
+
+fn mix_badge_key(id: &str, title: &str) -> &'static str {
+    let lower = format!("{id} {title}").to_ascii_lowercase();
+    if lower.contains("daily") || lower.contains("günlük") {
+        "home-mix-badge-daily"
+    } else if lower.contains("discover") || lower.contains("keşif") || lower.contains("fresh") {
+        "home-mix-badge-discovery"
+    } else if lower.contains("focus")
+        || lower.contains("mood")
+        || lower.contains("chill")
+        || lower.contains("night")
+        || lower.contains("morning")
+        || lower.contains("evening")
+    {
+        "home-mix-badge-mood"
+    } else if lower.contains("cluster") || lower.contains("artist") || lower.contains("taste") {
+        "home-mix-badge-taste"
+    } else {
+        "home-mix-badge-mix"
+    }
+}
+
+fn normalize_primary_artist_name(raw: &str) -> String {
+    raw.split([',', '&', '/'])
+        .next()
+        .unwrap_or(raw)
+        .split(" feat.")
+        .next()
+        .unwrap_or(raw)
+        .split(" ft.")
+        .next()
+        .unwrap_or(raw)
+        .trim()
+        .to_lowercase()
+}
+
+fn is_holiday_title(title: &str) -> bool {
+    let lower = title.to_lowercase();
+    const KEYWORDS: &[&str] = &[
+        "christmas",
+        "xmas",
+        "jingle bell",
+        "santa claus",
+        "merry christmas",
+        "happy xmas",
+        "winter wonderland",
+        "silent night",
+        "noel",
+    ];
+    KEYWORDS.iter().any(|kw| lower.contains(kw))
+}
+
+fn compute_taste_artist_weights(
+    tracks: &[Track],
+    liked_ids: &HashSet<String>,
+) -> (HashMap<String, i32>, bool) {
+    let mut weights: HashMap<String, i32> = HashMap::new();
+    let mut likes_holiday = false;
+    for (idx, track) in tracks.iter().take(120).enumerate() {
+        let is_liked = track
+            .id
+            .as_ref()
+            .is_some_and(|id| liked_ids.contains(&id.to_string()));
+        if is_liked && is_holiday_title(&track.name) {
+            likes_holiday = true;
+        }
+        let artist = normalize_primary_artist_name(&track.artists);
+        if artist.is_empty() {
+            continue;
+        }
+        let recency = (24 - (idx as i32 / 5)).max(1);
+        let like_bonus = if is_liked { 14 } else { 0 };
+        *weights.entry(artist).or_insert(0) += recency + like_bonus;
+    }
+    (weights, likes_holiday)
+}
+
+fn should_taste_rank_section(section: &GenreSection) -> bool {
+    if section.title == MADE_FOR_YOU_TITLE {
+        return false;
+    }
+    let lower = section.title.to_ascii_lowercase();
+    !(lower.contains("recently played")
+        || lower.contains("listen again")
+        || lower.contains("from your library")
+        || lower.contains("recaps"))
+}
+
+fn rank_section_for_taste(
+    section: &GenreSection,
+    weights: &HashMap<String, i32>,
+    user_likes_holiday: bool,
+) -> GenreSection {
+    if section.items.len() <= 1 {
+        return section.clone();
+    }
+    let mut scored: Vec<(i32, usize, GenreItem)> = section
+        .items
+        .iter()
+        .cloned()
+        .enumerate()
+        .map(|(idx, item)| {
+            let score = match &item {
+                GenreItem::Track(t) => {
+                    let key = normalize_primary_artist_name(&t.artists);
+                    let mut s = weights.get(&key).copied().unwrap_or(0);
+                    if !user_likes_holiday && s == 0 && is_holiday_title(&t.name) {
+                        s -= 1000;
+                    }
+                    s
+                }
+                GenreItem::Artist(a) => weights
+                    .get(&normalize_primary_artist_name(&a.name))
+                    .copied()
+                    .unwrap_or(0),
+                GenreItem::Album(a) => {
+                    let key = normalize_primary_artist_name(&a.artists);
+                    weights.get(&key).copied().unwrap_or(0)
+                }
+                GenreItem::Playlist(p) => {
+                    let hay = format!("{} {}", p.name, p.owner).to_lowercase();
+                    weights
+                        .iter()
+                        .filter(|(k, _)| k.len() >= 3 && hay.contains(k.as_str()))
+                        .map(|(_, v)| *v)
+                        .max()
+                        .unwrap_or(0)
+                }
+                _ => 0,
+            };
+            (score, idx, item)
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    GenreSection {
+        title: section.title.clone(),
+        items: scored.into_iter().map(|(_, _, item)| item).collect(),
+        more: section.more.clone(),
     }
 }
 
@@ -1874,5 +2105,26 @@ mod tests {
             .collect::<HashSet<_>>();
 
         assert!(artists.len() > GROUP_SIZE);
+    }
+
+    #[test]
+    fn resolve_mix_slug_and_asset_url_cover_all_eight_mixes() {
+        use sonata_core::mixes::MixKind;
+
+        assert_eq!(super::resolve_mix_slug("on_repeat", MixKind::Discovery), "on_repeat");
+        assert_eq!(super::resolve_mix_slug("forgotten", MixKind::Discovery), "forgotten");
+        assert_eq!(super::resolve_mix_slug("discovery", MixKind::OnRepeat), "discovery");
+        assert_eq!(super::resolve_mix_slug("time_of_day", MixKind::OnRepeat), "time_of_day");
+        assert_eq!(super::resolve_mix_slug("cluster:0", MixKind::TasteCluster), "daily_1");
+        assert_eq!(super::resolve_mix_slug("cluster:1", MixKind::TasteCluster), "daily_2");
+        assert_eq!(super::resolve_mix_slug("daily_1", MixKind::OnRepeat), "daily_1");
+        assert_eq!(super::resolve_mix_slug("daily_2", MixKind::OnRepeat), "daily_2");
+        assert_eq!(super::resolve_mix_slug("chill_focus", MixKind::OnRepeat), "chill_focus");
+        assert_eq!(super::resolve_mix_slug("energy_boost", MixKind::OnRepeat), "energy_boost");
+        assert_eq!(super::resolve_mix_slug("unknown_id", MixKind::EnergyBoost), "energy_boost");
+
+        let url = super::mix_cover_asset_url("on_repeat");
+        assert!(url.starts_with("asset://mixes/mix_cover_on_repeat_"));
+        assert!(url.ends_with(".webp"));
     }
 }

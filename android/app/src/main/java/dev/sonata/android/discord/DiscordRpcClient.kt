@@ -313,7 +313,7 @@ class DiscordRpcClient(
                 _status.value = nextStatus
             }
         }
-        runCatching { activeSocket?.close(CLOSE_NORMAL, "Closing session") }
+        dev.sonata.android.data.runCatchingUnit { activeSocket?.close(CLOSE_NORMAL, "Closing session") }
     }
 
     private fun openSocketIfEligible() {
@@ -355,7 +355,7 @@ class DiscordRpcClient(
         val socket = httpClient.newWebSocket(request, GatewayListener(activeToken, activeIsOAuth))
         synchronized(stateLock) {
             if (disposed || token != activeToken || !config.enabled) {
-                runCatching { socket.close(CLOSE_NORMAL, "Stale socket") }
+                dev.sonata.android.data.runCatchingUnit { socket.close(CLOSE_NORMAL, "Stale socket") }
                 return
             }
             webSocket = socket
@@ -405,12 +405,12 @@ class DiscordRpcClient(
                     }
                     if (!canContinue) {
                         Log.d(TAG, "Discord gateway heartbeat ACK missed; reconnecting")
-                        runCatching { socket.cancel() }
+                        dev.sonata.android.data.runCatchingUnit { socket.cancel() }
                         return@launch
                     }
                     val sent = runCatching { socket.send(buildHeartbeatPayload(seq).toString()) }.getOrDefault(false)
                     if (!sent) {
-                        runCatching { socket.cancel() }
+                        dev.sonata.android.data.runCatchingUnit { socket.cancel() }
                         return@launch
                     }
                     delay(safeInterval)
@@ -435,7 +435,7 @@ class DiscordRpcClient(
             nowMs = nowProviderMs(),
             presenceStatus = activeStatus,
         )
-        runCatching { socket.send(payload.toString()) }
+        dev.sonata.android.data.runCatchingUnit { socket.send(payload.toString()) }
     }
 
     private fun pushCurrentPresence() {
@@ -484,7 +484,7 @@ class DiscordRpcClient(
                 rawArtworkUrl == null -> trackSnapshot?.id?.let { fallbackUrlCache[it] }
                 resolveDirectDiscordAsset(rawArtworkUrl) != null -> rawArtworkUrl
                 rawArtworkUrl.startsWith("http://") || rawArtworkUrl.startsWith("https://") -> rawArtworkUrl
-                else -> trackSnapshot?.id?.let { fallbackUrlCache[it] }
+                else -> fallbackUrlCache[trackSnapshot.id]
             }
 
             val directAsset = candidateUrl?.let { resolveDirectDiscordAsset(it) }
@@ -522,7 +522,7 @@ class DiscordRpcClient(
             nowMs = nowAtDispatch,
             presenceStatus = activeStatus,
         )
-        runCatching { socket.send(payload.toString()) }
+        dev.sonata.android.data.runCatchingUnit { socket.send(payload.toString()) }
 
         if (shouldResolveFallbackUrl && trackSnapshot != null) {
             val trackId = trackSnapshot.id
@@ -690,13 +690,13 @@ class DiscordRpcClient(
             }
             if (!response.isSuccessful) {
                 val errPreview = DiscordApplication.redactSensitiveText(
-                    response.body?.string().orEmpty().replace('\n', ' ').take(180),
+                    response.body.string().orEmpty().replace('\n', ' ').take(180),
                     token,
                 )
                 Log.w(TAG, "Discord external-assets HTTP ${response.code}: $errPreview")
                 return ExternalAssetResult.Failed
             }
-            val rawBody = response.body?.string().orEmpty()
+            val rawBody = response.body.string().orEmpty()
             val externalPath = parseExternalAssetPath(rawBody) ?: return ExternalAssetResult.Failed
             val normalized = DiscordApplication.normalizeExternalAssetImage(externalPath)
             return if (normalized.isNotEmpty()) {
@@ -815,7 +815,7 @@ class DiscordRpcClient(
 
                 OP_RECONNECT -> {
                     Log.i(TAG, "Discord gateway requested reconnect")
-                    runCatching { webSocket.close(CLOSE_RECONNECT, "Gateway reconnect") }
+                    dev.sonata.android.data.runCatchingUnit { webSocket.close(CLOSE_RECONNECT, "Gateway reconnect") }
                 }
 
                 OP_INVALID_SESSION -> {
@@ -828,13 +828,13 @@ class DiscordRpcClient(
                         }
                         isReady = false
                     }
-                    runCatching { webSocket.close(CLOSE_RECONNECT, "Invalid session") }
+                    dev.sonata.android.data.runCatchingUnit { webSocket.close(CLOSE_RECONNECT, "Invalid session") }
                 }
             }
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-            runCatching { webSocket.close(code, reason) }
+            dev.sonata.android.data.runCatchingUnit { webSocket.close(code, reason) }
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {

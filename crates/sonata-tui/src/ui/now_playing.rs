@@ -7,7 +7,7 @@ use crate::app::App;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Wrap};
+use ratatui::widgets::{Block, BorderType, Borders, Padding, Paragraph, Wrap};
 use ratatui::Frame;
 use ratatui_image::picker::ProtocolType;
 use ratatui_image::{FilterType, FontSize, Resize, StatefulImage};
@@ -194,8 +194,9 @@ pub(crate) fn render_artwork(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
                 .add_modifier(Modifier::BOLD),
         )
         .title_alignment(Alignment::Center)
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
+        .borders(Borders::RIGHT | Borders::BOTTOM)
+        .border_type(BorderType::Plain)
+        .padding(Padding::new(0, 0, 1, 0))
         .border_style(Style::default().fg(app.theme.border))
         .style(Style::default().bg(app.theme.surface).fg(app.theme.fg));
 
@@ -283,14 +284,11 @@ pub(crate) fn render_artwork(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         };
         if let Some(art_state) = art_state {
             let art_rect = center_square_area(inner, font_size);
-            let filter = if has_motion {
-                FilterType::Triangle
-            } else {
-                FilterType::Lanczos3
-            };
-            let widget = StatefulImage::default().resize(Resize::Fit(Some(filter)));
+            app.last_art_rect = Some(art_rect);
+            let widget = StatefulImage::default().resize(Resize::Fit(Some(FilterType::Lanczos3)));
             frame.render_stateful_widget(widget, art_rect, art_state);
         } else {
+            app.last_art_rect = None;
             let placeholder = if app.playback.current_track().is_some() {
                 s.loading_cover
             } else {
@@ -342,10 +340,11 @@ pub(crate) fn render_lyrics(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
                 .add_modifier(Modifier::BOLD),
         )
         .title_alignment(Alignment::Center)
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
+        .borders(Borders::RIGHT)
+        .border_type(BorderType::Plain)
+        .padding(Padding::new(0, 0, 1, 0))
         .border_style(Style::default().fg(app.theme.border))
-        .style(Style::default().bg(app.theme.bg).fg(app.theme.fg));
+        .style(Style::default().bg(app.theme.surface).fg(app.theme.fg));
 
     let inner = block.inner(area);
     app.ui_rects.lyrics_box = inner;
@@ -688,13 +687,25 @@ pub(crate) fn render_lyrics(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
                             } else {
                                 app.theme.lyrics_active
                             };
-                            rendered.push(render_active_tui_lyric_slice(
+                            let mut lyric_line = render_active_tui_lyric_slice(
                                 item,
                                 *row_c_start,
                                 *row_c_end,
                                 active_fg,
                                 is_active_bg && !is_active,
-                            ));
+                            );
+                            if is_active && *row_c_start == 0 {
+                                lyric_line.spans.insert(
+                                    0,
+                                    Span::styled(
+                                        "▎ ",
+                                        Style::default()
+                                            .fg(app.theme.accent)
+                                            .add_modifier(Modifier::BOLD),
+                                    ),
+                                );
+                            }
+                            rendered.push(lyric_line);
                         } else {
                             let is_bg = is_tui_bg_line(text);
                             let is_departing =

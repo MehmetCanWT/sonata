@@ -655,7 +655,7 @@ impl StreamResolver {
         Some(stream)
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(super) async fn parse_innertube_ciphered_audio_candidate(
         &self,
         payload: &Value,
@@ -992,7 +992,7 @@ pub fn parse_innertube_best_audio(payload: &Value) -> Option<ResolvedStream> {
     parse_innertube_audio_for_tier(payload, false, StreamQualityTier::Lossless)
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub(super) fn parse_innertube_fast_audio(payload: &Value) -> Option<ResolvedStream> {
     parse_innertube_audio_for_tier(payload, true, StreamQualityTier::Lossless)
 }

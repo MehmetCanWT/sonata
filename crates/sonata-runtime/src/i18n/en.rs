@@ -752,4 +752,8 @@ For crisp HD album artwork, use Ghostty, Kitty, WezTerm, or Foot.",
     tui_settings_tab_system: "System",
     tui_settings_sec_integrations: "CONNECTIONS & SYSTEM",
     tui_settings_hints_tab: "Tab: Category  ↑↓: Select  ←→/Enter: Change  r: Refresh  Esc: Close",
+    tui_mixes_modal_title: " Personal Mixes ",
+    tui_mixes_empty: "No personal mixes yet. Press s to refresh or listen to a few tracks.",
+    tui_mixes_hints: "↑↓: Select  Enter: Open  r: Rotate  s: Refresh  Esc: Close",
+    tui_mixes_tracks_hints: "↑↓: Select  Enter: Play  r: Rotate  Esc: Back",
 };

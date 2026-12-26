@@ -1,3 +1,5 @@
+@file:kotlin.OptIn(kotlinx.coroutines.FlowPreview::class)
+
 /*
  * Clean facade AndroidViewModel wiring domain controllers under dev.sonata.android.viewmodel
  * and exposing focused immutable StateFlow slices for leaf Compose collection.
@@ -63,6 +65,7 @@ import dev.sonata.android.ui.i18n.resolveSonataStrings
 import dev.sonata.android.viewmodel.AndroidExtensionNetworkMonitor
 import dev.sonata.android.viewmodel.AppNavigationUiState
 import dev.sonata.android.viewmodel.AuthAndEngineController
+import dev.sonata.android.viewmodel.AuthUiSnapshot
 import dev.sonata.android.viewmodel.AuthUiState
 import dev.sonata.android.viewmodel.CollectionDetailUiState
 import dev.sonata.android.viewmodel.EcosystemTelemetryPort
@@ -221,6 +224,20 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     internal val authEngineController: AuthAndEngineController by lazy {
+        val p = prefs
+        val lastProviderKey = p.getString("auth_last_provider", null).orEmpty()
+        val lastProvider = when (lastProviderKey) {
+            "deezer" -> AndroidCatalogProvider.DEEZER
+            "tidal" -> AndroidCatalogProvider.TIDAL
+            "qobuz" -> AndroidCatalogProvider.QOBUZ
+            else -> AndroidCatalogProvider.YOU_TUBE_MUSIC
+        }
+        val initialSnapshot = AuthUiSnapshot(
+            signedIn = p.getBoolean("auth_last_signed_in", false),
+            activeProvider = lastProvider,
+            accountName = p.getString("auth_last_account_name", null).orEmpty(),
+            accountAvatarUrl = p.getString("auth_last_account_avatar", null).orEmpty(),
+        )
         AuthAndEngineController(
             scope = viewModelScope,
             stringsProvider = ::uiStrings,
@@ -228,6 +245,15 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             onEnsureBootstrap = ::ensureEngineBootstrapIfFailed,
             navigationPort = navigationPort,
             sessionCoordinatorProvider = { sessionCoordinator },
+            initialSnapshot = initialSnapshot,
+            onPersistSnapshot = { snap ->
+                p.edit()
+                    .putBoolean("auth_last_signed_in", snap.signedIn)
+                    .putString("auth_last_provider", snap.activeProvider.toKey())
+                    .putString("auth_last_account_name", snap.accountName)
+                    .putString("auth_last_account_avatar", snap.accountAvatarUrl)
+                    .apply()
+            },
         )
     }
 
@@ -377,7 +403,12 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 ecosystemController.dispatchRecordPlayOutcome(track, sourceTag, playedSecs, playedAtUnix, manualSelect)
                 onFinalizedPlaybackOutcome(track, playedSecs)
             }
-            controller.onAnalysisSaved = { _ -> scheduleDebouncedModelsStatusRefresh() }
+            controller.onAnalysisSaved = { _ ->
+                scheduleDebouncedModelsStatusRefresh()
+                controller.playbackState.value.activeTrack?.let { active ->
+                    controller.resolveReplayGainForTrack(active)
+                }
+            }
         }
     }
 
@@ -477,6 +508,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     val mixingState: StateFlow<MixingVisualState> = audioCoordinator.mixingState
     val activeOutputDevice: StateFlow<AudioOutputDeviceInfo> = audioCoordinator.activeOutputDevice
     val settingsState: StateFlow<SonataSettingsState> get() = preferences.state
+    val preferencesLoaded: StateFlow<Boolean> get() = preferences.isLoaded
     val sleepTimerRemainingMinutes: StateFlow<Int?> get() = playbackController.sleepTimerRemainingMinutes
     val activeLyricsSource: StateFlow<String> get() = playbackController.activeLyricsSource
     val lastPlayedTracks: StateFlow<List<AndroidTrack>> get() = libraryController.lastPlayedTracks
@@ -549,10 +581,12 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
             },
             catalogSearchProvider = { query ->
                 runCatching {
-                    kotlinx.coroutines.runBlocking {
-                        val engine = authEngineController.requireCatalogAuthOrNull()
-                            ?: return@runBlocking emptyList()
-                        listOf(engine.searchCatalog(query))
+                    kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                        kotlinx.coroutines.withTimeoutOrNull(4_500L) {
+                            val engine = authEngineController.requireCatalogAuthOrNull()
+                                ?: return@withTimeoutOrNull emptyList()
+                            listOf(engine.searchCatalog(query))
+                        }.orEmpty()
                     }
                 }.getOrDefault(emptyList())
             },
@@ -1047,22 +1081,19 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     private fun observePreferences(supports120Hz: Boolean) {
         dev.sonata.android.data.SonataThumbnailInterceptor.rustFallbackResolver = { hint ->
             val mediaEngine = authEngineController.requireMediaStreamOrNull()
-            if (mediaEngine == null) {
-                null
-            } else {
-                val track = uniffi.sonata_android.AndroidTrack(
-                    id = hint.trackId.ifBlank { "fallback:${hint.artist}:${hint.title}" },
-                    title = hint.title,
-                    artist = hint.artist,
-                    album = hint.album,
-                    durationSecs = hint.durationSecs?.toULong(),
-                    thumbnailUrl = null,
-                    liked = false,
-                    albumId = null,
-                    isExplicit = false,
-                )
-                mediaEngine.resolveFallbackArtworkUrl(track)
-            }
+                ?: throw java.io.IOException("Engine not ready")
+            val track = uniffi.sonata_android.AndroidTrack(
+                id = hint.trackId.ifBlank { "fallback:${hint.artist}:${hint.title}" },
+                title = hint.title,
+                artist = hint.artist,
+                album = hint.album,
+                durationSecs = hint.durationSecs?.toULong(),
+                thumbnailUrl = null,
+                liked = false,
+                albumId = null,
+                isExplicit = false,
+            )
+            mediaEngine.resolveFallbackArtworkUrl(track)
         }
         viewModelScope.launch {
             // Wait for initial persisted preferences before establishing the baseline so
@@ -1142,6 +1173,16 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         if (reactions.syncSmartOfflineSchedule) {
             SmartOfflineSyncScheduler.syncSchedule(getApplication(), prefsState)
         }
+        if (reactions.cacheBudgetChanged) {
+            val budget = dev.sonata.android.data.CacheBudgetManager.allocate(prefsState.cacheLimitGb)
+            dev.sonata.android.playback.MediaPipelineStore.configureCacheMaxBytes(budget.exoMediaBytes)
+            dev.sonata.android.ui.player.CanvasCache.configureMaxBytes(budget.canvasVideoBytes)
+            dev.sonata.android.ui.player.CanvasCache.configureClipMaxBytes(budget.canvasClipsBytes, getApplication())
+            dev.sonata.android.data.PageCacheStore.getInstance(getApplication()).configureMaxBytes(budget.pageCacheBytes)
+        }
+        if (reactions.syncBackgroundAnalysisSchedule) {
+            dev.sonata.android.data.BackgroundAnalysisScheduler.syncSchedule(getApplication(), prefsState)
+        }
         if (reactions.triggerSmartOfflineSyncNow) {
             triggerSmartOfflineSync(manual = false)
         }
@@ -1193,7 +1234,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
         val activeDeferred = authEngineController.beginBootstrap() ?: return
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                runCatching { File(application.cacheDir, "sonata/android_home.json").delete() }
+                dev.sonata.android.data.runCatchingUnit { File(application.cacheDir, "sonata/android_home.json").delete() }
 
                 val loadedSettings = preferences.ensureLoadedState()
                 val initialPersonalOnly = loadedSettings.personalOnlyMode
@@ -1217,7 +1258,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 ecosystemController.syncPreferenceVisualFlags(loadedSettings.liquidGlassEnabled, savedFps)
 
                 launch(Dispatchers.IO) {
-                    runCatching { PlaybackService.getOrCreateCache(application) }
+                    dev.sonata.android.data.runCatchingUnit { PlaybackService.getOrCreateCache(application) }
                     kotlinx.coroutines.withContext(Dispatchers.Main) {
                         playbackController.connectMediaController()
                     }
@@ -1229,7 +1270,7 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                             configDir = application.filesDir.absolutePath,
                             cacheDir = application.cacheDir.absolutePath,
                         ).also { eng ->
-                            runCatching { eng.setJsCipherSolver(cipherSolver) }
+                            dev.sonata.android.data.runCatchingUnit { eng.setJsCipherSolver(cipherSolver) }
                         },
                     )
                 }.getOrElse { err ->
@@ -1296,10 +1337,25 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 val installedVer = runCatching {
                     application.packageManager.getPackageInfo(application.packageName, 0).versionName.orEmpty()
                 }.getOrDefault("").ifBlank { "1.0.0" }
-                val providerState = runCatching { engine.getActiveProviderState() }.getOrNull()
-                val activeProviderKey = providerState?.activeProvider?.toKey() ?: "ytm"
-                val signedIn = runCatching { engine.isSignedIn() }.getOrDefault(false)
-                val cachedProfile = if (signedIn) runSuspendCatching { engine.getCachedAccountProfile() }.getOrNull() else null
+                var providerState = runCatching { engine.getActiveProviderState() }.getOrNull()
+                var activeProviderKey = providerState?.activeProvider?.toKey() ?: "ytm"
+                var signedIn = runCatching { engine.isSignedIn() }.getOrDefault(false)
+                var cachedProfile = if (signedIn) runSuspendCatching { engine.getCachedAccountProfile() }.getOrNull() else null
+                // Silent post-update recovery for Deezer if the native session file was lost/corrupt
+                // while the WebView profile still holds a valid `arl` cookie.
+                val lastKnownProvider = prefs.getString("auth_last_provider", null)
+                if (!signedIn && (lastKnownProvider == "deezer" || providerState?.activeProvider == AndroidCatalogProvider.DEEZER)) {
+                    val webArl = dev.sonata.android.ui.screens.readCurrentDeezerArl()
+                    if (!webArl.isNullOrBlank()) {
+                        val recoveredProfile = runSuspendCatching { engine.signInDeezerArl(webArl) }.getOrNull()
+                        if (recoveredProfile != null) {
+                            providerState = runCatching { engine.getActiveProviderState() }.getOrNull()
+                            activeProviderKey = providerState?.activeProvider?.toKey() ?: "deezer"
+                            signedIn = true
+                            cachedProfile = recoveredProfile
+                        }
+                    }
+                }
                 libraryController.initPinnedAndSavedFromPrefs(activeProviderKey)
                 libraryController.initDislikedTracksFromPrefs()
                 libraryController.initSubscribedArtistsFromPrefs()
@@ -1415,6 +1471,70 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
     // Auth & Multi-Provider Switching
     fun completeLogin(cookieHeader: String) = authEngineController.completeLogin(cookieHeader)
     fun signOut() = authEngineController.signOut()
+
+    suspend fun readLocalTrackMetadata(track: AndroidTrack): uniffi.sonata_android.AndroidLocalTrackTags? {
+        val path = resolveWritableLocalFilePath(track) ?: return null
+        val media = authEngineController.requireMediaStreamOrNull() ?: return null
+        return media.readLocalTrackTags(path)
+    }
+
+    suspend fun saveLocalTrackMetadata(
+        track: AndroidTrack,
+        tags: uniffi.sonata_android.AndroidLocalTrackTags,
+        coverBytes: ByteArray?,
+        removeCover: Boolean,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val path = resolveWritableLocalFilePath(track)
+            ?: return@withContext Result.failure(IllegalStateException(uiStrings().metadataSaveFailed))
+        val media = authEngineController.requireMediaStreamOrNull()
+            ?: return@withContext Result.failure(IllegalStateException(uiStrings().metadataSaveFailed))
+        val res = media.writeLocalTrackTags(path, tags, coverBytes, removeCover)
+        if (res.isSuccess) {
+            dev.sonata.android.data.runCatchingUnit {
+                android.media.MediaScannerConnection.scanFile(
+                    getApplication(),
+                    arrayOf(path),
+                    null,
+                    null,
+                )
+            }
+            dev.sonata.android.data.runCatchingUnit {
+                coil3.SingletonImageLoader.get(getApplication()).memoryCache?.clear()
+            }
+            serversController.scanLocalMusic()
+            _statusMessage.value = uiStrings().metadataSaveSuccess
+        }
+        res
+    }
+
+    private fun resolveWritableLocalFilePath(track: AndroidTrack): String? {
+        val rawUri = serversController.resolveLocalContentUri(track.id) ?: return null
+        if (rawUri.startsWith("file://", ignoreCase = true)) {
+            val path = android.net.Uri.parse(rawUri).path ?: return null
+            return File(path).takeIf { it.isFile && it.canWrite() }?.absolutePath
+        }
+        if (!rawUri.contains("://")) {
+            return File(rawUri).takeIf { it.isFile && it.canWrite() }?.absolutePath
+        }
+        if (rawUri.startsWith("content://", ignoreCase = true)) {
+            val queried = runCatching {
+                getApplication<Application>().contentResolver.query(
+                    android.net.Uri.parse(rawUri),
+                    arrayOf("_data"),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    val col = cursor.getColumnIndex("_data")
+                    if (col >= 0 && cursor.moveToFirst()) cursor.getString(col) else null
+                }
+            }.getOrNull()
+            if (!queried.isNullOrBlank()) {
+                return File(queried).takeIf { it.isFile && it.canWrite() }?.absolutePath
+            }
+        }
+        return null
+    }
     fun switchActiveProvider(provider: AndroidCatalogProvider) = authEngineController.switchActiveProvider(provider)
     fun signOutProvider(provider: AndroidCatalogProvider) = authEngineController.signOutProvider(provider)
     fun startTidalPkceAuth(

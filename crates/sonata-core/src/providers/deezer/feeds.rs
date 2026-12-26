@@ -13,7 +13,7 @@ use crate::providers::{
     parse_deezer_track_id, Track, DEEZER_ARTIST_PREFIX, DEEZER_ARTIST_RADIO_PREFIX, DEEZER_FLOW_ID,
     DEEZER_GENRE_PREFIX, DEEZER_MIX_PREFIX,
 };
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -48,15 +48,12 @@ impl DeezerClient {
         Ok(parse_deezer_gw_track_list(&data))
     }
 
-    /// Fetches personalized Deezer Home shelves (Flow, Recently Played, algorithmic recommendations,
-    /// plus regional Top Tracks / Top Artists / Top Albums / Curated Playlists / Mixes).
+    /// Fetches personalized Deezer Home shelves driven purely by the listener's taste profile
+    /// (Flow, Recently Played, personalized `page.get("home")`, related artists, artist radios &
+    /// albums). Falls back to `/chart/0` only when the account has zero taste signals.
     pub async fn fetch_home_feed(&self) -> Result<Vec<HomeShelf>> {
-        let session = self.require_session().await?;
+        let _session = self.require_session().await?;
         let lang = self.language.read().await.clone();
-        let regional_chart_id = deezer_regional_chart_playlist_id(&session.country, &lang);
-        let regional_chart_path = format!("playlist/{regional_chart_id}/tracks");
-        let q20 = [("limit", "20".to_string())];
-        let q50 = [("limit", "50".to_string())];
         let page_home_body = json!({
             "page": "home",
             "version": "2.5",
@@ -70,137 +67,127 @@ impl DeezerClient {
             },
             "lang": lang,
         });
-        let (
-            flow_res,
-            history_res,
-            page_home_res,
-            regional_chart_res,
-            chart_res,
-            releases_res,
-            radios_res,
-        ) = tokio::join!(
+        let (flow_res, history_res, favorites_res, page_home_res) = tokio::join!(
             self.fetch_flow_tracks(),
             self.fetch_listening_history(),
+            self.fetch_favorite_tracks(),
             self.gw_call("page.get", page_home_body),
-            self.public_get_json(&regional_chart_path, &q50),
-            self.public_get_json("chart/0", &q20),
-            self.public_get_json("editorial/0/releases", &q20),
-            self.public_get_json("radio/top", &q20),
         );
 
+        let flow_tracks = flow_res.ok().unwrap_or_default();
+        let history_tracks = history_res.ok().unwrap_or_default();
+        let favorite_tracks = favorites_res.ok().unwrap_or_default();
+        let (artist_weights, _) =
+            build_taste_artist_weights(&history_tracks, &favorite_tracks, &flow_tracks);
+        let user_likes_holiday = history_tracks
+            .iter()
+            .chain(favorite_tracks.iter())
+            .any(is_seasonal_holiday_track);
+
+        let bundle = self
+            .fetch_taste_discovery_bundle(&history_tracks, &favorite_tracks, &flow_tracks)
+            .await;
+
         let mut shelves = Vec::new();
-        if let Ok(flow_tracks) = flow_res {
-            if !flow_tracks.is_empty() {
-                shelves.push(HomeShelf {
-                    title: "Flow".to_string(),
-                    tracks: flow_tracks.into_iter().take(12).collect(),
-                    cards: Vec::new(),
-                });
-            }
-        }
-        if let Ok(history_tracks) = history_res {
-            if !history_tracks.is_empty() {
-                shelves.push(HomeShelf {
-                    title: "Recently Played".to_string(),
-                    tracks: history_tracks.into_iter().take(12).collect(),
-                    cards: Vec::new(),
-                });
-            }
-        }
-        if let Ok(page_home) = page_home_res {
-            shelves.extend(parse_deezer_page_home_shelves(&page_home));
-        }
-
-        // Prefer official regional Deezer Charts playlist for Top Tracks, Top Artists, and Top Albums
-        // because Deezer's legacy `/chart/0/artists` and `/chart/0/albums` endpoints return stale or
-        // non-music audiobook entries.
-        let regional_val = regional_chart_res.ok();
-        let chart_val = chart_res.ok();
-
-        let (top_tracks, artist_seeds, chart_albums) = if let Some(ref reg) = regional_val {
-            let tracks = parse_deezer_public_track_list(reg, "/data", None);
-            if !tracks.is_empty() {
-                let seeds = extract_chart_artist_seeds(reg, "/data", 10);
-                let albums = extract_chart_album_cards(reg, "/data", 16);
-                (tracks, seeds, albums)
-            } else {
-                fallback_chart_entries(chart_val.as_ref())
-            }
-        } else {
-            fallback_chart_entries(chart_val.as_ref())
-        };
-
-        if !top_tracks.is_empty() {
+        if !flow_tracks.is_empty() {
             shelves.push(HomeShelf {
-                title: "Top Tracks".to_string(),
-                tracks: top_tracks.into_iter().take(20).collect(),
+                title: "Flow".to_string(),
+                tracks: flow_tracks.iter().take(12).cloned().collect(),
                 cards: Vec::new(),
             });
         }
-        if !artist_seeds.is_empty() {
-            let artist_cards = self.resolve_chart_artist_cards(artist_seeds).await;
-            if !artist_cards.is_empty() {
-                shelves.push(HomeShelf {
-                    title: "Top Artists".to_string(),
-                    tracks: Vec::new(),
-                    cards: artist_cards,
-                });
-            }
+        if !history_tracks.is_empty() {
+            shelves.push(HomeShelf {
+                title: "Recently Played".to_string(),
+                tracks: history_tracks.iter().take(12).cloned().collect(),
+                cards: Vec::new(),
+            });
         }
-        if let Some(ref chart) = chart_val {
-            if let Some(pl_obj) = chart.get("playlists") {
-                let cards = parse_deezer_playlist_cards(pl_obj);
-                if !cards.is_empty() {
-                    shelves.push(HomeShelf {
-                        title: "Deezer Curated Playlists".to_string(),
-                        tracks: Vec::new(),
-                        cards,
-                    });
+        if let Ok(page_home) = page_home_res {
+            for shelf in parse_deezer_page_home_shelves(&page_home) {
+                if !is_generic_chart_shelf_title(&shelf.title) {
+                    shelves.push(shelf);
                 }
             }
         }
-        if !chart_albums.is_empty() {
-            shelves.push(HomeShelf {
-                title: "Top Albums".to_string(),
-                tracks: Vec::new(),
-                cards: chart_albums,
-            });
-        }
-        if let Ok(rel) = releases_res {
-            let cards = parse_deezer_album_cards(&rel);
-            if !cards.is_empty() {
+
+        let has_taste_signals = !bundle.tracks.is_empty()
+            || !bundle.artists.is_empty()
+            || !flow_tracks.is_empty()
+            || !history_tracks.is_empty()
+            || !favorite_tracks.is_empty();
+
+        if has_taste_signals {
+            let mut shown: Vec<Track> = flow_tracks.iter().take(12).cloned().collect();
+            shown.extend(history_tracks.iter().take(12).cloned());
+            let fresh_tracks = deduplicate_chart_tracks(&shown, bundle.tracks);
+            if !fresh_tracks.is_empty() {
+                let ranked = rank_regional_tracks_for_taste(
+                    fresh_tracks,
+                    &artist_weights,
+                    &HashSet::new(),
+                    user_likes_holiday,
+                );
                 shelves.push(HomeShelf {
-                    title: "New Releases".to_string(),
-                    tracks: Vec::new(),
-                    cards,
+                    title: "Top Tracks".to_string(),
+                    tracks: ranked.into_iter().take(20).collect(),
+                    cards: Vec::new(),
                 });
             }
-        }
-        if let Ok(radios) = radios_res {
-            let cards = parse_deezer_radio_cards(&radios);
-            if !cards.is_empty() {
+            if !bundle.artists.is_empty() {
                 shelves.push(HomeShelf {
-                    title: "Mixes & Stations".to_string(),
+                    title: "Top Artists".to_string(),
                     tracks: Vec::new(),
-                    cards,
+                    cards: bundle.artists.into_iter().take(16).collect(),
+                });
+            }
+            if !bundle.albums.is_empty() {
+                shelves.push(HomeShelf {
+                    title: "Top Albums".to_string(),
+                    tracks: Vec::new(),
+                    cards: bundle.albums.into_iter().take(16).collect(),
+                });
+            }
+        } else if let Ok(chart) = self
+            .public_get_json("chart/0", &[("limit", "20".to_string())])
+            .await
+        {
+            let (top_tracks, artist_seeds, chart_albums) = fallback_chart_entries(Some(&chart));
+            if !top_tracks.is_empty() {
+                shelves.push(HomeShelf {
+                    title: "Top Tracks".to_string(),
+                    tracks: top_tracks.into_iter().take(20).collect(),
+                    cards: Vec::new(),
+                });
+            }
+            if !artist_seeds.is_empty() {
+                let artist_cards = self.resolve_chart_artist_cards(artist_seeds).await;
+                if !artist_cards.is_empty() {
+                    shelves.push(HomeShelf {
+                        title: "Top Artists".to_string(),
+                        tracks: Vec::new(),
+                        cards: artist_cards,
+                    });
+                }
+            }
+            if !chart_albums.is_empty() {
+                shelves.push(HomeShelf {
+                    title: "Top Albums".to_string(),
+                    tracks: Vec::new(),
+                    cards: chart_albums,
                 });
             }
         }
         Ok(shelves)
     }
 
-    /// Fetches rich Deezer Explore shelves (regional Top Tracks, Top Worldwide, Top Artists,
-    /// Top Albums, personalized Made For You / Mixes from Home, Trending Playlists, Stations)
-    /// plus genre tiles.
+    /// Fetches Deezer Explore shelves driven purely by the listener's taste profile
+    /// (related artists' top tracks, artist radio discovery, taste albums, personalized
+    /// `page.get("home")` shelves, and Flow) plus genre tiles. Falls back to `/chart/0` only
+    /// when a brand-new account has zero taste signals.
     pub async fn fetch_explore_feed(&self) -> Result<ExploreFeed> {
-        let session = self.require_session().await?;
+        let _session = self.require_session().await?;
         let lang = self.language.read().await.clone();
-        let regional_chart_id = deezer_regional_chart_playlist_id(&session.country, &lang);
-        let regional_chart_path = format!("playlist/{regional_chart_id}/tracks");
-        let worldwide_chart_id = "3155776842";
-        let same_as_worldwide = regional_chart_id == worldwide_chart_id;
-        let q20 = [("limit", "20".to_string())];
-        let q50 = [("limit", "50".to_string())];
         let page_home_body = json!({
             "page": "home",
             "version": "2.5",
@@ -226,34 +213,21 @@ impl DeezerClient {
             "lang": lang,
         });
 
-        let (
-            regional_res,
-            worldwide_res,
-            page_home_res,
-            page_channels_res,
-            flow_res,
-            playlists_res,
-            releases_res,
-            radios_res,
-            genres_res,
-        ) = tokio::join!(
-            self.public_get_json(&regional_chart_path, &q50),
-            async {
-                if same_as_worldwide {
-                    Err(anyhow!("same as regional"))
-                } else {
-                    self.public_get_json("playlist/3155776842/tracks", &q20)
-                        .await
-                }
-            },
+        let (flow_res, history_res, favorites_res, page_home_res, page_channels_res, genres_res) = tokio::join!(
+            self.fetch_flow_tracks(),
+            self.fetch_listening_history(),
+            self.fetch_favorite_tracks(),
             self.gw_call("page.get", page_home_body),
             self.gw_call("page.get", page_channels_body),
-            self.fetch_flow_tracks(),
-            self.public_get_json("chart/0/playlists", &q20),
-            self.public_get_json("editorial/0/releases", &q20),
-            self.public_get_json("radio/top", &q20),
             self.public_get_json("genre", &[]),
         );
+
+        let flow_tracks = flow_res.ok().unwrap_or_default();
+        let history_tracks = history_res.ok().unwrap_or_default();
+        let favorite_tracks = favorites_res.ok().unwrap_or_default();
+        let bundle = self
+            .fetch_taste_discovery_bundle(&history_tracks, &favorite_tracks, &flow_tracks)
+            .await;
 
         let mut shelves = Vec::new();
         let mut seen_titles: HashSet<String> = HashSet::new();
@@ -264,12 +238,63 @@ impl DeezerClient {
             }
         };
 
-        let regional_val = regional_res.ok();
-        let worldwide_val = worldwide_res.ok();
+        let has_taste_signals = !bundle.tracks.is_empty()
+            || !bundle.artists.is_empty()
+            || !flow_tracks.is_empty()
+            || !history_tracks.is_empty()
+            || !favorite_tracks.is_empty();
 
-        // 1. Regional Top Songs
-        if let Some(ref reg) = regional_val {
-            let top_tracks = parse_deezer_public_track_list(reg, "/data", None);
+        let mut primary_top_tracks: Vec<Track> = Vec::new();
+        if has_taste_signals {
+            let top_tracks: Vec<Track> = bundle.tracks.into_iter().take(20).collect();
+            if !top_tracks.is_empty() {
+                primary_top_tracks = top_tracks.clone();
+                push_shelf(HomeShelf {
+                    title: "Top Tracks".to_string(),
+                    tracks: top_tracks,
+                    cards: Vec::new(),
+                });
+            }
+
+            if !bundle.artists.is_empty() {
+                push_shelf(HomeShelf {
+                    title: "Top Artists".to_string(),
+                    tracks: Vec::new(),
+                    cards: bundle.artists.into_iter().take(16).collect(),
+                });
+            }
+
+            if let Ok(page_home) = page_home_res {
+                for shelf in parse_deezer_page_home_shelves(&page_home) {
+                    if !is_generic_chart_shelf_title(&shelf.title) {
+                        push_shelf(shelf);
+                    }
+                }
+            }
+
+            if !bundle.albums.is_empty() {
+                push_shelf(HomeShelf {
+                    title: "Top Albums".to_string(),
+                    tracks: Vec::new(),
+                    cards: bundle.albums.into_iter().take(16).collect(),
+                });
+            }
+
+            if !flow_tracks.is_empty() {
+                let deduped_flow = deduplicate_chart_tracks(&primary_top_tracks, flow_tracks);
+                if !deduped_flow.is_empty() {
+                    push_shelf(HomeShelf {
+                        title: "Flow".to_string(),
+                        tracks: deduped_flow.into_iter().take(12).collect(),
+                        cards: Vec::new(),
+                    });
+                }
+            }
+        } else if let Ok(chart) = self
+            .public_get_json("chart/0", &[("limit", "20".to_string())])
+            .await
+        {
+            let (top_tracks, artist_seeds, chart_albums) = fallback_chart_entries(Some(&chart));
             if !top_tracks.is_empty() {
                 push_shelf(HomeShelf {
                     title: "Top Tracks".to_string(),
@@ -277,94 +302,21 @@ impl DeezerClient {
                     cards: Vec::new(),
                 });
             }
-        }
-
-        // 2. Top Worldwide / Universal Hits
-        if let Some(ref ww) = worldwide_val {
-            let ww_tracks = parse_deezer_public_track_list(ww, "/data", None);
-            if !ww_tracks.is_empty() {
-                push_shelf(HomeShelf {
-                    title: "Top Worldwide".to_string(),
-                    tracks: ww_tracks.into_iter().take(20).collect(),
-                    cards: Vec::new(),
-                });
-            }
-        }
-
-        // 3. Top Artists (derived & enriched from official regional/worldwide chart tracks)
-        let artist_source = regional_val.as_ref().or(worldwide_val.as_ref());
-        if let Some(src) = artist_source {
-            let seeds = extract_chart_artist_seeds(src, "/data", 10);
-            if !seeds.is_empty() {
-                let cards = self.resolve_chart_artist_cards(seeds).await;
-                if !cards.is_empty() {
+            if !artist_seeds.is_empty() {
+                let artist_cards = self.resolve_chart_artist_cards(artist_seeds).await;
+                if !artist_cards.is_empty() {
                     push_shelf(HomeShelf {
                         title: "Top Artists".to_string(),
                         tracks: Vec::new(),
-                        cards,
+                        cards: artist_cards,
                     });
                 }
             }
-        }
-
-        // 4. Trending & Universal Curated Playlists
-        if let Ok(pl) = playlists_res {
-            let cards = parse_deezer_playlist_cards(&pl);
-            if !cards.is_empty() {
-                push_shelf(HomeShelf {
-                    title: "Top Playlists".to_string(),
-                    tracks: Vec::new(),
-                    cards,
-                });
-            }
-        }
-
-        // 5. Personalized Deezer Mixes, Playlists & Picks for the user (`page.get` home + Flow)
-        if let Ok(page_home) = page_home_res {
-            for shelf in parse_deezer_page_home_shelves(&page_home) {
-                push_shelf(shelf);
-            }
-        }
-        if let Ok(flow_tracks) = flow_res {
-            if !flow_tracks.is_empty() {
-                push_shelf(HomeShelf {
-                    title: "Flow".to_string(),
-                    tracks: flow_tracks.into_iter().take(12).collect(),
-                    cards: Vec::new(),
-                });
-            }
-        }
-
-        // 6. Top Albums (derived from official chart) & New Releases
-        if let Some(src) = artist_source {
-            let albums = extract_chart_album_cards(src, "/data", 16);
-            if !albums.is_empty() {
+            if !chart_albums.is_empty() {
                 push_shelf(HomeShelf {
                     title: "Top Albums".to_string(),
                     tracks: Vec::new(),
-                    cards: albums,
-                });
-            }
-        }
-        if let Ok(rel) = releases_res {
-            let cards = parse_deezer_album_cards(&rel);
-            if !cards.is_empty() {
-                push_shelf(HomeShelf {
-                    title: "New Releases".to_string(),
-                    tracks: Vec::new(),
-                    cards,
-                });
-            }
-        }
-
-        // 7. Editorial Mixes & Stations
-        if let Ok(radios) = radios_res {
-            let cards = parse_deezer_radio_cards(&radios);
-            if !cards.is_empty() {
-                push_shelf(HomeShelf {
-                    title: "Mixes & Stations".to_string(),
-                    tracks: Vec::new(),
-                    cards,
+                    cards: chart_albums,
                 });
             }
         }
@@ -794,37 +746,203 @@ impl DeezerClient {
         ordered.sort_by_key(|(idx, _)| *idx);
         ordered.into_iter().map(|(_, card)| card).collect()
     }
+    /// Builds a pure taste-profile discovery bundle (related artists, their top tracks, artist
+    /// radios, and albums) strictly from the listener's history, favorites, and Flow.
+    async fn fetch_taste_discovery_bundle(
+        &self,
+        history: &[Track],
+        favorites: &[Track],
+        flow: &[Track],
+    ) -> TasteDiscoveryBundle {
+        let (artist_weights, seed_track_ids) = build_taste_artist_weights(history, favorites, flow);
+        let user_likes_holiday = history
+            .iter()
+            .chain(favorites.iter())
+            .any(is_seasonal_holiday_track);
+        let recent_ids: HashSet<String> = history
+            .iter()
+            .take(10)
+            .map(|t| t.id.clone())
+            .filter(|id| !id.is_empty())
+            .collect();
+
+        let mut bundle = TasteDiscoveryBundle::default();
+        if seed_track_ids.is_empty() {
+            bundle.tracks =
+                diversify_taste_tracks(flow.to_vec(), &recent_ids, user_likes_holiday, 20);
+            return bundle;
+        }
+
+        let budget = std::time::Duration::from_millis(3500);
+        let client = self.clone();
+        let fetched = tokio::time::timeout(budget, async move {
+            let mut seed_artist_ids: Vec<String> = Vec::new();
+            let mut seen_aid = HashSet::new();
+            let mut track_set = tokio::task::JoinSet::new();
+            for tid in seed_track_ids.into_iter().take(4) {
+                let c = client.clone();
+                track_set.spawn(async move {
+                    c.public_get_json(&format!("track/{tid}"), &[]).await.ok()
+                });
+            }
+            while let Some(res) = track_set.join_next().await {
+                if let Ok(Some(t)) = res {
+                    if let Some(aid) = t.pointer("/artist/id").and_then(deezer_id_str) {
+                        if seen_aid.insert(aid.clone()) {
+                            seed_artist_ids.push(aid);
+                        }
+                    }
+                }
+            }
+
+            let mut related_cards = Vec::new();
+            let mut related_ids = Vec::new();
+            let mut seen_rel = HashSet::new();
+            let mut radio_tracks = Vec::new();
+            let mut album_cards = Vec::new();
+            let mut seen_albums = HashSet::new();
+
+            let mut seed_set = tokio::task::JoinSet::new();
+            for aid in seed_artist_ids.into_iter().take(4) {
+                let c = client.clone();
+                seed_set.spawn(async move {
+                    let q6 = [("limit", "6".to_string())];
+                    let q15 = [("limit", "15".to_string())];
+                    let p_rel = format!("artist/{aid}/related");
+                    let p_rad = format!("artist/{aid}/radio");
+                    let p_alb = format!("artist/{aid}/albums");
+                    let (rel, rad, alb) = tokio::join!(
+                        c.public_get_json(&p_rel, &q6),
+                        c.public_get_json(&p_rad, &q15),
+                        c.public_get_json(&p_alb, &q6),
+                    );
+                    (rel.ok(), rad.ok(), alb.ok())
+                });
+            }
+            while let Some(res) = seed_set.join_next().await {
+                let Ok((rel_opt, rad_opt, alb_opt)) = res else {
+                    continue;
+                };
+                if let Some(rel) = rel_opt {
+                    if let Some(arr) = rel.get("data").and_then(Value::as_array) {
+                        for item in arr {
+                            let Some(rid) = item.get("id").and_then(deezer_id_str) else {
+                                continue;
+                            };
+                            if !seen_rel.insert(rid.clone()) {
+                                continue;
+                            }
+                            let Some(name) = item
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            else {
+                                continue;
+                            };
+                            let subtitle = item
+                                .get("nb_fan")
+                                .and_then(Value::as_u64)
+                                .filter(|&n| n > 0)
+                                .map(super::browse::format_fan_count)
+                                .unwrap_or_else(|| "Artist".to_string());
+                            related_cards.push(HomeCard {
+                                kind: HomeCardKind::Artist,
+                                id: format_deezer_artist_id(&rid),
+                                title: name.to_string(),
+                                subtitle,
+                                thumbnail_url: extract_deezer_public_image(item),
+                                track: None,
+                            });
+                            if related_ids.len() < 4 {
+                                related_ids.push(rid);
+                            }
+                        }
+                    }
+                }
+                if let Some(rad) = rad_opt {
+                    radio_tracks.extend(parse_deezer_public_track_list(&rad, "/data", None));
+                }
+                if let Some(alb) = alb_opt {
+                    for card in parse_deezer_album_cards(&alb) {
+                        let key = card.title.trim().to_ascii_lowercase();
+                        if !key.is_empty() && seen_albums.insert(key) {
+                            album_cards.push(card);
+                        }
+                    }
+                }
+            }
+
+            let mut related_top_tracks = Vec::new();
+            let mut rel_set = tokio::task::JoinSet::new();
+            for rid in related_ids.into_iter().take(4) {
+                let c = client.clone();
+                rel_set.spawn(async move {
+                    let q5 = [("limit", "5".to_string())];
+                    let q3 = [("limit", "3".to_string())];
+                    let p_top = format!("artist/{rid}/top");
+                    let p_alb = format!("artist/{rid}/albums");
+                    let (top, alb) = tokio::join!(
+                        c.public_get_json(&p_top, &q5),
+                        c.public_get_json(&p_alb, &q3),
+                    );
+                    (top.ok(), alb.ok())
+                });
+            }
+            while let Some(res) = rel_set.join_next().await {
+                let Ok((top_opt, alb_opt)) = res else {
+                    continue;
+                };
+                if let Some(top) = top_opt {
+                    related_top_tracks.extend(parse_deezer_public_track_list(&top, "/data", None));
+                }
+                if let Some(alb) = alb_opt {
+                    for card in parse_deezer_album_cards(&alb) {
+                        let key = card.title.trim().to_ascii_lowercase();
+                        if !key.is_empty() && seen_albums.insert(key) {
+                            album_cards.push(card);
+                        }
+                    }
+                }
+            }
+
+            (related_cards, related_top_tracks, radio_tracks, album_cards)
+        })
+        .await;
+
+        let mut raw_tracks = Vec::new();
+        if let Ok((rel_cards, rel_top, rad_tracks, alb_cards)) = fetched {
+            let rel_names: HashSet<String> = rel_cards
+                .iter()
+                .map(|c| c.title.trim().to_ascii_lowercase())
+                .collect();
+            raw_tracks.extend(rel_top);
+            raw_tracks.extend(rad_tracks);
+            raw_tracks.extend(flow.iter().cloned());
+            bundle.artists = rel_cards;
+            bundle.albums = rank_cards_for_taste(alb_cards, &artist_weights, &rel_names);
+        } else {
+            raw_tracks.extend(flow.iter().cloned());
+        }
+        bundle.tracks = diversify_taste_tracks(raw_tracks, &recent_ids, user_likes_holiday, 20);
+        bundle
+    }
 }
 
-/// Maps a Deezer account country code (or UI language fallback) to the official `Deezer Charts`
-/// daily Top 100 playlist ID.
-pub(crate) fn deezer_regional_chart_playlist_id(country: &str, language: &str) -> &'static str {
-    match country.trim().to_ascii_uppercase().as_str() {
-        "TR" => "1116189071",        // Top Turkey
-        "US" => "1313621735",        // Top USA
-        "GB" | "UK" => "1111142221", // Top UK
-        "DE" => "1111143121",        // Top Germany
-        "FR" => "1109890291",        // Top France
-        "BR" => "1111141961",        // Top Brazil
-        "ES" => "1116190041",        // Top Spain
-        "IT" => "1116187241",        // Top Italy
-        "JP" => "1362508955",        // Top Japan
-        "CA" => "1652248171",        // Top Canada
-        "AU" => "1313616925",        // Top Australia
-        "CO" => "1116188451",        // Top Colombia
-        "AR" => "1279119721",        // Top Argentina
-        "CL" => "1279119121",        // Top Chile
-        "BE" => "1266968331",        // Top Belgium
-        "AT" => "1313615765",        // Top Austria
-        "DK" => "1313618905",        // Top Denmark
-        "CZ" => "1266969571",        // Top Czech Republic
-        "HR" => "1266971131",        // Top Croatia
-        "BG" => "1362494565",        // Top Bulgaria
-        _ => match language.trim().to_ascii_lowercase().as_str() {
-            l if l.starts_with("tr") => "1116189071",
-            _ => "3155776842", // Top Worldwide
-        },
-    }
+#[derive(Default)]
+struct TasteDiscoveryBundle {
+    tracks: Vec<Track>,
+    artists: Vec<HomeCard>,
+    albums: Vec<HomeCard>,
+}
+
+fn is_generic_chart_shelf_title(title: &str) -> bool {
+    let lower = title.trim().to_ascii_lowercase();
+    lower.contains("top 100")
+        || lower == "charts"
+        || lower == "top worldwide"
+        || lower.contains("listeler")
+        || lower.contains("чарт")
 }
 
 fn fallback_chart_entries(
@@ -1411,4 +1529,260 @@ pub(crate) fn diversify_deezer_radio(
     }
     ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     ranked.into_iter().take(limit).map(|(_, _, t)| t).collect()
+}
+
+fn normalize_primary_artist(raw: &str) -> String {
+    raw.split([',', '&', '/'])
+        .next()
+        .unwrap_or(raw)
+        .split(" feat.")
+        .next()
+        .unwrap_or(raw)
+        .split(" ft.")
+        .next()
+        .unwrap_or(raw)
+        .trim()
+        .to_lowercase()
+}
+
+pub(crate) fn build_taste_artist_weights(
+    history: &[Track],
+    favorites: &[Track],
+    flow: &[Track],
+) -> (HashMap<String, i32>, Vec<String>) {
+    let mut weights: HashMap<String, i32> = HashMap::new();
+    let mut seed_track_ids: Vec<String> = Vec::new();
+    let mut seen_seed_artists: HashSet<String> = HashSet::new();
+
+    for (idx, track) in history.iter().take(40).enumerate() {
+        let key = normalize_primary_artist(&track.artist);
+        if !key.is_empty() {
+            let bonus = (40 - idx as i32).max(2);
+            *weights.entry(key.clone()).or_insert(0) += bonus;
+            if seed_track_ids.len() < 4 && seen_seed_artists.insert(key) {
+                if let Some(tid) = parse_deezer_track_id(&track.id) {
+                    seed_track_ids.push(tid.to_string());
+                }
+            }
+        }
+    }
+    for (idx, track) in favorites.iter().take(40).enumerate() {
+        let key = normalize_primary_artist(&track.artist);
+        if !key.is_empty() {
+            let bonus = (24 - (idx as i32 / 2)).max(4);
+            *weights.entry(key.clone()).or_insert(0) += bonus;
+            if seed_track_ids.len() < 4 && seen_seed_artists.insert(key) {
+                if let Some(tid) = parse_deezer_track_id(&track.id) {
+                    seed_track_ids.push(tid.to_string());
+                }
+            }
+        }
+    }
+    for (idx, track) in flow.iter().take(30).enumerate() {
+        let key = normalize_primary_artist(&track.artist);
+        if !key.is_empty() {
+            let bonus = (16 - (idx as i32 / 2)).max(2);
+            *weights.entry(key.clone()).or_insert(0) += bonus;
+            if seed_track_ids.len() < 4 && seen_seed_artists.insert(key) {
+                if let Some(tid) = parse_deezer_track_id(&track.id) {
+                    seed_track_ids.push(tid.to_string());
+                }
+            }
+        }
+    }
+    (weights, seed_track_ids)
+}
+
+pub(crate) fn diversify_taste_tracks(
+    tracks: Vec<Track>,
+    exclude_ids: &HashSet<String>,
+    user_likes_holiday: bool,
+    limit: usize,
+) -> Vec<Track> {
+    let mut seen_ids = HashSet::new();
+    let mut seen_keys = HashSet::new();
+    let mut artist_counts: HashMap<String, usize> = HashMap::new();
+    let mut out = Vec::new();
+
+    for track in tracks {
+        if !track.id.is_empty()
+            && (exclude_ids.contains(&track.id) || !seen_ids.insert(track.id.clone()))
+        {
+            continue;
+        }
+        let key = format!(
+            "{}|{}",
+            track.title.trim().to_lowercase(),
+            track.artist.trim().to_lowercase()
+        );
+        if key != "|" && !seen_keys.insert(key) {
+            continue;
+        }
+        if !user_likes_holiday && is_seasonal_holiday_track(&track) {
+            continue;
+        }
+        let artist_key = normalize_primary_artist(&track.artist);
+        let count = artist_counts.entry(artist_key).or_insert(0);
+        if *count >= 2 {
+            continue;
+        }
+        *count += 1;
+        out.push(track);
+        if out.len() >= limit {
+            break;
+        }
+    }
+    out
+}
+
+pub(crate) fn is_seasonal_holiday_track(track: &Track) -> bool {
+    let t = track.title.to_lowercase();
+    const KEYWORDS: &[&str] = &[
+        "christmas",
+        "xmas",
+        "jingle bell",
+        "santa claus",
+        "merry christmas",
+        "happy xmas",
+        "winter wonderland",
+        "frosty the snowman",
+        "silent night",
+        "noel",
+        "feliz navidad",
+    ];
+    KEYWORDS.iter().any(|kw| t.contains(kw))
+}
+
+pub(crate) fn rank_regional_tracks_for_taste(
+    tracks: Vec<Track>,
+    artist_weights: &HashMap<String, i32>,
+    related_artists: &HashSet<String>,
+    user_likes_holiday: bool,
+) -> Vec<Track> {
+    let mut scored: Vec<(i32, usize, Track)> = tracks
+        .into_iter()
+        .enumerate()
+        .map(|(idx, track)| {
+            let artist_key = normalize_primary_artist(&track.artist);
+            let mut score = artist_weights.get(&artist_key).copied().unwrap_or(0);
+            if score == 0 && related_artists.contains(&artist_key) {
+                score += 18;
+            }
+            if !user_likes_holiday && is_seasonal_holiday_track(&track) && score == 0 {
+                score -= 1000;
+            }
+            (score, idx, track)
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    scored.into_iter().map(|(_, _, t)| t).collect()
+}
+
+pub(crate) fn rank_cards_for_taste(
+    cards: Vec<HomeCard>,
+    artist_weights: &HashMap<String, i32>,
+    related_artists: &HashSet<String>,
+) -> Vec<HomeCard> {
+    if artist_weights.is_empty() && related_artists.is_empty() {
+        return cards;
+    }
+    let mut scored: Vec<(i32, usize, HomeCard)> = cards
+        .into_iter()
+        .enumerate()
+        .map(|(idx, card)| {
+            let title_key = normalize_primary_artist(&card.title);
+            let subtitle_key = normalize_primary_artist(&card.subtitle);
+            let mut score = artist_weights
+                .get(&title_key)
+                .copied()
+                .max(artist_weights.get(&subtitle_key).copied())
+                .unwrap_or(0);
+            if score == 0 {
+                let haystack = format!("{} {}", card.title, card.subtitle).to_lowercase();
+                for (artist, weight) in artist_weights {
+                    if artist.len() >= 3 && haystack.contains(artist) {
+                        score = score.max(*weight);
+                    }
+                }
+            }
+            if score == 0
+                && (related_artists.contains(&title_key) || related_artists.contains(&subtitle_key))
+            {
+                score = 18;
+            }
+            (score, idx, card)
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    scored.into_iter().map(|(_, _, c)| c).collect()
+}
+
+fn deduplicate_chart_tracks(primary: &[Track], secondary: Vec<Track>) -> Vec<Track> {
+    let seen_ids: HashSet<&str> = primary
+        .iter()
+        .map(|t| t.id.trim())
+        .filter(|id| !id.is_empty())
+        .collect();
+    let seen_keys: HashSet<String> = primary
+        .iter()
+        .map(|t| {
+            format!(
+                "{}|{}",
+                t.title.trim().to_lowercase(),
+                t.artist.trim().to_lowercase()
+            )
+        })
+        .filter(|k| k != "|")
+        .collect();
+    secondary
+        .into_iter()
+        .filter(|t| {
+            let id = t.id.trim();
+            let key = format!(
+                "{}|{}",
+                t.title.trim().to_lowercase(),
+                t.artist.trim().to_lowercase()
+            );
+            (id.is_empty() || !seen_ids.contains(id)) && (key == "|" || !seen_keys.contains(&key))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::deduplicate_chart_tracks;
+    use crate::providers::{ProviderSource, Track};
+
+    fn test_track(id: &str, title: &str, artist: &str) -> Track {
+        Track {
+            id: id.to_string(),
+            title: title.to_string(),
+            artist: artist.to_string(),
+            album: "Test Album".to_string(),
+            duration_secs: Some(180),
+            thumbnail_url: None,
+            source: ProviderSource::Deezer,
+            audio_badge: None,
+            set_video_id: None,
+            liked: false,
+            album_id: None,
+            is_explicit: false,
+        }
+    }
+
+    #[test]
+    fn deduplicate_chart_tracks_filters_matching_ids_and_title_artist() {
+        let primary = vec![
+            test_track("dz-1", "Test Song One", "Test Artist A"),
+            test_track("dz-2", "Test Song Two", "Test Artist B"),
+        ];
+        let secondary = vec![
+            test_track("dz-1", "Test Song One", "Test Artist A"),
+            test_track("dz-99", "  test song two ", "TEST ARTIST B"),
+            test_track("dz-3", "Test Song Three", "Test Artist C"),
+        ];
+        let deduped = deduplicate_chart_tracks(&primary, secondary);
+        assert_eq!(deduped.len(), 1);
+        assert_eq!(deduped[0].id, "dz-3");
+    }
 }

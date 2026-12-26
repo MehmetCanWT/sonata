@@ -1,10 +1,53 @@
 //! Built-in terminal themes tailored for `sonata` (TUI).
 //!
-//! 1. **Palettes**: Catppuccin Mocha, Ghostty Dark, Tokyo Night, Gruvbox Dark, Rosé Pine, and Nord.
+//! 1. **Palettes**: Sonata Obsidian (default), Sonata Daylight, Catppuccin Mocha, Ghostty Dark,
+//!    Tokyo Night, Gruvbox Dark, Rosé Pine, and Nord.
 
 use super::{RgbColor, Theme};
 
 impl Theme {
+    pub(crate) fn sonata_obsidian() -> Self {
+        Self {
+            name: "Sonata Obsidian".into(),
+            transparent_bg: None,
+            hyprland_opacity: None,
+            bg: RgbColor::Rgb(0x07, 0x0a, 0x11),
+            surface: RgbColor::Rgb(0x0d, 0x13, 0x20),
+            fg: RgbColor::Rgb(0xf0, 0xf4, 0xfc),
+            muted: RgbColor::Rgb(0x8c, 0x9b, 0xb5),
+            accent: RgbColor::Rgb(0x6c, 0xe5, 0xff),
+            border: RgbColor::Rgb(0x1e, 0x2b, 0x42),
+            highlight_bg: RgbColor::Rgb(0x17, 0x23, 0x38),
+            highlight_fg: RgbColor::Rgb(0xf0, 0xf4, 0xfc),
+            lyrics_active: RgbColor::Rgb(0x6c, 0xe5, 0xff),
+            lyrics_inactive: RgbColor::Rgb(0x69, 0x77, 0x91),
+            success: RgbColor::Rgb(0x3e, 0xe6, 0x9c),
+            warning: RgbColor::Rgb(0xff, 0xc2, 0x57),
+            error: RgbColor::Rgb(0xff, 0x6b, 0x7a),
+        }
+    }
+
+    pub(crate) fn sonata_daylight() -> Self {
+        Self {
+            name: "Sonata Daylight".into(),
+            transparent_bg: None,
+            hyprland_opacity: None,
+            bg: RgbColor::Rgb(0xf4, 0xf7, 0xfc),
+            surface: RgbColor::Rgb(0xeb, 0xf0, 0xf8),
+            fg: RgbColor::Rgb(0x0d, 0x13, 0x20),
+            muted: RgbColor::Rgb(0x4b, 0x58, 0x72),
+            accent: RgbColor::Rgb(0x00, 0x68, 0x8c),
+            border: RgbColor::Rgb(0xc5, 0xd0, 0xe3),
+            highlight_bg: RgbColor::Rgb(0xd4, 0xf1, 0xfc),
+            highlight_fg: RgbColor::Rgb(0x0d, 0x13, 0x20),
+            lyrics_active: RgbColor::Rgb(0x00, 0x68, 0x8c),
+            lyrics_inactive: RgbColor::Rgb(0x6f, 0x7c, 0x94),
+            success: RgbColor::Rgb(0x0f, 0x7b, 0x4e),
+            warning: RgbColor::Rgb(0xa6, 0x62, 0x00),
+            error: RgbColor::Rgb(0xc9, 0x2a, 0x3e),
+        }
+    }
+
     pub(crate) fn catppuccin_mocha() -> Self {
         Self {
             name: "Catppuccin Mocha".into(),

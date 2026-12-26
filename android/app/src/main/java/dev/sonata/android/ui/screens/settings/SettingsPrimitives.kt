@@ -2,6 +2,8 @@
  * Reusable monochrome inset-grouped settings primitives, search matcher,
  * route/choice enums, and localized label formatters.
  */
+@file:Suppress("DEPRECATION") // Preserve stable Compose/Media3/Android API signatures
+
 package dev.sonata.android.ui.screens.settings
 
 import androidx.compose.animation.animateColorAsState

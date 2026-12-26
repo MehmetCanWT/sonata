@@ -189,7 +189,7 @@ object ApkUpdater {
             } else {
                 val ok = verifyApkSignatureMatchesInstalled(context, apkFile)
                 if (!ok) {
-                    runCatching { apkFile.delete() }
+                    dev.sonata.android.data.runCatchingUnit { apkFile.delete() }
                 }
                 true to ok
             }

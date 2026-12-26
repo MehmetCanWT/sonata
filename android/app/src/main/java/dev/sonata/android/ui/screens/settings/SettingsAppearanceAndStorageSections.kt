@@ -1,6 +1,8 @@
 /*
  * Appearance, Performance, Storage, Your Data, and Miscellaneous sections for Sonata Settings.
  */
+@file:Suppress("DEPRECATION") // Preserve stable Compose/Media3/Android API signatures
+
 package dev.sonata.android.ui.screens.settings
 
 import androidx.compose.foundation.background
@@ -9,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -42,11 +45,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.sonata.android.data.CACHE_LIMIT_OPTIONS_GB
+import dev.sonata.android.data.CacheBudgetManager
+import dev.sonata.android.data.CacheUsageBreakdown
 import dev.sonata.android.data.DesignTheme
 import dev.sonata.android.data.PageCacheStore
 import dev.sonata.android.data.SonataDownloadManager
 import dev.sonata.android.data.SonataSettingsState
 import dev.sonata.android.data.ThemeMode
+import dev.sonata.android.data.sanitizeCacheLimitGb
 import dev.sonata.android.widget.SonataAppleControlWidgetProvider
 import dev.sonata.android.widget.SonataPortraitCoverWidgetProvider
 import dev.sonata.android.widget.SonataStackedAmberWidgetProvider
@@ -644,31 +651,120 @@ internal fun PerformanceCategoryContent(
 
 @Composable
 internal fun StorageCategoryContent(
+    settings: SonataSettingsState,
     downloadStorageStats: SonataDownloadManager.DownloadStorageStats,
     search: SettingsSearchMatcher,
     cardBg: Color,
     dividerColor: Color,
     primaryText: Color,
     secondaryText: Color,
+    onUpdateSettings: ((SonataSettingsState) -> SonataSettingsState) -> Unit,
     onOpenDownloads: () -> Unit,
     onClearMediaCache: () -> Unit,
     onClearImageCache: () -> Unit,
 ) {
     val strings = LocalSonataStrings.current
     val context = LocalContext.current
-    var pageCacheRefreshTick by remember { mutableIntStateOf(0) }
-    val pageCacheBytes by produceState(initialValue = 0L, key1 = context, key2 = pageCacheRefreshTick) {
-        if (pageCacheRefreshTick > 0) delay(400L)
+    var cacheRefreshTick by remember { mutableIntStateOf(0) }
+    val usage by produceState(
+        initialValue = CacheUsageBreakdown(0L, 0L, 0L, 0L),
+        key1 = context,
+        key2 = cacheRefreshTick,
+        key3 = settings.cacheLimitGb,
+    ) {
+        if (cacheRefreshTick > 0) delay(400L)
         value = withContext(Dispatchers.IO) {
-            runCatching { PageCacheStore.getInstance(context).totalDiskBytes() }.getOrDefault(0L)
+            runCatching { CacheBudgetManager.measureCacheUsage(context) }
+                .getOrDefault(CacheUsageBreakdown(0L, 0L, 0L, 0L))
         }
     }
+    val pageCacheBytes = usage.pageBytes
     SettingsGroup(
         cardBg = cardBg,
         dividerColor = dividerColor,
         header = strings.hdrStorageCache,
         secondaryText = secondaryText,
     ) {
+        if (search.matches("Cache", "Budget", "Limit", "Önbellek", "Кэш")) {
+            val selectedGb = sanitizeCacheLimitGb(settings.cacheLimitGb)
+            addRow(dividerStart = ROW_INSET) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = ROW_INSET, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = strings.cacheLimitLabel,
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                            color = primaryText,
+                        )
+                        Text(
+                            text = "$selectedGb GB",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = secondaryText,
+                        )
+                    }
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CACHE_LIMIT_OPTIONS_GB.forEach { gb ->
+                            val selected = selectedGb == gb
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) primaryText else dividerColor.copy(alpha = 0.55f))
+                                    .clickable {
+                                        onUpdateSettings { it.copy(cacheLimitGb = gb) }
+                                        cacheRefreshTick++
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                            ) {
+                                Text(
+                                    text = "$gb GB",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (selected) cardBg else primaryText,
+                                )
+                            }
+                        }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "${strings.cacheBreakdownAudio}: ${formatStorageBytes(usage.audioBytes)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = secondaryText,
+                        )
+                        Text(
+                            text = "${strings.cacheBreakdownArtwork}: ${formatStorageBytes(usage.imageBytes)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = secondaryText,
+                        )
+                        Text(
+                            text = "${strings.cacheBreakdownCanvas}: ${formatStorageBytes(usage.canvasBytes)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = secondaryText,
+                        )
+                        Text(
+                            text = "${strings.pageCacheLabel}: ${formatStorageBytes(usage.pageBytes)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = secondaryText,
+                        )
+                        Text(
+                            text = "${strings.cacheBreakdownTotal}: ${formatStorageBytes(usage.totalBytes)}",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = primaryText,
+                        )
+                    }
+                }
+            }
+        }
         if (search.matches("Downloaded", "Downloads", "Offline", "Storage")) {
             val localizedStorageLabel = if (downloadStorageStats.locationLabel.contains("External", ignoreCase = true)) {
                 strings.storageExternalLabel
@@ -694,7 +790,7 @@ internal fun StorageCategoryContent(
                 secondaryText = secondaryText,
                 onClick = {
                     onClearMediaCache()
-                    pageCacheRefreshTick++
+                    cacheRefreshTick++
                 },
             )
         }
@@ -704,7 +800,10 @@ internal fun StorageCategoryContent(
                 subtitle = strings.clearImageCacheDesc,
                 titleColor = primaryText,
                 secondaryText = secondaryText,
-                onClick = onClearImageCache,
+                onClick = {
+                    onClearImageCache()
+                    cacheRefreshTick++
+                },
             )
         }
     }

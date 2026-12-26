@@ -106,6 +106,7 @@ import dev.sonata.android.viewmodel.HomeExploreUiState
 import dev.sonata.android.viewmodel.LibraryUiState
 import dev.sonata.android.viewmodel.ServersSourcesUiState
 import dev.sonata.android.viewmodel.belongsToActiveProviderOrPersonal
+import dev.sonata.android.viewmodel.displayName
 import dev.sonata.android.viewmodel.toKey
 import kotlinx.coroutines.flow.distinctUntilChanged
 import uniffi.sonata_android.AndroidHomeCard
@@ -753,9 +754,26 @@ internal fun HomeTabContent(
                 ) {
                     if (isBasicHome) {
                         item(key = "basic_home_title", contentType = "basic_home_title") {
+                            val mastheadSubtitle = if (authState.signedIn && !serversState.personalOnlyMode) {
+                                authState.activeProvider.displayName()
+                            } else {
+                                ""
+                            }
                             dev.sonata.android.ui.screens.BasicHomeTitle(
                                 title = dev.sonata.android.ui.i18n.LocalSonataStrings.current.homeHeading,
+                                subtitle = mastheadSubtitle,
                             )
+                        }
+                        if (lastPlayedTracks.isNotEmpty()) {
+                            item(key = "home_quick_resume_bento", contentType = "quick_resume_bento") {
+                                dev.sonata.android.ui.screens.SonataQuickResumeBentoGrid(
+                                    tracks = lastPlayedTracks,
+                                    activeTrackId = activeTrackId,
+                                    onPlayTrack = onPlayTrack,
+                                    onTrackLongClick = onLastPlayedTrackLongClick,
+                                    modifier = Modifier.padding(bottom = 20.dp),
+                                )
+                            }
                         }
                     }
                     if (serversState.personalOnlyMode) {
@@ -1471,16 +1489,25 @@ internal fun SectionHeader(
     val tokens = LocalLunariaColors.current
     Row(
         modifier = Modifier
-            .padding(horizontal = PAGE_GUTTER, vertical = 10.dp)
+            .padding(start = PAGE_GUTTER, end = PAGE_GUTTER, top = 14.dp, bottom = 10.dp)
             .fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        Box(
+            modifier = Modifier
+                .padding(end = 10.dp)
+                .width(3.dp)
+                .height(18.dp)
+                .clip(RoundedCornerShape(percent = 50))
+                .background(tokens.accentGradient),
+        )
         Column(Modifier.weight(1f)) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium.copy(
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontSize = 21.sp,
+                    letterSpacing = (-0.4).sp,
+                    fontWeight = FontWeight.ExtraBold,
                 ),
                 color = MaterialTheme.colorScheme.onBackground,
                 maxLines = 1,

@@ -14,7 +14,7 @@ use crate::app::App;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, Padding, Paragraph};
 use ratatui::Frame;
 use sonata_core::lyrics::LyricsState;
 use sonata_core::player::RepeatMode;
@@ -113,8 +113,14 @@ pub(crate) fn render(frame: &mut Frame<'_>, app: &mut App) {
     } else {
         let root = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([Constraint::Min(10), Constraint::Length(5)])
+            .constraints([
+                Constraint::Length(1),
+                Constraint::Min(10),
+                Constraint::Length(5),
+            ])
             .split(area);
+
+        render_top_masthead(frame, root[0], app);
 
         // Mirrored layout: Now Playing + Lyrics (left) | Tracks (center) | Library (right)
         let left_pct = app.config.left_pane_pct.clamp(18, 52);
@@ -127,16 +133,16 @@ pub(crate) fn render(frame: &mut Frame<'_>, app: &mut App) {
                 Constraint::Percentage(center_pct),
                 Constraint::Percentage(right_pct),
             ])
-            .split(root[0]);
+            .split(root[1]);
 
-        app.ui_rects.main_area = root[0];
+        app.ui_rects.main_area = root[1];
         app.ui_rects.split_left_x = main_cols[1].x;
         app.ui_rects.split_right_x = main_cols[2].x;
 
         now_playing::render(frame, main_cols[0], app);
         track_list::render(frame, main_cols[1], app);
         sidebar::render(frame, main_cols[2], app);
-        render_player_bar(frame, root[1], app);
+        render_player_bar(frame, root[2], app);
     }
     modals::render(frame, area, app);
 
@@ -439,14 +445,84 @@ fn render_mini_player_bar(frame: &mut Frame<'_>, area: Rect, app: &mut App, allo
     );
 }
 
+fn render_top_masthead(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Length(14),
+            Constraint::Min(12),
+            Constraint::Length(24),
+        ])
+        .split(area);
+
+    let bg = Style::default().bg(app.theme.surface);
+    frame.render_widget(Block::default().style(bg), area);
+
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                " ◈ ",
+                Style::default()
+                    .fg(app.theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                "SONATA",
+                Style::default()
+                    .fg(app.theme.fg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]))
+        .style(bg),
+        cols[0],
+    );
+
+    let heading = sanitize_tui_text(&app.tracks_heading);
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                heading,
+                Style::default()
+                    .fg(app.theme.fg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(" · {}", app.visible_tracks.len()),
+                Style::default().fg(app.theme.muted),
+            ),
+        ]))
+        .alignment(Alignment::Center)
+        .style(bg),
+        cols[1],
+    );
+
+    let right_label = app
+        .active_profile
+        .as_ref()
+        .map(|p| p.name.trim())
+        .filter(|n| !n.is_empty())
+        .map(sanitize_tui_text)
+        .unwrap_or_else(|| app.library_source_label(app.active_source).to_string());
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(right_label, Style::default().fg(app.theme.muted)),
+            Span::styled("  ? ", Style::default().fg(app.theme.fg)),
+        ]))
+        .alignment(Alignment::Right)
+        .style(bg),
+        cols[2],
+    );
+}
+
 fn render_player_bar(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     app.ui_rects.player_bar = area;
     app.ui_rects.ctrl_prev = Rect::default();
     app.ui_rects.ctrl_play = Rect::default();
     app.ui_rects.ctrl_next = Rect::default();
     let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
+        .borders(Borders::TOP)
+        .border_type(BorderType::Plain)
+        .padding(Padding::new(1, 1, 0, 1))
         .border_style(Style::default().fg(app.theme.border))
         .style(Style::default().bg(app.theme.surface).fg(app.theme.fg));
     let inner = block.inner(area);
@@ -597,7 +673,8 @@ fn render_player_bar(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             .alignment(Alignment::Center)
             .style(
                 Style::default()
-                    .fg(app.theme.accent)
+                    .fg(app.theme.bg)
+                    .bg(app.theme.accent)
                     .add_modifier(Modifier::BOLD),
             ),
         ctrl_cols[1],
@@ -617,7 +694,7 @@ fn render_player_bar(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            format!(" — {}", sanitize_tui_text(artist)),
+            format!(" · {}", sanitize_tui_text(artist)),
             Style::default().fg(app.theme.muted),
         ),
     ]);
@@ -627,8 +704,10 @@ fn render_player_bar(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     );
 
     let badges = Line::from(vec![Span::styled(
-        format!("[{}] ", sanitize_tui_text(quality_badge)),
-        Style::default().fg(app.theme.success),
+        format!("{} ", sanitize_tui_text(quality_badge)),
+        Style::default()
+            .fg(app.theme.success)
+            .add_modifier(Modifier::BOLD),
     )]);
     frame.render_widget(
         Paragraph::new(badges).alignment(Alignment::Right),

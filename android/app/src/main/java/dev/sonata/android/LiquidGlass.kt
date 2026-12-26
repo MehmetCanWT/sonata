@@ -102,10 +102,10 @@ internal fun resolveGlassMenuSurfaceTint(
         when (designTheme) {
             dev.sonata.android.data.DesignTheme.CRIMSON_RELIQUARY -> Color(0xFF1A0D12)
             dev.sonata.android.data.DesignTheme.MATERIAL_3 -> Color(0xFF141118)
-            dev.sonata.android.data.DesignTheme.BASIC -> Color(0xFF0C0C10)
+            dev.sonata.android.data.DesignTheme.BASIC -> Color(0xFF0C1220)
         }
     }
-    base.copy(alpha = 0.84f)
+    base.copy(alpha = 0.86f)
 } else {
     val base = if (!isThemeDark && relativeLuminance(schemeLightSurface) > 0.78) {
         schemeLightSurface
@@ -113,10 +113,10 @@ internal fun resolveGlassMenuSurfaceTint(
         when (designTheme) {
             dev.sonata.android.data.DesignTheme.CRIMSON_RELIQUARY -> Color(0xFFFAF2F0)
             dev.sonata.android.data.DesignTheme.MATERIAL_3 -> Color(0xFFF6F2F8)
-            dev.sonata.android.data.DesignTheme.BASIC -> Color(0xFFF6F6FA)
+            dev.sonata.android.data.DesignTheme.BASIC -> Color(0xFFF4F8FF)
         }
     }
-    base.copy(alpha = 0.88f)
+    base.copy(alpha = 0.90f)
 }
 
 /**
@@ -227,17 +227,17 @@ fun glassMenuSurfaceTint(forceDark: Boolean = false): Color {
 /** Crisp primary ink color for text and icons rendered on Liquid Glass menus/sheets. */
 @Composable
 fun glassMenuPrimaryInk(forceDark: Boolean = false): Color =
-    if (isGlassDarkSurface(forceDark)) Color.White else Color(0xFF101014)
+    if (isGlassDarkSurface(forceDark)) Color(0xFFF0F4FC) else Color(0xFF0D1320)
 
 /** High-contrast secondary/subtitle ink color for Liquid Glass menus/sheets (never washes out). */
 @Composable
 fun glassMenuSecondaryInk(forceDark: Boolean = false): Color =
-    if (isGlassDarkSurface(forceDark)) Color.White.copy(alpha = 0.78f) else Color(0xFF101014).copy(alpha = 0.72f)
+    if (isGlassDarkSurface(forceDark)) Color(0xFFF0F4FC).copy(alpha = 0.80f) else Color(0xFF0D1320).copy(alpha = 0.74f)
 
 /** Subtle crisp hairline divider color inside Liquid Glass menus/sheets. */
 @Composable
 fun glassMenuDividerColor(forceDark: Boolean = false): Color =
-    if (isGlassDarkSurface(forceDark)) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.10f)
+    if (isGlassDarkSurface(forceDark)) Color(0xFFDCEEFF).copy(alpha = 0.14f) else Color(0xFF0D1320).copy(alpha = 0.10f)
 
 /** Standard spring used by glass navigation transitions. */
 internal val GlassSpring = spring<Float>(dampingRatio = 0.72f, stiffness = 320f)
@@ -245,40 +245,28 @@ internal val GlassSpring = spring<Float>(dampingRatio = 0.72f, stiffness = 320f)
 /** Backdrop blur pipeline requires RenderEffect on RenderNode (Android 12 / API 31+). */
 fun isGlassSupported(sdkInt: Int = Build.VERSION.SDK_INT): Boolean = sdkInt >= Build.VERSION_CODES.S
 
-// Crystal-clear neutral Liquid Glass optical constants
+// Atmospheric Obsidian Liquid Glass optical constants
 private const val VIBRANCY = 1f
-private const val BLUR_RADIUS_DP = 5f
+private const val BLUR_RADIUS_DP = 10f
 private const val LENS_HEIGHT = 0.5f
 private const val LENS_AMOUNT = 0.5f
 private const val LENS_MAX_DP = 48f
 private const val GLASS_RESOLUTION_SCALE = 0.5f
-private const val FROST_BLUR_RADIUS_DP = 16f
+private const val FROST_BLUR_RADIUS_DP = 20f
 private const val FROST_RESOLUTION_SCALE = 0.25f
 
-/** Subtle neutral hairline along a bar's edge when Liquid Glass is off or lightweight. */
-internal val GLASS_EDGE_WIDTH = 0.5.dp
-internal val GLASS_EDGE_COLOR = Color.White.copy(alpha = 0.10f)
+/** Subtle cool-white specular hairline along a bar's edge when Liquid Glass is off or lightweight. */
+internal val GLASS_EDGE_WIDTH = 0.75.dp
+internal val GLASS_EDGE_COLOR = Color(0xFFDCEEFF).copy(alpha = 0.16f)
 
-/** Neutral icon and label color for content sitting on a glass surface. */
+/** Polarity-matched ink color for content sitting on a glass surface. */
 @Composable
 fun glassContentColor(): Color =
-    if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) Color.Black else Color.White
+    if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) Color(0xFF0D1320) else Color(0xFFF0F4FC)
 
-/** Theme-aware selected-tab indicator color for a glass surface (pure white lift in Basic). */
+/** Theme-aware selected-tab indicator color for a glass surface. */
 @Composable
-fun glassIndicatorColor(): Color {
-    val tokens = LocalLunariaColors.current
-    if (!tokens.isBasic) {
-        return tokens.pillIndicatorColor
-    }
-    return if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
-        Color.White.copy(alpha = 0.5f)
-    } else {
-        Color.White.copy(alpha = DARK_INDICATOR_OPACITY)
-    }
-}
-
-private const val DARK_INDICATOR_OPACITY = 0.14f
+fun glassIndicatorColor(): Color = LocalLunariaColors.current.pillIndicatorColor
 
 private val DefaultGlassHighlight: () -> Highlight? = { Highlight.Default }
 private val DefaultGlassShadow: () -> Shadow? = { Shadow.Default }

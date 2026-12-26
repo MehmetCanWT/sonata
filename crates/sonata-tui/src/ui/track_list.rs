@@ -6,7 +6,7 @@
 use crate::app::{App, FocusPane};
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Cell, Padding, Paragraph, Row, Table};
 use ratatui::Frame;
 use sonata_core::providers::format_duration;
@@ -15,7 +15,7 @@ use std::borrow::Cow;
 pub(crate) fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(3), Constraint::Min(3)])
+        .constraints([Constraint::Length(2), Constraint::Min(3)])
         .split(area);
 
     app.ui_rects.search_bar = chunks[0];
@@ -54,28 +54,30 @@ fn render_search_bar(frame: &mut Frame<'_>, area: Rect, app: &App) {
         Style::default().fg(app.theme.fg)
     };
 
-    let title_style = Style::default()
+    let icon_style = Style::default()
         .fg(if is_search {
             app.theme.accent
         } else {
-            app.theme.fg
+            app.theme.muted
         })
         .add_modifier(Modifier::BOLD);
 
-    let search = Paragraph::new(text)
-        .alignment(Alignment::Center)
-        .style(style)
-        .block(
-            Block::default()
-                .title(format!(" {} ", s.search))
-                .title_style(title_style)
-                .title_alignment(Alignment::Center)
-                .borders(Borders::ALL)
-                .border_type(BorderType::Rounded)
-                .padding(Padding::horizontal(1))
-                .border_style(Style::default().fg(border_color))
-                .style(Style::default().bg(app.theme.surface)),
-        );
+    let search = Paragraph::new(Line::from(vec![
+        Span::styled(" ⌕  ", icon_style),
+        Span::styled(text, style),
+    ]))
+    .alignment(Alignment::Left)
+    .block(
+        Block::default()
+            .borders(Borders::BOTTOM)
+            .border_type(BorderType::Plain)
+            .border_style(Style::default().fg(border_color))
+            .style(Style::default().bg(if is_search {
+                app.theme.surface
+            } else {
+                app.theme.bg
+            })),
+    );
     frame.render_widget(search, area);
 }
 
@@ -83,11 +85,6 @@ fn render_tracks_table(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let s = sonata_runtime::i18n::strings(app.config.language);
     let (h_title, h_artist, h_time) = (s.col_title, s.col_artist, s.col_time);
     let is_focused = app.focus == FocusPane::Tracks;
-    let border_color = if is_focused {
-        app.theme.accent
-    } else {
-        app.theme.border
-    };
 
     let current_id = app.playback.current_track().map(|t| t.id.as_str());
 
@@ -100,7 +97,11 @@ fn render_tracks_table(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     ])
     .style(
         Style::default()
-            .fg(app.theme.accent)
+            .fg(if is_focused {
+                app.theme.accent
+            } else {
+                app.theme.muted
+            })
             .add_modifier(Modifier::BOLD),
     )
     .bottom_margin(1);
@@ -121,7 +122,7 @@ fn render_tracks_table(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             }
             let is_playing = current_id == Some(track.id.as_str());
             let num: Cow<'static, str> = if is_playing {
-                Cow::Borrowed("▶")
+                Cow::Borrowed("▸")
             } else {
                 Cow::Owned(format!("{}", idx + 1))
             };
@@ -161,7 +162,7 @@ fn render_tracks_table(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         .collect();
 
     let title = format!(
-        " {} ({}) ",
+        " ▎ {} ({}) ",
         super::sanitize_tui_text(&app.tracks_heading),
         app.visible_tracks.len()
     );
@@ -169,17 +170,15 @@ fn render_tracks_table(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
         .fg(if is_focused {
             app.theme.accent
         } else {
-            app.theme.fg
+            app.theme.muted
         })
         .add_modifier(Modifier::BOLD);
     let table_block = Block::default()
         .title(title)
         .title_style(title_style)
-        .title_alignment(Alignment::Center)
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .padding(Padding::horizontal(1))
-        .border_style(Style::default().fg(border_color))
+        .title_alignment(Alignment::Left)
+        .borders(Borders::NONE)
+        .padding(Padding::new(1, 1, 1, 0))
         .style(Style::default().bg(app.theme.bg).fg(app.theme.fg));
     let inner = table_block.inner(area);
     // Header takes 1 row + 1 bottom margin row

@@ -239,15 +239,15 @@ internal class DualDeckCrossfadeController(
     }
 
     fun applyPlaybackSpeed(clampedSpeed: Float) {
-        runCatching { standbyPlayer?.setPlaybackSpeed(clampedSpeed) }
+        dev.sonata.android.data.runCatchingUnit { standbyPlayer?.setPlaybackSpeed(clampedSpeed) }
     }
 
     fun applySkipSilence(effective: Boolean) {
-        runCatching { standbyPlayer?.skipSilenceEnabled = effective }
+        dev.sonata.android.data.runCatchingUnit { standbyPlayer?.skipSilenceEnabled = effective }
     }
 
     fun applyGapless(enabled: Boolean) {
-        runCatching { standbyPlayer?.pauseAtEndOfMediaItems = !enabled }
+        dev.sonata.android.data.runCatchingUnit { standbyPlayer?.pauseAtEndOfMediaItems = !enabled }
     }
 
     fun onStagedCrossfadeNextUpdated(next: StagedCrossfadeNext?) {
@@ -296,7 +296,7 @@ internal class DualDeckCrossfadeController(
     fun handleOverlapPause() {
         deckPort.postOnPlayer {
             if (outgoingPlayer != null) {
-                runCatching { outgoingPlayer?.pause() }
+                dev.sonata.android.data.runCatchingUnit { outgoingPlayer?.pause() }
                 activeOverlapOutgoingPaused = true
                 activeOverlapLastTickMs = 0L
             }
@@ -309,7 +309,7 @@ internal class DualDeckCrossfadeController(
     fun handleOverlapPlay() {
         deckPort.postOnPlayer {
             if (outgoingPlayer != null && activeOverlapOutgoingPaused) {
-                runCatching { outgoingPlayer?.play() }
+                dev.sonata.android.data.runCatchingUnit { outgoingPlayer?.play() }
                 activeOverlapOutgoingPaused = false
                 activeOverlapLastTickMs = SystemClock.elapsedRealtime()
             }
@@ -412,7 +412,7 @@ internal class DualDeckCrossfadeController(
     fun onActiveIsPlayingChanged(exoPlayer: ExoPlayer, isPlaying: Boolean) {
         if (isPlaying) {
             if (outgoingPlayer != null && activeOverlapOutgoingPaused) {
-                runCatching { outgoingPlayer?.play() }
+                dev.sonata.android.data.runCatchingUnit { outgoingPlayer?.play() }
                 activeOverlapOutgoingPaused = false
                 activeOverlapLastTickMs = SystemClock.elapsedRealtime()
             }
@@ -420,7 +420,7 @@ internal class DualDeckCrossfadeController(
             maybeScheduleCrossfadeMonitor()
         } else {
             if (outgoingPlayer != null && !activeOverlapOutgoingPaused) {
-                runCatching { outgoingPlayer?.pause() }
+                dev.sonata.android.data.runCatchingUnit { outgoingPlayer?.pause() }
                 activeOverlapOutgoingPaused = true
                 activeOverlapLastTickMs = 0L
             }
@@ -437,7 +437,7 @@ internal class DualDeckCrossfadeController(
         if (!playWhenReady) {
             cancelCrossfadeMonitor()
             if (outgoingPlayer != null && !activeOverlapOutgoingPaused) {
-                runCatching { outgoingPlayer?.pause() }
+                dev.sonata.android.data.runCatchingUnit { outgoingPlayer?.pause() }
                 activeOverlapOutgoingPaused = true
                 activeOverlapLastTickMs = 0L
             }
@@ -446,7 +446,7 @@ internal class DualDeckCrossfadeController(
             }
         } else {
             if (outgoingPlayer != null && activeOverlapOutgoingPaused && exoPlayer.isPlaying) {
-                runCatching { outgoingPlayer?.play() }
+                dev.sonata.android.data.runCatchingUnit { outgoingPlayer?.play() }
                 activeOverlapOutgoingPaused = false
                 activeOverlapLastTickMs = SystemClock.elapsedRealtime()
             }
@@ -560,7 +560,7 @@ internal class DualDeckCrossfadeController(
             }
             if (!player.isPlaying || player.playbackState != Player.STATE_READY) {
                 if (!activeOverlapOutgoingPaused) {
-                    runCatching { activeOutgoing.pause() }
+                    dev.sonata.android.data.runCatchingUnit { activeOutgoing.pause() }
                     activeOverlapOutgoingPaused = true
                     activeOverlapLastTickMs = 0L
                 }
@@ -568,7 +568,7 @@ internal class DualDeckCrossfadeController(
             }
             val nowMs = SystemClock.elapsedRealtime()
             if (activeOverlapOutgoingPaused) {
-                runCatching { activeOutgoing.play() }
+                dev.sonata.android.data.runCatchingUnit { activeOutgoing.play() }
                 activeOverlapOutgoingPaused = false
                 activeOverlapLastTickMs = nowMs
             }
@@ -662,7 +662,7 @@ internal class DualDeckCrossfadeController(
             staged.outCueMs != null &&
             staged.overlapMs != null
         val windowMs = if (useAutomixCue) {
-            staged!!.overlapMs!!.coerceIn(
+            staged.overlapMs.coerceIn(
                 CrossfadePolicy.MIN_OVERLAP_DURATION_MS,
                 maxFractionWindowMs,
             )
@@ -670,7 +670,7 @@ internal class DualDeckCrossfadeController(
             plainWindowMs
         }
         val triggerThresholdPosMs = if (useAutomixCue) {
-            staged!!.outCueMs!!.coerceIn(
+            staged.outCueMs.coerceIn(
                 0L,
                 (duration - CrossfadePolicy.MIN_OVERLAP_DURATION_MS).coerceAtLeast(0L),
             )
@@ -785,7 +785,7 @@ internal class DualDeckCrossfadeController(
 
         val baseSpeed = cfg.playbackSpeed.coerceIn(0.5f, 2.0f)
         if (baseSpeed != 1.0f) {
-            runCatching { sbPlayer.playbackParameters = PlaybackParameters(baseSpeed, 1.0f) }
+            dev.sonata.android.data.runCatchingUnit { sbPlayer.playbackParameters = PlaybackParameters(baseSpeed, 1.0f) }
         }
         sbPlayer.skipSilenceEnabled = if (cfg.videoModeActive) false else cfg.skipSilenceEnabled
         sbPlayer.repeatMode = Player.REPEAT_MODE_OFF
@@ -816,7 +816,7 @@ internal class DualDeckCrossfadeController(
 
         newPlayer.repeatMode = Player.REPEAT_MODE_OFF
         oldDeck.player.repeatMode = Player.REPEAT_MODE_OFF
-        runCatching { oldDeck.player.clearVideoSurface() }
+        dev.sonata.android.data.runCatchingUnit { oldDeck.player.clearVideoSurface() }
 
         standbyPlayer = null
         standbyDspProcessor = null
@@ -916,7 +916,7 @@ internal class DualDeckCrossfadeController(
 
     private fun releaseStandbyDeck() {
         standbyPlayer?.let { sb ->
-            runCatching {
+            dev.sonata.android.data.runCatchingUnit {
                 sb.stop()
                 sb.release()
             }
@@ -931,7 +931,7 @@ internal class DualDeckCrossfadeController(
 
     private fun releaseOutgoingDeck() {
         outgoingPlayer?.let { out ->
-            runCatching {
+            dev.sonata.android.data.runCatchingUnit {
                 out.stop()
                 out.release()
             }
@@ -950,7 +950,7 @@ internal class DualDeckCrossfadeController(
         activeOverlapLoopBars = null
         if (activeOverlapTempoRatio != 1.0f) {
             activeOverlapTempoRatio = 1.0f
-            runCatching {
+            dev.sonata.android.data.runCatchingUnit {
                 deckPort.activeDeck()?.player?.playbackParameters = PlaybackParameters(
                     coordinator.engineConfig.value.playbackSpeed.coerceIn(0.5f, 2.0f),
                     1.0f,

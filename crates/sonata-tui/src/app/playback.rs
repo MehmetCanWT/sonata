@@ -401,7 +401,6 @@ impl App {
         });
     }
 
-    #[allow(dead_code)]
     pub(crate) fn rotate_desktop_mix(&mut self, mix_id: &str) {
         let Some(stats_db) = self.stats_db.clone() else {
             return;
@@ -1738,11 +1737,27 @@ impl App {
         let anim_tx = self.tx.clone();
         let missing_tx = self.tx.clone();
         let picker = self.picker.clone();
-        let need_kitty_png = picker.protocol_type() == ProtocolType::Kitty;
-        let (max_dim, target_fps, max_frames) = if need_kitty_png {
-            (256, 12.0, 36.min(crate::ui::kitty::MAX_KITTY_MOTION_FRAMES))
-        } else {
-            (256, 12.0, 32)
+        let protocol = picker.protocol_type();
+        let need_kitty_png = protocol == ProtocolType::Kitty;
+        let target_rect = self.last_art_rect;
+        let font_size = picker.font_size();
+        let computed_px = target_rect.map(|rect| {
+            let fw = u32::from(font_size.width.max(1));
+            let fh = u32::from(font_size.height.max(1));
+            (u32::from(rect.width) * fw).max(u32::from(rect.height) * fh)
+        });
+        let (max_dim, target_fps, max_frames) = match protocol {
+            ProtocolType::Kitty => (
+                computed_px.map_or(512, |px| px.clamp(480, 640)),
+                24.0,
+                144.min(crate::ui::kitty::MAX_KITTY_MOTION_FRAMES),
+            ),
+            ProtocolType::Sixel | ProtocolType::Iterm2 => {
+                (computed_px.map_or(512, |px| px.clamp(480, 640)), 15.0, 60)
+            }
+            ProtocolType::Halfblocks => {
+                (computed_px.map_or(256, |px| px.clamp(256, 384)), 12.0, 48)
+            }
         };
         let http = self.http.clone();
         let paths = self.paths.clone();
@@ -1764,46 +1779,99 @@ impl App {
                     let fps = motion.fps;
                     let frames = tokio::task::spawn_blocking(move || {
                         use base64::Engine as _;
-                        use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+                        use image::codecs::png::{
+                            CompressionType, FilterType as PngFilterType, PngEncoder,
+                        };
                         use image::ImageEncoder as _;
 
-                        let mut decoded = Vec::with_capacity(motion.frames_rgba.len());
-                        let mut png_buf = Vec::new();
-                        for rgba in motion.frames_rgba {
-                            if need_kitty_png {
-                                png_buf.clear();
-                                let encoder = PngEncoder::new_with_quality(
-                                    &mut png_buf,
-                                    CompressionType::Fast,
-                                    FilterType::Sub,
-                                );
-                                if encoder
-                                    .write_image(
-                                        &rgba,
-                                        motion.width,
-                                        motion.height,
-                                        image::ExtendedColorType::Rgba8,
-                                    )
-                                    .is_err()
+                        if need_kitty_png {
+                            let frame_count = motion.frames_rgba.len();
+                            if frame_count == 0 {
+                                return Vec::new();
+                            }
+                            let worker_count = std::thread::available_parallelism()
+                                .map(|n| n.get())
+                                .unwrap_or(4)
+                                .clamp(1, 8)
+                                .min(frame_count);
+                            let w = motion.width;
+                            let h = motion.height;
+                            let rgb_len = (w as usize) * (h as usize) * 3;
+                            let mut slots: Vec<
+                                Option<(
+                                    Option<ratatui_image::protocol::StatefulProtocol>,
+                                    Vec<u8>,
+                                )>,
+                            > = (0..frame_count).map(|_| None).collect();
+                            let chunk_size = frame_count.div_ceil(worker_count);
+                            let frames_ref = &motion.frames_rgba;
+                            std::thread::scope(|scope| {
+                                for (chunk_idx, slot_chunk) in
+                                    slots.chunks_mut(chunk_size).enumerate()
                                 {
-                                    continue;
+                                    let start = chunk_idx * chunk_size;
+                                    let frame_slice = &frames_ref[start..start + slot_chunk.len()];
+                                    scope.spawn(move || {
+                                        let mut rgb_buf = vec![0u8; rgb_len];
+                                        let mut png_buf = Vec::new();
+                                        for (rgba, slot) in
+                                            frame_slice.iter().zip(slot_chunk.iter_mut())
+                                        {
+                                            for (src, dst) in rgba
+                                                .as_chunks::<4>()
+                                                .0
+                                                .iter()
+                                                .zip(rgb_buf.as_chunks_mut::<3>().0.iter_mut())
+                                            {
+                                                dst.copy_from_slice(&src[..3]);
+                                            }
+                                            png_buf.clear();
+                                            let encoder = PngEncoder::new_with_quality(
+                                                &mut png_buf,
+                                                CompressionType::Fast,
+                                                PngFilterType::Sub,
+                                            );
+                                            if encoder
+                                                .write_image(
+                                                    &rgb_buf,
+                                                    w,
+                                                    h,
+                                                    image::ExtendedColorType::Rgb8,
+                                                )
+                                                .is_ok()
+                                            {
+                                                let b64 = base64::engine::general_purpose::STANDARD
+                                                    .encode(&png_buf)
+                                                    .into_bytes();
+                                                *slot = Some((None, b64));
+                                            }
+                                        }
+                                    });
                                 }
-                                let b64 = base64::engine::general_purpose::STANDARD
-                                    .encode(&png_buf)
-                                    .into_bytes();
-                                decoded.push((None, b64));
-                            } else {
+                            });
+                            slots.into_iter().flatten().collect()
+                        } else {
+                            use ratatui_image::{FilterType, Resize, ResizeEncodeRender as _};
+
+                            let resize = Resize::Fit(Some(FilterType::Lanczos3));
+                            let mut decoded = Vec::with_capacity(motion.frames_rgba.len());
+                            for rgba in motion.frames_rgba {
                                 let Some(img_buf) =
                                     image::RgbaImage::from_raw(motion.width, motion.height, rgba)
                                 else {
                                     continue;
                                 };
                                 let dyn_img = image::DynamicImage::ImageRgba8(img_buf);
-                                decoded
-                                    .push((Some(picker.new_resize_protocol(dyn_img)), Vec::new()));
+                                let mut proto = picker.new_resize_protocol(dyn_img);
+                                if let Some(rect) = target_rect {
+                                    if rect.width > 0 && rect.height > 0 {
+                                        proto.resize_encode(&resize, rect.into());
+                                    }
+                                }
+                                decoded.push((Some(proto), Vec::new()));
                             }
+                            decoded
                         }
-                        decoded
                     })
                     .await
                     .unwrap_or_default();
@@ -1864,7 +1932,8 @@ impl App {
 
     pub(crate) fn clear_kitty_images(&mut self) {
         if self.picker.protocol_type() == ProtocolType::Kitty {
-            let mut out = std::io::stdout();
+            let stdout = std::io::stdout();
+            let mut out = std::io::BufWriter::with_capacity(256 * 1024, stdout.lock());
             let count = self
                 .kitty_motion_count
                 .max(self.kitty_motion_uploaded_frames.len());
@@ -1875,6 +1944,62 @@ impl App {
             self.kitty_motion_uploaded_frames.clear();
             self.kitty_motion_count = 0;
         }
+    }
+
+    /// Pre-uploads up to `max_frames` pending Kitty motion cover frames outside `draw_frame()`
+    /// in a single buffered stdout lock so playback never stalls on PNG uploads.
+    pub(crate) fn pump_kitty_motion_uploads(&mut self, max_frames: usize) {
+        if max_frames == 0
+            || self.picker.protocol_type() != ProtocolType::Kitty
+            || !self.has_active_animated_artwork()
+        {
+            return;
+        }
+        let Some(rect) = self.last_art_rect else {
+            return;
+        };
+        if rect.width == 0 || rect.height == 0 {
+            return;
+        }
+        let Some(track_id) = self.album_art_track_id.clone() else {
+            return;
+        };
+        let count = self
+            .anim_art_frames
+            .len()
+            .min(crate::ui::kitty::MAX_KITTY_MOTION_FRAMES);
+        if self.kitty_motion_uploaded_track.as_deref() != Some(track_id.as_str())
+            || self.kitty_motion_uploaded_frames.len() != count
+        {
+            self.kitty_motion_uploaded_frames = vec![None; count];
+            self.kitty_motion_uploaded_track = Some(track_id);
+            self.kitty_motion_count = count;
+        }
+        let start = self.anim_art_idx % count;
+        let mut to_upload = Vec::with_capacity(max_frames.min(count));
+        for offset in 0..count {
+            let idx = (start + offset) % count;
+            if self.kitty_motion_uploaded_frames[idx].is_none()
+                && !self.anim_art_frames[idx].1.is_empty()
+            {
+                to_upload.push(idx);
+                if to_upload.len() >= max_frames {
+                    break;
+                }
+            }
+        }
+        if to_upload.is_empty() {
+            return;
+        }
+        let stdout = std::io::stdout();
+        let mut out = std::io::BufWriter::with_capacity(256 * 1024, stdout.lock());
+        for idx in to_upload {
+            let image_id = crate::ui::kitty::KITTY_MOTION_BASE_ID + (idx as u8);
+            let b64 = &self.anim_art_frames[idx].1;
+            let _ = crate::ui::kitty::write_upload_virtual_b64(&mut out, image_id, b64, rect);
+            self.kitty_motion_uploaded_frames[idx] = Some(rect);
+        }
+        let _ = out.flush();
     }
 
     /// Ensures the active static or motion cover frame is uploaded as a Kitty virtual placement
@@ -1905,7 +2030,8 @@ impl App {
                     return Some(image_id);
                 }
                 Some(_) => {
-                    let mut out = std::io::stdout();
+                    let stdout = std::io::stdout();
+                    let mut out = std::io::BufWriter::with_capacity(256 * 1024, stdout.lock());
                     let _ =
                         crate::ui::kitty::write_update_virtual_placement(&mut out, image_id, rect);
                     let _ = out.flush();
@@ -1917,7 +2043,8 @@ impl App {
                     if b64.is_empty() {
                         return None;
                     }
-                    let mut out = std::io::stdout();
+                    let stdout = std::io::stdout();
+                    let mut out = std::io::BufWriter::with_capacity(256 * 1024, stdout.lock());
                     let _ =
                         crate::ui::kitty::write_upload_virtual_b64(&mut out, image_id, b64, rect);
                     let _ = out.flush();
@@ -1934,7 +2061,8 @@ impl App {
                 return Some(static_id);
             }
             Some((drawn_track, _)) if drawn_track == &track_id => {
-                let mut out = std::io::stdout();
+                let stdout = std::io::stdout();
+                let mut out = std::io::BufWriter::with_capacity(256 * 1024, stdout.lock());
                 let _ = crate::ui::kitty::write_update_virtual_placement(&mut out, static_id, rect);
                 let _ = out.flush();
                 self.kitty_drawn_track = Some((track_id, rect));
@@ -1943,7 +2071,8 @@ impl App {
             _ => {}
         }
 
-        let mut out = std::io::stdout();
+        let stdout = std::io::stdout();
+        let mut out = std::io::BufWriter::with_capacity(256 * 1024, stdout.lock());
         let _ = crate::ui::kitty::write_upload_virtual_png(&mut out, static_id, png, rect);
         let _ = out.flush();
         self.kitty_drawn_track = Some((track_id, rect));

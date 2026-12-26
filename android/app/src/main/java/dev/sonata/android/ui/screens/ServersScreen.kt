@@ -1,6 +1,8 @@
 /*
  * Self-hosted music servers management and browser screen (Jellyfin, Subsonic / OpenSubsonic, WebDAV).
  */
+@file:Suppress("DEPRECATION") // Preserve stable Compose/Media3/Android API signatures
+
 package dev.sonata.android.ui.screens
 
 import androidx.activity.compose.BackHandler
@@ -1918,7 +1920,7 @@ private fun ServerEditorScreen(
                         label = s.serverPasswordLabel,
                         value = password,
                         onValueChange = { password = it },
-                        placeholder = if (isEditing && !initialProfile?.password.isNullOrEmpty()) s.serverPasswordKeepHint else "",
+                        placeholder = if (isEditing && !initialProfile.password.isNullOrEmpty()) s.serverPasswordKeepHint else "",
                         isPassword = !passwordVisible,
                         keyboardType = KeyboardType.Password,
                         primaryText = primaryText,
@@ -1963,7 +1965,7 @@ private fun ServerEditorScreen(
                                     label = s.serverApiKeyLabel,
                                     value = apiKey,
                                     onValueChange = { apiKey = it },
-                                    placeholder = if (isEditing && !initialProfile?.apiKey.isNullOrEmpty()) s.serverPasswordKeepHint else "",
+                                    placeholder = if (isEditing && !initialProfile.apiKey.isNullOrEmpty()) s.serverPasswordKeepHint else "",
                                     isPassword = true,
                                     primaryText = primaryText,
                                     secondaryText = secondaryText,
@@ -1978,7 +1980,7 @@ private fun ServerEditorScreen(
                                     label = s.serverAccessTokenLabel,
                                     value = accessToken,
                                     onValueChange = { accessToken = it },
-                                    placeholder = if (isEditing && !initialProfile?.accessToken.isNullOrEmpty()) s.serverPasswordKeepHint else "",
+                                    placeholder = if (isEditing && !initialProfile.accessToken.isNullOrEmpty()) s.serverPasswordKeepHint else "",
                                     isPassword = true,
                                     primaryText = primaryText,
                                     secondaryText = secondaryText,
@@ -2004,7 +2006,7 @@ private fun ServerEditorScreen(
                                     label = s.serverBearerTokenLabel,
                                     value = bearerToken,
                                     onValueChange = { bearerToken = it },
-                                    placeholder = if (isEditing && !initialProfile?.bearerToken.isNullOrEmpty()) s.serverPasswordKeepHint else "",
+                                    placeholder = if (isEditing && !initialProfile.bearerToken.isNullOrEmpty()) s.serverPasswordKeepHint else "",
                                     isPassword = true,
                                     primaryText = primaryText,
                                     secondaryText = secondaryText,
