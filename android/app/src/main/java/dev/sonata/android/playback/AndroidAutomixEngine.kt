@@ -15,10 +15,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import dev.sonata.android.data.SonataHttpClient
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import okhttp3.Request
+import okhttp3.Response
 import uniffi.sonata_android.AndroidClapAnalysis
 import uniffi.sonata_android.AndroidHfModelStatus
 import uniffi.sonata_android.AndroidTrack
@@ -26,7 +29,6 @@ import uniffi.sonata_android.AndroidTrackAnalysis
 import uniffi.sonata_android.AndroidTransitionPlan
 import java.io.File
 import java.io.FileOutputStream
-import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -34,6 +36,7 @@ import java.nio.FloatBuffer
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -694,22 +697,25 @@ class MediaCodecAutomixPcmDecoder : AutomixPcmDecoder {
             return null
         }
 
-        var conn: HttpURLConnection? = null
+        val httpClient = SonataHttpClient.derived(httpsOnly = false) {
+            followRedirects(false)
+            followSslRedirects(false)
+            connectTimeout(HTTP_CONNECT_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+            readTimeout(HTTP_READ_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+        }
+        var response: Response? = null
         return try {
             var currentUrl = URL(urlStr)
             var activeHeaders = headers
             var code = -1
             var redirects = 0
             while (true) {
-                conn = (currentUrl.openConnection() as HttpURLConnection).apply {
-                    connectTimeout = HTTP_CONNECT_TIMEOUT_MS
-                    readTimeout = HTTP_READ_TIMEOUT_MS
-                    instanceFollowRedirects = false
-                    for ((k, v) in activeHeaders) {
-                        setRequestProperty(k, v)
-                    }
+                val reqBuilder = Request.Builder().url(currentUrl.toString())
+                for ((k, v) in activeHeaders) {
+                    reqBuilder.header(k, v)
                 }
-                code = conn.responseCode
+                response = httpClient.newCall(reqBuilder.build()).execute()
+                code = response.code
                 if (code !in HTTP_REDIRECT_CODES) {
                     break
                 }
@@ -717,9 +723,9 @@ class MediaCodecAutomixPcmDecoder : AutomixPcmDecoder {
                     dev.sonata.android.data.runCatchingUnit { tmpFile.delete() }
                     return null
                 }
-                val location = conn.getHeaderField("Location")?.trim().orEmpty()
-                dev.sonata.android.data.runCatchingUnit { conn.disconnect() }
-                conn = null
+                val location = response.header("Location")?.trim().orEmpty()
+                response.close()
+                response = null
                 if (location.isEmpty()) {
                     dev.sonata.android.data.runCatchingUnit { tmpFile.delete() }
                     return null
@@ -741,15 +747,15 @@ class MediaCodecAutomixPcmDecoder : AutomixPcmDecoder {
                 redirects += 1
             }
 
-            val activeConn = conn
+            val activeResponse = requireNotNull(response)
             if (code !in 200..299) {
                 dev.sonata.android.data.runCatchingUnit { tmpFile.delete() }
                 return null
             }
-            val contentLength = runCatching { activeConn.contentLengthLong }.getOrDefault(-1L)
+            val contentLength = activeResponse.body.contentLength()
             var totalBytes = 0L
             var truncated = false
-            activeConn.inputStream.use { input ->
+            activeResponse.body.byteStream().use { input ->
                 FileOutputStream(tmpFile).use { output ->
                     val buf = ByteArray(16 * 1024)
                     while (totalBytes < MAX_HTTP_PREFETCH_BYTES) {
@@ -766,8 +772,8 @@ class MediaCodecAutomixPcmDecoder : AutomixPcmDecoder {
             }
             if (truncated && isOutro) {
                 dev.sonata.android.data.runCatchingUnit { tmpFile.delete() }
-                dev.sonata.android.data.runCatchingUnit { conn.disconnect() }
-                conn = null
+                activeResponse.close()
+                response = null
                 return downloadHttpTailRangeToPrivateTemp(
                     context = context,
                     urlStr = currentUrl.toString(),
@@ -786,7 +792,7 @@ class MediaCodecAutomixPcmDecoder : AutomixPcmDecoder {
             if (t is CancellationException) throw t
             null
         } finally {
-            dev.sonata.android.data.runCatchingUnit { conn?.disconnect() }
+            response?.close()
         }
     }
 
@@ -806,30 +812,33 @@ class MediaCodecAutomixPcmDecoder : AutomixPcmDecoder {
         } else {
             "bytes=-$HTTP_OUTRO_TAIL_BYTES"
         }
-        var conn: HttpURLConnection? = null
+        val httpClient = SonataHttpClient.derived(httpsOnly = false) {
+            followRedirects(false)
+            followSslRedirects(false)
+            connectTimeout(HTTP_CONNECT_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+            readTimeout(HTTP_READ_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+        }
+        var response: Response? = null
         return try {
             var currentUrl = URL(urlStr)
             var activeHeaders = headers.toMutableMap().apply { put("Range", rangeHeader) }
             var code = -1
             var redirects = 0
             while (true) {
-                conn = (currentUrl.openConnection() as HttpURLConnection).apply {
-                    connectTimeout = HTTP_CONNECT_TIMEOUT_MS
-                    readTimeout = HTTP_READ_TIMEOUT_MS
-                    instanceFollowRedirects = false
-                    for ((k, v) in activeHeaders) {
-                        setRequestProperty(k, v)
-                    }
+                val reqBuilder = Request.Builder().url(currentUrl.toString())
+                for ((k, v) in activeHeaders) {
+                    reqBuilder.header(k, v)
                 }
-                code = conn.responseCode
+                response = httpClient.newCall(reqBuilder.build()).execute()
+                code = response.code
                 if (code !in HTTP_REDIRECT_CODES) break
                 if (redirects >= MAX_HTTP_REDIRECTS) {
                     dev.sonata.android.data.runCatchingUnit { tmpFile.delete() }
                     return null
                 }
-                val location = conn.getHeaderField("Location")?.trim().orEmpty()
-                dev.sonata.android.data.runCatchingUnit { conn.disconnect() }
-                conn = null
+                val location = response.header("Location")?.trim().orEmpty()
+                response.close()
+                response = null
                 if (location.isEmpty()) {
                     dev.sonata.android.data.runCatchingUnit { tmpFile.delete() }
                     return null
@@ -850,13 +859,13 @@ class MediaCodecAutomixPcmDecoder : AutomixPcmDecoder {
                 currentUrl = nextUrl
                 redirects += 1
             }
-            val activeConn = conn
-            if (code != HttpURLConnection.HTTP_PARTIAL) {
+            val activeResponse = requireNotNull(response)
+            if (code != 206) {
                 dev.sonata.android.data.runCatchingUnit { tmpFile.delete() }
                 return null
             }
             var totalBytes = 0L
-            activeConn.inputStream.use { input ->
+            activeResponse.body.byteStream().use { input ->
                 FileOutputStream(tmpFile).use { output ->
                     val buf = ByteArray(16 * 1024)
                     while (totalBytes < HTTP_OUTRO_TAIL_BYTES) {
@@ -879,7 +888,7 @@ class MediaCodecAutomixPcmDecoder : AutomixPcmDecoder {
             if (t is CancellationException) throw t
             null
         } finally {
-            dev.sonata.android.data.runCatchingUnit { conn?.disconnect() }
+            response?.close()
         }
     }
 

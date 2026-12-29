@@ -492,10 +492,12 @@ impl App {
         let tx = self.tx.clone();
         tokio::spawn(async move {
             use sonata_core::automix::HfUpdateStatus;
-            let client = reqwest::Client::builder()
+            let client = sonata_core::http::https_client_builder()
                 .user_agent(sonata_core::SONATA_REPO_USER_AGENT)
+                .connect_timeout(std::time::Duration::from_secs(8))
+                .timeout(std::time::Duration::from_secs(120))
                 .build()
-                .unwrap_or_default();
+                .unwrap_or_else(|_| sonata_core::providers::build_http_client());
             let results = owner.sync_hf_models(&client, force).await;
             let mut updated = 0usize;
             let mut installed = 0usize;
@@ -1660,6 +1662,8 @@ impl App {
         self.lyrics_prev_active = None;
         self.lyrics_cur_active = None;
         self.album_art = None;
+        self.album_art_image = None;
+        self.album_art_dims = None;
         self.resolved_art_path = None;
         self.kitty_art_png = None;
         self.anim_art_frames.clear();
@@ -1930,6 +1934,31 @@ impl App {
         });
     }
 
+    /// Refreshes terminal font metrics and invalidates cached Kitty placement dimensions and
+    /// lyric wrapping after a terminal resize without re-uploading PNG artwork data.
+    pub(crate) fn handle_terminal_resize(&mut self) {
+        if let Some((fw, fh)) = crate::ui::kitty::query_tty_font_size() {
+            let cur = self.picker.font_size();
+            if cur.width != fw || cur.height != fh {
+                let proto = self.picker.protocol_type();
+                self.picker = crate::picker_from_font_size((fw, fh));
+                self.picker.set_protocol_type(proto);
+                if let Some(img) = self.album_art_image.clone() {
+                    self.album_art = Some(self.picker.new_resize_protocol(img));
+                }
+            }
+        }
+        if let Some((_, rect)) = self.kitty_drawn_track.as_mut() {
+            *rect = ratatui::layout::Rect::default();
+        }
+        for slot in &mut self.kitty_motion_uploaded_frames {
+            if slot.is_some() {
+                *slot = Some(ratatui::layout::Rect::default());
+            }
+        }
+        self.lyrics_layout_cache = None;
+    }
+
     pub(crate) fn clear_kitty_images(&mut self) {
         if self.picker.protocol_type() == ProtocolType::Kitty {
             let stdout = std::io::stdout();
@@ -2026,7 +2055,9 @@ impl App {
                 self.kitty_motion_count = count;
             }
             match self.kitty_motion_uploaded_frames[idx] {
-                Some(uploaded_rect) if uploaded_rect == rect => {
+                Some(uploaded_rect)
+                    if uploaded_rect.width == rect.width && uploaded_rect.height == rect.height =>
+                {
                     return Some(image_id);
                 }
                 Some(_) => {
@@ -2057,7 +2088,11 @@ impl App {
         let png = self.kitty_art_png.as_ref()?;
         let static_id = crate::ui::kitty::KITTY_STATIC_IMAGE_ID;
         match &self.kitty_drawn_track {
-            Some((drawn_track, drawn_rect)) if drawn_track == &track_id && *drawn_rect == rect => {
+            Some((drawn_track, drawn_rect))
+                if drawn_track == &track_id
+                    && drawn_rect.width == rect.width
+                    && drawn_rect.height == rect.height =>
+            {
                 return Some(static_id);
             }
             Some((drawn_track, _)) if drawn_track == &track_id => {

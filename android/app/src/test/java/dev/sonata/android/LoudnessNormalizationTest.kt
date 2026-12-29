@@ -193,7 +193,7 @@ class LoudnessNormalizationTest {
     fun dspOffModeIsBitTransparentOnPcm16AndPcmFloat() {
         val dsp16 = SonataDspAudioProcessor()
         dsp16.configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_16BIT))
-        dsp16.flush()
+        dsp16.flush(AudioProcessor.StreamMetadata.DEFAULT)
         dsp16.updateNormalization(NormalizationMode.OFF)
 
         val input16 = buildSinePcm16Buffer(sampleRate = 48_000, channels = 2, frames = 2048, amplitude = 0.5)
@@ -210,7 +210,7 @@ class LoudnessNormalizationTest {
 
         val dspFloat = SonataDspAudioProcessor()
         dspFloat.configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_FLOAT))
-        dspFloat.flush()
+        dspFloat.flush(AudioProcessor.StreamMetadata.DEFAULT)
         dspFloat.updateNormalization(NormalizationMode.OFF)
 
         val inputFloat = buildSinePcmFloatBuffer(sampleRate = 48_000, channels = 2, frames = 2048, amplitude = 0.5f)
@@ -231,7 +231,7 @@ class LoudnessNormalizationTest {
         val dsp16 = SonataDspAudioProcessor()
         dsp16.configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_16BIT))
         dsp16.updateNormalization(NormalizationMode.REPLAYGAIN_TRACK, replayGainLinear = 0.5f)
-        dsp16.flush()
+        dsp16.flush(AudioProcessor.StreamMetadata.DEFAULT)
 
         val in16 = buildSinePcm16Buffer(sampleRate = 48_000, channels = 2, frames = 4096, amplitude = 0.6)
         val in16Rms = measurePcm16Rms(in16.duplicate())
@@ -243,7 +243,7 @@ class LoudnessNormalizationTest {
         val dspFloat = SonataDspAudioProcessor()
         dspFloat.configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_FLOAT))
         dspFloat.updateNormalization(NormalizationMode.REPLAYGAIN_ALBUM, replayGainLinear = 2.0f)
-        dspFloat.flush()
+        dspFloat.flush(AudioProcessor.StreamMetadata.DEFAULT)
 
         val hotFloat = buildSinePcmFloatBuffer(sampleRate = 48_000, channels = 2, frames = 4096, amplitude = 0.8f)
         dspFloat.queueInput(hotFloat)
@@ -265,7 +265,7 @@ class LoudnessNormalizationTest {
         val dspQuiet = SonataDspAudioProcessor()
         dspQuiet.configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_FLOAT))
         dspQuiet.updateNormalization(NormalizationMode.DYNAMIC)
-        dspQuiet.flush()
+        dspQuiet.flush(AudioProcessor.StreamMetadata.DEFAULT)
 
         // Feed 2.5 seconds in 2048-frame blocks so release envelope converges
         var lastQuietOut: ByteBuffer? = null
@@ -281,7 +281,7 @@ class LoudnessNormalizationTest {
         val dspLoud = SonataDspAudioProcessor()
         dspLoud.configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_16BIT))
         dspLoud.updateNormalization(NormalizationMode.DYNAMIC)
-        dspLoud.flush()
+        dspLoud.flush(AudioProcessor.StreamMetadata.DEFAULT)
 
         var lastLoudOut: ByteBuffer? = null
         repeat(30) {
@@ -307,7 +307,7 @@ class LoudnessNormalizationTest {
         )
 
         // 4. Flush resets dynamic envelope cleanly
-        dspLoud.flush()
+        dspLoud.flush(AudioProcessor.StreamMetadata.DEFAULT)
         val postFlushSilent = buildSinePcm16Buffer(sampleRate = 48_000, channels = 2, frames = 2048, amplitude = 0.0)
         dspLoud.queueInput(postFlushSilent)
         dspLoud.output

@@ -7,7 +7,6 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
@@ -35,6 +34,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -48,7 +49,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -97,7 +97,6 @@ import dev.sonata.android.ui.player.CardCanvasSurface
 import dev.sonata.android.ui.player.rememberCardCanvas
 import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.rememberLayoutBoundsHolder
-import dev.sonata.android.ui.theme.LocalLunariaColors
 import dev.sonata.android.ui.trackColumnWidth
 import dev.sonata.android.viewmodel.AuthUiState
 import dev.sonata.android.viewmodel.HomeExploreUiState
@@ -197,14 +196,13 @@ internal fun Material3HomeScreen(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = effectivePadding,
             ) {
-                // 1. Expressive Time-of-Day Greeting + Active Provider Pill
+                // 1. Expressive Time-of-Day Greeting + Active Provider Subtitle
                 item(key = "m3_home_greeting", contentType = "greeting") {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = PAGE_GUTTER, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Text(
                             text = greeting,
@@ -212,22 +210,15 @@ internal fun Material3HomeScreen(
                             color = scheme.onBackground,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
                         )
                         if (!serversState.personalOnlyMode && authState.signedIn) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(scheme.secondaryContainer)
-                                    .padding(horizontal = 12.dp, vertical = 5.dp),
-                            ) {
-                                Text(
-                                    text = authState.activeProvider.displayName(),
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = scheme.onSecondaryContainer,
-                                    maxLines = 1,
-                                )
-                            }
+                            Text(
+                                text = authState.activeProvider.displayName(),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = scheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }
@@ -249,6 +240,7 @@ internal fun Material3HomeScreen(
                                     pair.forEach { tr ->
                                         M3QuickResumeTile(
                                             track = tr,
+                                            isActive = tr.id == activeTrackId,
                                             onClick = { onPlayTrack(tr, quickResumeTracks) },
                                             onLongClick = { bounds -> onTrackLongClick(tr, bounds) },
                                             modifier = Modifier.weight(1f),
@@ -457,7 +449,7 @@ internal fun Material3HomeScreen(
                                                 onClick = { onOpenCard(dispatchCard, shelf.tracks) },
                                                 onLongClick = { bounds ->
                                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                    onCardLongClick(dispatchCard, strings.videos.uppercase(), false, bounds)
+                                                    onCardLongClick(dispatchCard, strings.videos, false, bounds)
                                                 },
                                                 squareThumbnails = settings.squareVideoThumbnails,
                                             )
@@ -510,6 +502,7 @@ internal fun Material3HomeScreen(
 @Composable
 private fun M3QuickResumeTile(
     track: AndroidTrack,
+    isActive: Boolean,
     onClick: () -> Unit,
     onLongClick: (Rect?) -> Unit,
     modifier: Modifier = Modifier,
@@ -519,14 +512,17 @@ private fun M3QuickResumeTile(
     val bounds = rememberLayoutBoundsHolder()
     val shape = RoundedCornerShape(16.dp)
     val artReq = rememberArtworkRequest(track.effectiveArtworkAt(ROW_ART_PX), ROW_ART_PX, ROW_ART_PX)
+    val containerColor = if (isActive) scheme.secondaryContainer else scheme.surfaceContainerHigh
+    val contentColor = if (isActive) scheme.onSecondaryContainer else scheme.onSurface
 
-    Row(
+    Surface(
+        shape = shape,
+        color = containerColor,
+        tonalElevation = if (isActive) 2.dp else 1.dp,
         modifier = modifier
             .height(58.dp)
             .onGloballyPositioned { bounds.coordinates = it }
             .clip(shape)
-            .background(scheme.surfaceContainerHigh)
-            .border(0.75.dp, scheme.outlineVariant.copy(alpha = 0.30f), shape)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = {
@@ -534,38 +530,39 @@ private fun M3QuickResumeTile(
                     onLongClick(bounds.boundsInRoot())
                 },
             ),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .size(58.dp)
-                .background(scheme.surfaceContainerHighest),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (artReq != null) {
-                AsyncImage(
-                    model = artReq,
-                    contentDescription = track.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else {
-                Icon(
-                    imageVector = SonataIcons.MusicNote,
-                    contentDescription = null,
-                    tint = scheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
-                )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(58.dp)
+                    .background(scheme.surfaceContainerHighest),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (artReq != null) {
+                    AsyncImage(
+                        model = artReq,
+                        contentDescription = track.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Icon(
+                        imageVector = SonataIcons.MusicNote,
+                        contentDescription = null,
+                        tint = if (isActive) scheme.onSecondaryContainer else scheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
+            Text(
+                text = track.title,
+                style = MaterialTheme.typography.labelLarge,
+                color = contentColor,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 10.dp),
+            )
         }
-        Text(
-            text = track.title,
-            style = MaterialTheme.typography.labelLarge,
-            color = scheme.onSurface,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 10.dp),
-        )
     }
 }
 
@@ -593,16 +590,16 @@ private fun M3FeaturedHeroCard(
         reduceAnimation = reduceAnimation,
     )
 
-    val tokens = LocalLunariaColors.current
-    Box(
+    Surface(
+        shape = M3HeroShape,
+        color = scheme.surfaceContainerHigh,
+        tonalElevation = 2.dp,
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = PAGE_GUTTER, vertical = 8.dp)
             .height(224.dp)
             .onGloballyPositioned { bounds.coordinates = it }
             .clip(M3HeroShape)
-            .background(scheme.surfaceContainerHigh)
-            .border(0.75.dp, scheme.outlineVariant.copy(alpha = 0.32f), M3HeroShape)
             .combinedClickable(
                 onClick = onOpen,
                 onLongClick = {
@@ -611,91 +608,94 @@ private fun M3FeaturedHeroCard(
                 },
             ),
     ) {
-        if (artReq != null) {
-            AsyncImage(
-                model = artReq,
-                contentDescription = card.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-        if (cardCanvas != null && animatedArtwork && !reduceAnimation) {
-            CardCanvasSurface(
-                media = cardCanvas,
-                isVisible = true,
-                reduceAnimation = reduceAnimation,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.horizontalGradient(
-                        0f to Color(0xFF100E16).copy(alpha = 0.80f),
-                        0.62f to Color(0xFF100E16).copy(alpha = 0.46f),
-                        1f to Color(0xFF100E16).copy(alpha = 0.14f),
-                    ),
-                ),
-        )
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth(0.74f)
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (artReq != null) {
+                AsyncImage(
+                    model = artReq,
+                    contentDescription = card.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            if (cardCanvas != null && animatedArtwork && !reduceAnimation) {
+                CardCanvasSurface(
+                    media = cardCanvas,
+                    isVisible = true,
+                    reduceAnimation = reduceAnimation,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
             Box(
                 modifier = Modifier
-                    .clip(CircleShape)
-                    .background(scheme.tertiaryContainer)
-                    .padding(horizontal = 10.dp, vertical = 3.dp),
-            ) {
-                Text(
-                    text = strings.featuredLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = scheme.onTertiaryContainer,
-                )
-            }
-            Text(
-                text = card.title,
-                style = MaterialTheme.typography.headlineMedium,
-                color = Color.White,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+                    .fillMaxSize()
+                    .background(
+                        Brush.horizontalGradient(
+                            0f to scheme.scrim.copy(alpha = 0.80f),
+                            0.62f to scheme.scrim.copy(alpha = 0.46f),
+                            1f to scheme.scrim.copy(alpha = 0.14f),
+                        ),
+                    ),
             )
-            if (card.subtitle.isNotBlank()) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth(0.74f)
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(scheme.tertiaryContainer)
+                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                ) {
+                    Text(
+                        text = strings.featuredLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = scheme.onTertiaryContainer,
+                    )
+                }
                 Text(
-                    text = localizeHomeSubtitle(card.subtitle, card.kind, strings),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White.copy(alpha = 0.78f),
-                    maxLines = 1,
+                    text = card.title,
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = Color.White,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (card.subtitle.isNotBlank()) {
+                    Text(
+                        text = localizeHomeSubtitle(card.subtitle, card.kind, strings),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White.copy(alpha = 0.78f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-        }
 
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(16.dp)
-                .size(52.dp)
-                .shadow(12.dp, RoundedCornerShape(18.dp), clip = false, ambientColor = tokens.activeGlowColor, spotColor = tokens.activeGlowColor)
-                .clip(RoundedCornerShape(18.dp))
-                .background(scheme.primary)
-                .border(0.75.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(18.dp))
-                .clickable {
+            FloatingActionButton(
+                onClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onPlay()
                 },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = SonataIcons.Play,
-                contentDescription = strings.play,
-                tint = scheme.onPrimary,
-                modifier = Modifier.size(24.dp),
-            )
+                shape = RoundedCornerShape(16.dp),
+                containerColor = scheme.primaryContainer,
+                contentColor = scheme.onPrimaryContainer,
+                elevation = FloatingActionButtonDefaults.elevation(
+                    defaultElevation = 2.dp,
+                    pressedElevation = 4.dp,
+                ),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(16.dp)
+                    .size(56.dp),
+            ) {
+                Icon(
+                    imageVector = SonataIcons.Play,
+                    contentDescription = strings.play,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
         }
     }
 }

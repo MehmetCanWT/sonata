@@ -6,6 +6,8 @@
 
 package dev.sonata.android.ui.screens.settings
 
+import android.content.Intent
+import android.provider.DocumentsContract
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -38,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -109,11 +113,12 @@ private fun ScrobbleStatusRow(
     secondaryText: Color,
 ) {
     val errorColor = MaterialTheme.colorScheme.error
+    val successColor = LocalLunariaColors.current.success
     val (label, color, isChecking) = when (status) {
         ScrobbleConnectionStatus.Checking -> Triple(eco.scrobbleTesting, secondaryText, true)
         is ScrobbleConnectionStatus.Connected -> Triple(
             eco.scrobbleStatusConnected(status.username.ifBlank { fallbackUsername }),
-            IosSwitchGreen,
+            successColor,
             false,
         )
         is ScrobbleConnectionStatus.Error -> Triple(
@@ -429,8 +434,9 @@ internal fun DiscordCategoryContent(
     ) {
         val statusText = discordStatusLabel(discordStatus, strings)
         val destructiveColor = LocalLunariaColors.current.destructive
+        val successColor = LocalLunariaColors.current.success
         val statusColor = when (discordStatus) {
-            is DiscordRpcStatus.Connected -> IosSwitchGreen
+            is DiscordRpcStatus.Connected -> successColor
             DiscordRpcStatus.AuthFailed, is DiscordRpcStatus.Error -> destructiveColor
             else -> secondaryText
         }
@@ -818,6 +824,8 @@ internal fun SettingsChoicePage(
     secondaryText: Color,
     accentTint: Color,
     onUpdateSettings: ((SonataSettingsState) -> SonataSettingsState) -> Unit,
+    onSelectDownloadStorage: (DownloadStorageLocation) -> Unit = {},
+    onPickDownloadFolder: () -> Unit = {},
     onSelectDone: () -> Unit,
 ) {
     val strings = LocalSonataStrings.current
@@ -922,14 +930,20 @@ internal fun SettingsChoicePage(
                         secondaryText = secondaryText,
                         accentTint = accentTint,
                         onClick = {
-                            onUpdateSettings {
-                                it.copy(
-                                    downloadStorageLocation = loc,
-                                    exportDownloads = loc == DownloadStorageLocation.EXTERNAL,
-                                )
+                            onSelectDownloadStorage(loc)
+                            if (loc == DownloadStorageLocation.INTERNAL) {
+                                onSelectDone()
                             }
-                            onSelectDone()
                         },
+                    )
+                }
+                if (settings.downloadStorageLocation == DownloadStorageLocation.EXTERNAL) {
+                    SettingsActionRow(
+                        title = setDownloadFolderLabel(settings.appLanguage),
+                        subtitle = settings.downloadFolderRelativePath.ifBlank { "Music/Sonata" },
+                        titleColor = accentTint,
+                        secondaryText = secondaryText,
+                        onClick = onPickDownloadFolder,
                     )
                 }
             }
@@ -1064,5 +1078,19 @@ internal fun SettingsChoicePage(
                 }
             }
         }
+    }
+}
+
+private fun setDownloadFolderLabel(appLanguage: AppLanguage): String {
+    val lang = when (appLanguage) {
+        AppLanguage.TURKISH -> "tr"
+        AppLanguage.RUSSIAN -> "ru"
+        AppLanguage.ENGLISH -> "en"
+        else -> Locale.getDefault().language
+    }
+    return when {
+        lang.startsWith("tr", ignoreCase = true) -> "Klasör ayarla"
+        lang.startsWith("ru", ignoreCase = true) -> "Выбрать папку"
+        else -> "Set folder"
     }
 }

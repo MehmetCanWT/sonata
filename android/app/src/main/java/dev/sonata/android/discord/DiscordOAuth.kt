@@ -11,6 +11,7 @@ import org.json.JSONObject
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.Locale
 
 data class DiscordOAuthSession(
     val authorizeUrl: String,
@@ -25,6 +26,16 @@ data class DiscordOAuthTokenSet(
     val expiresInSec: Long,
     val scope: String,
 )
+
+sealed interface DiscordOAuthRefreshResult {
+    data class Success(val tokenSet: DiscordOAuthTokenSet) : DiscordOAuthRefreshResult
+    data class PermanentRejection(
+        val httpCode: Int,
+        val errorCode: String?,
+        val detail: String,
+    ) : DiscordOAuthRefreshResult
+    data class TransientFailure(val message: String) : DiscordOAuthRefreshResult
+}
 
 /**
  * Official Discord OAuth2 + PKCE (S256) client for Social Layer Rich Presence
@@ -167,17 +178,95 @@ object DiscordOAuth {
         return performTokenRequest(httpClient, body, "authorization_code")
     }
 
-    fun refreshAccessToken(
+    private val PERMANENT_REFRESH_ERRORS = setOf(
+        "invalid_grant",
+        "invalid_client",
+        "unauthorized_client",
+        "invalid_scope",
+    )
+
+    internal fun classifyRefreshFailure(httpCode: Int, rawBody: String): DiscordOAuthRefreshResult {
+        val errorCode = runCatching {
+            JSONObject(rawBody).optString("error", "").trim().lowercase(Locale.ROOT)
+        }.getOrNull()?.takeIf { it.isNotEmpty() }
+        val safePreview = DiscordApplication.redactSensitiveText(rawBody.replace('\n', ' ').take(200))
+        return if (httpCode == 401 || (errorCode != null && errorCode in PERMANENT_REFRESH_ERRORS)) {
+            DiscordOAuthRefreshResult.PermanentRejection(
+                httpCode = httpCode,
+                errorCode = errorCode,
+                detail = safePreview,
+            )
+        } else {
+            DiscordOAuthRefreshResult.TransientFailure("OAuth2 refresh_token HTTP $httpCode")
+        }
+    }
+
+    fun refreshAccessTokenDetailed(
         httpClient: OkHttpClient,
         refreshToken: String,
         appId: String = DiscordApplication.DEFAULT_APP_ID,
-    ): Result<DiscordOAuthTokenSet> {
+    ): DiscordOAuthRefreshResult {
         val body = FormBody.Builder()
             .add("client_id", appId)
             .add("grant_type", "refresh_token")
             .add("refresh_token", refreshToken)
             .build()
-        return performTokenRequest(httpClient, body, "refresh_token")
+        val request = Request.Builder()
+            .url(OAUTH_TOKEN_URL)
+            .header("Accept", "application/json")
+            .post(body)
+            .build()
+        return try {
+            httpClient.newCall(request).execute().use { response ->
+                val raw = response.body.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val classified = classifyRefreshFailure(response.code, raw)
+                    val safe = DiscordApplication.redactSensitiveText(raw.replace('\n', ' ').take(200))
+                    val hint = if (classified is DiscordOAuthRefreshResult.PermanentRejection &&
+                        classified.errorCode == "invalid_client"
+                    ) {
+                        " (verify Discord Developer Portal Public Client is enabled or re-authenticate)"
+                    } else {
+                        ""
+                    }
+                    Log.w(TAG, "Discord OAuth2 refresh_token failed HTTP ${response.code}: $safe$hint")
+                    return classified
+                }
+                val tokenSet = parseTokenSet(raw)
+                Log.i(TAG, "Discord OAuth2 refresh_token OK fp=${DiscordApplication.tokenFingerprint(tokenSet.accessToken)} expiresIn=${tokenSet.expiresInSec}s")
+                DiscordOAuthRefreshResult.Success(tokenSet)
+            }
+        } catch (t: Throwable) {
+            val safeMsg = DiscordApplication.redactSensitiveText(t.message ?: "network error", refreshToken)
+            DiscordOAuthRefreshResult.TransientFailure(safeMsg)
+        }
+    }
+
+    fun refreshAccessToken(
+        httpClient: OkHttpClient,
+        refreshToken: String,
+        appId: String = DiscordApplication.DEFAULT_APP_ID,
+    ): Result<DiscordOAuthTokenSet> = when (val res = refreshAccessTokenDetailed(httpClient, refreshToken, appId)) {
+        is DiscordOAuthRefreshResult.Success -> Result.success(res.tokenSet)
+        is DiscordOAuthRefreshResult.PermanentRejection ->
+            Result.failure(IllegalStateException("OAuth2 refresh_token HTTP ${res.httpCode}"))
+        is DiscordOAuthRefreshResult.TransientFailure ->
+            Result.failure(IllegalStateException(res.message))
+    }
+
+    private fun parseTokenSet(raw: String): DiscordOAuthTokenSet {
+        val json = JSONObject(raw)
+        val accessToken = json.optString("access_token", "").trim()
+        if (accessToken.isEmpty()) error("Missing access_token in OAuth2 response")
+        val refreshToken = json.optString("refresh_token", "").trim()
+        val expiresIn = json.optLong("expires_in", 0L).coerceAtLeast(0L)
+        val scope = json.optString("scope", OAUTH_SCOPES)
+        return DiscordOAuthTokenSet(
+            accessToken = accessToken,
+            refreshToken = refreshToken,
+            expiresInSec = expiresIn,
+            scope = scope,
+        )
     }
 
     private fun performTokenRequest(
@@ -197,19 +286,9 @@ object DiscordOAuth {
                 Log.w(TAG, "Discord OAuth2 $grantType failed HTTP ${response.code}: $safe")
                 error("OAuth2 $grantType HTTP ${response.code}")
             }
-            val json = JSONObject(raw)
-            val accessToken = json.optString("access_token", "").trim()
-            if (accessToken.isEmpty()) error("Missing access_token in OAuth2 response")
-            val refreshToken = json.optString("refresh_token", "").trim()
-            val expiresIn = json.optLong("expires_in", 0L).coerceAtLeast(0L)
-            val scope = json.optString("scope", OAUTH_SCOPES)
-            Log.i(TAG, "Discord OAuth2 $grantType OK fp=${DiscordApplication.tokenFingerprint(accessToken)} expiresIn=${expiresIn}s")
-            DiscordOAuthTokenSet(
-                accessToken = accessToken,
-                refreshToken = refreshToken,
-                expiresInSec = expiresIn,
-                scope = scope,
-            )
+            val tokenSet = parseTokenSet(raw)
+            Log.i(TAG, "Discord OAuth2 $grantType OK fp=${DiscordApplication.tokenFingerprint(tokenSet.accessToken)} expiresIn=${tokenSet.expiresInSec}s")
+            tokenSet
         }
     }
 

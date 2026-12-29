@@ -9,8 +9,6 @@ package dev.sonata.android.ui.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -62,6 +60,7 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import dev.sonata.android.LocalAppBackdrop
 import dev.sonata.android.LocalLiquidGlassEnabled
+import dev.sonata.android.LocalReduceAnimation
 import dev.sonata.android.LocalReduceDynamicBlur
 import dev.sonata.android.backdrop.Backdrop
 import dev.sonata.android.backdrop.drawBackdrop
@@ -76,6 +75,7 @@ import dev.sonata.android.ui.artworkAt
 import dev.sonata.android.ui.effectiveArtworkAt
 import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.theme.LocalLunariaColors
+import dev.sonata.android.ui.theme.SonataMotion
 import dev.sonata.android.ui.theme.SonataRadioWavesIcon
 import uniffi.sonata_android.AndroidTrack
 import kotlin.math.roundToInt
@@ -159,18 +159,17 @@ fun HeldContextMenu(
         BackHandler(onBack = onDismiss)
     }
 
+    val reduceAnimation = LocalReduceAnimation.current
     AnimatedVisibility(
         visible = target != null,
-        enter = fadeIn() + scaleIn(
+        enter = fadeIn(SonataMotion.snappySpec(reduceAnimation)) + scaleIn(
             initialScale = 0.94f,
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = Spring.StiffnessMediumLow,
-            ),
+            animationSpec = SonataMotion.standardSpec(reduceAnimation),
             transformOrigin = TransformOrigin(0.5f, 0.5f),
         ),
-        exit = fadeOut() + scaleOut(
+        exit = fadeOut(SonataMotion.snappySpec(reduceAnimation)) + scaleOut(
             targetScale = 0.94f,
+            animationSpec = SonataMotion.snappySpec(reduceAnimation),
             transformOrigin = TransformOrigin(0.5f, 0.5f),
         ),
         modifier = modifier.fillMaxSize(),
@@ -368,7 +367,7 @@ private fun HeldLiftedPreviewCard(target: HeldContextTarget) {
                         .size(50.dp)
                         .clip(thumbShape)
                         .background(themeTokens.eclipseCard)
-                        .border(0.6.dp, themeTokens.cardStroke, thumbShape),
+                        .border(0.5.dp, themeTokens.cardStroke, thumbShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (thumbRequest != null) {
@@ -508,7 +507,6 @@ private fun HeldLiftedPreviewCard(target: HeldContextTarget) {
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    letterSpacing = 0.6.sp,
                                 ),
                                 color = Color.White.copy(alpha = 0.78f),
                                 maxLines = 1,

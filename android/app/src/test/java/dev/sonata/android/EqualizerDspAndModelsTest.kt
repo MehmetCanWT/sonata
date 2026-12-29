@@ -158,7 +158,7 @@ class EqualizerDspAndModelsTest {
     fun dspProcessorPreampAutoHeadroomAndSoftLimiterPreventClipping() {
         val dsp = SonataDspAudioProcessor()
         dsp.configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_FLOAT))
-        dsp.flush()
+        dsp.flush(AudioProcessor.StreamMetadata.DEFAULT)
 
         val boostState = EqualizerState(
             enabled = true,
@@ -190,7 +190,7 @@ class EqualizerDspAndModelsTest {
         // Stereo Width = 0 collapses L/R difference to mono (L == R)
         val dspMono = SonataDspAudioProcessor().apply {
             configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_FLOAT))
-            flush()
+            flush(AudioProcessor.StreamMetadata.DEFAULT)
             updateEqualizer(EqualizerState(enabled = true, stereoWidth = 0f, autoHeadroom = false, softLimiter = false))
         }
         dspMono.queueInput(buildStereoFloatBuffer(48_000, 1024, 440.0, 880.0, 0.5f, 0.0f))
@@ -204,7 +204,7 @@ class EqualizerDspAndModelsTest {
         // Balance = -1 mutes Right channel
         val dspLeftOnly = SonataDspAudioProcessor().apply {
             configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_FLOAT))
-            flush()
+            flush(AudioProcessor.StreamMetadata.DEFAULT)
             updateEqualizer(EqualizerState(enabled = true, balance = -1.0f, autoHeadroom = false, softLimiter = false))
         }
         dspLeftOnly.queueInput(buildStereoFloatBuffer(48_000, 1024, 440.0, 440.0, 0.4f, 0.4f))
@@ -215,7 +215,7 @@ class EqualizerDspAndModelsTest {
         // Crossfeed bleeds left-only signal softly into right ear
         val dspCrossfeed = SonataDspAudioProcessor().apply {
             configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_FLOAT))
-            flush()
+            flush(AudioProcessor.StreamMetadata.DEFAULT)
             updateEqualizer(EqualizerState(enabled = true, crossfeedLevel = 1.0f, autoHeadroom = false, softLimiter = false))
         }
         dspCrossfeed.queueInput(buildStereoFloatBuffer(48_000, 2048, 250.0, 250.0, 0.5f, 0.0f))
@@ -227,7 +227,7 @@ class EqualizerDspAndModelsTest {
     fun fftSpectrumTapProducesFiniteBarsAndZerosOnDisable() {
         val dsp = SonataDspAudioProcessor()
         dsp.configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_FLOAT))
-        dsp.flush()
+        dsp.flush(AudioProcessor.StreamMetadata.DEFAULT)
         dsp.setSpectrumEnabled(true)
 
         dsp.queueInput(buildStereoFloatBuffer(48_000, 2048, 1000.0, 1000.0, 0.5f, 0.5f))

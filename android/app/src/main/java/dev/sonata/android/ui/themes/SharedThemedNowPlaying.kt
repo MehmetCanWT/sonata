@@ -12,7 +12,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -91,6 +90,7 @@ import coil3.compose.AsyncImage
 import dev.sonata.android.LocalAppBackdrop
 import dev.sonata.android.LocalGlassDarkSurface
 import dev.sonata.android.LocalNowPlayingExtras
+import dev.sonata.android.LocalReduceAnimation
 import dev.sonata.android.MixingStatusPill
 import dev.sonata.android.MixingVisualState
 import dev.sonata.android.NowPlayingBottomScrim
@@ -143,6 +143,7 @@ import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.rememberSafeTopInset
 import dev.sonata.android.ui.rememberSmoothLyricClock
 import dev.sonata.android.ui.smoothScrimBrush
+import dev.sonata.android.ui.theme.SonataMotion
 import dev.sonata.android.ui.toMeshPalette
 import dev.sonata.android.viewmodel.LyricsUiState
 import dev.sonata.android.viewmodel.PlaybackUiState
@@ -243,6 +244,7 @@ internal fun SharedThemedNowPlayingScreen(
     ) -> Unit,
 ) {
     val extras = LocalNowPlayingExtras.current
+    val reduceAnimation = LocalReduceAnimation.current
     val context = LocalContext.current
     val viewModelStoreOwner = LocalViewModelStoreOwner.current
     val sharedVm: SonataViewModel? = viewModelStoreOwner?.let { viewModel<SonataSessionOwner>(viewModelStoreOwner = it).model }
@@ -458,7 +460,7 @@ internal fun SharedThemedNowPlayingScreen(
             ) {
             Crossfade(
                 targetState = panelOpen to settings.playerBackdropMode,
-                animationSpec = tween(320, easing = FastOutSlowInEasing),
+                animationSpec = SonataMotion.ambientSpec(reduceAnimation),
                 label = "${style.animationTag}NpBg",
             ) { (blurred, mode) ->
                 if (blurred || mode == PlayerBackdropMode.BLURRED_COVER) {
@@ -723,8 +725,8 @@ internal fun SharedThemedNowPlayingScreen(
                             AnimatedContent(
                                 targetState = panelOpen,
                                 transitionSpec = {
-                                    fadeIn(tween(240, easing = FastOutSlowInEasing)) togetherWith
-                                        fadeOut(tween(180, easing = FastOutSlowInEasing))
+                                    fadeIn(SonataMotion.standardSpec(reduceAnimation)) togetherWith
+                                        fadeOut(SonataMotion.snappySpec(reduceAnimation))
                                 },
                                 label = "${style.animationTag}HeroToPanel",
                                 modifier = Modifier.fillMaxSize(),

@@ -1841,7 +1841,6 @@ impl AppSettings {
     }
 
     /// Whether Sonata Sessions go through the official server.
-    #[allow(dead_code)]
     pub fn sessions_official(&self) -> bool {
         self.values.sessions.official
     }
@@ -1884,13 +1883,6 @@ impl AppSettings {
     /// Which small picture the Discord status carries on its cover.
     pub fn discord_badge(&self) -> DiscordBadge {
         self.values.discord.badge
-    }
-
-    /// Whether the Discord status steps aside while Spotify Connect has playback, here or on
-    /// another of the account's devices, for a listener who shows Spotify's own status instead.
-    #[allow(dead_code)]
-    pub fn discord_hide_on_connect(&self) -> bool {
-        self.values.discord.hide_on_connect
     }
 
     /// Whether the Discord status leaves the track out and only says that music is playing.
@@ -1943,12 +1935,6 @@ impl AppSettings {
     /// a temporary public host, so the Discord status can show it. On unless the user turns it off.
     pub fn discord_upload_covers(&self) -> bool {
         self.values.discord.upload_covers
-    }
-
-    /// Whether covers are uploaded to the official cover server.
-    #[allow(dead_code)]
-    pub fn discord_cover_official(&self) -> bool {
-        self.values.discord.cover_official
     }
 
     /// The address of the cover server to use instead of the official one, as typed.
@@ -2888,12 +2874,6 @@ impl AppSettings {
         self.schedule_save(cx);
     }
 
-    #[allow(dead_code)]
-    pub fn set_sessions_official(&mut self, official: bool, cx: &mut Context<Self>) {
-        self.values.sessions.official = official;
-        self.schedule_save(cx);
-    }
-
     pub fn set_sessions_server(&mut self, server: String, cx: &mut Context<Self>) {
         if self.values.sessions.server == server {
             return;
@@ -2958,12 +2938,6 @@ impl AppSettings {
         self.schedule_save(cx);
     }
 
-    #[allow(dead_code)]
-    pub fn set_discord_hide_on_connect(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.values.discord.hide_on_connect = enabled;
-        self.schedule_save(cx);
-    }
-
     pub fn set_discord_without_details(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.values.discord.without_details = enabled;
         self.schedule_save(cx);
@@ -2994,18 +2968,6 @@ impl AppSettings {
         self.schedule_save(cx);
     }
 
-    #[allow(dead_code)]
-    pub fn set_discord_sonata_button(&mut self, _enabled: bool, cx: &mut Context<Self>) {
-        self.values.discord.sonata_button = true;
-        self.schedule_save(cx);
-    }
-
-    #[allow(dead_code)]
-    pub fn set_discord_provider_button(&mut self, _enabled: bool, cx: &mut Context<Self>) {
-        self.values.discord.provider_button = true;
-        self.schedule_save(cx);
-    }
-
     pub fn set_artwork_for_local_files(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.values.discord.local_artwork = enabled;
         self.schedule_save(cx);
@@ -3013,12 +2975,6 @@ impl AppSettings {
 
     pub fn set_discord_upload_covers(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.values.discord.upload_covers = enabled;
-        self.schedule_save(cx);
-    }
-
-    #[allow(dead_code)]
-    pub fn set_discord_cover_official(&mut self, official: bool, cx: &mut Context<Self>) {
-        self.values.discord.cover_official = official;
         self.schedule_save(cx);
     }
 

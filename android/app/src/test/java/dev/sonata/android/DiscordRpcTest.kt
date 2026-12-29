@@ -55,7 +55,7 @@ class DiscordRpcTest {
         assertEquals(DiscordApplication.DEFAULT_APP_ID, DiscordApplication.resolveAppId(" 987654321098765432 "))
 
         assertEquals(
-            "https://discord.com/api/v9/applications/1520387624861438002/external-assets",
+            "https://discord.com/api/v10/applications/1520387624861438002/external-assets",
             DiscordApplication.externalAssetsUrl("987654321098765432"),
         )
         assertEquals(
@@ -86,10 +86,10 @@ class DiscordRpcTest {
         )
 
         val redacted = DiscordApplication.redactSensitiveText(
-            message = "Authorization: secret_tok_12345 failed for \"token\":\"secret_tok_12345\"",
-            token = "secret_tok_12345",
+            message = "Authorization: test-token-1 failed for \"token\":\"test-token-1\"",
+            token = "test-token-1",
         )
-        assertFalse(redacted.contains("secret_tok_12345"))
+        assertFalse(redacted.contains("test-token-1"))
         assertTrue(redacted.contains("[REDACTED]"))
     }
 
@@ -715,5 +715,67 @@ class DiscordRpcTest {
         assertNull(resumeField.get(rpc))
         assertNull(seqField.get(rpc))
         rpc.disconnect()
+    }
+
+    @Test
+    fun discordOAuthRefreshClassifiesSuccessPermanentAndTransientResponses() {
+        fun clientReturning(code: Int, body: String): OkHttpClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(code)
+                    .message("mock")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val okRes = dev.sonata.android.discord.DiscordOAuth.refreshAccessTokenDetailed(
+            httpClient = clientReturning(
+                200,
+                """{"access_token":"test-access-token-1","refresh_token":"test-refresh-token-1","expires_in":3600}""",
+            ),
+            refreshToken = "test-refresh-0",
+        )
+        assertTrue(okRes is dev.sonata.android.discord.DiscordOAuthRefreshResult.Success)
+        okRes as dev.sonata.android.discord.DiscordOAuthRefreshResult.Success
+        assertEquals("test-access-token-1", okRes.tokenSet.accessToken)
+        assertEquals("test-refresh-token-1", okRes.tokenSet.refreshToken)
+        assertEquals(3600L, okRes.tokenSet.expiresInSec)
+
+        val invalidClient = dev.sonata.android.discord.DiscordOAuth.refreshAccessTokenDetailed(
+            httpClient = clientReturning(401, """{"error":"invalid_client"}"""),
+            refreshToken = "test-refresh-1",
+        )
+        assertTrue(invalidClient is dev.sonata.android.discord.DiscordOAuthRefreshResult.PermanentRejection)
+        invalidClient as dev.sonata.android.discord.DiscordOAuthRefreshResult.PermanentRejection
+        assertEquals(401, invalidClient.httpCode)
+        assertEquals("invalid_client", invalidClient.errorCode)
+
+        val invalidGrant = dev.sonata.android.discord.DiscordOAuth.refreshAccessTokenDetailed(
+            httpClient = clientReturning(400, """{"error":"invalid_grant"}"""),
+            refreshToken = "test-refresh-2",
+        )
+        assertTrue(invalidGrant is dev.sonata.android.discord.DiscordOAuthRefreshResult.PermanentRejection)
+        invalidGrant as dev.sonata.android.discord.DiscordOAuthRefreshResult.PermanentRejection
+        assertEquals(400, invalidGrant.httpCode)
+        assertEquals("invalid_grant", invalidGrant.errorCode)
+
+        val unavailable = dev.sonata.android.discord.DiscordOAuth.refreshAccessTokenDetailed(
+            httpClient = clientReturning(503, "service unavailable"),
+            refreshToken = "test-refresh-3",
+        )
+        assertTrue(unavailable is dev.sonata.android.discord.DiscordOAuthRefreshResult.TransientFailure)
+    }
+
+    @Test
+    fun sonataHttpClientEnforcesModernTlsForHttpsOnlyAndSharesHttp2() {
+        val httpsClient = dev.sonata.android.data.SonataHttpClient.httpsOnly
+        assertTrue(httpsClient.protocols.contains(Protocol.HTTP_2))
+        assertTrue(httpsClient.connectionSpecs.all { it.isTls })
+        val sharedClient = dev.sonata.android.data.SonataHttpClient.shared
+        assertTrue(sharedClient.protocols.contains(Protocol.HTTP_2))
+        assertTrue(sharedClient.connectionSpecs.any { it.isTls })
     }
 }

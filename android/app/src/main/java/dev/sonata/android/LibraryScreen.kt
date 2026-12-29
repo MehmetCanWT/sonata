@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -67,6 +68,7 @@ import dev.sonata.android.ui.PillSegmentedControl
 import dev.sonata.android.ui.ROW_ART_PX
 import dev.sonata.android.ui.ReplayCreditCard
 import dev.sonata.android.ui.SonataIcons
+import dev.sonata.android.ui.theme.BasicPalette
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import dev.sonata.android.ui.artworkAt
 import dev.sonata.android.ui.effectiveArtworkAt
@@ -591,15 +593,17 @@ internal fun LibraryTabContent(
                     val selected = selectedTab == tab
                     Box(
                         modifier = Modifier
+                            .heightIn(min = 48.dp)
                             .clip(CapsulePillShape)
                             .background(if (selected) accent else tokens.eclipseSurface.copy(alpha = 0.78f))
                             .border(
-                                0.75.dp,
-                                if (selected) accent else tokens.cardStroke,
-                                CapsulePillShape,
+                                width = if (selected) 0.75.dp else 0.5.dp,
+                                color = if (selected) accent else tokens.cardStroke.copy(alpha = 0.65f),
+                                shape = CapsulePillShape,
                             )
                             .clickable { selectedTab = tab }
-                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = label,
@@ -697,9 +701,10 @@ internal fun LibraryTabContent(
                                 val tag = serverTagForKind(srv.kind)
                                 Row(
                                     modifier = Modifier
+                                        .heightIn(min = 48.dp)
                                         .clip(RoundedCornerShape(14.dp))
                                         .background(tokens.eclipseCard)
-                                        .border(0.75.dp, tokens.cardStroke, RoundedCornerShape(14.dp))
+                                        .border(0.5.dp, tokens.cardStroke.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
                                         .clickable { onOpenServers(srv.id) }
                                         .padding(horizontal = 12.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -787,7 +792,7 @@ internal fun LibraryTabContent(
                                             .aspectRatio(1f)
                                             .clip(RoundedCornerShape(14.dp))
                                             .background(tokens.eclipseCard)
-                                            .border(0.75.dp, tokens.cardStroke, RoundedCornerShape(14.dp)),
+                                            .border(0.5.dp, tokens.cardStroke.copy(alpha = 0.65f), RoundedCornerShape(14.dp)),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         if (artReq != null) {
@@ -903,7 +908,7 @@ internal fun LibraryTabContent(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(tokens.eclipseCard)
-                                .border(0.75.dp, tokens.cardStroke, RoundedCornerShape(16.dp))
+                                .border(0.5.dp, tokens.cardStroke.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
                                 .padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -1176,7 +1181,7 @@ internal fun LibraryTabContent(
                         .padding(horizontal = PAGE_GUTTER, vertical = 8.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(tokens.eclipseCard)
-                        .border(0.75.dp, tokens.cardStroke, RoundedCornerShape(16.dp))
+                        .border(0.5.dp, tokens.cardStroke.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
                         .clickable { onOpenServers(srv.id) }
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1210,7 +1215,7 @@ internal fun LibraryTabContent(
                             Text(
                                 text = badgeText,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (report.alive) Color(0xFF34C759) else tokens.destructive,
+                                color = if (report.alive) tokens.success else tokens.destructive,
                             )
                         }
                     }
@@ -1245,9 +1250,10 @@ internal fun LibraryTabContent(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .clickable { onOpenPlaylist(pl) }
-                                    .padding(vertical = 6.dp),
+                                    .padding(vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
@@ -1270,6 +1276,7 @@ internal fun LibraryTabContent(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .clickable {
                                         onOpenAlbumOrPlaylist(
@@ -1280,7 +1287,7 @@ internal fun LibraryTabContent(
                                             "Album",
                                         )
                                     }
-                                    .padding(vertical = 6.dp),
+                                    .padding(vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
@@ -1328,9 +1335,10 @@ internal fun LibraryNavRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 14.dp),
+            .padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
@@ -1355,8 +1363,12 @@ internal fun LibraryNavRow(
     }
 }
 
-internal val BasicLikedPlaylistBrush = Brush.linearGradient(listOf(Color(0xFF2C2C2E), Color(0xFF1C1C1E)))
-internal val BasicDownloadsPlaylistBrush = Brush.linearGradient(listOf(Color(0xFF2C2C2E), Color(0xFF161618)))
+internal val BasicLikedPlaylistBrush = Brush.linearGradient(
+    listOf(BasicPalette.LuminousCyanContainer, BasicPalette.DarkSurfaceElevated, BasicPalette.DarkLowest),
+)
+internal val BasicDownloadsPlaylistBrush = Brush.linearGradient(
+    listOf(BasicPalette.DarkSurfaceElevated, BasicPalette.DarkSurface, BasicPalette.DarkLowest),
+)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -1403,7 +1415,7 @@ internal fun PlaylistGridCard(
                         else -> Modifier.background(BasicLikedPlaylistBrush)
                     }
                 )
-                .border(0.75.dp, tokens.cardStroke, tokens.cardShape),
+                .border(0.5.dp, tokens.cardStroke.copy(alpha = 0.65f), tokens.cardShape),
             contentAlignment = Alignment.Center,
         ) {
             when {
@@ -1440,7 +1452,7 @@ internal fun PlaylistGridCard(
                         .size(26.dp)
                         .clip(CircleShape)
                         .background(tokens.eclipseSurface.copy(alpha = 0.88f))
-                        .border(0.75.dp, tokens.cardStroke, CircleShape),
+                        .border(0.5.dp, tokens.cardStroke.copy(alpha = 0.65f), CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(

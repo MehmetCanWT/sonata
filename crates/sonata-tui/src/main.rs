@@ -41,45 +41,50 @@ fn parse_tmux_allow_passthrough(raw: &str) -> bool {
     matches!(raw.trim().to_ascii_lowercase().as_str(), "on" | "all")
 }
 
+fn tmux_query_stdout(args: &[&str]) -> Option<String> {
+    let mut cmd = std::process::Command::new("tmux");
+    sonata_runtime::config::configure_background_std_command(&mut cmd);
+    cmd.args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let mut child = cmd.spawn().ok()?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(800);
+    let exited_ok = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
+        }
+    };
+    if !exited_ok {
+        return None;
+    }
+    let mut buf = Vec::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        let _ = io::Read::read_to_end(&mut stdout, &mut buf);
+    }
+    let text = String::from_utf8_lossy(&buf).trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
 fn tmux_allows_passthrough() -> bool {
+    if let Some(val) = tmux_query_stdout(&["display-message", "-p", "#{allow-passthrough}"]) {
+        return parse_tmux_allow_passthrough(&val);
+    }
     for args in [
         &["show-options", "-pv", "allow-passthrough"][..],
         &["show-options", "-wv", "allow-passthrough"][..],
         &["show-options", "-gv", "allow-passthrough"][..],
     ] {
-        let mut cmd = std::process::Command::new("tmux");
-        sonata_runtime::config::configure_background_std_command(&mut cmd);
-        cmd.args(args)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null());
-        let Ok(mut child) = cmd.spawn() else {
-            continue;
-        };
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(800);
-        let exited_ok = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status.success(),
-                Ok(None) if std::time::Instant::now() < deadline => {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                _ => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break false;
-                }
-            }
-        };
-        if exited_ok {
-            let mut buf = Vec::new();
-            if let Some(mut stdout) = child.stdout.take() {
-                let _ = io::Read::read_to_end(&mut stdout, &mut buf);
-            }
-            let text = String::from_utf8_lossy(&buf);
-            let trimmed = text.trim();
-            if !trimmed.is_empty() {
-                return parse_tmux_allow_passthrough(trimmed);
-            }
+        if let Some(trimmed) = tmux_query_stdout(args) {
+            return parse_tmux_allow_passthrough(&trimmed);
         }
     }
     false
@@ -339,7 +344,7 @@ fn resolve_picker_protocol(
     deprecated,
     reason = "tmux stdio query falls back to hardcoded 8x16; TIOCGWINSZ provides real cell pixel ratio"
 )]
-fn picker_from_font_size(size: (u16, u16)) -> Picker {
+pub(crate) fn picker_from_font_size(size: (u16, u16)) -> Picker {
     Picker::from_fontsize(size.into())
 }
 
@@ -469,6 +474,7 @@ async fn main() -> Result<()> {
     let config = AppConfig::load();
     // Query terminal graphics protocol and font metrics before entering alternate screen
     let picker = detect_picker();
+    theme::init_terminal_palette();
 
     let is_kitty = picker.protocol_type() == ProtocolType::Kitty;
     let orig_hook = std::panic::take_hook();
@@ -483,20 +489,42 @@ async fn main() -> Result<()> {
     let (app_tx, mut app_rx) = mpsc::unbounded_channel::<AppEvent>();
     let (mpv_tx, mpv_rx) = mpsc::channel(64);
 
-    let (driver, mpv_warning): (Arc<dyn PlaybackAudioDriver>, Option<String>) =
-        match DualDeckMpvDriver::spawn(config.volume, mpv_tx).await {
-            Ok(ctrl) => (Arc::new(ctrl), None),
-            Err(e) => {
-                let s = sonata_runtime::i18n::strings(config.language);
-                (
-                    Arc::new(NoopAudioDriver),
-                    Some(format!("{}: {e}", s.warning_label)),
-                )
-            }
-        };
+    let preload_cfg = config.clone();
+    let preload_paths = AppConfig::default_core_paths();
+    let (mpv_res, preloaded_res) = tokio::join!(
+        DualDeckMpvDriver::spawn(config.volume, mpv_tx),
+        tokio::task::spawn_blocking(move || app::PreloadedAppState::load(
+            &preload_cfg,
+            &preload_paths
+        )),
+    );
+    let preloaded = match preloaded_res {
+        Ok(state) => state,
+        Err(error) => {
+            tracing::warn!(%error, "parallel preload task failed; loading synchronously");
+            app::PreloadedAppState::load(&config, &AppConfig::default_core_paths())
+        }
+    };
+    let (driver, mpv_warning): (Arc<dyn PlaybackAudioDriver>, Option<String>) = match mpv_res {
+        Ok(ctrl) => (Arc::new(ctrl), None),
+        Err(e) => {
+            tracing::error!(error = %e, "mpv failed to start; TUI falling back to NoopAudioDriver");
+            let s = sonata_runtime::i18n::strings(config.language);
+            (
+                Arc::new(NoopAudioDriver),
+                Some(format!("{}: {e}", s.warning_label)),
+            )
+        }
+    };
 
-    let (mut app, mut session_rx) =
-        App::new(config.clone(), picker, app_tx.clone(), driver, mpv_rx);
+    let (mut app, mut session_rx) = App::new_with_preloaded(
+        config.clone(),
+        picker,
+        app_tx.clone(),
+        driver,
+        mpv_rx,
+        preloaded,
+    );
     if let Some(warning) = mpv_warning {
         app.status_line = warning;
     }
@@ -651,6 +679,7 @@ async fn main() -> Result<()> {
     };
 
     if draw_frame(&mut term_guard, &mut app) {
+        let mut discord_status_rx = app.discord_rpc.subscribe_status();
         while !app.should_quit {
             #[cfg(any(unix, windows))]
             let term_sig = async {
@@ -676,6 +705,11 @@ async fn main() -> Result<()> {
             tokio::select! {
                 _ = term_sig => {
                     app.should_quit = true;
+                }
+                res = discord_status_rx.changed() => {
+                    if res.is_ok() && !draw_frame(&mut term_guard, &mut app) {
+                        break;
+                    }
                 }
                 _ = tty_watch_tick.tick() => {
                     if stdin_has_hangup() {
@@ -703,15 +737,16 @@ async fn main() -> Result<()> {
                         app.export_now_playing();
                     }
                 }
-                _ = calm_tick.tick(), if playing || app.sleep_timer_deadline.is_some() || app.lyrics_manual_scroll_until.is_some() || app.config.auto_download_liked || app.config.auto_upgrade_downloads_to_flac => {
+                _ = calm_tick.tick(), if playing || app.uses_system_theme() || app.sleep_timer_deadline.is_some() || app.lyrics_manual_scroll_until.is_some() || app.config.auto_download_liked || app.config.auto_upgrade_downloads_to_flac => {
                     app.smart_sync_tick();
+                    let theme_changed = app.refresh_system_theme_if_changed();
                     let lyrics_realigned = app.check_lyrics_auto_realign();
                     let tick_dirty = if playing && !needs_fast_tick {
                         app.tick_playback()
                     } else {
                         false
                     };
-                    if tick_dirty || lyrics_realigned || app.sleep_timer_deadline.is_some() {
+                    if tick_dirty || theme_changed || lyrics_realigned || app.sleep_timer_deadline.is_some() {
                         if !draw_frame(&mut term_guard, &mut app) {
                             break;
                         }
@@ -739,6 +774,7 @@ async fn main() -> Result<()> {
                         continue;
                     }
                     if had_resize {
+                        app.handle_terminal_resize();
                         let _ = term_guard.terminal_mut().clear();
                     }
                     app.flush_session_commands().await;

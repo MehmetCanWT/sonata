@@ -944,7 +944,7 @@ private fun DesignThemePreviewCard(
         DesignTheme.BASIC -> {
             bgColor = if (darkPreview) BasicPalette.DarkBackground else BasicPalette.LightBackground
             surfaceColor = if (darkPreview) BasicPalette.DarkSurfaceVariant else BasicPalette.LightSurfaceVariant
-            accentColor = if (darkPreview) Color.White else BasicPalette.NeutralInk
+            accentColor = if (darkPreview) BasicPalette.LuminousCyan else BasicPalette.LightCyan
             mutedColor = if (darkPreview) BasicPalette.DarkOnSurfaceVariant else BasicPalette.LightOnSurfaceVariant
             borderColor = if (darkPreview) BasicPalette.DarkOutline else BasicPalette.LightOutline
         }
@@ -968,7 +968,7 @@ private fun DesignThemePreviewCard(
     val cardShape = RoundedCornerShape(14.dp)
     val previewShape = RoundedCornerShape(10.dp)
     val strokeColor = if (selected) accentTint else primaryText.copy(alpha = 0.14f)
-    val strokeWidth = if (selected) 1.75.dp else 0.75.dp
+    val strokeWidth = if (selected) 1.5.dp else 0.5.dp
 
     Column(
         modifier = modifier
@@ -989,7 +989,7 @@ private fun DesignThemePreviewCard(
                 .height(84.dp)
                 .clip(previewShape)
                 .background(bgColor)
-                .border(0.75.dp, borderColor, previewShape)
+                .border(0.5.dp, borderColor, previewShape)
                 .padding(7.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {

@@ -75,24 +75,15 @@ class ExtensionSessionKeepAliveJobService : JobService() {
 
     private suspend fun refreshActiveSignedSessions() {
         val appContext = applicationContext
-        var rawEngine: SonataAndroidEngine? = null
-        try {
-            val raw = SonataAndroidEngine(
-                configDir = appContext.filesDir.absolutePath,
-                cacheDir = appContext.cacheDir.absolutePath,
-            ).also { rawEngine = it }
-            val extensions: ExtensionsGateway = NativeSonataEngineGateway(raw)
-            val report = runSuspendCatching {
-                extensions.extensionsMaintainSessions(
-                    allowInteractive = false,
-                    canOfferInteractive = false,
-                )
-            }.getOrNull() ?: return
-            if (!report.hasSignedSessionExtension) {
-                ExtensionSessionKeepAliveScheduler.syncSchedule(appContext, enabled = false)
-            }
-        } finally {
-            dev.sonata.android.data.runCatchingUnit { rawEngine?.close() }
+        val extensions: ExtensionsGateway = SonataEngineHolder.getOrCreateGateway(appContext)
+        val report = runSuspendCatching {
+            extensions.extensionsMaintainSessions(
+                allowInteractive = false,
+                canOfferInteractive = false,
+            )
+        }.getOrNull() ?: return
+        if (!report.hasSignedSessionExtension) {
+            ExtensionSessionKeepAliveScheduler.syncSchedule(appContext, enabled = false)
         }
     }
 }

@@ -60,7 +60,7 @@ class SonataAutoBrowser(
         suspend fun loadPlaylists(): List<AndroidPlaylist> = getPlaylists()
         fun isHistoryPaused(): Boolean = false
         fun searchTracks(query: String): List<AndroidTrack> = emptyList()
-        fun searchCatalog(query: String): List<AndroidHomeShelf> = emptyList()
+        suspend fun searchCatalog(query: String): List<AndroidHomeShelf> = emptyList()
         fun getTrackById(mediaId: String): AndroidTrack? = null
     }
 
@@ -129,6 +129,9 @@ class SonataAutoBrowser(
 
     // Network reads belong to a single opened folder, never the local search / metadata scans.
     internal suspend fun loadChildren(parentId: String, page: Int, pageSize: Int): List<MediaItem>? {
+        if (parentId.startsWith(SEARCHED_PREFIX)) {
+            return search(parentId.removePrefix(SEARCHED_PREFIX), page, pageSize)
+        }
         val items = getChildren(parentId, page, pageSize)
         if (items == null || items.isNotEmpty() || page != 0 || parentId == ROOT_ID) return items
         dataProvider.awaitColdBootstrap()
@@ -222,7 +225,11 @@ class SonataAutoBrowser(
                     artworkUri = artworkUriProvider(null, ICON_SEARCH),
                 )
             }
-            parentId.startsWith(SEARCHED_PREFIX) -> search(parentId.removePrefix(SEARCHED_PREFIX), page = 0, pageSize = Int.MAX_VALUE)
+            parentId.startsWith(SEARCHED_PREFIX) -> {
+                val query = parentId.removePrefix(SEARCHED_PREFIX).trim()
+                val key = query.lowercase(Locale.ROOT)
+                synchronized(searchLock) { cachedSearches[key] } ?: searchLocal(query)
+            }
             parentId.startsWith(PLAYLIST_PREFIX) -> {
                 val playlistId = parentId.removePrefix(PLAYLIST_PREFIX)
                 if (playlistId.isBlank()) return null
@@ -276,7 +283,49 @@ class SonataAutoBrowser(
         return trackToMediaItem(track)
     }
 
-    fun search(
+    private fun searchLocal(query: String): List<MediaItem> {
+        val clean = query.trim()
+        if (clean.isEmpty()) return emptyList()
+        val key = clean.lowercase(Locale.ROOT)
+        val strings = stringsProvider()
+        val yoursGroup = groupExtras(strings.autoYourMusic)
+        val combined = LinkedHashMap<String, MediaItem>()
+
+        dataProvider.getPlaylists()
+            .filter { VoiceSearch.names(it.name, clean) > 0 }
+            .take(SEARCH_SECTION_LIMIT)
+            .forEach { playlist ->
+                val item = playlistToMediaItem(playlist, yoursGroup)
+                combined.putIfAbsent(item.mediaId, item)
+            }
+
+        val trackResults = LinkedHashMap<String, AndroidTrack>()
+        dataProvider.searchTracks(clean).forEach { trackResults.putIfAbsent(it.id, it) }
+        val localPools = sequenceOf(
+            dataProvider.getLikedTracks(),
+            dataProvider.getDownloadedTracks(),
+            dataProvider.getLocalTracks(),
+            dataProvider.getRecentlyPlayedTracks(),
+        ).flatten()
+        localPools.forEach { track ->
+            if (trackMatchesQuery(track, key)) {
+                trackResults.putIfAbsent(track.id, track)
+            }
+        }
+        trackResults.values.take(SEARCH_SECTION_LIMIT * 2).forEach { track ->
+            val item = trackToMediaItem(track, yoursGroup)
+            combined.putIfAbsent(item.mediaId, item)
+        }
+        val visibleTracks = combined.keys.mapNotNull { trackResults[it] }
+        val token = cacheFolder(SEARCH_FOLDER_ID, clean, visibleTracks)
+        var index = 0
+        return combined.values.map { item ->
+            if (item.mediaId !in trackResults) item
+            else item.buildUpon().setMediaId("$ROW_PREFIX$token:${index++}").build()
+        }
+    }
+
+    suspend fun search(
         query: String,
         page: Int = 0,
         pageSize: Int = DEFAULT_PAGE_SIZE,

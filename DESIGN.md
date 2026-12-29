@@ -154,17 +154,21 @@ components:
 
 ## Overview
 
-Sonata Signature is an acoustic-first design system uniting **Android (Jetpack Compose)**, **Desktop (GPUI)**, and **TUI (Ratatui)** under a single calm, high-contrast visual language. Deep obsidian night surfaces recede behind album artwork and live synchronized lyrics, while frosted crystalline glass chrome and hue-shifted luminous ice-cyan energy signal active playback, navigation focus, and spatial depth.
+Sonata Signature is an acoustic-first design system uniting **Android (Jetpack Compose)**, **Desktop (GPUI)**, and **TUI (Ratatui)** under a single calm, high-contrast visual language. On Android, Sonata ships three distinct, first-class themes sharing WCAG AA (`>= 4.5:1`) contrast verification, `48dp` interactive touch targets, tabular numerals (`tnum`), and centralized `SonataMotion` curves:
 
-Existing optional themes — **Crimson Reliquary** and **Material 3** on Android, plus **Catppuccin**, **Rosé Pine**, **Gruvbox**, **Tokyo Night**, **Nord**, and **Dracula** on Desktop and TUI — remain supported as first-class presets and inherit the upgraded typography, tabular numerals, spacing, contrast floor, and chrome polish.
+- **Sonata Signature (Default — Atmospheric Obsidian & Luminous Glass):** Deep acoustic obsidian night surfaces recede behind album artwork and live synchronized lyrics, paired with toggleable frosted crystalline Liquid Glass chrome (`sonataSpecularRim`) and hue-shifted luminous ice-cyan energy.
+- **Material 3 Expressive (Tonal Material You + Toggleable Liquid Glass):** Authentic Material 3 architecture (`64×32dp` `secondaryContainer` active pill navigation, tonal `Surface`/`Card` hierarchy, `FilledTonalIconButton`, `Material3ExpressiveShapes` wired into `MaterialTheme.shapes`, Android 12+ wallpaper dynamic color and WCAG-verified custom palettes across 5 styles, wavy progress scrubber, and morphing Play/Pause transport) that honors the user's Liquid Glass toggle (`LocalLiquidGlassEnabled`) — layering floating `adaptiveLiquidGlass` chrome when enabled and falling back to pure opaque tonal Material 3 (`NavigationBar` + `NavigationBarItem` + tonal `Surface`) when disabled.
+- **Crimson Reliquary (Gothic Velvet Editorial):** Deep crimson-velvet surfaces paired with antique editorial serif typography, warm gold-and-garnet accents, `0.5dp` antique filigree hairlines, and toggleable `sonataSpecularRim` floating Crimson Liquid Glass bars.
+
+Desktop and TUI presets — **Catppuccin**, **Rosé Pine**, **Gruvbox**, **Tokyo Night**, **Nord**, and **Dracula** — remain supported as first-class themes and inherit the upgraded typography, tabular numerals, spacing, contrast floor, and chrome polish.
 
 ## Colors
 
 Instead of flat monochrome charcoal, Sonata uses cool acoustic obsidian neutrals paired with hand-tuned hue-shifted luminous accents that curve naturally from **Ice-Cyan (`#6CE5FF`)** into **Cobalt-Periwinkle (`#7C9BFF`)** and **Aurora-Violet (`#B68CFF`)**. In Daylight mode, surfaces shift to crisp atmospheric mist (`#F4F7FC`) anchored by deep marine ink (`#0D1320`) and high-contrast marine cyan (`#00688C`).
 
 - Every foreground/background text pairing meets or exceeds **WCAG AA 4.5:1**.
-- Semantic tones stay reserved for genuine state: **Success (`#3EE69C` / `#0F7B4E`)** for lossless delivery and cached downloads, **Warning (`#FFC257` / `#A66200`)** for active Automix/ReplayGain stages, and **Error (`#FF6B7A` / `#C92A3E`)** for destructive actions and failures.
-- Artwork-reactive tinting blends softly over surface bases without crushing contrast on secondary text.
+- Semantic tones are exposed directly on Android `LunariaThemeTokens` (`success`, `warning`, `destructive`) with safe light/dark defaults for all presets: **Success (`#3EE69C` / `#0F7B4E`)** for lossless delivery and cached downloads, **Warning (`#FFC257` / `#A66200`)** for active Automix/ReplayGain stages, and **Error (`#FF6B7A` / `#C92A3E`)** for destructive actions and failures.
+- Artwork-reactive tinting, mesh gradient fallbacks (`#0E1420`, `#1A2438`, `#060910`, `#123348`), blurred backdrop fallbacks (`#0A0E17`), and collage/replay card washes use deep obsidian-to-luminous-slate depth tones rather than flat charcoal grays, preserving secondary text contrast.
 
 ## Typography
 
@@ -183,7 +187,7 @@ Instead of flat monochrome charcoal, Sonata uses cool acoustic obsidian neutrals
 
 - **Surface stack (Dark):** Void (`#060910`) → Canvas (`#0A0E17`) → Panel/Dock (`#0E1420`) → Card (`#131B2B`) → Popover (`#1A2438`) → Hover Lift (`#222F47`).
 - **Atmospheric radial wash:** Two subtle corner pools (`#16324A` 36% and `#1B2148` 28% in dark; `#D4F1FC` 55% and `#DDE6FF` 45% in light) prevent pure-flat void feel behind artwork.
-- **Liquid Glass (Android):** `10dp` frosted backdrop blur (`20dp` performance frost), `56%` dark / `64%` light tint, `0.75dp` cool-white specular rim (`#DCEEFF` at `16%`).
+- **Liquid Glass (Android):** `10dp` frosted backdrop blur (`20dp` performance frost), `56%` dark / `64%` light tint, and a directional `0.75dp` top-left cool-white specular refraction rim (`sonataSpecularRim`) that fades cleanly across the mid-span into a subtle bottom-right glint on floating `liveBackdrop` bars and pills. Non-backdrop cards and flat fallbacks remain cage-free with `0.5dp` hairline borders (`tokens.settingsDivider` / `tokens.cardStroke` at `65%`).
 - **Frosted Glass (Desktop GPUI):** `GLASS_FILL = 0.24`, `GLASS_BLUR = 12px`, `POPOVER_FILL = 0.84`, `BAR_FILL = 0.66`, `BAR_BLUR = 20px`, `BAR_SATURATION = 1.65`.
 
 ## Shapes
@@ -196,21 +200,21 @@ Consistent organic corner progression across platforms:
 
 ## Motion & Micro-interaction
 
-- **Easing:** Crisp deceleration curve `cubic-bezier(0.22, 1, 0.36, 1)` — never `ease-in` or abrupt snaps except when reduced-motion is active.
-- **Durations:** Snappy controls `160ms`, standard transitions `220ms`, ambient palette/theme fades `320ms`.
+- **Easing:** Crisp deceleration curve `cubic-bezier(0.22, 1, 0.36, 1)` (`SonataMotion.SignatureEasing` on Android) — never `ease-in` or abrupt snaps except when reduced-motion (`LocalReduceAnimation`) is active.
+- **Durations:** Centralized in Android `SonataMotion` (`snappySpec` `160ms`, `standardSpec` `220ms`, `ambientSpec` `320ms` for palette and backdrop crossfades), automatically collapsing to `snap()` under reduced motion.
 - **TUI animations:** Drift-free frame pacing with `export_now_playing()` decoupled from artwork animation frames; buffered `256 KiB` Kitty APC pre-uploads outside `draw_frame()`.
 
 ## Voice & Content Strategy
 
 - Direct, sentence-case UI labels across **EN + TR + RU** catalogs (plus GPUI Fluent locales).
-- No tracked-out ALL CAPS micro-eyebrows, no decorative numbering prefixes, and no unnecessary bracket noise (`[FLAC]` → clean `FLAC` tint label; ` — ` → ` · `).
+- UI eyebrow and badge labels use clean sentence case with weight/color hierarchy (`11–12sp`, `SemiBold`, `0.1sp` letter spacing) — no forced `.uppercase(...)`, no tracked-out ALL CAPS micro-eyebrows, no decorative numbering prefixes, and no unnecessary bracket noise (`[FLAC]` → clean `FLAC` tint label; ` — ` → ` · `).
 - Zero hardcoded sample/fake tracks, artists, or preview telemetry in UI state.
 
 ## Components
 
-- **Android Home Masthead & Bento Quick-Resume:** Tight `36sp` (`-1.1sp` tracking) display masthead with active provider subtitle above a responsive 2-column (3-column tablet) frosted bento quick-resume grid (`58dp` cards, flush square artwork, `1.5dp` luminous cyan border + `6dp` glow shadow on the active track). Section headers lead with a `3×18dp` luminous gradient bar.
-- **Android Now Playing Plinth:** Sculptural `22dp`-rounded floating cover plinth (`28dp` elevation, `1dp` diagonal specular refraction rim) above borderless transport controls sitting directly on the full-bleed atmospheric gradient scrim (with `8dp` breathing gap below the active lyric strip).
-- **Android Track Rows & Mini-Player:** Active `CompactTrackRow` sits inside a luminous frosted capsule (`14dp`, `1dp` accent rim `38%`), `tnum` track indices, and `40dp` trailing buttons; `GlassMiniPlayer` uses a clean Play/Pause icon in inline mode and a borderless translucent cyan pill fill (`16%`) when expanded.
+- **Android Sonata Signature (Home, Now Playing, Track Rows & Mini-Player):** Tight `36sp` (`-1.1sp` tracking) display masthead with active provider subtitle above a responsive 2-column (3-column tablet) frosted bento quick-resume grid (`58dp` cards, flush square artwork, `1.5dp` luminous cyan border + `6dp` glow shadow on the active track); sculptural `22dp`-rounded floating Now Playing plinth (`28dp` elevation, `1dp` diagonal specular refraction rim) above borderless transport controls; active `CompactTrackRow` inside a luminous frosted capsule (`14dp`, `1dp` accent rim `38%`) with `tnum` indices; and `GlassMiniPlayer` with clean Play/Pause in inline mode and a borderless translucent cyan pill fill (`16%`) when expanded.
+- **Android Material 3 Expressive:** Shares the exact unified `FloatingTabBar` + `GlassMiniPlayer` bottom chrome (`58dp` expanded / `48dp` inline, full capsule `50%` shape, scroll-collapse inline mode, travelling pill indicator, and `sonataSpecularRim` toggleable Liquid Glass) tinted with Material 3 `colorScheme` tokens (`primary` translucent travelling pill indicator and `surfaceContainer` backdrop). Includes `Material3ExpressiveShapes` (`4/8/12/16/28dp`) wired into `MaterialTheme.shapes`, toggleable glass/tonal top bar controls (`48dp` circles and `56dp` Search Bar pill), `TextButton` (`>= 48dp`) section actions, `48dp`-tall `M3WavyProgressSlider`, dynamic wallpaper & WCAG-verified custom palettes (`Material3Fallback*` and `generateMaterial3ColorScheme`), and a signature `72dp` morphing Play/Pause transport (`22dp` squircle playing ↔ `36dp` circle paused).
+- **Android Crimson Reliquary:** Gothic Velvet Editorial layout combining antique serif display typography, `0.5dp` antique filigree hairline framing (`tokens.cardStroke`), the exact unified `FloatingTabBar` + `GlassMiniPlayer` bottom chrome (`58dp` expanded / `48dp` inline, full capsule `50%` shape, scroll-collapse inline mode, travelling pill indicator, and `sonataSpecularRim` toggleable Liquid Glass) tinted with Crimson Velvet tokens, WCAG-verified error/success/warning semantic tokens, `SonataMotion` transitions, and `>= 48dp` interactive hit targets across Home, Explore, Library, Detail, Artist, and Now Playing.
 - **Android Explore Deduplication:** Track-list chart shelves (`Top Tracks`, `Top Worldwide`, etc.) deduplicate across ID and normalized `(title, artist)` at both Deezer core and Explore UI layers, suppressing redundant shelves with `<4` unique songs and hiding the synthetic `Trending & Viral Hits` row whenever a ranked chart shelf is already displayed.
 - **Desktop Floating Island & Mix Stage (GPUI):** Defaults to `PlayerBarIsland::Fits` + `PlayerBarLayout::Centered` (`860px` max width, `shadow_lg`). Home opens with a bold display masthead above a frosted **Personal Mixes** showcase stage (no bordered status chips) and hairline-framed cover tiles (`primary` halo when playing).
 - **TUI Cage-Free Studio Split-Pane (Ratatui):** `1-row` Studio Top Masthead (`◈ SONATA`), single hairline column dividers (`Borders::RIGHT`/`Borders::LEFT`, `Borders::NONE` tonal track table, `Borders::BOTTOM` 2-row `⌕` command search bar), `▎ ` highlight symbol on sidebar entries, inverted luminous Play/Pause accent pill in the top-hairline dock, and `▎ ` accent bar anchored on the first line of the active synced lyric.

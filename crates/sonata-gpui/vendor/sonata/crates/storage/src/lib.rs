@@ -156,6 +156,16 @@ impl Database {
     pub fn open(&self) -> Result<Connection> {
         self.file.connect()
     }
+
+    /// Borrows a pooled connection reusing its warm SQLite page cache across calls.
+    pub fn pooled(&self) -> Result<Pooled> {
+        self.file.pooled()
+    }
+
+    /// Releases cached SQLite page memory held by idle pooled connections.
+    pub fn release_idle_memory(&self) {
+        self.file.release_idle_memory();
+    }
 }
 
 /// Owns the setup and connection pool for one database file.
@@ -248,6 +258,14 @@ impl File {
         })
     }
 
+    /// Releases cached SQLite page memory held by idle pooled connections.
+    pub(crate) fn release_idle_memory(&self) {
+        let idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
+        for connection in idle.iter() {
+            let _ = connection.release_memory();
+        }
+    }
+
     fn open(&self) -> Result<Connection> {
         let connection =
             Connection::open(&self.path).with_context(|| format!("cannot open {}", self.what))?;
@@ -287,9 +305,6 @@ impl Drop for Pooled {
         if !connection.is_autocommit() {
             return;
         }
-        if connection.release_memory().is_err() {
-            return;
-        }
         let mut idle = self
             .file
             .idle
@@ -310,6 +325,7 @@ fn configure(connection: &Connection, ahead: bool, what: &str) -> Result<()> {
             connection.pragma_update(None, "journal_size_limit", LOG_LIMIT)?;
         }
         connection.pragma_update(None, "temp_store", "MEMORY")?;
+        connection.pragma_update(None, "mmap_size", 16 * 1024 * 1024)?;
         connection.pragma_update(None, "cache_size", -CACHE_KIB)
     })();
     configured.with_context(|| format!("cannot configure {what}"))

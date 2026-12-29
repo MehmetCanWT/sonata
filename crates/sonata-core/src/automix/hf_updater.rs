@@ -295,7 +295,7 @@ mod tests {
     #[test]
     fn parses_remote_file_info_payloads_end_to_end() {
         let rev = "a1e1e4a99a55e167f4a7dc2df254ae404c2729ec";
-        let sha = "1dbbac9e2410debf083d4002f2c2b12b61a42b3cde9b0f6fb27cc9e1b61e7517";
+        let sha = "a".repeat(64);
         let model_json = format!(r#"{{"sha":"{rev}"}}"#);
         let tree_json = format!(
             r#"[{{"type":"file","path":"beat_this_small0.onnx","lfs":{{"oid":"{sha}","size":10401066}}}}]"#

@@ -40,8 +40,9 @@ fn shared_artwork_clients() -> Option<&'static DownloadArtworkClients> {
     static CLIENTS: OnceLock<Option<DownloadArtworkClients>> = OnceLock::new();
     CLIENTS
         .get_or_init(|| {
-            let no_redirect = reqwest::Client::builder()
+            let no_redirect = sonata_core::http::http_client_builder()
                 .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(6))
                 .timeout(Duration::from_secs(15))
                 .build()
                 .ok()?;
@@ -54,8 +55,9 @@ fn shared_artwork_clients() -> Option<&'static DownloadArtworkClients> {
                     attempt.follow()
                 }
             });
-            let safe_https = reqwest::Client::builder()
+            let safe_https = sonata_core::http::https_client_builder()
                 .redirect(policy)
+                .connect_timeout(Duration::from_secs(6))
                 .timeout(Duration::from_secs(15))
                 .build()
                 .ok()?;

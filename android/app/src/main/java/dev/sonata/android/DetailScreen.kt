@@ -125,7 +125,7 @@ internal fun CompactTrackRow(
             .background(rowBg, Shape14)
             .then(
                 if (isCurrent) {
-                    Modifier.border(1.dp, accentColor.copy(alpha = 0.38f), Shape14)
+                    Modifier.border(0.75.dp, accentColor.copy(alpha = 0.42f), Shape14)
                 } else {
                     Modifier
                 },
@@ -146,7 +146,7 @@ internal fun CompactTrackRow(
         if (leadingIndex != null) {
             Text(
                 text = leadingIndex.toString(),
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                 color = if (isCurrent) accentColor else secondaryInk,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.width(26.dp),
@@ -227,13 +227,13 @@ internal fun CompactTrackRow(
                 trackId = track.id,
                 likedTint = accentColor,
                 unlikedTint = secondaryInk.copy(alpha = 0.72f),
-                buttonSize = 40.dp,
+                buttonSize = 48.dp,
                 iconSize = 18.dp,
             )
         }
         Box(
             modifier = Modifier
-                .size(40.dp)
+                .size(48.dp)
                 .clip(CircleShape)
                 .onGloballyPositioned { optionsBounds.coordinates = it }
                 .then(
@@ -384,7 +384,7 @@ internal fun VideoShelfCard(
                 .aspectRatio(if (squareThumbnails) 1f else 16f / 9f)
                 .clip(LocalLunariaColors.current.cardShape)
                 .background(LocalLunariaColors.current.eclipseCard)
-                .border(0.75.dp, LocalLunariaColors.current.cardStroke, LocalLunariaColors.current.cardShape),
+                .border(0.5.dp, LocalLunariaColors.current.cardStroke.copy(alpha = 0.65f), LocalLunariaColors.current.cardShape),
             contentAlignment = Alignment.Center,
         ) {
             if (!card.thumbnailUrl.isNullOrBlank()) {
@@ -718,7 +718,7 @@ internal fun DetailScreen(
                                 .padding(horizontal = PAGE_GUTTER, vertical = 6.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(themeTokens.eclipseCard)
-                                .border(0.75.dp, themeTokens.cardStroke, RoundedCornerShape(14.dp))
+                                .border(0.5.dp, themeTokens.cardStroke.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -971,7 +971,7 @@ internal fun ReorderableDetailTrackRow(
             if (onRemove != null) {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .clickable {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)

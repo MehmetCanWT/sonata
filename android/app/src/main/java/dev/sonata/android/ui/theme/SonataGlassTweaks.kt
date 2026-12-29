@@ -112,14 +112,15 @@ fun Modifier.sonataSpecularRim(
 ): Modifier {
     val tokens = LocalLunariaColors.current
     val brush = remember(tokens.glassRimTopLeft, tokens.glassRimBottomRight, tokens.petalLavender, accentGlow) {
-        val topLeft = if (accentGlow) tokens.petalLavender.copy(alpha = 0.65f) else tokens.glassRimTopLeft
-        val mid = tokens.glassRimBottomRight.copy(alpha = tokens.glassRimBottomRight.alpha * 0.40f)
-        val bottomRight = tokens.glassRimBottomRight
+        val topLeft = if (accentGlow) tokens.petalLavender.copy(alpha = 0.58f) else tokens.glassRimTopLeft
+        val midFade = topLeft.copy(alpha = topLeft.alpha * 0.22f)
+        val bottomRight = tokens.glassRimBottomRight.copy(alpha = tokens.glassRimBottomRight.alpha * 0.85f)
         Brush.linearGradient(
             colorStops = arrayOf(
-                0f to topLeft,
-                0.48f to mid,
-                1f to bottomRight,
+                0.00f to topLeft,
+                0.38f to midFade,
+                0.72f to Color.Transparent,
+                1.00f to bottomRight,
             ),
             start = Offset.Zero,
             end = Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY),
@@ -131,7 +132,7 @@ fun Modifier.sonataSpecularRim(
 /**
  * Applies Liquid Glass refraction ONLY when [liveBackdrop] is true (floating bars/pills
  * where dynamic content scrolls behind). When [liveBackdrop] is false, renders a clean flat
- * surface with zero glass blur, zero fake sheen, and subtle hairline edge.
+ * cage-free surface with zero glass blur and a subtle 0.5.dp hairline border.
  */
 @Composable
 fun Modifier.sonataGlassSurface(
@@ -148,13 +149,18 @@ fun Modifier.sonataGlassSurface(
         return liquidGlass(
             shape = shape,
             surfaceTint = tintOverride,
+        ).sonataSpecularRim(
+            shape = shape,
+            strokeWidth = 0.75.dp,
+            accentGlow = accentGlow,
         )
     }
 
     val flatColor = tintOverride ?: tokens.eclipseCard
     val borderColor = when {
-        accentGlow -> tokens.petalLavender.copy(alpha = 0.50f)
-        else -> tokens.cardStroke
+        accentGlow -> tokens.petalLavender.copy(alpha = 0.45f)
+        liveBackdrop -> tokens.cardStroke.copy(alpha = 0.65f)
+        else -> tokens.settingsDivider
     }
     return clip(shape)
         .background(flatColor, shape)

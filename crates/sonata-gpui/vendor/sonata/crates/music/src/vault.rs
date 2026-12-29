@@ -37,7 +37,7 @@ use std::fmt;
 use std::fs::{self, File, FileTimes, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::mem::DropGuard;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
@@ -77,6 +77,10 @@ const HEAD: usize = 64;
 /// milliseconds, so this only runs out while the keychain is prompting or stuck.
 const UNLOCK_WAIT: Duration = Duration::from_secs(5);
 
+/// Rewrites a sealed entry's bytes as a plain download, returning updated provider facts.
+pub type PlainExport =
+    dyn Fn(&[u8], &mut dyn Read, &mut dyn Write) -> Result<Vec<u8>> + Send + Sync;
+
 /// Answers the facts a provider keeps beside a track once the whole track has arrived, or
 /// `None` when the provider cannot vouch that it has.
 type Describe = Box<dyn FnOnce() -> Option<Vec<u8>> + Send>;
@@ -102,7 +106,7 @@ enum Block {
 pub struct Vault {
     root: PathBuf,
     /// Where downloads live.
-    pinned: PathBuf,
+    pinned: std::sync::RwLock<PathBuf>,
     /// The most the cache may hold, in bytes.
     limit: AtomicU64,
     /// Whether tracks that only played are kept in the cache.
@@ -121,7 +125,7 @@ impl fmt::Debug for Vault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Vault")
             .field("root", &self.root)
-            .field("pinned", &self.pinned)
+            .field("pinned", &self.pinned())
             .field("limit", &self.limit())
             .field("unlocked", &self.keys.get().is_some())
             .finish()
@@ -133,7 +137,7 @@ impl Vault {
     pub fn new(root: PathBuf, pinned: PathBuf, limit: u64) -> Self {
         Self {
             root,
-            pinned,
+            pinned: std::sync::RwLock::new(pinned),
             limit: AtomicU64::new(limit),
             caching: AtomicBool::new(true),
             keys: OnceLock::new(),
@@ -146,7 +150,36 @@ impl Vault {
     /// A vault in Sonata's folders: the cache in `$XDG_CACHE_HOME/sonata/vault` and downloads in
     /// `$XDG_DATA_HOME/sonata/downloads`.
     pub fn standard(limit: u64) -> Self {
-        Self::new(standard_root(), pinned_root(), limit)
+        let default = pinned_root();
+        let pinned = fs::read_to_string(download_root_config())
+            .ok()
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .unwrap_or(default);
+        Self::new(standard_root(), pinned, limit)
+    }
+
+    /// Changes the folder for downloads and saves the selection for the next launch.
+    pub fn set_downloads_root(&self, path: PathBuf) -> Result<()> {
+        if !path.is_absolute() {
+            anyhow::bail!("download folder must be an absolute path");
+        }
+        create_private(&path)?;
+        let config = download_root_config();
+        if let Some(parent) = config.parent() {
+            create_private(parent)?;
+        }
+        fs::write(&config, path.to_string_lossy().as_bytes())?;
+        *self.pinned.write().unwrap_or_else(|held| held.into_inner()) = path;
+        Ok(())
+    }
+
+    pub fn downloads_root(&self) -> PathBuf {
+        self.pinned()
+    }
+
+    fn pinned(&self) -> PathBuf {
+        self.pinned.read().unwrap_or_else(|held| held.into_inner()).clone()
     }
 
     /// Changes how much the cache may hold. A lower limit evicts the least recently played
@@ -224,6 +257,7 @@ impl Vault {
             provider,
             scope: String::new(),
             plain: false,
+            plain_export: None,
         }
     }
 
@@ -246,22 +280,23 @@ impl Vault {
     /// The folder `provider` keeps its downloads in, made readable by the owner alone when it
     /// does not exist yet, for opening it in a file manager.
     pub fn downloads_of(&self, provider: &str) -> Result<PathBuf> {
-        let folder = self.pinned.join(provider);
-        create_private(&self.pinned)?;
+        let pinned = self.pinned();
+        let folder = pinned.join(provider);
+        create_private(&pinned)?;
         create_private(&folder)?;
         Ok(folder)
     }
 
     /// What the cache and the downloads take on disk, in bytes. Walks both folders.
     pub fn usage(&self) -> (u64, u64) {
-        (footprint(&self.root), footprint(&self.pinned))
+        (footprint(&self.root), footprint(&self.pinned()))
     }
 
     /// Whether any sealed download is on disk, whatever key it was sealed under. Plain downloads
     /// need no key, so they do not count. It walks the downloads folder, so call it off the main
     /// thread.
     pub fn holds_downloads(&self) -> bool {
-        fs::read_dir(&self.pinned)
+        fs::read_dir(self.pinned())
             .into_iter()
             .flatten()
             .flatten()
@@ -276,17 +311,17 @@ impl Vault {
 
     /// Removes every download.
     pub fn forget_downloads(&self) {
-        match fs::remove_dir_all(&self.pinned) {
+        match fs::remove_dir_all(self.pinned()) {
             Ok(()) => log::info!("vault: removed every download"),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => log::warn!("vault: cannot remove the downloads: {error}"),
         }
     }
 
-    fn base(&self, place: Place) -> &Path {
+    fn base(&self, place: Place) -> PathBuf {
         match place {
-            Place::Cache => &self.root,
-            Place::Pinned => &self.pinned,
+            Place::Cache => self.root.clone(),
+            Place::Pinned => self.pinned(),
         }
     }
 
@@ -311,7 +346,7 @@ impl Vault {
     /// entries until the cache fits its limit.
     fn sweep(&self) {
         let limit = self.limit();
-        abandoned(&self.pinned);
+        abandoned(&self.pinned());
         if let Err(error) = fs::remove_dir_all(self.root.join("players"))
             && error.kind() != io::ErrorKind::NotFound
         {
@@ -338,6 +373,8 @@ pub struct Shelf {
     scope: String,
     /// Whether downloads may be kept as plain files, see [`Shelf::plain`].
     plain: bool,
+    /// Optional transform run when exporting a sealed entry to a plain download.
+    plain_export: Option<Arc<PlainExport>>,
 }
 
 impl fmt::Debug for Shelf {
@@ -360,6 +397,13 @@ impl Shelf {
     /// what the provider sent.
     pub fn plain(mut self) -> Self {
         self.plain = true;
+        self
+    }
+
+    /// Registers a transform applied when exporting a sealed entry to a plain download (during
+    /// [`unseal`](Self::unseal) or cache promotion).
+    pub fn with_plain_export(mut self, export: Arc<PlainExport>) -> Self {
+        self.plain_export = Some(export);
         self
     }
 
@@ -497,7 +541,7 @@ impl Shelf {
         if let Some(label) = label {
             pending.label(label);
         }
-        copy(kept, pending)?;
+        self.export_to_plain(kept, pending)?;
         fs::remove_file(old).ok();
         log::debug!(
             "vault: rewrote a sealed {} download as a file",
@@ -577,16 +621,41 @@ impl Shelf {
     fn promote(&self, id: &str, kept: Kept) -> Result<Kept> {
         let facts = kept.facts.clone();
         let cached = kept.source.path.clone();
-        let pending = self
+        let label = self
+            .vault
+            .wanted()
+            .get(&(self.provider, id.to_owned()))
+            .cloned()
+            .flatten();
+        let mut pending = self
             .begin(Place::Pinned, id, "", Box::new(move || Some(facts)))?
             .context("the vault is locked")?;
-        copy(kept, pending)?;
+        if let Some(label) = label {
+            pending.label(label);
+        }
+        self.export_to_plain(kept, pending)?;
         fs::remove_file(cached).ok();
         log::debug!(
             "vault: moved a cached {} track to the downloads",
             self.provider
         );
         self.find_download(id).context("the download does not open")
+    }
+
+    fn export_to_plain(&self, kept: Kept, mut pending: Pending) -> Result<()> {
+        if self.plain
+            && let Some(export) = &self.plain_export
+        {
+            let facts = kept.facts;
+            let mut reader = kept.source.into_reader(kept.length);
+            let updated = {
+                let mut writer = PendingWriter(&mut pending);
+                export(&facts, &mut reader, &mut writer)?
+            };
+            pending.facts = Some(Box::new(move || Some(updated)));
+            return pending.commit();
+        }
+        copy(kept, pending)
     }
 
     /// The download of track `id`, plain or sealed.
@@ -620,7 +689,11 @@ impl Shelf {
         let read = fs::read(&index).ok()?;
         let at = read.iter().position(|byte| *byte == b'\n')?;
         let name = std::str::from_utf8(&read[..at]).ok()?;
-        if name.is_empty() || name.starts_with('.') || name.contains(['/', '\\']) {
+        let relative = Path::new(name);
+        if name.is_empty()
+            || name.starts_with('.')
+            || !relative.components().all(|part| matches!(part, Component::Normal(_)))
+        {
             log::warn!("vault: a {} index names no usable file", self.provider);
             return None;
         }
@@ -735,7 +808,7 @@ impl Shelf {
             .context("cannot name the entry")?;
         let base = self.vault.base(place);
         let folder = self.folder(place);
-        create_private(base)?;
+        create_private(&base)?;
         create_private(&folder)?;
         let mut salt = [0; SALT];
         SystemRandom::new()
@@ -768,7 +841,7 @@ impl Shelf {
     fn begin_plain(&self, id: &str, facts: Describe) -> Result<Pending> {
         let index = self.index_path(id);
         let folder = self.folder(Place::Pinned);
-        create_private(self.vault.base(Place::Pinned))?;
+        create_private(&self.vault.base(Place::Pinned))?;
         create_private(&folder)?;
         create_private(&folder.join(INDEX))?;
         let name = index
@@ -1159,11 +1232,21 @@ impl Pending {
     /// index that finds it, and removes any older file the index named.
     fn commit_plain(mut self, plain: Plain, told: Vec<u8>) -> Result<()> {
         self.file.flush()?;
-        let stem = plain
+        let segments = plain
             .label
-            .map(|label| file_stem(&label))
-            .filter(|stem| !stem.is_empty())
-            .unwrap_or_else(|| self.name.clone());
+            .as_deref()
+            .unwrap_or(&self.name)
+            .split(['/', '\\'])
+            .filter(|part| !part.trim().is_empty())
+            .map(file_stem)
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>();
+        let (parent, stem) = match segments.split_last() {
+            Some((stem, parents)) => (parents, stem.as_str()),
+            None => (&[][..], self.name.as_str()),
+        };
+        let directory = parent.iter().fold(self.path.clone(), |path, part| path.join(part));
+        create_private(&directory)?;
         let extension = extension(&plain.head);
         let older = fs::read(&plain.index).ok().and_then(|read| {
             let at = read.iter().position(|byte| *byte == b'\n')?;
@@ -1171,8 +1254,8 @@ impl Pending {
         });
         let mut file = self.file;
         let mut names = (1..).map(|count| match count {
-            1 => self.path.join(format!("{stem}.{extension}")),
-            _ => self.path.join(format!("{stem} ({count}).{extension}")),
+            1 => directory.join(format!("{stem}.{extension}")),
+            _ => directory.join(format!("{stem} ({count}).{extension}")),
         });
         let path = loop {
             let candidate = names
@@ -1193,9 +1276,12 @@ impl Pending {
             fs::remove_file(path).ok();
         });
         let file_name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
+            .strip_prefix(&self.path)
+            .unwrap_or(&path)
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
         let mut index = Vec::with_capacity(file_name.len() + 1 + told.len());
         index.extend_from_slice(file_name.as_bytes());
         index.push(b'\n');
@@ -1207,8 +1293,11 @@ impl Pending {
             .map_err(io::Error::from)
             .context("cannot move the index into place")?;
         DropGuard::dismiss(path);
-        if let Some(older) = older.filter(|older| *older != file_name && !older.contains('/')) {
-            fs::remove_file(self.path.join(older)).ok();
+        if let Some(older) = older.filter(|older| *older != file_name) {
+            let relative = Path::new(&older);
+            if relative.components().all(|part| matches!(part, Component::Normal(_))) {
+                fs::remove_file(self.path.join(relative)).ok();
+            }
         }
         log::debug!(
             "vault: kept a plain download, {:.1} MiB",
@@ -1265,6 +1354,19 @@ fn hex(bytes: &[u8]) -> String {
 /// a plain download, an index or a half-written file.
 fn sealed_name(name: &str) -> bool {
     name.len() == 32 && name.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+struct PendingWriter<'a>(&'a mut Pending);
+
+impl Write for PendingWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf).map_err(io::Error::other)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.file.flush()
+    }
 }
 
 /// Copies a kept track into a new entry and keeps it.
@@ -1417,6 +1519,13 @@ fn pinned_root() -> PathBuf {
         .join("downloads")
 }
 
+fn download_root_config() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("sonata")
+        .join("download-folder")
+}
+
 /// Removes what a crash left half-written under `root` a while ago, and answers every whole
 /// entry there with when it last played and its size.
 fn abandoned(root: &Path) -> Vec<(PathBuf, SystemTime, u64)> {
@@ -1442,4 +1551,74 @@ fn abandoned(root: &Path) -> Vec<(PathBuf, SystemTime, u64)> {
         }
     }
     entries
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct MemSource(Option<Bytes>);
+
+    impl Source for MemSource {
+        async fn chunk(&mut self) -> Result<Option<Bytes>> {
+            Ok(self.0.take())
+        }
+    }
+
+    #[tokio::test]
+    async fn plain_export_transforms_on_unseal_and_promote() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(Vault::new(
+            dir.path().join("cache"),
+            dir.path().join("downloads"),
+            1024 * 1024,
+        ));
+        vault.unlock(&Vault::new_master().unwrap());
+
+        let export: Arc<PlainExport> = Arc::new(|facts, reader, writer| {
+            let mut raw = Vec::new();
+            reader.read_to_end(&mut raw)?;
+            let decoded: Vec<u8> = raw.into_iter().map(|b| b ^ 0x55).collect();
+            writer.write_all(&decoded)?;
+            let mut next = facts.to_vec();
+            next.push(b'!');
+            Ok(next)
+        });
+
+        let payload = b"fLaCtest-audio-bytes";
+        let masked: Vec<u8> = payload.iter().map(|b| b ^ 0x55).collect();
+
+        // 1. Seed a sealed download, then unseal it through plain_export.
+        let sealed_shelf = vault.shelf("demo");
+        sealed_shelf.want("t1", None);
+        let mut rec = sealed_shelf.keep("t1", "flac", || Some(b"ok".to_vec()), MemSource(Some(Bytes::from(masked.clone()))));
+        while rec.chunk().await.unwrap().is_some() {}
+        sealed_shelf.unwant("t1");
+        assert!(sealed_shelf.holds("t1"));
+
+        let plain_shelf = vault.shelf("demo").plain().with_plain_export(export.clone());
+        assert!(plain_shelf.sealed_download("t1"));
+        plain_shelf
+            .unseal("t1", Some("Artist/Album/Track".to_owned()))
+            .unwrap();
+        assert!(!plain_shelf.sealed_download("t1"));
+        let out_path = dir
+            .path()
+            .join("downloads/demo/Artist/Album/Track.flac");
+        assert_eq!(fs::read(&out_path).unwrap(), payload);
+        let kept = plain_shelf.find("t1", "flac").await.unwrap();
+        assert_eq!(kept.facts, b"ok!");
+
+        // 2. Seed a sealed cached entry, then promote it via want + find.
+        let mut rec = plain_shelf.keep("t2", "flac", || Some(b"ok".to_vec()), MemSource(Some(Bytes::from(masked))));
+        while rec.chunk().await.unwrap().is_some() {}
+        plain_shelf.want("t2", Some("Artist/Album/Cached".to_owned()));
+        let kept = plain_shelf.find("t2", "flac").await.unwrap();
+        plain_shelf.unwant("t2");
+        assert_eq!(kept.facts, b"ok!");
+        let out_path = dir
+            .path()
+            .join("downloads/demo/Artist/Album/Cached.flac");
+        assert_eq!(fs::read(&out_path).unwrap(), payload);
+    }
 }

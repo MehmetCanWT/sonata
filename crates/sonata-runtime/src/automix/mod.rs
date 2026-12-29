@@ -72,7 +72,7 @@ impl Drop for AutomixTempFileGuard {
 fn shared_automix_stream_http_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
+        sonata_core::http::http_client_builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(FFMPEG_DECODE_TIMEOUT)
             .connect_timeout(Duration::from_secs(6))

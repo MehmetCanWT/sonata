@@ -5,7 +5,6 @@ package dev.sonata.android.ui.themes.material3
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -32,7 +31,9 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -381,58 +382,61 @@ internal fun Material3LibraryScreen(
                     row.forEach { playlist ->
                         val bounds = rememberLayoutBoundsHolder()
                         val req = rememberArtworkRequest(playlist.thumbnailUrl.artworkAt(CARD_ART_PX), 360, 360)
-                        Column(
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = scheme.surfaceContainer,
+                            tonalElevation = 1.dp,
                             modifier = Modifier
                                 .weight(1f)
                                 .onGloballyPositioned { bounds.coordinates = it }
-                                .clip(M3CardShape)
-                                .background(scheme.surfaceContainer)
+                                .clip(RoundedCornerShape(16.dp))
                                 .combinedClickable(
                                     onClick = { onOpenPlaylist(playlist) },
                                     onLongClick = {
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                         onPlaylistLongClick(playlist, bounds.boundsInRoot())
                                     },
-                                )
-                                .padding(8.dp),
+                                ),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .aspectRatio(1f)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(scheme.surfaceContainerHigh),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (req != null) {
-                                    AsyncImage(
-                                        model = req,
-                                        contentDescription = playlist.name,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = SonataIcons.TabLibrary,
-                                        contentDescription = null,
-                                        tint = scheme.primary,
-                                        modifier = Modifier.size(30.dp),
-                                    )
+                            Column(modifier = Modifier.padding(8.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .aspectRatio(1f)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(scheme.surfaceContainerHigh),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (req != null) {
+                                        AsyncImage(
+                                            model = req,
+                                            contentDescription = playlist.name,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = SonataIcons.TabLibrary,
+                                            contentDescription = null,
+                                            tint = scheme.primary,
+                                            modifier = Modifier.size(30.dp),
+                                        )
+                                    }
                                 }
+                                Spacer(Modifier.height(8.dp))
+                                val displayName = dev.sonata.android.ui.i18n.localizePlaylistName(
+                                    playlist.id,
+                                    playlist.name,
+                                    strings,
+                                )
+                                Text(
+                                    text = displayName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = scheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
-                            Spacer(Modifier.height(8.dp))
-                            val displayName = dev.sonata.android.ui.i18n.localizePlaylistName(
-                                playlist.id,
-                                playlist.name,
-                                strings,
-                            )
-                            Text(
-                                text = displayName,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = scheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
                         }
                     }
                     repeat((playlistColumns - row.size).coerceAtLeast(0)) { Spacer(Modifier.weight(1f)) }
@@ -478,19 +482,18 @@ private fun M3TonalPillButton(
 ) {
     val scheme = MaterialTheme.colorScheme
     val haptics = LocalHapticFeedback.current
-    Row(
-        modifier = modifier
-            .heightIn(min = 46.dp)
-            .clip(CircleShape)
-            .background(scheme.surfaceContainerHigh)
-            .border(0.75.dp, scheme.outlineVariant.copy(alpha = 0.35f), CircleShape)
-            .clickable {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            }
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
+    FilledTonalButton(
+        onClick = {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onClick()
+        },
+        shape = CircleShape,
+        colors = ButtonDefaults.filledTonalButtonColors(
+            containerColor = scheme.surfaceContainerHigh,
+            contentColor = scheme.onSurface,
+        ),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+        modifier = modifier.heightIn(min = 48.dp),
     ) {
         Icon(
             imageVector = icon,
@@ -502,7 +505,6 @@ private fun M3TonalPillButton(
         Text(
             text = label,
             style = MaterialTheme.typography.labelLarge,
-            color = scheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -603,7 +605,7 @@ internal fun Material3SearchScreen(
                                 trailingIcon = {
                                     Box(
                                         modifier = Modifier
-                                            .size(28.dp)
+                                            .size(48.dp)
                                             .clip(CircleShape)
                                             .clickable {
                                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -614,11 +616,12 @@ internal fun Material3SearchScreen(
                                         Icon(
                                             imageVector = SonataIcons.Close,
                                             contentDescription = strings.remove,
-                                            modifier = Modifier.size(14.dp),
+                                            modifier = Modifier.size(16.dp),
                                         )
                                     }
                                 },
                                 shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.heightIn(min = 48.dp),
                             )
                         }
                     }
@@ -766,31 +769,34 @@ internal fun Material3SearchScreen(
                     }
                     val albums = srv?.albums.orEmpty()
                     itemsIndexed(albums, key = { idx, c -> "m3_salb_${idx}_${c.id}" }) { _, card ->
-                        Row(
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = scheme.surfaceContainerHigh,
+                            tonalElevation = 1.dp,
+                            onClick = {
+                                onOpenAlbumOrPlaylist(card.id, card.title, card.thumbnailUrl, card.subtitle, strings.albumLabel)
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = PAGE_GUTTER, vertical = 4.dp)
-                                .heightIn(min = 52.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(scheme.surfaceContainer)
-                                .border(0.75.dp, scheme.outlineVariant.copy(alpha = 0.30f), RoundedCornerShape(16.dp))
-                                .clickable {
-                                    onOpenAlbumOrPlaylist(card.id, card.title, card.thumbnailUrl, card.subtitle, strings.albumLabel)
-                                }
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                                .heightIn(min = 52.dp),
                         ) {
-                            Icon(SonataIcons.MusicNote, contentDescription = null, tint = scheme.primary)
-                            Spacer(Modifier.width(12.dp))
-                            Text(
-                                text = card.title,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = scheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Icon(SonataIcons.ChevronRight, contentDescription = null, tint = scheme.onSurfaceVariant)
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(SonataIcons.MusicNote, contentDescription = null, tint = scheme.primary)
+                                Spacer(Modifier.width(12.dp))
+                                Text(
+                                    text = card.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = scheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Icon(SonataIcons.ChevronRight, contentDescription = null, tint = scheme.onSurfaceVariant)
+                            }
                         }
                     }
                 }
@@ -822,29 +828,32 @@ internal fun Material3SearchScreen(
                 }
                 SearchSection.PLAYLISTS -> {
                     itemsIndexed(filteredPlaylists, key = { idx, pl -> "m3_spl_${idx}_${pl.id}" }) { _, pl ->
-                        Row(
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = scheme.surfaceContainerHigh,
+                            tonalElevation = 1.dp,
+                            onClick = { onOpenPlaylist(pl) },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = PAGE_GUTTER, vertical = 4.dp)
-                                .heightIn(min = 52.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(scheme.surfaceContainer)
-                                .border(0.75.dp, scheme.outlineVariant.copy(alpha = 0.30f), RoundedCornerShape(16.dp))
-                                .clickable { onOpenPlaylist(pl) }
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                                .heightIn(min = 52.dp),
                         ) {
-                            Icon(SonataIcons.TabLibrary, contentDescription = null, tint = scheme.primary)
-                            Spacer(Modifier.width(12.dp))
-                            Text(
-                                text = pl.name,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = scheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Icon(SonataIcons.ChevronRight, contentDescription = null, tint = scheme.onSurfaceVariant)
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(SonataIcons.TabLibrary, contentDescription = null, tint = scheme.primary)
+                                Spacer(Modifier.width(12.dp))
+                                Text(
+                                    text = pl.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = scheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Icon(SonataIcons.ChevronRight, contentDescription = null, tint = scheme.onSurfaceVariant)
+                            }
                         }
                     }
                 }

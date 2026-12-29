@@ -903,11 +903,12 @@ fn resize_split(app: &mut App, target: SplitTarget, x: u16, y: u16) {
             let font_size = app.picker.font_size();
             let fw = font_size.width;
             let fh = font_size.height;
-            let inner_w = area.width.saturating_sub(2) as u32;
+            let inner_w = area.width.saturating_sub(4).max(4) as u32;
             let ideal_art_h = ((inner_w * fw.max(1) as u32) / fh.max(1) as u32) as i32 + 2;
             let desired_h = y.saturating_sub(area.y) as i32;
-            let max_art_h = area.height.saturating_sub(6).max(8) as i32;
-            let clamped_h = desired_h.clamp(8.min(max_art_h), max_art_h);
+            let max_art_h = area.height.saturating_sub(6).max(6) as i32;
+            let min_art_h = 6.min(max_art_h);
+            let clamped_h = desired_h.clamp(min_art_h, max_art_h);
             app.config.art_height_offset = (clamped_h - ideal_art_h) as i16;
         }
         _ => {}

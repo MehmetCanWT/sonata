@@ -94,16 +94,16 @@ class I18nCatalogCompletenessTest {
         assertEquals(EnglishSonataStrings, resolveSonataStrings(AppLanguage.ENGLISH))
         assertEquals(TurkishSonataStrings, resolveSonataStrings(AppLanguage.TURKISH))
         assertEquals(RussianSonataStrings, resolveSonataStrings(AppLanguage.RUSSIAN))
-        assertEquals(TurkishSonataStrings, resolveSonataStrings(AppLanguage.SYSTEM, Locale("tr", "TR")))
-        assertEquals(RussianSonataStrings, resolveSonataStrings(AppLanguage.SYSTEM, Locale("ru", "RU")))
+        assertEquals(TurkishSonataStrings, resolveSonataStrings(AppLanguage.SYSTEM, Locale.forLanguageTag("tr-TR")))
+        assertEquals(RussianSonataStrings, resolveSonataStrings(AppLanguage.SYSTEM, Locale.forLanguageTag("ru-RU")))
         assertEquals(EnglishSonataStrings, resolveSonataStrings(AppLanguage.SYSTEM, Locale.GERMAN))
 
-        assertEquals(TurkishEcosystemStrings, ecosystemStrings(AppLanguage.SYSTEM, Locale("tr")))
-        assertEquals(RussianEcosystemStrings, ecosystemStrings(AppLanguage.SYSTEM, Locale("ru")))
+        assertEquals(TurkishEcosystemStrings, ecosystemStrings(AppLanguage.SYSTEM, Locale.forLanguageTag("tr")))
+        assertEquals(RussianEcosystemStrings, ecosystemStrings(AppLanguage.SYSTEM, Locale.forLanguageTag("ru")))
         assertEquals(EnglishEcosystemStrings, ecosystemStrings(AppLanguage.SYSTEM, Locale.FRENCH))
 
-        assertEquals(TurkishSourcesStrings, sourcesStrings(AppLanguage.SYSTEM, Locale("tr")))
-        assertEquals(RussianSourcesStrings, sourcesStrings(AppLanguage.SYSTEM, Locale("ru")))
+        assertEquals(TurkishSourcesStrings, sourcesStrings(AppLanguage.SYSTEM, Locale.forLanguageTag("tr")))
+        assertEquals(RussianSourcesStrings, sourcesStrings(AppLanguage.SYSTEM, Locale.forLanguageTag("ru")))
         assertEquals(EnglishSourcesStrings, sourcesStrings(AppLanguage.SYSTEM, Locale.JAPANESE))
     }
 

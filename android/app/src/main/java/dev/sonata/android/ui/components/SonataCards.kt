@@ -118,7 +118,7 @@ fun SonataLastPlayedSquareCard(
                 .then(
                     if (isCurrent) {
                         Modifier.shadow(
-                            elevation = 8.dp,
+                            elevation = 10.dp,
                             shape = cardShape,
                             spotColor = themeTokens.activeGlowColor,
                             ambientColor = themeTokens.activeGlowColor,
@@ -130,7 +130,7 @@ fun SonataLastPlayedSquareCard(
                 .clip(cardShape)
                 .background(MaterialTheme.colorScheme.surfaceVariant)
                 .border(
-                    width = if (isCurrent) 1.5.dp else 0.5.dp,
+                    width = if (isCurrent) 1.25.dp else 0.5.dp,
                     color = if (isCurrent) themeTokens.petalLavender else themeTokens.cardStroke.copy(alpha = 0.55f),
                     shape = cardShape,
                 ),
@@ -184,10 +184,11 @@ fun SonataEditorialCard(
     onLongClick: ((Rect?) -> Unit)? = null,
     width: Dp = 148.dp,
     isPinned: Boolean = false,
+    isCurrent: Boolean = false,
 ) {
     val themeTokens = LocalLunariaColors.current
     val haptics = LocalHapticFeedback.current
-    val cardShape = themeTokens.cardShape
+    val cardShape = if (themeTokens.isBasic) RoundedCornerShape(14.dp) else themeTokens.cardShape
     val sizedUrl = remember(artworkUrl) { artworkUrl.artworkAt(CARD_ART_PX) }
     val request = rememberArtworkRequest(sizedUrl, 360, 360)
     val cardBounds = rememberLayoutBoundsHolder()
@@ -210,15 +211,30 @@ fun SonataEditorialCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
-                .clip(cardShape)
                 .then(
-                    if (request == null) {
-                        Modifier
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .border(0.5.dp, themeTokens.cardStroke.copy(alpha = 0.55f), cardShape)
+                    if (isCurrent) {
+                        Modifier.shadow(
+                            elevation = 10.dp,
+                            shape = cardShape,
+                            spotColor = themeTokens.activeGlowColor,
+                            ambientColor = themeTokens.activeGlowColor,
+                        )
                     } else {
                         Modifier
                     },
+                )
+                .clip(cardShape)
+                .then(
+                    if (request == null) {
+                        Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
+                    } else {
+                        Modifier
+                    },
+                )
+                .border(
+                    width = if (isCurrent) 1.25.dp else 0.5.dp,
+                    color = if (isCurrent) themeTokens.petalLavender else themeTokens.cardStroke.copy(alpha = 0.55f),
+                    shape = cardShape,
                 ),
         ) {
             if (request != null) {
@@ -246,7 +262,7 @@ fun SonataEditorialCard(
                         .size(24.dp)
                         .clip(CircleShape)
                         .background(themeTokens.eclipseSurface.copy(alpha = 0.88f))
-                        .border(0.75.dp, themeTokens.cardStroke, CircleShape),
+                        .border(0.5.dp, themeTokens.cardStroke.copy(alpha = 0.65f), CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(

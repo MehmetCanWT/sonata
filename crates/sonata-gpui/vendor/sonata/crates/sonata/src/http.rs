@@ -473,10 +473,16 @@ fn flight_key(parts: &Parts) -> String {
 }
 
 fn key(url: &str) -> String {
-    Sha256::digest(url.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let digest = Sha256::digest(url.as_bytes());
+    let mut buf = [0u8; 64];
+    for (i, &byte) in digest.iter().enumerate() {
+        buf[i * 2] = HEX[(byte >> 4) as usize];
+        buf[i * 2 + 1] = HEX[(byte & 0x0f) as usize];
+    }
+    std::str::from_utf8(&buf)
+        .expect("valid ascii hex")
+        .to_owned()
 }
 
 fn cache_entry(path: &Path) -> bool {

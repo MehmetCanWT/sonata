@@ -1026,6 +1026,7 @@ pub trait Player: Send + Sync {
     fn download(
         &self,
         _track_id: &TrackId,
+        _label: Option<String>,
         _progress: Fraction,
     ) -> futures::future::BoxFuture<'static, Result<()>> {
         Box::pin(async { Err(anyhow::anyhow!("this player cannot download")) })
@@ -1061,10 +1062,16 @@ pub trait Player: Send + Sync {
         _start: Duration,
         _max_duration: Duration,
         _target_sample_rate: u32,
-    ) -> futures::future::BoxFuture<'static, Result<(Vec<f32>, f64, f64, f64)>> {
+    ) -> PcmWindowFuture {
         Box::pin(async { Err(anyhow::anyhow!("player does not support PCM window decode")) })
     }
 }
+
+/// Decoded mono PCM window `(pcm_samples, actual_start_secs, window_duration_secs, full_duration_secs)`.
+pub type PcmWindow = (Vec<f32>, f64, f64, f64);
+
+/// Boxed future resolving to a decoded [`PcmWindow`].
+pub type PcmWindowFuture = futures::future::BoxFuture<'static, Result<PcmWindow>>;
 
 #[async_trait]
 pub trait PlaybackEvents: Send {

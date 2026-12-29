@@ -52,6 +52,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import dev.sonata.android.data.CanvasMedia
 import dev.sonata.android.data.CanvasResolver
+import dev.sonata.android.data.SonataHttpClient
 import dev.sonata.android.ui.components.ScrollActivityTracker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -61,16 +62,18 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.Request
+import okhttp3.Response
 import uniffi.sonata_android.AndroidHomeCard
 import uniffi.sonata_android.AndroidHomeCardKind
 import uniffi.sonata_android.AndroidTrack
 import java.io.File
 import java.io.FileOutputStream
-import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
 
 private const val TAG = "SonataCanvas"
@@ -240,7 +243,13 @@ private object CanvasClipFileCache {
                 return@withLock target
             }
             val tmp = File(dir, "$key.mp4.part")
-            var conn: HttpURLConnection? = null
+            val httpClient = SonataHttpClient.derived(httpsOnly = true) {
+                followRedirects(false)
+                followSslRedirects(false)
+                connectTimeout(6, TimeUnit.SECONDS)
+                readTimeout(15, TimeUnit.SECONDS)
+            }
+            var response: Response? = null
             try {
                 val started = System.currentTimeMillis()
                 var currentUrl = URL(url)
@@ -254,19 +263,17 @@ private object CanvasClipFileCache {
                     if (resolved.isNullOrEmpty() || resolved.any { !isPublicRoutableAddress(it) }) {
                         return@withLock null
                     }
-                    conn = (currentUrl.openConnection() as HttpURLConnection).apply {
-                        requestMethod = "GET"
-                        connectTimeout = 6_000
-                        readTimeout = 15_000
-                        instanceFollowRedirects = false
-                        setRequestProperty("User-Agent", CANVAS_PLAYER_UA)
-                        setRequestProperty("Accept", "video/mp4,application/octet-stream,*/*")
-                    }
-                    val code = conn.responseCode
+                    val request = Request.Builder()
+                        .url(currentUrl.toString())
+                        .header("User-Agent", CANVAS_PLAYER_UA)
+                        .header("Accept", "video/mp4,application/octet-stream,*/*")
+                        .build()
+                    response = httpClient.newCall(request).execute()
+                    val code = response.code
                     if (code in 300..399) {
-                        val location = conn.getHeaderField("Location")
-                        conn.disconnect()
-                        conn = null
+                        val location = response.header("Location")
+                        response.close()
+                        response = null
                         if (location.isNullOrBlank() || redirects >= 5) {
                             return@withLock null
                         }
@@ -280,8 +287,8 @@ private object CanvasClipFileCache {
                     }
                     break
                 }
-                val activeConn = conn
-                val declaredLen = activeConn.contentLengthLong
+                val activeResponse = requireNotNull(response)
+                val declaredLen = activeResponse.body.contentLength()
                 if (declaredLen > MAX_CLIP_BYTES) {
                     Log.w(TAG, "mp4 exceeds max clip size ($declaredLen bytes)")
                     return@withLock null
@@ -289,7 +296,7 @@ private object CanvasClipFileCache {
 
                 var total = 0L
                 val buf = ByteArray(16 * 1024)
-                activeConn.inputStream.use { input ->
+                activeResponse.body.byteStream().use { input ->
                     FileOutputStream(tmp).use { output ->
                         while (true) {
                             coroutineContext.ensureActive()
@@ -323,7 +330,7 @@ private object CanvasClipFileCache {
                 Log.w(TAG, "mp4 download failed (${e.javaClass.simpleName})")
                 null
             } finally {
-                conn?.disconnect()
+                response?.close()
             }
         }
     }

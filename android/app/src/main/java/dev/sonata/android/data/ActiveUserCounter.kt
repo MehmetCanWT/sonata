@@ -17,13 +17,14 @@ import android.util.Log
 import dev.sonata.android.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
-import java.io.OutputStreamWriter
-import java.net.HttpURLConnection
-import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 object ActiveUserCounter {
     private const val TAG = "SonataUserCounter"
@@ -117,32 +118,29 @@ object ActiveUserCounter {
             version = BuildConfig.VERSION_NAME,
         )
 
-        var conn: HttpURLConnection? = null
+        val client = SonataHttpClient.derived(httpsOnly = true) {
+            connectTimeout(4, TimeUnit.SECONDS)
+            readTimeout(4, TimeUnit.SECONDS)
+            callTimeout(6, TimeUnit.SECONDS)
+        }
         try {
-            conn = (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 4_000
-                readTimeout = 4_000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                setRequestProperty("User-Agent", "Sonata-Android/${BuildConfig.VERSION_NAME} (${BuildConfig.SONATA_FLAVOR})")
-            }
-            OutputStreamWriter(conn.outputStream, StandardCharsets.UTF_8).use { writer ->
-                writer.write(body)
-            }
-            val code = conn.responseCode
-            if (code in 200..299) {
-                prefs.edit().putLong(KEY_LAST_HEARTBEAT_MS, nowMs).apply()
-                true
-            } else {
-                Log.d(TAG, "Heartbeat skipped/rejected with HTTP $code")
-                false
+            val request = Request.Builder()
+                .url(cleanUrl)
+                .header("User-Agent", "Sonata-Android/${BuildConfig.VERSION_NAME} (${BuildConfig.SONATA_FLAVOR})")
+                .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (response.isSuccessful) {
+                    prefs.edit().putLong(KEY_LAST_HEARTBEAT_MS, nowMs).apply()
+                    true
+                } else {
+                    Log.d(TAG, "Heartbeat skipped/rejected with HTTP ${response.code}")
+                    false
+                }
             }
         } catch (t: Throwable) {
             Log.d(TAG, "Heartbeat unreachable: ${t.message}")
             false
-        } finally {
-            conn?.disconnect()
         }
     }
 

@@ -1,8 +1,26 @@
 package dev.sonata.android
 
+import androidx.compose.material3.ColorScheme
 import androidx.compose.ui.graphics.Color
 import dev.sonata.android.data.DesignTheme
+import dev.sonata.android.data.MaterialPaletteStyle
 import dev.sonata.android.ui.player.clampDarkBackdropRgb
+import dev.sonata.android.ui.theme.BasicDarkColorScheme
+import dev.sonata.android.ui.theme.BasicDarkTokens
+import dev.sonata.android.ui.theme.BasicLightColorScheme
+import dev.sonata.android.ui.theme.BasicLightTokens
+import dev.sonata.android.ui.theme.BasicPalette
+import dev.sonata.android.ui.theme.CrimsonDarkColorScheme
+import dev.sonata.android.ui.theme.CrimsonDarkTokens
+import dev.sonata.android.ui.theme.CrimsonLightColorScheme
+import dev.sonata.android.ui.theme.CrimsonLightTokens
+import dev.sonata.android.ui.theme.LunariaThemeTokens
+import dev.sonata.android.ui.theme.Material3ExpressiveShapes
+import dev.sonata.android.ui.theme.Material3FallbackDarkColorScheme
+import dev.sonata.android.ui.theme.Material3FallbackLightColorScheme
+import dev.sonata.android.ui.theme.Material3PresetPalettes
+import dev.sonata.android.ui.theme.generateMaterial3ColorScheme
+import dev.sonata.android.ui.theme.material3Tokens
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -149,5 +167,204 @@ class UiContrastPolarityTest {
         val b = darkPacked and 0xFF
         assertTrue("Expected hue ordering b > g > r to be preserved, got ($r, $g, $b)", b > g && g > r)
         assertTrue("Expected dark input to stay dark, got lum=${relativeLuminance(unpackArgb(darkPacked))}", relativeLuminance(unpackArgb(darkPacked)) < 0.05)
+    }
+
+    @Test
+    fun basicDarkAndLightTokens_meetWcagAaContrastForTextPrimaryAndSemanticStatus() {
+        assertEquals(BasicPalette.SuccessDark, BasicDarkTokens.success)
+        assertEquals(BasicPalette.WarningDark, BasicDarkTokens.warning)
+        assertEquals(BasicPalette.SuccessLight, BasicLightTokens.success)
+        assertEquals(BasicPalette.WarningLight, BasicLightTokens.warning)
+
+        val cases = listOf(
+            Triple("BasicDark", BasicDarkTokens, BasicDarkColorScheme),
+            Triple("BasicLight", BasicLightTokens, BasicLightColorScheme),
+        )
+
+        for ((label, tokens, scheme) in cases) {
+            val surfaces = listOf(
+                "eclipseBase" to tokens.eclipseBase,
+                "eclipseSurface" to tokens.eclipseSurface,
+                "eclipseCard" to tokens.eclipseCard,
+            )
+
+            // Primary / onPrimary pair must meet WCAG AA normal text (>= 4.5:1)
+            val primaryOnPrimary = wcagContrast(scheme.primary, scheme.onPrimary)
+            assertTrue(
+                "Expected $label primary/onPrimary >= 4.5:1, got $primaryOnPrimary",
+                primaryOnPrimary >= 4.5,
+            )
+
+            for ((surfaceName, surface) in surfaces) {
+                val primaryText = wcagContrast(tokens.onSurfacePrimary, surface)
+                assertTrue(
+                    "Expected $label onSurfacePrimary on $surfaceName >= 4.5:1, got $primaryText",
+                    primaryText >= 4.5,
+                )
+
+                val secondaryText = wcagContrast(tokens.onSurfaceSecondary, surface)
+                assertTrue(
+                    "Expected $label onSurfaceSecondary on $surfaceName >= 4.5:1, got $secondaryText",
+                    secondaryText >= 4.5,
+                )
+
+                val primaryAccent = wcagContrast(scheme.primary, surface)
+                assertTrue(
+                    "Expected $label primary on $surfaceName >= 4.5:1, got $primaryAccent",
+                    primaryAccent >= 4.5,
+                )
+
+                val successRatio = wcagContrast(tokens.success, surface)
+                assertTrue(
+                    "Expected $label success on $surfaceName >= 3.0:1, got $successRatio",
+                    successRatio >= 3.0,
+                )
+
+                val warningRatio = wcagContrast(tokens.warning, surface)
+                assertTrue(
+                    "Expected $label warning on $surfaceName >= 3.0:1, got $warningRatio",
+                    warningRatio >= 3.0,
+                )
+            }
+
+            assertSchemeAndSemanticContrast(label, scheme, tokens)
+        }
+    }
+
+    private fun assertSchemeAndSemanticContrast(
+        label: String,
+        scheme: ColorScheme,
+        tokens: LunariaThemeTokens,
+        checkInverseAndErrorContainer: Boolean = false,
+    ) {
+        val textPairs = buildList {
+            add("onSurface/surface" to (scheme.onSurface to scheme.surface))
+            add("onSurface/background" to (scheme.onSurface to scheme.background))
+            add("onSurface/surfaceContainer" to (scheme.onSurface to scheme.surfaceContainer))
+            add("onSurface/surfaceContainerHigh" to (scheme.onSurface to scheme.surfaceContainerHigh))
+            add("onSurfaceVariant/surface" to (scheme.onSurfaceVariant to scheme.surface))
+            add("onSurfaceVariant/background" to (scheme.onSurfaceVariant to scheme.background))
+            add("onSurfaceVariant/surfaceContainer" to (scheme.onSurfaceVariant to scheme.surfaceContainer))
+            add("onSurfaceVariant/surfaceContainerHigh" to (scheme.onSurfaceVariant to scheme.surfaceContainerHigh))
+            add("primary/onPrimary" to (scheme.primary to scheme.onPrimary))
+            add("primaryContainer/onPrimaryContainer" to (scheme.primaryContainer to scheme.onPrimaryContainer))
+            add("secondaryContainer/onSecondaryContainer" to (scheme.secondaryContainer to scheme.onSecondaryContainer))
+            add("error/onError" to (scheme.error to scheme.onError))
+            if (checkInverseAndErrorContainer) {
+                add("errorContainer/onErrorContainer" to (scheme.errorContainer to scheme.onErrorContainer))
+                add("inverseSurface/inverseOnSurface" to (scheme.inverseSurface to scheme.inverseOnSurface))
+            }
+        }
+        for ((pairName, colors) in textPairs) {
+            val ratio = wcagContrast(colors.first, colors.second)
+            assertTrue(
+                "Expected $label $pairName >= 4.5:1, got $ratio",
+                ratio >= 4.5,
+            )
+        }
+
+        val surfaces = listOf(
+            "eclipseBase" to tokens.eclipseBase,
+            "eclipseSurface" to tokens.eclipseSurface,
+            "eclipseCard" to tokens.eclipseCard,
+        )
+        for ((surfaceName, surface) in surfaces) {
+            val primaryText = wcagContrast(tokens.onSurfacePrimary, surface)
+            assertTrue(
+                "Expected $label tokens.onSurfacePrimary on $surfaceName >= 4.5:1, got $primaryText",
+                primaryText >= 4.5,
+            )
+            val secondaryText = wcagContrast(tokens.onSurfaceSecondary, surface)
+            assertTrue(
+                "Expected $label tokens.onSurfaceSecondary on $surfaceName >= 4.5:1, got $secondaryText",
+                secondaryText >= 4.5,
+            )
+            val successRatio = wcagContrast(tokens.success, surface)
+            assertTrue(
+                "Expected $label tokens.success on $surfaceName >= 3.0:1, got $successRatio",
+                successRatio >= 3.0,
+            )
+            val warningRatio = wcagContrast(tokens.warning, surface)
+            assertTrue(
+                "Expected $label tokens.warning on $surfaceName >= 3.0:1, got $warningRatio",
+                warningRatio >= 3.0,
+            )
+            val destructiveRatio = wcagContrast(tokens.destructive, surface)
+            assertTrue(
+                "Expected $label tokens.destructive on $surfaceName >= 3.0:1, got $destructiveRatio",
+                destructiveRatio >= 3.0,
+            )
+        }
+    }
+
+    @Test
+    fun material3FallbackDarkAndLight_meetWcagAaContrast() {
+        assertTrue(
+            "Material3ExpressiveShapes should be distinct from zero-radius default",
+            Material3ExpressiveShapes.large != Material3ExpressiveShapes.extraSmall,
+        )
+        val cases = listOf(
+            Triple("Material3FallbackDark", Material3FallbackDarkColorScheme, true),
+            Triple("Material3FallbackLight", Material3FallbackLightColorScheme, false),
+        )
+        for ((label, scheme, darkTheme) in cases) {
+            val tokens = material3Tokens(scheme, darkTheme = darkTheme)
+            assertSchemeAndSemanticContrast(
+                label = label,
+                scheme = scheme,
+                tokens = tokens,
+                checkInverseAndErrorContainer = true,
+            )
+        }
+    }
+
+    @Test
+    fun material3GeneratedColorSchemes_meetWcagAaContrastAcrossAllStylesAndPolarities() {
+        val sampleSeeds = listOf(
+            "violet" to 0xFF6750A4L,
+            "red" to 0xFFD93025L,
+            "yellow" to 0xFFE6B800L,
+            "green" to 0xFF1B8A4CL,
+            "cyan" to 0xFF00A8C6L,
+            "blue" to 0xFF2962FFL,
+            "magenta" to 0xFFD81B60L,
+            "grey" to 0xFF60646CL,
+        ) + Material3PresetPalettes.map { it.id to it.seedArgb }
+
+        for (style in MaterialPaletteStyle.entries) {
+            for (darkTheme in listOf(true, false)) {
+                val polarity = if (darkTheme) "Dark" else "Light"
+                for ((seedName, seedArgb) in sampleSeeds) {
+                    val scheme = generateMaterial3ColorScheme(
+                        seedArgb = seedArgb,
+                        darkTheme = darkTheme,
+                        style = style,
+                    )
+                    val tokens = material3Tokens(scheme, darkTheme = darkTheme)
+                    assertSchemeAndSemanticContrast(
+                        label = "Material3Generated($style/$polarity/$seedName)",
+                        scheme = scheme,
+                        tokens = tokens,
+                        checkInverseAndErrorContainer = true,
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun crimsonReliquaryDarkAndLight_meetWcagAaContrast() {
+        val cases = listOf(
+            Triple("CrimsonDark", CrimsonDarkColorScheme, CrimsonDarkTokens),
+            Triple("CrimsonLight", CrimsonLightColorScheme, CrimsonLightTokens),
+        )
+        for ((label, scheme, tokens) in cases) {
+            assertSchemeAndSemanticContrast(
+                label = label,
+                scheme = scheme,
+                tokens = tokens,
+                checkInverseAndErrorContainer = true,
+            )
+        }
     }
 }

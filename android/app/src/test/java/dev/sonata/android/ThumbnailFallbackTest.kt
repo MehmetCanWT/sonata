@@ -443,7 +443,9 @@ class ThumbnailFallbackTest {
         val synthUrl = SonataThumbnailInterceptor.effectiveCoverUrl(track)!!
         val badFallbackUrl = "https://example.test/tiny-1x1.jpg"
         val previousResolver = SonataThumbnailInterceptor.rustFallbackResolver
+        val previousItunesOverride = SonataThumbnailInterceptor.itunesLookupOverride
         SonataThumbnailInterceptor.rustFallbackResolver = { badFallbackUrl }
+        SonataThumbnailInterceptor.itunesLookupOverride = { _, _ -> null }
         try {
             val fakeContext: Context = object : ContextWrapper(null) {
                 override fun getApplicationContext(): Context = this
@@ -473,6 +475,7 @@ class ThumbnailFallbackTest {
             assertTrue(result is ErrorResult)
         } finally {
             SonataThumbnailInterceptor.rustFallbackResolver = previousResolver
+            SonataThumbnailInterceptor.itunesLookupOverride = previousItunesOverride
         }
     }
 
@@ -512,6 +515,7 @@ class ThumbnailFallbackTest {
         )
         val synthUrl = SonataThumbnailInterceptor.effectiveCoverUrl(track)!!
         val previousResolver = SonataThumbnailInterceptor.rustFallbackResolver
+        val previousItunesOverride = SonataThumbnailInterceptor.itunesLookupOverride
         var calls = 0
         val resolved = "https://cdn-images.dzcdn.net/images/cover/warmup888/1000x1000-000000-80-0-0.jpg"
         SonataThumbnailInterceptor.rustFallbackResolver = {
@@ -519,6 +523,7 @@ class ThumbnailFallbackTest {
             if (calls == 1) throw java.io.IOException("Engine not ready")
             resolved
         }
+        SonataThumbnailInterceptor.itunesLookupOverride = { _, _ -> null }
         try {
             val fakeContext: Context = object : ContextWrapper(null) {
                 override fun getApplicationContext(): Context = this
@@ -553,6 +558,7 @@ class ThumbnailFallbackTest {
             assertEquals(2, calls)
         } finally {
             SonataThumbnailInterceptor.rustFallbackResolver = previousResolver
+            SonataThumbnailInterceptor.itunesLookupOverride = previousItunesOverride
         }
     }
 }

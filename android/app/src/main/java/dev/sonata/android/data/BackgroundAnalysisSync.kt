@@ -86,18 +86,13 @@ class BackgroundAnalysisJobService : JobService() {
     override fun onStartJob(params: JobParameters?): Boolean {
         analysisJob?.cancel()
         analysisJob = serviceScope.launch {
-            var engine: SonataAndroidEngine? = null
             var downloadManager: SonataDownloadManager? = null
             try {
                 val appContext = applicationContext
                 val settings = SonataPreferences(appContext).ensureLoadedState()
                 if (!settings.backgroundChargingAnalysisEnabled) return@launch
 
-                engine = SonataAndroidEngine(
-                    configDir = appContext.filesDir.absolutePath,
-                    cacheDir = appContext.cacheDir.absolutePath,
-                )
-                val gateway = NativeSonataEngineGateway(engine)
+                val gateway = SonataEngineHolder.getOrCreateGateway(appContext)
                 val models = SonataHfModelsManager.refreshStatus(gateway = gateway, verifyHashes = false)
                 val beatReady = models.any { it.kind == "beat_this" && it.installed }
                 if (!beatReady) {
@@ -160,7 +155,6 @@ class BackgroundAnalysisJobService : JobService() {
             } catch (t: Throwable) {
                 Log.w(TAG, "Charging analysis job failed: ${t.message}")
             } finally {
-                dev.sonata.android.data.runCatchingUnit { engine?.close() }
                 downloadManager?.close()
                 jobFinished(params, false)
             }

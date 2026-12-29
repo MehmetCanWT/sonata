@@ -53,7 +53,6 @@ import dev.sonata.android.ui.i18n.EcosystemStrings
 import dev.sonata.android.ui.i18n.ecosystemStrings
 import dev.sonata.android.ui.rememberSafeTopInset
 import dev.sonata.android.ui.sonataThemeAccent
-import dev.sonata.android.ui.theme.BasicPalette
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import uniffi.sonata_android.AndroidStatsSummary
 import uniffi.sonata_android.AndroidStatsWindow
@@ -105,10 +104,10 @@ fun StatsScreen(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(cardBg)
-                        .border(0.75.dp, dividerColor, CircleShape)
+                        .border(0.5.dp, dividerColor, CircleShape)
                         .clickable(onClick = onBack),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -141,10 +140,10 @@ fun StatsScreen(
                 }
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(cardBg)
-                        .border(0.75.dp, dividerColor, CircleShape)
+                        .border(0.5.dp, dividerColor, CircleShape)
                         .clickable(onClick = onRefresh),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -170,7 +169,7 @@ fun StatsScreen(
                     .padding(horizontal = 16.dp, vertical = 6.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(cardBg)
-                    .border(0.75.dp, dividerColor, RoundedCornerShape(14.dp))
+                    .border(0.5.dp, dividerColor, RoundedCornerShape(14.dp))
                     .padding(4.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
@@ -225,19 +224,19 @@ fun StatsScreen(
                 ) {
                     // Hero Listening Summary Card
                     item(key = "stats_hero") {
-                        val heroShape = RoundedCornerShape(22.dp)
+                        val heroShape = RoundedCornerShape(14.dp)
                         val heroBrush = if (tokens.isDark) {
                             Brush.linearGradient(
                                 listOf(
-                                    Color(0xFF222228),
-                                    Color(0xFF121216),
+                                    tokens.eclipseSurface,
+                                    tokens.eclipseCard,
                                 ),
                             )
                         } else {
                             Brush.linearGradient(
                                 listOf(
-                                    Color(0xFFFFFFFF),
-                                    Color(0xFFEEEEF3),
+                                    Color.White,
+                                    tokens.eclipseSurface,
                                 ),
                             )
                         }
@@ -246,7 +245,7 @@ fun StatsScreen(
                                 .fillMaxWidth()
                                 .clip(heroShape)
                                 .background(heroBrush)
-                                .border(0.85.dp, dividerColor, heroShape)
+                                .border(0.5.dp, dividerColor, heroShape)
                                 .padding(18.dp),
                             verticalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
@@ -257,9 +256,8 @@ fun StatsScreen(
                             ) {
                                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
-                                        text = eco.statsTotalMinutes.uppercase(),
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            letterSpacing = 1.0.sp,
+                                        text = eco.statsTotalMinutes,
+                                        style = MaterialTheme.typography.labelMedium.copy(
                                             fontWeight = FontWeight.SemiBold,
                                         ),
                                         color = secondaryText,
@@ -270,6 +268,7 @@ fun StatsScreen(
                                             fontSize = 36.sp,
                                             fontWeight = FontWeight.ExtraBold,
                                             letterSpacing = (-1.0).sp,
+                                            fontFeatureSettings = "tnum",
                                         ),
                                         color = primaryText,
                                     )
@@ -278,7 +277,7 @@ fun StatsScreen(
                                     modifier = Modifier
                                         .clip(CircleShape)
                                         .background(accent.copy(alpha = if (tokens.isDark) 0.16f else 0.12f))
-                                        .border(0.75.dp, accent.copy(alpha = 0.35f), CircleShape)
+                                        .border(0.5.dp, accent.copy(alpha = 0.35f), CircleShape)
                                         .padding(horizontal = 11.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -291,7 +290,10 @@ fun StatsScreen(
                                     )
                                     Text(
                                         text = eco.statsStreakDays(report.streakDays.toInt()),
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontFeatureSettings = "tnum",
+                                        ),
                                         color = primaryText,
                                     )
                                 }
@@ -429,13 +431,18 @@ fun StatsScreen(
                                                 }
                                                 Text(
                                                     text = "$pct%",
-                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                    style = MaterialTheme.typography.labelMedium.copy(
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontFeatureSettings = "tnum",
+                                                    ),
                                                     color = primaryText,
                                                 )
                                             }
                                             Text(
                                                 text = "${src.plays} ${eco.statsPlaysShort} · ${eco.statsDurationMinutes(src.minutes)}",
-                                                style = MaterialTheme.typography.bodySmall,
+                                                style = MaterialTheme.typography.bodySmall.copy(
+                                                    fontFeatureSettings = "tnum",
+                                                ),
                                                 color = secondaryText,
                                             )
                                         }
@@ -606,6 +613,7 @@ private fun HeroStatPillar(
                 style = MaterialTheme.typography.titleLarge.copy(
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
+                    fontFeatureSettings = "tnum",
                 ),
                 color = primaryText,
                 maxLines = 1,
@@ -632,13 +640,13 @@ private fun StatsSectionCard(
     accent: Color,
     content: @Composable () -> Unit,
 ) {
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(14.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
             .background(cardBg)
-            .border(0.75.dp, dividerColor, shape)
+            .border(0.5.dp, dividerColor, shape)
             .padding(horizontal = 16.dp, vertical = 15.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -716,6 +724,7 @@ private fun StatsRankRow(
                     text = "$rank",
                     style = MaterialTheme.typography.labelMedium.copy(
                         fontWeight = if (isTopThree) FontWeight.Bold else FontWeight.Medium,
+                        fontFeatureSettings = "tnum",
                     ),
                     color = if (isTopThree) primaryText else secondaryText,
                 )
@@ -740,7 +749,10 @@ private fun StatsRankRow(
             }
             Text(
                 text = trailing,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.Medium,
+                    fontFeatureSettings = "tnum",
+                ),
                 color = secondaryText,
             )
         }

@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -30,7 +31,6 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.net.URI
-import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -368,11 +368,25 @@ class LyricFontRepository internal constructor(
     }
 
     private fun fetchGoogleFontCss2(familyQuery: String): ParsedGoogleFontFaces? {
-        val encoded = URLEncoder.encode(familyQuery, StandardCharsets.UTF_8.name())
         val urls = listOf(
-            "https://fonts.googleapis.com/css2?family=$encoded:wght@400;600;700",
-            "https://fonts.googleapis.com/css2?family=$encoded:wght@400;700",
-            "https://fonts.googleapis.com/css2?family=$encoded",
+            HttpUrl.Builder()
+                .scheme("https")
+                .host("fonts.googleapis.com")
+                .addPathSegment("css2")
+                .addQueryParameter("family", "$familyQuery:wght@400;600;700")
+                .build(),
+            HttpUrl.Builder()
+                .scheme("https")
+                .host("fonts.googleapis.com")
+                .addPathSegment("css2")
+                .addQueryParameter("family", "$familyQuery:wght@400;700")
+                .build(),
+            HttpUrl.Builder()
+                .scheme("https")
+                .host("fonts.googleapis.com")
+                .addPathSegment("css2")
+                .addQueryParameter("family", familyQuery)
+                .build(),
         )
         for (cssUrl in urls) {
             val request = Request.Builder()
@@ -714,11 +728,11 @@ class LyricFontRepository internal constructor(
             return out.toByteArray()
         }
 
-        private fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .build()
+        private fun defaultHttpClient(): OkHttpClient = SonataHttpClient.derived(httpsOnly = true) {
+            connectTimeout(10, TimeUnit.SECONDS)
+            readTimeout(20, TimeUnit.SECONDS)
+            followRedirects(true)
+        }
     }
 }
 

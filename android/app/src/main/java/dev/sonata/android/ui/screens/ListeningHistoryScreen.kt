@@ -48,7 +48,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontFamily
@@ -56,7 +55,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import dev.sonata.android.CompactTrackRow
 import dev.sonata.android.TrackScrollActivity
@@ -179,7 +177,7 @@ internal fun ListeningHistoryScreen(
                         .background(
                             if (tokens.isMaterial3) scheme.surfaceContainerLow else tokens.eclipseSurface,
                         )
-                        .border(0.75.dp, tokens.cardStroke.copy(alpha = 0.6f), cardShape)
+                        .border(0.5.dp, tokens.cardStroke.copy(alpha = 0.55f), cardShape)
                         .padding(horizontal = 24.dp, vertical = 36.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -302,7 +300,7 @@ private fun HistoryHeroSummaryCard(
     val cardShape = when (tokens.designTheme) {
         DesignTheme.MATERIAL_3 -> RoundedCornerShape(24.dp)
         DesignTheme.CRIMSON_RELIQUARY -> RoundedCornerShape(18.dp)
-        DesignTheme.BASIC -> RoundedCornerShape(18.dp)
+        DesignTheme.BASIC -> RoundedCornerShape(14.dp)
     }
     val cardBrush = when (tokens.designTheme) {
         DesignTheme.MATERIAL_3 -> Brush.verticalGradient(
@@ -350,7 +348,7 @@ private fun HistoryHeroSummaryCard(
         modifier = modifier
             .clip(cardShape)
             .background(cardBrush)
-            .border(0.75.dp, borderColor, cardShape)
+            .border(0.5.dp, borderColor, cardShape)
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -369,10 +367,9 @@ private fun HistoryHeroSummaryCard(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    text = strings.recentlyPlayedFallback.uppercase(LocalConfiguration.current.locales.get(0) ?: Locale.ROOT),
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.sp,
+                    text = strings.recentlyPlayedFallback,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
                     ),
                     color = accent,
                     maxLines = 1,
@@ -409,7 +406,7 @@ private fun HistoryHeroSummaryCard(
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .height(44.dp)
+                        .height(48.dp)
                         .clip(CircleShape)
                         .background(primaryFill)
                         .clickable(onClick = onPlayAll)
@@ -435,10 +432,10 @@ private fun HistoryHeroSummaryCard(
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .height(44.dp)
+                        .height(48.dp)
                         .clip(CircleShape)
                         .background(secondaryFill)
-                        .border(0.75.dp, tokens.cardStroke.copy(alpha = 0.65f), CircleShape)
+                        .border(0.5.dp, tokens.cardStroke.copy(alpha = 0.55f), CircleShape)
                         .clickable(onClick = onShuffleAll)
                         .padding(horizontal = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -476,7 +473,7 @@ private fun HistoryCollageArtwork(
         modifier = modifier
             .clip(shape)
             .background(tokens.eclipseCard)
-            .border(0.75.dp, tokens.cardStroke.copy(alpha = 0.55f), shape),
+            .border(0.5.dp, tokens.cardStroke.copy(alpha = 0.5f), shape),
         contentAlignment = Alignment.Center,
     ) {
         when {
@@ -552,10 +549,10 @@ private fun HistoryFilterBar(
     val bg = if (tokens.isMaterial3) scheme.surfaceContainerHigh else tokens.eclipseSurface
     Row(
         modifier = modifier
-            .height(42.dp)
+            .height(48.dp)
             .clip(fieldShape)
             .background(bg)
-            .border(0.75.dp, tokens.cardStroke.copy(alpha = 0.55f), fieldShape)
+            .border(0.5.dp, tokens.cardStroke.copy(alpha = 0.5f), fieldShape)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -591,7 +588,7 @@ private fun HistoryFilterBar(
         if (query.isNotEmpty()) {
             Box(
                 modifier = Modifier
-                    .size(26.dp)
+                    .size(40.dp)
                     .clip(CircleShape)
                     .clickable { onQueryChange("") },
                 contentAlignment = Alignment.Center,

@@ -9,6 +9,11 @@
  */
 package dev.sonata.android.ui.theme
 
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Easing
+import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.darkColorScheme
@@ -65,6 +70,23 @@ object BasicPalette {
     val LightOnSurfaceVariant = Color(0xFF4B5872)
     val LightOutline = Color(0xFFC5D0E3)
     val LightHairline = Color(0xFFDCE3F0)
+}
+
+/** Signature Sonata motion tokens matching DESIGN.md (snappy 160ms / standard 220ms / ambient 320ms). */
+object SonataMotion {
+    const val SnappyMs: Int = 160
+    const val StandardMs: Int = 220
+    const val AmbientMs: Int = 320
+    val SignatureEasing: Easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+
+    fun <T> snappySpec(reduceMotion: Boolean = false): FiniteAnimationSpec<T> =
+        if (reduceMotion) snap() else tween(durationMillis = SnappyMs, easing = SignatureEasing)
+
+    fun <T> standardSpec(reduceMotion: Boolean = false): FiniteAnimationSpec<T> =
+        if (reduceMotion) snap() else tween(durationMillis = StandardMs, easing = SignatureEasing)
+
+    fun <T> ambientSpec(reduceMotion: Boolean = false): FiniteAnimationSpec<T> =
+        if (reduceMotion) snap() else tween(durationMillis = AmbientMs, easing = SignatureEasing)
 }
 
 val BasicDarkColorScheme: ColorScheme = darkColorScheme(
@@ -153,6 +175,8 @@ val BasicDarkTokens = LunariaThemeTokens(
     pillIndicatorRimColor = BasicPalette.LuminousCyan.copy(alpha = 0.34f),
     heroCardScrimColor = BasicPalette.DarkBackground,
     destructive = BasicPalette.DestructiveCoral,
+    success = BasicPalette.SuccessDark,
+    warning = BasicPalette.WarningDark,
     activeGlowColor = BasicPalette.LuminousCyan.copy(alpha = 0.34f),
     cardCornerRadius = 14.dp,
     miniPlayerHeight = 58.dp,
@@ -194,6 +218,8 @@ val BasicLightTokens = LunariaThemeTokens(
     pillIndicatorRimColor = BasicPalette.LightCyan.copy(alpha = 0.28f),
     heroCardScrimColor = BasicPalette.NeutralInk,
     destructive = BasicPalette.DestructiveCoralLight,
+    success = BasicPalette.SuccessLight,
+    warning = BasicPalette.WarningLight,
     activeGlowColor = BasicPalette.LightCyan.copy(alpha = 0.20f),
     cardCornerRadius = 14.dp,
     miniPlayerHeight = 58.dp,

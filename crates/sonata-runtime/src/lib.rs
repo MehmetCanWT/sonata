@@ -9,7 +9,7 @@
 //! 4. **Playback & Process Runners** (`player`, `process`): `mpv` JSON-IPC driver, CLI JS cipher
 //!    bridge (`node`/`bun`/`deno`), and `LinuxStreamResolver` composing portable `sonata-core`
 //!    resolution with `yt-dlp`.
-//! 5. **Discord Rich Presence** (`discord`): Local IPC v1 Unix socket client
+//! 5. **Discord Rich Presence** (`discord`): OAuth2 PKCE + Gateway v10 WebSocket client
 //!    with speed-scaled timestamps.
 
 pub mod active_users;

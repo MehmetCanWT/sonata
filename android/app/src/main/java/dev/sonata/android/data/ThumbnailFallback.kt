@@ -91,12 +91,15 @@ object SonataThumbnailInterceptor : Interceptor {
     @Volatile
     internal var rustFallbackResolver: (suspend (TrackArtHint) -> String?)? = null
 
+    @Volatile
+    internal var itunesLookupOverride: ((TrackArtHint, () -> Unit) -> String?)? = null
+
     private val itunesHttp: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .callTimeout(7, TimeUnit.SECONDS)
-            .build()
+        SonataHttpClient.derived(httpsOnly = true) {
+            connectTimeout(4, TimeUnit.SECONDS)
+            readTimeout(5, TimeUnit.SECONDS)
+            callTimeout(7, TimeUnit.SECONDS)
+        }
     }
 
     private val LH3_SIZE_REGEX = Regex("=w(\\d+)-h(\\d+)[^&\\s]*|=s(\\d+)[^&\\s]*")
@@ -904,6 +907,7 @@ object SonataThumbnailInterceptor : Interceptor {
     }
 
     private fun queryItunesCover(hint: TrackArtHint, onTransientError: () -> Unit): String? {
+        itunesLookupOverride?.let { return it(hint, onTransientError) }
         if (hint.isAlbumCard) {
             return queryItunesEntity(
                 artist = hint.artist,

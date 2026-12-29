@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Environment
 import android.os.StatFs
 import android.os.SystemClock
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import androidx.compose.runtime.Immutable
 import dev.sonata.android.ui.i18n.EnglishSonataStrings
@@ -27,6 +28,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.sonata_android.AndroidMusicVideoSyncSegment
@@ -35,10 +38,10 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.OutputStream
-import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 enum class DownloadNetworkState {
@@ -564,6 +567,8 @@ class SonataDownloadManager(private val context: Context) {
         track: DownloadedTrackInput,
         streamUrl: String,
         exportToMusic: Boolean,
+        exportFolderRelativePath: String = DEFAULT_EXPORT_PATH,
+        exportTreeUri: String? = null,
         collectionId: String? = null,
         wifiOnly: Boolean = false,
         headers: Map<String, String> = emptyMap(),
@@ -629,27 +634,48 @@ class SonataDownloadManager(private val context: Context) {
                     ?: probeContentLength(streamUrl, parsedUri, headers)
             }
 
+            val cleanTreeUri = exportTreeUri?.trim().orEmpty()
             val resultRecord = if (exportToMusic) {
-                downloadToMediaStore(
-                    track = effectiveTrack,
-                    streamUrl = streamUrl,
-                    parsedUri = parsedUri,
-                    mimeType = mimeType,
-                    extension = extension,
-                    knownTotal = totalLength,
-                    collectionId = collectionId,
-                    wifiOnly = wifiOnly,
-                    headers = headers,
-                    cancelFlag = cancelFlag,
-                    onProgress = ::publishProgress,
-                    verifySelectedCodec = verifySelectedCodec,
-                )
+                if (cleanTreeUri.isNotEmpty() && hasValidTreePermission(cleanTreeUri)) {
+                    downloadToSafTree(
+                        track = effectiveTrack,
+                        streamUrl = streamUrl,
+                        parsedUri = parsedUri,
+                        mimeType = mimeType,
+                        extension = extension,
+                        treeUriString = cleanTreeUri,
+                        knownTotal = totalLength,
+                        collectionId = collectionId,
+                        wifiOnly = wifiOnly,
+                        headers = headers,
+                        cancelFlag = cancelFlag,
+                        onProgress = ::publishProgress,
+                        verifySelectedCodec = verifySelectedCodec,
+                    )
+                } else {
+                    downloadToMediaStore(
+                        track = effectiveTrack,
+                        streamUrl = streamUrl,
+                        parsedUri = parsedUri,
+                        mimeType = mimeType,
+                        extension = extension,
+                        exportFolderRelativePath = exportFolderRelativePath,
+                        knownTotal = totalLength,
+                        collectionId = collectionId,
+                        wifiOnly = wifiOnly,
+                        headers = headers,
+                        cancelFlag = cancelFlag,
+                        onProgress = ::publishProgress,
+                        verifySelectedCodec = verifySelectedCodec,
+                    )
+                }
             } else {
                 downloadToPrivateStorage(
                     track = effectiveTrack,
                     streamUrl = streamUrl,
                     parsedUri = parsedUri,
                     extension = extension,
+                    exportFolderRelativePath = exportFolderRelativePath,
                     knownTotal = totalLength,
                     collectionId = collectionId,
                     wifiOnly = wifiOnly,
@@ -875,6 +901,7 @@ class SonataDownloadManager(private val context: Context) {
         streamUrl: String,
         parsedUri: Uri,
         extension: String,
+        exportFolderRelativePath: String,
         knownTotal: Long?,
         collectionId: String?,
         wifiOnly: Boolean = false,
@@ -883,11 +910,13 @@ class SonataDownloadManager(private val context: Context) {
         onProgress: (Float, String) -> Unit,
         verifySelectedCodec: Boolean = false,
     ): DownloadedTrackRecord {
-        val dir = privateDownloadsDir()
+        val dir = File(privateDownloadsDir(), trackRelativeDirectory(track, exportFolderRelativePath))
+        if (!dir.exists() && !dir.mkdirs()) throw IOException("Could not create download folder")
         val safeId = sanitizeId(track.videoId)
+        val titleStem = safeFolderSegment(track.title, "track")
         val stem = if (_downloads.value.any { it.videoId == track.videoId }) {
-            "$safeId-${java.util.UUID.randomUUID()}"
-        } else safeId
+            "$titleStem-${safeId}-${java.util.UUID.randomUUID()}"
+        } else "$titleStem-$safeId"
         var finalFile = File(dir, "$stem.$extension")
         val partFile = File(dir, "$stem.$extension.part")
         if (partFile.exists()) partFile.delete()
@@ -946,12 +975,13 @@ class SonataDownloadManager(private val context: Context) {
         }
     }
 
-    private suspend fun downloadToMediaStore(
+    private suspend fun downloadToSafTree(
         track: DownloadedTrackInput,
         streamUrl: String,
         parsedUri: Uri,
         mimeType: String,
         extension: String,
+        treeUriString: String,
         knownTotal: Long?,
         collectionId: String?,
         wifiOnly: Boolean = false,
@@ -961,7 +991,405 @@ class SonataDownloadManager(private val context: Context) {
         verifySelectedCodec: Boolean = false,
     ): DownloadedTrackRecord {
         val resolver = appContext.contentResolver
-        val displayName = buildDisplayName(track.artist, track.title, track.videoId, extension)
+        val treeUri = Uri.parse(treeUriString)
+        val initialName = buildTrackFileName(track.title, track.videoId, extension)
+        val docUri = createOrReplaceTreeAudioDocument(
+            treeUri = treeUri,
+            artist = track.artist,
+            album = track.album,
+            displayName = initialName,
+            mimeType = mimeType,
+        )
+        try {
+            val written = resolver.openOutputStream(docUri, "w")?.let { rawOut ->
+                BufferedOutputStream(rawOut, IO_BUFFER_BYTES).use { out ->
+                    streamIntoOutput(
+                        streamUrl = streamUrl,
+                        parsedUri = parsedUri,
+                        knownTotal = knownTotal,
+                        output = out,
+                        wifiOnly = wifiOnly,
+                        headers = headers,
+                        cancelFlag = cancelFlag,
+                        onProgress = onProgress,
+                    )
+                }
+            } ?: throw IOException("Could not open selected folder output stream")
+
+            if (written <= 0L) throw IOException("Downloaded audio is empty")
+            if (verifySelectedCodec) {
+                verifyDownloadedAudio(
+                    docUri,
+                    expectLossless = DownloadQualityPolicy.isLossless(track.codec),
+                )
+            }
+
+            var finalDocUri = docUri
+            val detected = detectAudioContainer(docUri)
+            if (detected != null) {
+                val fixedName = buildTrackFileName(track.title, track.videoId, extensionForMime(detected))
+                if (fixedName != initialName) {
+                    runCatching {
+                        DocumentsContract.renameDocument(resolver, docUri, fixedName)
+                    }.getOrNull()?.let { renamed -> finalDocUri = renamed }
+                }
+            }
+
+            val normalizedCollection = collectionId?.takeIf { it.isNotBlank() }?.let(::normalizeCollectionOwnershipId)
+            val nowMs = System.currentTimeMillis()
+            val fellBackFromLossless = verifySelectedCodec && !DownloadQualityPolicy.isLossless(track.codec)
+            return DownloadedTrackRecord(
+                videoId = track.videoId,
+                title = track.title,
+                artist = track.artist,
+                album = track.album,
+                durationSecs = track.durationSecs,
+                coverUrl = track.coverUrl,
+                localUri = finalDocUri.toString(),
+                fileSizeBytes = written,
+                downloadedAtMs = nowMs,
+                codec = track.codec ?: extension.uppercase(Locale.ROOT),
+                collectionId = normalizedCollection,
+                manualDownload = normalizedCollection == null,
+                syncedCollectionIds = normalizedCollection?.let { setOf(it) } ?: emptySet(),
+                losslessMissCount = if (fellBackFromLossless) 1 else 0,
+                lastLosslessCheckAtMs = if (fellBackFromLossless) nowMs else 0L,
+            )
+        } catch (t: Throwable) {
+            runCatchingUnit { DocumentsContract.deleteDocument(resolver, docUri) }
+            throw t
+        }
+    }
+
+    /** Summary of migrating existing downloaded tracks to a newly chosen storage location. */
+    @Immutable
+    data class MigrationResult(
+        val movedCount: Int,
+        val skippedCount: Int,
+        val failedCount: Int,
+    )
+
+    /**
+     * Safely moves already-downloaded tracks to the selected destination (SAF folder tree,
+     * MediaStore `Music/...`, or app-private internal storage). The index is durably updated
+     * before deleting each old file so a failure never loses an existing track.
+     */
+    suspend fun migrateDownloadsToFolder(
+        exportToMusic: Boolean,
+        exportFolderRelativePath: String,
+        exportTreeUri: String? = null,
+        onProgress: (moved: Int, total: Int) -> Unit = { _, _ -> },
+    ): MigrationResult = withContext(Dispatchers.IO) {
+        ensureLoaded()
+        val snapshot = _downloads.value
+        if (snapshot.isEmpty()) return@withContext MigrationResult(0, 0, 0)
+
+        val cleanTreeUri = exportTreeUri?.trim().orEmpty()
+        val useSafTree = exportToMusic && cleanTreeUri.isNotEmpty() && hasValidTreePermission(cleanTreeUri)
+        val normalizedRelativeRoot = normalizeExportFolder(exportFolderRelativePath)
+        val resolver = appContext.contentResolver
+        val privateRoot = runCatching { privateDownloadsDir().canonicalPath }.getOrNull()
+
+        var moved = 0
+        var skipped = 0
+        var failed = 0
+        val total = snapshot.size
+
+        for ((index, record) in snapshot.withIndex()) {
+            currentCoroutineContext().ensureActive()
+            onProgress(index, total)
+            if (!uriExists(record.localUri)) {
+                skipped++
+                continue
+            }
+            val alreadyAtTarget = when {
+                useSafTree -> isUriInsideTree(record.localUri, cleanTreeUri)
+                !exportToMusic -> {
+                    val uri = Uri.parse(record.localUri)
+                    if (uri.scheme == "file" && privateRoot != null) {
+                        val path = uri.path?.let { runCatching { File(it).canonicalPath }.getOrNull() }
+                        path != null && path.startsWith(privateRoot)
+                    } else {
+                        false
+                    }
+                }
+                else -> isUriInMediaStorePath(record.localUri, normalizedRelativeRoot)
+            }
+            if (alreadyAtTarget) {
+                skipped++
+                continue
+            }
+
+            val sourceUri = Uri.parse(record.localUri)
+            val mimeType = detectAudioContainer(sourceUri) ?: inferMimeType(sourceUri, record.codec)
+            val ext = extensionForMime(mimeType)
+            val displayName = buildTrackFileName(record.title, record.videoId, ext)
+
+            var createdUri: Uri? = null
+            var createdFile: File? = null
+            try {
+                val (destUri, writtenBytes) = when {
+                    useSafTree -> {
+                        val targetDoc = createOrReplaceTreeAudioDocument(
+                            treeUri = Uri.parse(cleanTreeUri),
+                            artist = record.artist,
+                            album = record.album,
+                            displayName = displayName,
+                            mimeType = mimeType,
+                        )
+                        createdUri = targetDoc
+                        val bytes = resolver.openInputStream(sourceUri)?.use { input ->
+                            resolver.openOutputStream(targetDoc, "w")?.let { rawOut ->
+                                BufferedOutputStream(rawOut, IO_BUFFER_BYTES).use { out ->
+                                    input.copyTo(out, IO_BUFFER_BYTES)
+                                }
+                            } ?: throw IOException("Could not open SAF target output stream")
+                        } ?: throw IOException("Could not open source audio stream")
+                        targetDoc.toString() to bytes
+                    }
+                    exportToMusic -> {
+                        val relativePath = listOf(
+                            normalizedRelativeRoot,
+                            safeFolderSegment(record.artist, "Unknown Artist"),
+                            safeFolderSegment(record.album.orEmpty(), "Singles"),
+                        ).joinToString("/") + "/"
+                        val values = ContentValues().apply {
+                            put(MediaStore.Audio.Media.DISPLAY_NAME, displayName)
+                            put(MediaStore.Audio.Media.MIME_TYPE, mimeType)
+                            put(MediaStore.Audio.Media.TITLE, record.title)
+                            put(MediaStore.Audio.Media.ARTIST, record.artist)
+                            if (!record.album.isNullOrBlank()) {
+                                put(MediaStore.Audio.Media.ALBUM, record.album)
+                            }
+                            put(MediaStore.Audio.Media.RELATIVE_PATH, relativePath)
+                            put(MediaStore.Audio.Media.IS_PENDING, 1)
+                        }
+                        val targetItem = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+                            ?: throw IOException("Could not create MediaStore entry")
+                        createdUri = targetItem
+                        val bytes = resolver.openInputStream(sourceUri)?.use { input ->
+                            resolver.openOutputStream(targetItem, "w")?.let { rawOut ->
+                                BufferedOutputStream(rawOut, IO_BUFFER_BYTES).use { out ->
+                                    input.copyTo(out, IO_BUFFER_BYTES)
+                                }
+                            } ?: throw IOException("Could not open MediaStore target stream")
+                        } ?: throw IOException("Could not open source audio stream")
+                        resolver.update(
+                            targetItem,
+                            ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING, 0) },
+                            null,
+                            null,
+                        )
+                        targetItem.toString() to bytes
+                    }
+                    else -> {
+                        val trackInput = DownloadedTrackInput(
+                            videoId = record.videoId,
+                            title = record.title,
+                            artist = record.artist,
+                            album = record.album,
+                            durationSecs = record.durationSecs,
+                            coverUrl = record.coverUrl,
+                            codec = record.codec,
+                        )
+                        val dir = File(privateDownloadsDir(), trackRelativeDirectory(trackInput, DEFAULT_EXPORT_PATH))
+                        if (!dir.exists() && !dir.mkdirs()) {
+                            throw IOException("Could not create internal download folder")
+                        }
+                        val targetFile = File(dir, displayName)
+                        val partFile = File(dir, "$displayName.part")
+                        createdFile = partFile
+                        val bytes = resolver.openInputStream(sourceUri)?.use { input ->
+                            BufferedOutputStream(FileOutputStream(partFile), IO_BUFFER_BYTES).use { out ->
+                                input.copyTo(out, IO_BUFFER_BYTES)
+                            }
+                        } ?: throw IOException("Could not open source audio stream")
+                        if (bytes <= 0L) throw IOException("Copied audio is empty")
+                        if (targetFile.exists()) targetFile.delete()
+                        if (!partFile.renameTo(targetFile)) {
+                            partFile.copyTo(targetFile, overwrite = true)
+                            partFile.delete()
+                        }
+                        createdFile = targetFile
+                        Uri.fromFile(targetFile).toString() to (targetFile.length().takeIf { it > 0L } ?: bytes)
+                    }
+                }
+
+                if (writtenBytes <= 0L) {
+                    throw IOException("Moved audio file is empty")
+                }
+
+                val oldUri = record.localUri
+                synchronized(indexLock) {
+                    ensureLoadedLocked()
+                    val updated = _downloads.value.map { current ->
+                        if (current.videoId == record.videoId) {
+                            current.copy(localUri = destUri, fileSizeBytes = writtenBytes)
+                        } else {
+                            current
+                        }
+                    }
+                    persistAndPublishLocked(updated, durable = true)
+                }
+                if (oldUri != destUri) {
+                    deleteBackedMedia(oldUri)
+                }
+                moved++
+            } catch (ce: CancellationException) {
+                createdUri?.let { runCatchingUnit { resolver.delete(it, null, null) } }
+                createdFile?.let { runCatchingUnit { it.delete() } }
+                throw ce
+            } catch (_: Throwable) {
+                createdUri?.let { runCatchingUnit { resolver.delete(it, null, null) } }
+                createdFile?.let { runCatchingUnit { it.delete() } }
+                failed++
+            }
+        }
+
+        onProgress(total, total)
+        MigrationResult(movedCount = moved, skippedCount = skipped, failedCount = failed)
+    }
+
+    private fun hasValidTreePermission(treeUriString: String): Boolean {
+        val treeUri = runCatching { Uri.parse(treeUriString) }.getOrNull() ?: return false
+        return appContext.contentResolver.persistedUriPermissions.any { perm ->
+            perm.uri == treeUri && perm.isReadPermission && perm.isWritePermission
+        }
+    }
+
+    private fun isUriInsideTree(uriString: String, treeUriString: String): Boolean {
+        if (!uriString.startsWith("content://", ignoreCase = true)) return false
+        return runCatching {
+            val itemUri = Uri.parse(uriString)
+            val treeUri = Uri.parse(treeUriString)
+            itemUri.authority == treeUri.authority &&
+                DocumentsContract.getTreeDocumentId(itemUri) == DocumentsContract.getTreeDocumentId(treeUri)
+        }.getOrDefault(false)
+    }
+
+    private fun isUriInMediaStorePath(uriString: String, normalizedRoot: String): Boolean {
+        if (!uriString.startsWith("content://media/", ignoreCase = true)) return false
+        val uri = Uri.parse(uriString)
+        return runCatching {
+            appContext.contentResolver.query(
+                uri,
+                arrayOf(MediaStore.Audio.Media.RELATIVE_PATH),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val rel = cursor.getString(0).orEmpty().trim('/')
+                    rel == normalizedRoot || rel.startsWith("$normalizedRoot/")
+                } else {
+                    false
+                }
+            } ?: false
+        }.getOrDefault(false)
+    }
+
+    private fun findChildDocument(
+        treeUri: Uri,
+        parentDocId: String,
+        displayName: String,
+        directoryOnly: Boolean = false,
+    ): Pair<String, Uri>? {
+        val resolver = appContext.contentResolver
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+        )
+        return runCatching {
+            resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                while (cursor.moveToNext()) {
+                    val id = if (idIdx >= 0) cursor.getString(idIdx) else null
+                    val name = if (nameIdx >= 0) cursor.getString(nameIdx) else null
+                    val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) else null
+                    if (id.isNullOrBlank() || name != displayName) continue
+                    val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
+                    if (directoryOnly && !isDir) continue
+                    if (!directoryOnly && isDir) continue
+                    return@use id to DocumentsContract.buildDocumentUriUsingTree(treeUri, id)
+                }
+                null
+            }
+        }.getOrNull()
+    }
+
+    private fun ensureTreeSubdirectory(treeUri: Uri, segments: List<String>): Uri {
+        val resolver = appContext.contentResolver
+        var currentDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        var currentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, currentDocId)
+        for (segment in segments) {
+            val clean = safeFolderSegment(segment, "Other")
+            val existing = findChildDocument(treeUri, currentDocId, clean, directoryOnly = true)
+            if (existing != null) {
+                currentDocId = existing.first
+                currentUri = existing.second
+            } else {
+                val created = DocumentsContract.createDocument(
+                    resolver,
+                    currentUri,
+                    DocumentsContract.Document.MIME_TYPE_DIR,
+                    clean,
+                ) ?: throw IOException("Could not create folder $clean")
+                currentDocId = DocumentsContract.getDocumentId(created)
+                currentUri = created
+            }
+        }
+        return currentUri
+    }
+
+    private fun createOrReplaceTreeAudioDocument(
+        treeUri: Uri,
+        artist: String,
+        album: String?,
+        displayName: String,
+        mimeType: String,
+    ): Uri {
+        val resolver = appContext.contentResolver
+        val parentUri = ensureTreeSubdirectory(
+            treeUri,
+            listOf(
+                safeFolderSegment(artist, "Unknown Artist"),
+                safeFolderSegment(album.orEmpty(), "Singles"),
+            ),
+        )
+        val parentDocId = DocumentsContract.getDocumentId(parentUri)
+        findChildDocument(treeUri, parentDocId, displayName, directoryOnly = false)?.let { (_, existingUri) ->
+            runCatchingUnit { DocumentsContract.deleteDocument(resolver, existingUri) }
+        }
+        return DocumentsContract.createDocument(resolver, parentUri, mimeType, displayName)
+            ?: throw IOException("Could not create file $displayName in selected folder")
+    }
+
+    private suspend fun downloadToMediaStore(
+        track: DownloadedTrackInput,
+        streamUrl: String,
+        parsedUri: Uri,
+        mimeType: String,
+        extension: String,
+        exportFolderRelativePath: String,
+        knownTotal: Long?,
+        collectionId: String?,
+        wifiOnly: Boolean = false,
+        headers: Map<String, String> = emptyMap(),
+        cancelFlag: AtomicBoolean,
+        onProgress: (Float, String) -> Unit,
+        verifySelectedCodec: Boolean = false,
+    ): DownloadedTrackRecord {
+        val resolver = appContext.contentResolver
+        val displayName = buildTrackFileName(track.title, track.videoId, extension)
+        val relativePath = listOf(
+            normalizeExportFolder(exportFolderRelativePath),
+            safeFolderSegment(track.artist, "Unknown Artist"),
+            safeFolderSegment(track.album.orEmpty(), "Singles"),
+        ).joinToString("/") + "/"
         val values = ContentValues().apply {
             put(MediaStore.Audio.Media.DISPLAY_NAME, displayName)
             put(MediaStore.Audio.Media.MIME_TYPE, mimeType)
@@ -970,7 +1398,7 @@ class SonataDownloadManager(private val context: Context) {
             if (!track.album.isNullOrBlank()) {
                 put(MediaStore.Audio.Media.ALBUM, track.album)
             }
-            put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/$EXPORT_FOLDER")
+            put(MediaStore.Audio.Media.RELATIVE_PATH, relativePath)
             put(MediaStore.Audio.Media.IS_PENDING, 1)
         }
 
@@ -1006,7 +1434,7 @@ class SonataDownloadManager(private val context: Context) {
                 detectAudioContainer(itemUri)?.let { detected ->
                     put(MediaStore.Audio.Media.MIME_TYPE, detected)
                     put(MediaStore.Audio.Media.DISPLAY_NAME,
-                        buildDisplayName(track.artist, track.title, track.videoId, extensionForMime(detected)))
+                        buildTrackFileName(track.title, track.videoId, extensionForMime(detected)))
                 }
             }
             resolver.update(itemUri, finalizeValues, null, null)
@@ -1120,16 +1548,16 @@ class SonataDownloadManager(private val context: Context) {
         }
 
         // Direct single-request stream for non-googlevideo or unknown-length URLs.
-        val conn = openConnection(streamUrl, parsedUri, rangeHeader = null, extraHeaders = headers)
-        return try {
-            val code = conn.responseCode
+        val response = openConnection(streamUrl, parsedUri, rangeHeader = null, extraHeaders = headers)
+        return response.use { active ->
+            val code = active.code
             if (code !in 200..299) {
                 throw IOException("Download failed with HTTP $code")
             }
-            val total = conn.contentLengthLong.takeIf { it > 0L } ?: knownTotal
+            val total = active.body.contentLength().takeIf { it > 0L } ?: knownTotal
             var written = 0L
             var bytesSinceWifiCheck = 0L
-            conn.inputStream.use { input ->
+            active.body.byteStream().use { input ->
                 while (true) {
                     checkCancelled(cancelFlag)
                     val read = input.read(buffer)
@@ -1156,8 +1584,6 @@ class SonataDownloadManager(private val context: Context) {
             }
             output.flush()
             written
-        } finally {
-            conn.disconnect()
         }
     }
 
@@ -1184,56 +1610,58 @@ class SonataDownloadManager(private val context: Context) {
             var attempt = 0
             while (position <= endInclusive) {
                 checkCancelled(cancelFlag)
-                val conn = openConnection(
+                val response = openConnection(
                     streamUrl = streamUrl,
                     parsedUri = parsedUri,
                     rangeHeader = "bytes=$position-$endInclusive",
                     extraHeaders = headers,
                 )
                 try {
-                    val code = conn.responseCode
-                    if (position > 0L && code != 206) {
-                        throw IOException(
-                            "Expected HTTP 206 Partial Content for range $position-$endInclusive, got HTTP $code",
-                        )
-                    }
-                    if (code !in 200..299) {
-                        throw IOException("HTTP $code while fetching range $position-$endInclusive")
-                    }
-                    if (code == 206) {
-                        val contentRange = conn.getHeaderField("Content-Range")?.trim()
-                        if (!contentRange.isNullOrEmpty() &&
-                            contentRange.startsWith("bytes ", ignoreCase = true)
-                        ) {
-                            val rangeStart = contentRange
-                                .substringAfter(' ')
-                                .substringBefore('-')
-                                .trim()
-                                .toLongOrNull()
-                            if (rangeStart != null && rangeStart != position) {
-                                throw IOException(
-                                    "Unexpected Content-Range start $rangeStart (expected $position) for range $position-$endInclusive",
-                                )
+                    response.use { active ->
+                        val code = active.code
+                        if (position > 0L && code != 206) {
+                            throw IOException(
+                                "Expected HTTP 206 Partial Content for range $position-$endInclusive, got HTTP $code",
+                            )
+                        }
+                        if (code !in 200..299) {
+                            throw IOException("HTTP $code while fetching range $position-$endInclusive")
+                        }
+                        if (code == 206) {
+                            val contentRange = active.header("Content-Range")?.trim()
+                            if (!contentRange.isNullOrEmpty() &&
+                                contentRange.startsWith("bytes ", ignoreCase = true)
+                            ) {
+                                val rangeStart = contentRange
+                                    .substringAfter(' ')
+                                    .substringBefore('-')
+                                    .trim()
+                                    .toLongOrNull()
+                                if (rangeStart != null && rangeStart != position) {
+                                    throw IOException(
+                                        "Unexpected Content-Range start $rangeStart (expected $position) for range $position-$endInclusive",
+                                    )
+                                }
                             }
                         }
-                    }
-                    var bytesInChunk = 0L
-                    conn.inputStream.use { input ->
-                        while (true) {
-                            checkCancelled(cancelFlag)
-                            val read = input.read(buffer)
-                            if (read <= 0) break
-                            output.write(buffer, 0, read)
-                            bytesInChunk += read
-                            position += read
-                            if (position > MAX_DOWNLOAD_AUDIO_BYTES) {
-                                throw IOException("Download exceeds maximum allowed size ($MAX_DOWNLOAD_AUDIO_BYTES bytes)")
+                        var bytesInChunk = 0L
+                        active.body.byteStream().use { input ->
+                            while (true) {
+                                checkCancelled(cancelFlag)
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                output.write(buffer, 0, read)
+                                bytesInChunk += read
+                                position += read
+                                if (position > MAX_DOWNLOAD_AUDIO_BYTES) {
+                                    throw IOException("Download exceeds maximum allowed size ($MAX_DOWNLOAD_AUDIO_BYTES bytes)")
+                                }
+                                onProgress(position.toFloat() / knownTotal.toFloat(), downloadingStage)
                             }
-                            onProgress(position.toFloat() / knownTotal.toFloat(), downloadingStage)
                         }
-                    }
-                    if (bytesInChunk <= 0L) {
-                        throw IOException("Unexpected 0-byte EOF while fetching range $position-$endInclusive")
+                        if (bytesInChunk <= 0L) {
+                            throw IOException("Unexpected 0-byte EOF while fetching range $position-$endInclusive")
+                        }
                     }
                     break
                 } catch (ce: CancellationException) {
@@ -1242,8 +1670,6 @@ class SonataDownloadManager(private val context: Context) {
                     if (attempt >= 2) throw e
                     attempt++
                     kotlinx.coroutines.delay(attempt * 250L)
-                } finally {
-                    conn.disconnect()
                 }
             }
         }
@@ -1291,26 +1717,35 @@ class SonataDownloadManager(private val context: Context) {
         }
     }
 
+    private val downloadHttpClient by lazy {
+        SonataHttpClient.derived(httpsOnly = false) {
+            followRedirects(false)
+            followSslRedirects(false)
+            connectTimeout(CONNECT_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+            readTimeout(READ_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+        }
+    }
+
     private fun probeContentLength(
         streamUrl: String,
         parsedUri: Uri,
         extraHeaders: Map<String, String> = emptyMap(),
     ): Long? {
-        val conn = openConnection(streamUrl, parsedUri, rangeHeader = "bytes=0-0", extraHeaders = extraHeaders)
+        val response = openConnection(streamUrl, parsedUri, rangeHeader = "bytes=0-0", extraHeaders = extraHeaders)
         return try {
-            val code = conn.responseCode
-            if (code == 206) {
-                val contentRange = conn.getHeaderField("Content-Range")
-                contentRange?.substringAfterLast('/')?.toLongOrNull()
-            } else if (code in 200..299) {
-                conn.contentLengthLong.takeIf { it > 0L }
-            } else {
-                null
+            response.use { active ->
+                val code = active.code
+                if (code == 206) {
+                    val contentRange = active.header("Content-Range")
+                    contentRange?.substringAfterLast('/')?.toLongOrNull()
+                } else if (code in 200..299) {
+                    active.body.contentLength().takeIf { it > 0L }
+                } else {
+                    null
+                }
             }
         } catch (_: Throwable) {
             null
-        } finally {
-            conn.disconnect()
         }
     }
 
@@ -1319,7 +1754,7 @@ class SonataDownloadManager(private val context: Context) {
         parsedUri: Uri?,
         rangeHeader: String?,
         extraHeaders: Map<String, String> = emptyMap(),
-    ): HttpURLConnection {
+    ): Response {
         val initialUrl = URL(streamUrl)
         var currentUrl = initialUrl
         var currentUri = parsedUri
@@ -1330,29 +1765,22 @@ class SonataDownloadManager(private val context: Context) {
             if (scheme != "http" && scheme != "https") {
                 throw IOException("Unsupported stream protocol: $scheme")
             }
-            val conn = (currentUrl.openConnection() as HttpURLConnection).apply {
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                instanceFollowRedirects = false
-                requestMethod = "GET"
-            }
+            val reqBuilder = Request.Builder().url(currentUrl.toString())
             val baseHeaders = currentUri?.let(::headersForUri) ?: mapOf("User-Agent" to DEFAULT_MOBILE_UA)
-            baseHeaders.forEach { (key, value) -> conn.setRequestProperty(key, value) }
+            baseHeaders.forEach { (key, value) -> reqBuilder.header(key, value) }
             currentExtraHeaders.forEach { (key, value) ->
                 if (key.isNotBlank() && value.isNotBlank()) {
-                    conn.setRequestProperty(key, value)
+                    reqBuilder.header(key, value)
                 }
             }
             if (rangeHeader != null) {
-                conn.setRequestProperty("Range", rangeHeader)
+                reqBuilder.header("Range", rangeHeader)
             }
-            val code = runCatching { conn.responseCode }.getOrElse { err ->
-                conn.disconnect()
-                throw err
-            }
+            val response = downloadHttpClient.newCall(reqBuilder.build()).execute()
+            val code = response.code
             if (code in 300..399) {
-                val location = conn.getHeaderField("Location")
-                conn.disconnect()
+                val location = response.header("Location")
+                response.close()
                 if (location.isNullOrBlank() || redirects >= MAX_REDIRECT_HOPS) {
                     throw IOException("Too many or invalid redirects while downloading ($code)")
                 }
@@ -1377,7 +1805,7 @@ class SonataDownloadManager(private val context: Context) {
                 redirects++
                 continue
             }
-            return conn
+            return response
         }
     }
 
@@ -1775,7 +2203,10 @@ class SonataDownloadManager(private val context: Context) {
         val locationLabel: String,
     )
 
-    fun queryStorageStats(location: DownloadStorageLocation): DownloadStorageStats {
+    fun queryStorageStats(
+        location: DownloadStorageLocation,
+        relativePath: String? = null,
+    ): DownloadStorageStats {
         val records = _downloads.value
         val used = _totalBytes.value
         val targetDir = when (location) {
@@ -1791,7 +2222,10 @@ class SonataDownloadManager(private val context: Context) {
         // Keep canonical English labels so UI callers matching "External" localize cleanly in all languages.
         val label = when (location) {
             DownloadStorageLocation.INTERNAL -> EnglishSonataStrings.storageInternalLabel
-            DownloadStorageLocation.EXTERNAL -> EnglishSonataStrings.storageExternalLabel
+            DownloadStorageLocation.EXTERNAL -> {
+                val clean = relativePath?.trim()?.takeIf { it.isNotEmpty() }
+                if (clean != null) "External · $clean" else EnglishSonataStrings.storageExternalLabel
+            }
         }
         return DownloadStorageStats(
             trackCount = records.size,
@@ -1808,6 +2242,30 @@ class SonataDownloadManager(private val context: Context) {
 
     private fun sanitizeId(id: String): String =
         id.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "track" }
+
+    private fun safeFolderSegment(value: String, fallback: String): String =
+        value.trim()
+            .replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_")
+            .trim('.', ' ')
+            .take(96)
+            .ifBlank { fallback }
+
+    private fun normalizeExportFolder(value: String): String {
+        val segments = value.split('/', '\\')
+            .map { safeFolderSegment(it, "") }
+            .filter { it.isNotBlank() && it != "." && it != ".." }
+        return if (segments.isEmpty()) DEFAULT_EXPORT_PATH else segments.joinToString("/")
+    }
+
+    private fun trackRelativeDirectory(track: DownloadedTrackInput, root: String): String =
+        listOf(
+            normalizeExportFolder(root),
+            safeFolderSegment(track.artist, "Unknown Artist"),
+            safeFolderSegment(track.album.orEmpty(), "Singles"),
+        ).joinToString(File.separator)
+
+    private fun buildTrackFileName(title: String, videoId: String, extension: String): String =
+        "${safeFolderSegment(title, "track")}-${sanitizeId(videoId)}.$extension"
 
     private fun buildDisplayName(artist: String, title: String, videoId: String, ext: String): String {
         val cleanArtist = artist.replace(Regex("[\\\\/:*?\"<>|]"), "").trim()
@@ -1862,7 +2320,7 @@ class SonataDownloadManager(private val context: Context) {
         private const val PREFS_NAME = "sonata_downloads"
         private const val KEY_RECORDS_JSON = "downloaded_records_v1"
         private const val KEY_SYNCED_COLLECTIONS_JSON = "synced_collections_v1"
-        private const val EXPORT_FOLDER = "Sonata"
+        private const val DEFAULT_EXPORT_PATH = "Music/Sonata"
         private const val CHUNK_BYTES = 1024L * 1024L
         private const val NARROW_CHUNK_BYTES = 512L * 1024L
         private const val PROGRESS_MIN_DELTA = 0.02f

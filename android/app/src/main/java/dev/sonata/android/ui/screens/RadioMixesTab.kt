@@ -359,14 +359,14 @@ private fun MixHeaderIconChip(
     val fill = when (tokens.designTheme) {
         DesignTheme.CRIMSON_RELIQUARY -> tokens.eclipseCard
         DesignTheme.MATERIAL_3 -> scheme.surfaceContainerHigh
-        DesignTheme.BASIC -> if (tokens.isDark) Color(0xFF1C1C20) else Color(0xFFF0F0F4)
+        DesignTheme.BASIC -> tokens.eclipseCard
     }
     Box(
         modifier = modifier
-            .size(38.dp)
+            .size(48.dp)
             .clip(CircleShape)
             .background(fill)
-            .border(0.75.dp, tokens.cardStroke.copy(alpha = 0.65f), CircleShape)
+            .border(0.5.dp, tokens.cardStroke.copy(alpha = 0.55f), CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -395,14 +395,14 @@ private fun MixColdStartCard(
     val fill = when (tokens.designTheme) {
         DesignTheme.CRIMSON_RELIQUARY -> tokens.eclipseCard
         DesignTheme.MATERIAL_3 -> scheme.surfaceContainerHigh
-        DesignTheme.BASIC -> if (tokens.isDark) Color(0xFF18181C) else Color(0xFFF3F3F7)
+        DesignTheme.BASIC -> tokens.eclipseSurface
     }
     Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
             .background(fill)
-            .border(0.75.dp, tokens.cardStroke.copy(alpha = 0.6f), shape)
+            .border(0.5.dp, tokens.cardStroke.copy(alpha = 0.55f), shape)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
@@ -517,7 +517,7 @@ private fun PersonalMixGridCard(
         DesignTheme.CRIMSON_RELIQUARY -> modifier
             .clip(cardShape)
             .background(tokens.eclipseCard)
-            .border(0.75.dp, tokens.cardStroke.copy(alpha = 0.65f), cardShape)
+            .border(0.5.dp, tokens.cardStroke.copy(alpha = 0.55f), cardShape)
             .clickable(onClick = onOpen)
             .padding(10.dp)
         DesignTheme.MATERIAL_3 -> modifier
@@ -836,9 +836,9 @@ internal fun PersonalMixPlaylistDetailScreen(
                             ) {
                                 Text(
                                     text = strings.personalMixEyebrow,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        letterSpacing = 1.6.sp,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        letterSpacing = 0.15.sp,
                                     ),
                                     color = tokens.petalLavender,
                                     maxLines = 1,
@@ -920,7 +920,7 @@ internal fun PersonalMixPlaylistDetailScreen(
                                 modifier = Modifier
                                     .size(sleeveSize)
                                     .shadow(elevation = 12.dp, shape = sleeveShape, clip = true)
-                                    .border(0.75.dp, tokens.cardStroke.copy(alpha = 0.55f), sleeveShape),
+                                    .border(0.5.dp, tokens.cardStroke.copy(alpha = 0.5f), sleeveShape),
                             ) {
                                 MixMotionArtworkSurface(
                                     mix = mix,
@@ -940,9 +940,9 @@ internal fun PersonalMixPlaylistDetailScreen(
                             ) {
                                 Text(
                                     text = strings.personalMixEyebrow,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        letterSpacing = 1.6.sp,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        letterSpacing = 0.15.sp,
                                     ),
                                     color = tokens.petalLavender,
                                     maxLines = 1,
@@ -1070,7 +1070,7 @@ internal fun PersonalMixPlaylistDetailScreen(
                                     .height(48.dp)
                                     .clip(CircleShape)
                                     .background(secondaryFill)
-                                    .border(0.75.dp, tokens.cardStroke.copy(alpha = 0.45f), CircleShape)
+                                    .border(0.5.dp, tokens.cardStroke.copy(alpha = 0.45f), CircleShape)
                                     .clickable(onClick = onEnqueue),
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -1100,13 +1100,13 @@ internal fun PersonalMixPlaylistDetailScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(42.dp)
+                                .height(48.dp)
                                 .clip(CircleShape)
                                 .background(
                                     if (isSaved) tokens.petalLavender.copy(alpha = 0.18f) else secondaryFill,
                                 )
                                 .border(
-                                    0.75.dp,
+                                    0.5.dp,
                                     if (isSaved) tokens.petalLavender.copy(alpha = 0.6f)
                                     else tokens.cardStroke.copy(alpha = 0.45f),
                                     CircleShape,
@@ -1199,7 +1199,7 @@ internal fun PersonalMixPlaylistDetailScreen(
 
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(48.dp)
                         .adaptiveLiquidGlass(shape = CircleShape, fallbackColor = pillFallback)
                         .clip(CircleShape)
                         .clickable(onClick = onBack),
@@ -1219,7 +1219,7 @@ internal fun PersonalMixPlaylistDetailScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .adaptiveLiquidGlass(shape = CircleShape, fallbackColor = pillFallback)
                             .clip(CircleShape)
                             .clickable(enabled = !isRefreshing, onClick = onRefreshMix),
@@ -1242,7 +1242,7 @@ internal fun PersonalMixPlaylistDetailScreen(
                     }
                     Box(
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .adaptiveLiquidGlass(shape = CircleShape, fallbackColor = pillFallback)
                             .clip(CircleShape)
                             .clickable(enabled = !isSaving && !isSaved, onClick = onSave),

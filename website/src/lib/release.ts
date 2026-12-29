@@ -37,7 +37,7 @@ interface GitHubAsset {
   browser_download_url?: string;
 }
 
-interface GitHubReleasePayload {
+export interface GitHubReleasePayload {
   tag_name?: string;
   html_url?: string;
   prerelease?: boolean;
@@ -53,7 +53,7 @@ const LATEST_CHECKSUMS_URL = `${REPO_BASE}/releases/latest/download/SHA256SUMS.t
 const CACHE_KEY = "sonata-latest-release-v3";
 const REFRESH_INTERVAL_MS = 10 * 60 * 1000;
 const SEMVER_TAG_RE = /^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/;
-const FALLBACK_VERSION = SEMVER_TAG_RE.exec(packageVersion.trim())?.[1] ?? "1.2.4";
+const FALLBACK_VERSION = SEMVER_TAG_RE.exec(packageVersion.trim())?.[1] ?? "1.2.5";
 
 const ASSET_KEYS: ReleaseAssetKey[] = [
   "androidGmsApk",
@@ -123,7 +123,7 @@ function matchAsset(
       typeof item.name === "string" &&
       isValidAssetUrl(item.browser_download_url) &&
       pattern.test(item.name) &&
-      (!exclude || !exclude.test(item.name))
+      !exclude?.test(item.name)
     ) {
       return { name: item.name, url: item.browser_download_url };
     }
@@ -144,7 +144,7 @@ function parseSemverTag(payload: GitHubReleasePayload): { version: string; tag: 
   return { version, tag, url };
 }
 
-function resolveFromReleaseList(list: GitHubReleasePayload[]): ReleaseInfo | null {
+export function resolveFromReleaseList(list: GitHubReleasePayload[]): ReleaseInfo | null {
   const published = list.filter((r) => !r.draft && !r.prerelease);
   const candidates = published.length > 0 ? published : list.filter((r) => !r.draft);
   if (candidates.length === 0) return null;
@@ -230,8 +230,7 @@ function loadCachedRelease(): ReleaseInfo | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<ReleaseInfo> | null;
     if (
-      !parsed ||
-      !parsed.isLive ||
+      !parsed?.isLive ||
       typeof parsed.androidVersion !== "string" ||
       typeof parsed.androidTag !== "string" ||
       typeof parsed.androidReleaseUrl !== "string" ||

@@ -95,17 +95,80 @@ where
         .map_err(|_| anyhow::anyhow!("async runtime task cancelled"))?
 }
 
-/// Runs a single exported extension method in a fresh sandboxed `boa_engine::Context`.
+/// Per-invocation swappable `RuntimeEnv` cell paired with invocation start instant.
+type ActiveEnvSlot = Arc<Mutex<Option<(RuntimeEnv, std::time::Instant)>>>;
+
+struct ActiveEnvGuard(ActiveEnvSlot);
+
+impl Drop for ActiveEnvGuard {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+}
+
+fn current_env(slot: &ActiveEnvSlot) -> boa_engine::JsResult<(RuntimeEnv, std::time::Instant)> {
+    slot.lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()
+        .ok_or_else(|| {
+            JsNativeError::error()
+                .with_message("extension runtime env inactive")
+                .into()
+        })
+}
+
+const WARM_WORKER_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+struct WorkerCommand {
+    method: String,
+    args: Vec<Value>,
+    env: RuntimeEnv,
+    reply: tokio::sync::oneshot::Sender<Result<Value>>,
+}
+
+struct WarmWorkerHandle {
+    script_hash: [u8; 32],
+    config_hash: [u8; 32],
+    has_signed_session: bool,
+    tx: std::sync::mpsc::SyncSender<WorkerCommand>,
+}
+
+/// Pool of warm per-extension `boa_engine` worker threads keyed by `ext_id`.
 ///
-/// Must be called from a blocking thread with `env.tokio_handle` pointing at the active Tokio runtime.
-pub fn invoke_extension_method(
+/// Reuses the initialized JS context across calls when script, config, and signed-session
+/// fingerprints match. Each invocation swaps in a fresh `RuntimeEnv` via `ActiveEnvSlot`
+/// (cleared immediately on return via drop guard), so storage/logs/cookie_jar/cancelled/timeout
+/// remain strictly scoped per call. Idle workers exit automatically after 60s.
+#[derive(Default)]
+pub struct WarmExtensionPool {
+    workers: Mutex<HashMap<String, WarmWorkerHandle>>,
+}
+
+fn fingerprint_bytes(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
+fn fingerprint_config(cfg: &HashMap<String, Value>) -> [u8; 32] {
+    let mut pairs: Vec<(&String, &Value)> = cfg.iter().collect();
+    pairs.sort_by_key(|(k, _)| *k);
+    let mut h = Sha256::new();
+    for (k, v) in pairs {
+        h.update(k.as_bytes());
+        h.update(b"=");
+        h.update(v.to_string().as_bytes());
+        h.update(b"\n");
+    }
+    h.finalize().into()
+}
+
+fn init_warm_context(
     script_source: &str,
     manifest: &ExtensionManifest,
     effective_config: &HashMap<String, Value>,
-    method: &str,
-    args: Vec<Value>,
-    env: RuntimeEnv,
-) -> Result<Value> {
+    has_signed_session: bool,
+    env_slot: ActiveEnvSlot,
+    init_env: RuntimeEnv,
+) -> Result<(Context, JsObject)> {
     let mut ctx = boa_engine::Context::builder()
         .module_loader(std::rc::Rc::new(boa_engine::module::IdleModuleLoader))
         .build()
@@ -115,10 +178,13 @@ pub fn invoke_extension_method(
     ctx.runtime_limits_mut()
         .set_recursion_limit(MAX_JS_RECURSION_DEPTH);
 
-    install_polyfills(&mut ctx)?;
-    install_host_globals(&mut ctx, env.clone())?;
+    *env_slot.lock().unwrap_or_else(|p| p.into_inner()) =
+        Some((init_env, std::time::Instant::now()));
+    let _guard = ActiveEnvGuard(env_slot.clone());
 
-    // Evaluate extension index.js
+    install_polyfills(&mut ctx)?;
+    install_host_globals_slot(&mut ctx, env_slot, has_signed_session)?;
+
     ctx.eval(Source::from_bytes(script_source.as_bytes()))
         .map_err(|e| {
             anyhow::anyhow!(
@@ -128,7 +194,6 @@ pub fn invoke_extension_method(
             )
         })?;
 
-    // Retrieve registered extension object
     let ext_val = ctx
         .global_object()
         .get(js_string!("__sonata_ext"), &mut ctx)
@@ -140,7 +205,6 @@ pub fn invoke_extension_method(
         )
     })?;
 
-    // Call initialize(config) if defined
     let config_json = Value::Object(
         effective_config
             .iter()
@@ -162,49 +226,320 @@ pub fn invoke_extension_method(
                 })?;
         }
     }
+    Ok((ctx, ext_obj))
+}
 
-    // Look up target method on registered extension object (or global scope for custom settings actions)
+fn call_on_initialized_context(
+    ctx: &mut Context,
+    ext_obj: &JsObject,
+    manifest_name: &str,
+    env_slot: &ActiveEnvSlot,
+    method: &str,
+    args: Vec<Value>,
+    env: RuntimeEnv,
+) -> Result<Value> {
+    *env_slot.lock().unwrap_or_else(|p| p.into_inner()) = Some((env, std::time::Instant::now()));
+    let _guard = ActiveEnvGuard(env_slot.clone());
+
     let target_fn = ext_obj
-        .get(js_string!(method), &mut ctx)
+        .get(js_string!(method), ctx)
         .ok()
         .and_then(|v| v.as_callable())
         .or_else(|| {
             ctx.global_object()
-                .get(js_string!(method), &mut ctx)
+                .get(js_string!(method), ctx)
                 .ok()
                 .and_then(|v| v.as_callable())
         })
-        .ok_or_else(|| {
-            anyhow::anyhow!("extension '{}' does not export '{}'", manifest.name, method)
-        })?;
+        .ok_or_else(|| anyhow::anyhow!("extension '{manifest_name}' does not export '{method}'"))?;
 
     let mut js_args = Vec::with_capacity(args.len());
     for arg in &args {
-        let js_arg = JsValue::from_json(arg, &mut ctx)
+        let js_arg = JsValue::from_json(arg, ctx)
             .map_err(|e| anyhow::anyhow!("encode arg JSON: {}", format_js_error(&e)))?;
         js_args.push(js_arg);
     }
 
     let result = target_fn
-        .call(&ext_obj.clone().into(), &js_args, &mut ctx)
+        .call(&ext_obj.clone().into(), &js_args, ctx)
         .map_err(|e| {
             anyhow::anyhow!(
-                "extension '{}' {}() failed: {}",
-                manifest.name,
-                method,
+                "extension '{manifest_name}' {method}() failed: {}",
                 format_js_error(&e)
             )
         })?;
 
-    // Convert result to serde_json::Value (undefined/null -> Value::Null)
     if result.is_undefined() || result.is_null() {
         return Ok(Value::Null);
     }
     let json_val = result
-        .to_json(&mut ctx)
+        .to_json(ctx)
         .map_err(|e| anyhow::anyhow!("decode JS return value: {}", format_js_error(&e)))?
         .unwrap_or(Value::Null);
     Ok(json_val)
+}
+
+/// Parameters for a single invocation executed on [`WarmExtensionPool`].
+pub struct WarmInvokeRequest<'a> {
+    pub ext_id: &'a str,
+    pub script: String,
+    pub manifest: ExtensionManifest,
+    pub effective_config: HashMap<String, Value>,
+    pub method: String,
+    pub args: Vec<Value>,
+    pub env: RuntimeEnv,
+}
+
+impl WarmExtensionPool {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Drops any warm worker cached for `ext_id` (called on uninstall or config change).
+    pub fn evict(&self, ext_id: &str) {
+        self.workers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(ext_id);
+    }
+
+    /// Invokes `method` on a warm per-extension JS context when available and fingerprints match,
+    /// spawning and caching a new worker thread otherwise. Falls back cleanly on panic/disconnect.
+    pub async fn invoke(&self, req: WarmInvokeRequest<'_>) -> Result<Value> {
+        let WarmInvokeRequest {
+            ext_id,
+            script,
+            manifest,
+            effective_config,
+            method,
+            args,
+            env,
+        } = req;
+        let script_hash = fingerprint_bytes(script.as_bytes());
+        let config_hash = fingerprint_config(&effective_config);
+        let has_signed_session = env.signed_session.is_some();
+
+        let existing = {
+            let mut map = self.workers.lock().unwrap_or_else(|p| p.into_inner());
+            match map.remove(ext_id) {
+                Some(handle)
+                    if handle.script_hash == script_hash
+                        && handle.config_hash == config_hash
+                        && handle.has_signed_session == has_signed_session =>
+                {
+                    Some(handle)
+                }
+                _ => None,
+            }
+        };
+
+        let (handle, rx, reused) = if let Some(handle) = existing {
+            let (reply, rx) = tokio::sync::oneshot::channel();
+            let cmd = WorkerCommand {
+                method: method.clone(),
+                args: args.clone(),
+                env: env.clone(),
+                reply,
+            };
+            if handle.tx.try_send(cmd).is_ok() {
+                (handle, rx, true)
+            } else {
+                self.spawn_worker(
+                    script,
+                    script_hash,
+                    manifest,
+                    effective_config,
+                    config_hash,
+                    has_signed_session,
+                    method,
+                    args,
+                    env,
+                )?
+            }
+        } else {
+            self.spawn_worker(
+                script,
+                script_hash,
+                manifest,
+                effective_config,
+                config_hash,
+                has_signed_session,
+                method,
+                args,
+                env,
+            )?
+        };
+
+        let res = rx.await;
+        match res {
+            Ok(Ok(val)) => {
+                let mut map = self.workers.lock().unwrap_or_else(|p| p.into_inner());
+                map.entry(ext_id.to_string()).or_insert(handle);
+                Ok(val)
+            }
+            Ok(Err(err)) => {
+                // Keep warm worker alive for normal JS errors only if it came back cleanly;
+                // drop if initialization failed on a fresh worker.
+                if reused {
+                    let mut map = self.workers.lock().unwrap_or_else(|p| p.into_inner());
+                    map.entry(ext_id.to_string()).or_insert(handle);
+                }
+                Err(err)
+            }
+            Err(_) => {
+                // Worker exited/panicked; do not return handle to pool.
+                bail!("extension worker thread channel closed")
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_worker(
+        &self,
+        script: String,
+        script_hash: [u8; 32],
+        manifest: ExtensionManifest,
+        effective_config: HashMap<String, Value>,
+        config_hash: [u8; 32],
+        has_signed_session: bool,
+        first_method: String,
+        first_args: Vec<Value>,
+        first_env: RuntimeEnv,
+    ) -> Result<(
+        WarmWorkerHandle,
+        tokio::sync::oneshot::Receiver<Result<Value>>,
+        bool,
+    )> {
+        let (cmd_tx, cmd_rx) = std::sync::mpsc::sync_channel::<WorkerCommand>(1);
+        let (first_reply, first_rx) = tokio::sync::oneshot::channel();
+        let manifest_name = manifest.name.clone();
+
+        std::thread::Builder::new()
+            .name("sonata-ext".to_string())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(move || {
+                let env_slot: ActiveEnvSlot = Arc::new(Mutex::new(None));
+                let init = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    init_warm_context(
+                        &script,
+                        &manifest,
+                        &effective_config,
+                        has_signed_session,
+                        env_slot.clone(),
+                        first_env.clone(),
+                    )
+                }));
+                let (mut ctx, ext_obj) = match init {
+                    Ok(Ok(pair)) => pair,
+                    Ok(Err(err)) => {
+                        let _ = first_reply.send(Err(err));
+                        return;
+                    }
+                    Err(payload) => {
+                        let _ = first_reply.send(Err(panic_payload_error(payload)));
+                        return;
+                    }
+                };
+
+                let first_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    call_on_initialized_context(
+                        &mut ctx,
+                        &ext_obj,
+                        &manifest_name,
+                        &env_slot,
+                        &first_method,
+                        first_args,
+                        first_env,
+                    )
+                }));
+                match first_res {
+                    Ok(out) => {
+                        let _ = first_reply.send(out);
+                    }
+                    Err(payload) => {
+                        let _ = first_reply.send(Err(panic_payload_error(payload)));
+                        return;
+                    }
+                }
+
+                while let Ok(cmd) = cmd_rx.recv_timeout(WARM_WORKER_IDLE_TIMEOUT) {
+                    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        call_on_initialized_context(
+                            &mut ctx,
+                            &ext_obj,
+                            &manifest_name,
+                            &env_slot,
+                            &cmd.method,
+                            cmd.args,
+                            cmd.env,
+                        )
+                    }));
+                    match res {
+                        Ok(out) => {
+                            let _ = cmd.reply.send(out);
+                        }
+                        Err(payload) => {
+                            let _ = cmd.reply.send(Err(panic_payload_error(payload)));
+                            return;
+                        }
+                    }
+                }
+            })
+            .map_err(|err| anyhow::anyhow!("spawn extension JS worker thread: {err}"))?;
+
+        Ok((
+            WarmWorkerHandle {
+                script_hash,
+                config_hash,
+                has_signed_session,
+                tx: cmd_tx,
+            },
+            first_rx,
+            false,
+        ))
+    }
+}
+
+fn panic_payload_error(payload: Box<dyn std::any::Any + Send>) -> anyhow::Error {
+    let msg = if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic payload".to_string()
+    };
+    anyhow::anyhow!("extension worker thread panicked: {msg}")
+}
+
+/// Runs a single exported extension method in a fresh sandboxed `boa_engine::Context`.
+///
+/// Must be called from a blocking thread with `env.tokio_handle` pointing at the active Tokio runtime.
+pub fn invoke_extension_method(
+    script_source: &str,
+    manifest: &ExtensionManifest,
+    effective_config: &HashMap<String, Value>,
+    method: &str,
+    args: Vec<Value>,
+    env: RuntimeEnv,
+) -> Result<Value> {
+    let env_slot: ActiveEnvSlot = Arc::new(Mutex::new(None));
+    let (mut ctx, ext_obj) = init_warm_context(
+        script_source,
+        manifest,
+        effective_config,
+        env.signed_session.is_some(),
+        env_slot.clone(),
+        env.clone(),
+    )?;
+    call_on_initialized_context(
+        &mut ctx,
+        &ext_obj,
+        &manifest.name,
+        &env_slot,
+        method,
+        args,
+        env,
+    )
 }
 
 fn format_js_error(err: &JsError) -> String {
@@ -330,25 +665,29 @@ fn install_polyfills(ctx: &mut Context) -> Result<()> {
     Ok(())
 }
 
-fn install_host_globals(ctx: &mut Context, env: RuntimeEnv) -> Result<()> {
+fn install_host_globals_slot(
+    ctx: &mut Context,
+    env_slot: ActiveEnvSlot,
+    has_signed_session: bool,
+) -> Result<()> {
     let global = ctx.global_object();
 
-    let log_obj = build_log_object(ctx, env.ext_id.clone(), env.log_sink.clone());
+    let log_obj = build_log_object(ctx, env_slot.clone());
     global
         .set(js_string!("log"), log_obj, false, ctx)
         .map_err(|e| anyhow::anyhow!("bind log: {}", format_js_error(&e)))?;
 
-    let storage_obj = build_storage_object(ctx, env.clone());
+    let storage_obj = build_storage_object(ctx, env_slot.clone());
     global
         .set(js_string!("storage"), storage_obj, false, ctx)
         .map_err(|e| anyhow::anyhow!("bind storage: {}", format_js_error(&e)))?;
 
-    let http_obj = build_http_object(ctx, env.clone());
+    let http_obj = build_http_object(ctx, env_slot.clone());
     global
         .set(js_string!("http"), http_obj, false, ctx)
         .map_err(|e| anyhow::anyhow!("bind http: {}", format_js_error(&e)))?;
 
-    let utils_obj = build_utils_object(ctx, env.clone());
+    let utils_obj = build_utils_object(ctx, env_slot.clone());
     global
         .set(js_string!("utils"), utils_obj, false, ctx)
         .map_err(|e| anyhow::anyhow!("bind utils: {}", format_js_error(&e)))?;
@@ -358,19 +697,19 @@ fn install_host_globals(ctx: &mut Context, env: RuntimeEnv) -> Result<()> {
         .set(js_string!("matching"), matching_obj, false, ctx)
         .map_err(|e| anyhow::anyhow!("bind matching: {}", format_js_error(&e)))?;
 
-    let file_obj = build_file_object(ctx, env.clone());
+    let file_obj = build_file_object(ctx, env_slot.clone());
     global
         .set(js_string!("file"), file_obj, false, ctx)
         .map_err(|e| anyhow::anyhow!("bind file: {}", format_js_error(&e)))?;
 
-    if let Some((cfg, mgr)) = env.signed_session.clone() {
-        let session_obj = build_session_object(ctx, env.clone(), cfg, mgr);
+    if has_signed_session {
+        let session_obj = build_session_object(ctx, env_slot.clone());
         global
             .set(js_string!("session"), session_obj, false, ctx)
             .map_err(|e| anyhow::anyhow!("bind session: {}", format_js_error(&e)))?;
     }
 
-    let ffmpeg_obj = build_ffmpeg_object(ctx, env);
+    let ffmpeg_obj = build_ffmpeg_object(ctx, env_slot);
     global
         .set(js_string!("ffmpeg"), ffmpeg_obj, false, ctx)
         .map_err(|e| anyhow::anyhow!("bind ffmpeg: {}", format_js_error(&e)))?;
@@ -452,53 +791,49 @@ fn format_js_args(args: &[JsValue], ctx: &mut Context) -> String {
     redact_secrets(&parts.join(" "))
 }
 
-fn build_log_object(
-    ctx: &mut Context,
-    ext_id: String,
-    log_sink: crate::extensions::ExtensionLogSink,
-) -> JsObject {
-    let id_info = ext_id.clone();
-    let id_warn = ext_id.clone();
-    let id_err = ext_id.clone();
-    let id_dbg = ext_id;
-    let sink_info = log_sink.clone();
-    let sink_warn = log_sink.clone();
-    let sink_err = log_sink.clone();
-    let sink_dbg = log_sink;
+fn build_log_object(ctx: &mut Context, env_slot: ActiveEnvSlot) -> JsObject {
+    let slot_info = env_slot.clone();
+    let slot_warn = env_slot.clone();
+    let slot_err = env_slot.clone();
+    let slot_dbg = env_slot;
 
-    // SAFETY: NativeFunction::from_closure captures only Arc/String (no boa_gc Trace roots).
+    // SAFETY: NativeFunction::from_closure captures only Arc/Mutex (no boa_gc Trace roots).
     let info_fn = unsafe {
         NativeFunction::from_closure(move |_this, args, ctx| {
+            let (env, _) = current_env(&slot_info)?;
             let msg = format_js_args(args, ctx);
-            tracing::info!(extension = %id_info, "{msg}");
-            crate::extensions::push_extension_log(&sink_info, "INFO", &id_info, &msg);
+            tracing::info!(extension = %env.ext_id, "{msg}");
+            crate::extensions::push_extension_log(&env.log_sink, "INFO", &env.ext_id, &msg);
             Ok(JsValue::undefined())
         })
     };
-    // SAFETY: Captures only Arc/String (no GC handles).
+    // SAFETY: Captures only Arc/Mutex (no GC handles).
     let warn_fn = unsafe {
         NativeFunction::from_closure(move |_this, args, ctx| {
+            let (env, _) = current_env(&slot_warn)?;
             let msg = format_js_args(args, ctx);
-            tracing::warn!(extension = %id_warn, "{msg}");
-            crate::extensions::push_extension_log(&sink_warn, "WARN", &id_warn, &msg);
+            tracing::warn!(extension = %env.ext_id, "{msg}");
+            crate::extensions::push_extension_log(&env.log_sink, "WARN", &env.ext_id, &msg);
             Ok(JsValue::undefined())
         })
     };
-    // SAFETY: Captures only Arc/String (no GC handles).
+    // SAFETY: Captures only Arc/Mutex (no GC handles).
     let error_fn = unsafe {
         NativeFunction::from_closure(move |_this, args, ctx| {
+            let (env, _) = current_env(&slot_err)?;
             let msg = format_js_args(args, ctx);
-            tracing::error!(extension = %id_err, "{msg}");
-            crate::extensions::push_extension_log(&sink_err, "ERROR", &id_err, &msg);
+            tracing::error!(extension = %env.ext_id, "{msg}");
+            crate::extensions::push_extension_log(&env.log_sink, "ERROR", &env.ext_id, &msg);
             Ok(JsValue::undefined())
         })
     };
-    // SAFETY: Captures only Arc/String (no GC handles).
+    // SAFETY: Captures only Arc/Mutex (no GC handles).
     let debug_fn = unsafe {
         NativeFunction::from_closure(move |_this, args, ctx| {
+            let (env, _) = current_env(&slot_dbg)?;
             let msg = format_js_args(args, ctx);
-            tracing::debug!(extension = %id_dbg, "{msg}");
-            crate::extensions::push_extension_log(&sink_dbg, "DEBUG", &id_dbg, &msg);
+            tracing::debug!(extension = %env.ext_id, "{msg}");
+            crate::extensions::push_extension_log(&env.log_sink, "DEBUG", &env.ext_id, &msg);
             Ok(JsValue::undefined())
         })
     };
@@ -511,16 +846,17 @@ fn build_log_object(
         .build()
 }
 
-fn build_storage_object(ctx: &mut Context, env: RuntimeEnv) -> JsObject {
-    let env_get = env.clone();
-    let env_set = env.clone();
-    let env_del = env.clone();
-    let env_rem = env.clone();
-    let env_clr = env;
+fn build_storage_object(ctx: &mut Context, env_slot: ActiveEnvSlot) -> JsObject {
+    let slot_get = env_slot.clone();
+    let slot_set = env_slot.clone();
+    let slot_del = env_slot.clone();
+    let slot_rem = env_slot.clone();
+    let slot_clr = env_slot;
 
-    // SAFETY: Captures only Arc-backed Rust state (no GC handles).
+    // SAFETY: Captures only Arc-backed ActiveEnvSlot (no GC handles).
     let get_fn = unsafe {
         NativeFunction::from_closure(move |_this, args, ctx| {
+            let (env_get, _) = current_env(&slot_get)?;
             let key = args
                 .get_or_undefined(0)
                 .to_string(ctx)?
@@ -540,9 +876,10 @@ fn build_storage_object(ctx: &mut Context, env: RuntimeEnv) -> JsObject {
             }
         })
     };
-    // SAFETY: Captures only Arc-backed Rust state (no GC handles).
+    // SAFETY: Captures only Arc-backed ActiveEnvSlot (no GC handles).
     let set_fn = unsafe {
         NativeFunction::from_closure(move |_this, args, ctx| {
+            let (env_set, _) = current_env(&slot_set)?;
             let key = args
                 .get_or_undefined(0)
                 .to_string(ctx)?
@@ -561,9 +898,10 @@ fn build_storage_object(ctx: &mut Context, env: RuntimeEnv) -> JsObject {
             Ok(JsValue::from(true))
         })
     };
-    // SAFETY: Captures only Arc-backed Rust state (no GC handles).
+    // SAFETY: Captures only Arc-backed ActiveEnvSlot (no GC handles).
     let del_fn = unsafe {
         NativeFunction::from_closure(move |_this, args, ctx| {
+            let (env_del, _) = current_env(&slot_del)?;
             let key = args
                 .get_or_undefined(0)
                 .to_string(ctx)?
@@ -574,9 +912,10 @@ fn build_storage_object(ctx: &mut Context, env: RuntimeEnv) -> JsObject {
             Ok(JsValue::from(true))
         })
     };
-    // SAFETY: Captures only Arc-backed Rust state (no GC handles).
+    // SAFETY: Captures only Arc-backed ActiveEnvSlot (no GC handles).
     let rem_fn = unsafe {
         NativeFunction::from_closure(move |_this, args, ctx| {
+            let (env_rem, _) = current_env(&slot_rem)?;
             let key = args
                 .get_or_undefined(0)
                 .to_string(ctx)?
@@ -587,9 +926,10 @@ fn build_storage_object(ctx: &mut Context, env: RuntimeEnv) -> JsObject {
             Ok(JsValue::from(true))
         })
     };
-    // SAFETY: Captures only Arc-backed Rust state (no GC handles).
+    // SAFETY: Captures only Arc-backed ActiveEnvSlot (no GC handles).
     let clear_fn = unsafe {
         NativeFunction::from_closure(move |_this, _args, _ctx| {
+            let (env_clr, _) = current_env(&slot_clr)?;
             let mut guard = env_clr.storage.lock().unwrap_or_else(|p| p.into_inner());
             guard.clear();
             env_clr.storage_dirty.store(true, Ordering::Relaxed);
@@ -751,18 +1091,19 @@ fn extract_body_string(val: &JsValue, ctx: &mut Context) -> Option<String> {
     val.to_string(ctx).ok().map(|s| s.to_std_string_escaped())
 }
 
-fn build_http_object(ctx: &mut Context, env: RuntimeEnv) -> JsObject {
-    let env_get = env.clone();
-    let env_post = env.clone();
-    let env_put = env.clone();
-    let env_patch = env.clone();
-    let env_del = env.clone();
-    let env_req = env.clone();
-    let jar_clear = env.cookie_jar;
+fn build_http_object(ctx: &mut Context, env_slot: ActiveEnvSlot) -> JsObject {
+    let slot_get = env_slot.clone();
+    let slot_post = env_slot.clone();
+    let slot_put = env_slot.clone();
+    let slot_patch = env_slot.clone();
+    let slot_del = env_slot.clone();
+    let slot_req = env_slot.clone();
+    let slot_jar = env_slot;
 
-    // SAFETY: Captures only Arc-backed RuntimeEnv (no GC handles).
+    // SAFETY: Captures only Arc-backed ActiveEnvSlot (no GC handles).
     let get_fn = unsafe {
         NativeFunction::from_closure(move |_this, args, ctx| {
+            let (env_get, _) = current_env(&slot_get)?;
             let url = args
                 .get_or_undefined(0)
                 .to_string(ctx)?
@@ -772,9 +1113,10 @@ fn build_http_object(ctx: &mut Context, env: RuntimeEnv) -> JsObject {
             JsValue::from_json(&out, ctx)
         })
     };
-    // SAFETY: Captures only Arc-backed RuntimeEnv (no GC handles).
+    // SAFETY: Captures only Arc-backed ActiveEnvSlot (no GC handles).
     let post_fn = unsafe {
         NativeFunction::from_closure(move |_this, args, ctx| {
+            let (env_post, _) = current_env(&slot_post)?;
             let url = args
                 .get_or_undefined(0)
                 .to_string(ctx)?
@@ -785,9 +1127,10 @@ fn build_http_object(ctx: &mut Context, env: RuntimeEnv) -> JsObject {
             JsValue::from_json(&out, ctx)
         })
     };
-    // SAFETY: Captures only Arc-backed RuntimeEnv (no GC handles).
+    // SAFETY: Captures only Arc-backed ActiveEnvSlot (no GC handles).
     let put_fn = unsafe {
         NativeFunction::from_closure(move |_this, args, ctx| {
+            let (env_put, _) = current_env(&slot_put)?;
             let url = args
                 .get_or_undefined(0)
                 .to_string(ctx)?
@@ -798,9 +1141,10 @@ fn build_http_object(ctx: &mut Context, env: RuntimeEnv) -> JsObject {
             JsValue::from_json(&out, ctx)
         })
     };
-    // SAFETY: Captures only Arc-backed RuntimeEnv (no GC handles).
+    // SAFETY: Captures only Arc-backed ActiveEnvSlot (no GC handles).
     let patch_fn = unsafe {
         NativeFunction::from_closure(move |_this, args, ctx| {
+            let (env_patch, _) = current_env(&slot_patch)?;
             let url = args
                 .get_or_undefined(0)
                 .to_string(ctx)?
@@ -811,9 +1155,10 @@ fn build_http_object(ctx: &mut Context, env: RuntimeEnv) -> JsObject {
             JsValue::from_json(&out, ctx)
         })
     };
-    // SAFETY: Captures only Arc-backed RuntimeEnv (no GC handles).
+    // SAFETY: Captures only Arc-backed ActiveEnvSlot (no GC handles).
     let del_fn = unsafe {
         NativeFunction::from_closure(move |_this, args, ctx| {
+            let (env_del, _) = current_env(&slot_del)?;
             let url = args
                 .get_or_undefined(0)
                 .to_string(ctx)?
@@ -823,9 +1168,10 @@ fn build_http_object(ctx: &mut Context, env: RuntimeEnv) -> JsObject {
             JsValue::from_json(&out, ctx)
         })
     };
-    // SAFETY: Captures only Arc-backed RuntimeEnv (no GC handles).
+    // SAFETY: Captures only Arc-backed ActiveEnvSlot (no GC handles).
     let request_fn = unsafe {
         NativeFunction::from_closure(move |_this, args, ctx| {
+            let (env_req, _) = current_env(&slot_req)?;
             let opts = args
                 .get_or_undefined(0)
                 .to_json(ctx)?
@@ -864,10 +1210,14 @@ fn build_http_object(ctx: &mut Context, env: RuntimeEnv) -> JsObject {
             JsValue::from_json(&out, ctx)
         })
     };
-    // SAFETY: Captures only Arc<Mutex<HashMap>> (no GC handles).
+    // SAFETY: Captures only Arc-backed ActiveEnvSlot (no GC handles).
     let clear_cookies_fn = unsafe {
         NativeFunction::from_closure(move |_this, _args, _ctx| {
-            jar_clear.lock().unwrap_or_else(|p| p.into_inner()).clear();
+            let (env, _) = current_env(&slot_jar)?;
+            env.cookie_jar
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clear();
             Ok(JsValue::from(true))
         })
     };
@@ -883,19 +1233,22 @@ fn build_http_object(ctx: &mut Context, env: RuntimeEnv) -> JsObject {
         .build()
 }
 
-fn build_utils_object(ctx: &mut Context, env: RuntimeEnv) -> JsObject {
-    let cancel_sleep = env.cancelled.clone();
-    let cancel_check = env.cancelled.clone();
-    let cancel_req_check = env.cancelled;
+fn build_utils_object(ctx: &mut Context, env_slot: ActiveEnvSlot) -> JsObject {
+    let slot_sleep = env_slot.clone();
+    let slot_check = env_slot.clone();
+    let slot_req_check = env_slot.clone();
+    let slot_rem = env_slot;
 
     let random_ua = NativeFunction::from_copy_closure(|_this, _args, _ctx| {
         Ok(JsValue::from(js_string!(
             crate::http::SONATA_BROWSER_USER_AGENT
         )))
     });
-    // SAFETY: Captures only Arc<AtomicBool> (no GC handles).
+    // SAFETY: Captures only Arc-backed ActiveEnvSlot (no GC handles).
     let sleep_fn = unsafe {
         NativeFunction::from_closure(move |_this, args, ctx| {
+            let (env, _) = current_env(&slot_sleep)?;
+            let cancel_sleep = env.cancelled;
             let ms = args
                 .get_or_undefined(0)
                 .to_number(ctx)
@@ -913,10 +1266,11 @@ fn build_utils_object(ctx: &mut Context, env: RuntimeEnv) -> JsObject {
             Ok(JsValue::from(!cancel_sleep.load(Ordering::Relaxed)))
         })
     };
-    // SAFETY: Captures only Arc<AtomicBool> (no GC handles).
+    // SAFETY: Captures only Arc-backed ActiveEnvSlot (no GC handles).
     let is_cancelled = unsafe {
         NativeFunction::from_closure(move |_this, _args, _ctx| {
-            Ok(JsValue::from(cancel_check.load(Ordering::Relaxed)))
+            let (env, _) = current_env(&slot_check)?;
+            Ok(JsValue::from(env.cancelled.load(Ordering::Relaxed)))
         })
     };
     let b64_enc = NativeFunction::from_copy_closure(|_this, args, ctx| {
@@ -1003,10 +1357,11 @@ fn build_utils_object(ctx: &mut Context, env: RuntimeEnv) -> JsObject {
     let app_ua_fn = NativeFunction::from_copy_closure(|_this, _args, _ctx| {
         Ok(JsValue::from(js_string!(crate::SONATA_USER_AGENT)))
     });
-    // SAFETY: Captures only Arc<AtomicBool> (no GC handles).
+    // SAFETY: Captures only Arc-backed ActiveEnvSlot (no GC handles).
     let is_req_cancelled = unsafe {
         NativeFunction::from_closure(move |_this, _args, _ctx| {
-            Ok(JsValue::from(cancel_req_check.load(Ordering::Relaxed)))
+            let (env, _) = current_env(&slot_req_check)?;
+            Ok(JsValue::from(env.cancelled.load(Ordering::Relaxed)))
         })
     };
     let url_enc = NativeFunction::from_copy_closure(|_this, args, ctx| {
@@ -1026,11 +1381,11 @@ fn build_utils_object(ctx: &mut Context, env: RuntimeEnv) -> JsObject {
         Ok(JsValue::from(js_string!(out.as_ref())))
     });
 
-    let started_at = std::time::Instant::now();
-    let timeout_ms = env.timeout.as_millis() as u64;
-    // SAFETY: Captures only Instant + u64 (no GC handles).
+    // SAFETY: Captures only Arc-backed ActiveEnvSlot (no GC handles).
     let remaining_ms_fn = unsafe {
         NativeFunction::from_closure(move |_this, _args, _ctx| {
+            let (env, started_at) = current_env(&slot_rem)?;
+            let timeout_ms = env.timeout.as_millis() as u64;
             let elapsed = started_at.elapsed().as_millis() as u64;
             let rem = timeout_ms.saturating_sub(elapsed);
             Ok(JsValue::from(rem as f64))
@@ -1149,16 +1504,17 @@ fn build_matching_object(ctx: &mut Context) -> JsObject {
         .build()
 }
 
-fn build_file_object(ctx: &mut Context, env: RuntimeEnv) -> JsObject {
-    let env_dl = env.clone();
-    let env_segs = env.clone();
-    let env_del = env.clone();
-    let env_exists = env.clone();
-    let env_size = env;
+fn build_file_object(ctx: &mut Context, env_slot: ActiveEnvSlot) -> JsObject {
+    let slot_dl = env_slot.clone();
+    let slot_segs = env_slot.clone();
+    let slot_del = env_slot.clone();
+    let slot_exists = env_slot.clone();
+    let slot_size = env_slot;
 
-    // SAFETY: Captures only Arc-backed RuntimeEnv (no GC handles).
+    // SAFETY: Captures only Arc-backed ActiveEnvSlot (no GC handles).
     let download_fn = unsafe {
         NativeFunction::from_closure(move |_this, args, ctx| {
+            let (env_dl, _) = current_env(&slot_dl)?;
             let url = args
                 .get_or_undefined(0)
                 .to_string(ctx)?
@@ -1236,9 +1592,10 @@ fn build_file_object(ctx: &mut Context, env: RuntimeEnv) -> JsObject {
         })
     };
 
-    // SAFETY: Captures only Arc-backed RuntimeEnv (no GC handles).
+    // SAFETY: Captures only Arc-backed ActiveEnvSlot (no GC handles).
     let download_segments_fn = unsafe {
         NativeFunction::from_closure(move |_this, args, ctx| {
+            let (env_segs, _) = current_env(&slot_segs)?;
             let segs_json = args
                 .get_or_undefined(0)
                 .to_json(ctx)?
@@ -1413,9 +1770,10 @@ fn build_file_object(ctx: &mut Context, env: RuntimeEnv) -> JsObject {
         })
     };
 
-    // SAFETY: Captures only Arc-backed RuntimeEnv (no GC handles).
+    // SAFETY: Captures only Arc-backed ActiveEnvSlot (no GC handles).
     let delete_fn = unsafe {
         NativeFunction::from_closure(move |_this, args, ctx| {
+            let (env_del, _) = current_env(&slot_del)?;
             let raw = args
                 .get_or_undefined(0)
                 .to_string(ctx)?
@@ -1426,9 +1784,10 @@ fn build_file_object(ctx: &mut Context, env: RuntimeEnv) -> JsObject {
             Ok(JsValue::from(true))
         })
     };
-    // SAFETY: Captures only Arc-backed RuntimeEnv (no GC handles).
+    // SAFETY: Captures only Arc-backed ActiveEnvSlot (no GC handles).
     let exists_fn = unsafe {
         NativeFunction::from_closure(move |_this, args, ctx| {
+            let (env_exists, _) = current_env(&slot_exists)?;
             let raw = args
                 .get_or_undefined(0)
                 .to_string(ctx)?
@@ -1441,9 +1800,10 @@ fn build_file_object(ctx: &mut Context, env: RuntimeEnv) -> JsObject {
         })
     };
 
-    // SAFETY: Captures only Arc-backed RuntimeEnv (no GC handles).
+    // SAFETY: Captures only Arc-backed ActiveEnvSlot (no GC handles).
     let get_size_fn = unsafe {
         NativeFunction::from_closure(move |_this, args, ctx| {
+            let (env_size, _) = current_env(&slot_size)?;
             let raw = args
                 .get_or_undefined(0)
                 .to_string(ctx)?
@@ -1469,17 +1829,18 @@ fn build_file_object(ctx: &mut Context, env: RuntimeEnv) -> JsObject {
         .build()
 }
 
-fn build_session_object(
-    ctx: &mut Context,
-    env: RuntimeEnv,
-    cfg: SignedSessionConfig,
-    mgr: Arc<SignedSessionManager>,
-) -> JsObject {
-    let cfg_status = cfg.clone();
-    let mgr_status = mgr.clone();
-    // SAFETY: Captures only Arc/owned Rust values (no GC handles).
+fn build_session_object(ctx: &mut Context, env_slot: ActiveEnvSlot) -> JsObject {
+    let slot_status = env_slot.clone();
+    // SAFETY: Captures only Arc-backed ActiveEnvSlot (no GC handles).
     let status_fn = unsafe {
         NativeFunction::from_closure(move |_this, _args, ctx| {
+            let (env, _) = current_env(&slot_status)?;
+            let Some((cfg_status, mgr_status)) = env.signed_session else {
+                return JsValue::from_json(
+                    &json!({ "authenticated": false, "error": "signed session unavailable" }),
+                    ctx,
+                );
+            };
             let out = match mgr_status.status(&cfg_status) {
                 Ok(v) => v,
                 Err(e) => {
@@ -1490,13 +1851,18 @@ fn build_session_object(
         })
     };
 
-    let ext_clear = env.ext_id.clone();
-    let cfg_clear = cfg.clone();
-    let mgr_clear = mgr.clone();
-    // SAFETY: Captures only Arc/owned Rust values (no GC handles).
+    let slot_clear = env_slot.clone();
+    // SAFETY: Captures only Arc-backed ActiveEnvSlot (no GC handles).
     let clear_fn = unsafe {
         NativeFunction::from_closure(move |_this, _args, ctx| {
-            let out = match mgr_clear.clear(&ext_clear, &cfg_clear) {
+            let (env, _) = current_env(&slot_clear)?;
+            let Some((cfg_clear, mgr_clear)) = env.signed_session else {
+                return JsValue::from_json(
+                    &json!({ "success": false, "error": "signed session unavailable" }),
+                    ctx,
+                );
+            };
+            let out = match mgr_clear.clear(&env.ext_id, &cfg_clear) {
                 Ok(()) => json!({ "success": true }),
                 Err(e) => json!({ "success": false, "error": redact_secrets(&e.to_string()) }),
             };
@@ -1504,23 +1870,26 @@ fn build_session_object(
         })
     };
 
-    let env_grant = env.clone();
-    let cfg_grant = cfg.clone();
-    let mgr_grant = mgr.clone();
-    // SAFETY: Captures only Arc/owned Rust values (no GC handles).
+    let slot_grant = env_slot.clone();
+    // SAFETY: Captures only Arc-backed ActiveEnvSlot (no GC handles).
     let complete_grant_fn = unsafe {
         NativeFunction::from_closure(move |_this, args, ctx| {
+            let (env_grant, _) = current_env(&slot_grant)?;
+            let Some((cfg_grant, mgr_grant)) = env_grant.signed_session else {
+                return JsValue::from_json(
+                    &json!({ "success": false, "error": "signed session unavailable" }),
+                    ctx,
+                );
+            };
             let grant = args
                 .first()
                 .filter(|v| !v.is_undefined() && !v.is_null())
                 .and_then(|v| v.to_string(ctx).ok())
                 .map(|s| s.to_std_string_escaped())
                 .unwrap_or_default();
-            let mgr_c = mgr_grant.clone();
-            let cfg_c = cfg_grant.clone();
             let ext_c = env_grant.ext_id.clone();
             let res = run_async_on_handle(&env_grant.tokio_handle, async move {
-                mgr_c.complete_grant(&ext_c, &cfg_c, &grant).await
+                mgr_grant.complete_grant(&ext_c, &cfg_grant, &grant).await
             });
             let out = match res {
                 Ok(()) => json!({ "success": true }),
@@ -1530,12 +1899,17 @@ fn build_session_object(
         })
     };
 
-    let env_fetch = env;
-    let cfg_fetch = cfg;
-    let mgr_fetch = mgr;
-    // SAFETY: Captures only Arc/owned Rust values (no GC handles).
+    let slot_fetch = env_slot;
+    // SAFETY: Captures only Arc-backed ActiveEnvSlot (no GC handles).
     let signed_fetch_fn = unsafe {
         NativeFunction::from_closure(move |_this, args, ctx| {
+            let (env_fetch, _) = current_env(&slot_fetch)?;
+            let Some((cfg_fetch, mgr_fetch)) = env_fetch.signed_session else {
+                return JsValue::from_json(
+                    &json!({ "ok": false, "error": "signed session unavailable" }),
+                    ctx,
+                );
+            };
             if args.len() < 2 {
                 return JsValue::from_json(
                     &json!({ "ok": false, "error": "method and path are required" }),
@@ -1563,13 +1937,11 @@ fn build_session_object(
             let hdr_vec = extract_headers_map(args.get_or_undefined(3), ctx);
             let hdr_map: std::collections::BTreeMap<String, String> = hdr_vec.into_iter().collect();
 
-            let mgr_c = mgr_fetch.clone();
-            let cfg_c = cfg_fetch.clone();
             let ext_c = env_fetch.ext_id.clone();
             let timeout = env_fetch.timeout;
             let res = run_async_on_handle(&env_fetch.tokio_handle, async move {
-                mgr_c
-                    .signed_fetch(&ext_c, &cfg_c, &method, &path, &body, &hdr_map, timeout)
+                mgr_fetch
+                    .signed_fetch(&ext_c, &cfg_fetch, &method, &path, &body, &hdr_map, timeout)
                     .await
             });
             let out = match res {
@@ -1588,10 +1960,11 @@ fn build_session_object(
         .build()
 }
 
-fn build_ffmpeg_object(ctx: &mut Context, env: RuntimeEnv) -> JsObject {
-    // SAFETY: Captures only Arc-backed RuntimeEnv (no GC handles).
+fn build_ffmpeg_object(ctx: &mut Context, env_slot: ActiveEnvSlot) -> JsObject {
+    // SAFETY: Captures only Arc-backed ActiveEnvSlot (no GC handles).
     let convert_fn = unsafe {
         NativeFunction::from_closure(move |_this, args, ctx| {
+            let (env, _) = current_env(&env_slot)?;
             let raw_in = args
                 .get_or_undefined(0)
                 .to_string(ctx)?
@@ -1664,4 +2037,210 @@ pub fn load_extension_script(ext_dir: &Path) -> Result<String> {
     let script_path = ext_dir.join("index.js");
     fs::read_to_string(&script_path)
         .with_context(|| format!("read extension script {}", script_path.display()))
+}
+
+#[cfg(test)]
+mod warm_pool_tests {
+    use super::*;
+
+    fn test_manifest() -> ExtensionManifest {
+        serde_json::from_value(json!({
+            "name": "test-warm-ext",
+            "displayName": "Test Warm Ext",
+            "version": "1.0.0",
+            "type": ["metadata_provider"]
+        }))
+        .expect("valid synthetic manifest")
+    }
+
+    fn test_env(
+        ext_id: &str,
+        storage: Arc<Mutex<HashMap<String, String>>>,
+        logs: crate::extensions::ExtensionLogSink,
+    ) -> RuntimeEnv {
+        let manifest = test_manifest();
+        RuntimeEnv {
+            ext_id: ext_id.to_string(),
+            http: Client::new(),
+            guard: NetworkGuard::new(&manifest, &HashMap::new(), false),
+            storage,
+            storage_dirty: Arc::new(AtomicBool::new(false)),
+            cache_dir: std::env::temp_dir().join("sonata-warm-pool-test"),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            stream_probe_mode: false,
+            intercepted_stream: Arc::new(Mutex::new(None)),
+            host_bridge: None,
+            signed_session: None,
+            cookie_jar: Arc::new(Mutex::new(HashMap::new())),
+            log_sink: logs,
+            tokio_handle: tokio::runtime::Handle::current(),
+            timeout: Duration::from_secs(5),
+        }
+    }
+
+    #[tokio::test]
+    async fn warm_pool_reuses_context_invalidates_on_change_and_isolates_env() {
+        let pool = WarmExtensionPool::new();
+        let script_v1 = r#"
+            var initCount = 0;
+            var tag = "";
+            registerExtension({
+                initialize: function(cfg) { initCount += 1; tag = cfg.tag || ""; },
+                ping: function(v) {
+                    storage.set("last", v);
+                    log.info("tag=" + tag + " v=" + v);
+                    return { initCount: initCount, tag: tag, prev: storage.get("seed", "") };
+                }
+            });
+        "#;
+        let script_v2 = script_v1.replace("initCount = 0", "initCount = 10");
+
+        let mut cfg_a = HashMap::new();
+        cfg_a.insert("tag".to_string(), json!("A"));
+        let mut cfg_b = HashMap::new();
+        cfg_b.insert("tag".to_string(), json!("B"));
+
+        let s1 = Arc::new(Mutex::new(HashMap::from([(
+            "seed".to_string(),
+            "one".to_string(),
+        )])));
+        let l1 = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+        let r1 = pool
+            .invoke(WarmInvokeRequest {
+                ext_id: "test-warm-ext",
+                script: script_v1.to_string(),
+                manifest: test_manifest(),
+                effective_config: cfg_a.clone(),
+                method: "ping".to_string(),
+                args: vec![json!("1")],
+                env: test_env("test-warm-ext", s1.clone(), l1.clone()),
+            })
+            .await
+            .expect("first warm call");
+        assert_eq!(r1, json!({ "initCount": 1, "tag": "A", "prev": "one" }));
+
+        // Second call with identical script/config must reuse initialized context (initCount stays 1)
+        // and must NOT see s1/l1 from the first call.
+        let s2 = Arc::new(Mutex::new(HashMap::from([(
+            "seed".to_string(),
+            "two".to_string(),
+        )])));
+        let l2 = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+        let r2 = pool
+            .invoke(WarmInvokeRequest {
+                ext_id: "test-warm-ext",
+                script: script_v1.to_string(),
+                manifest: test_manifest(),
+                effective_config: cfg_a.clone(),
+                method: "ping".to_string(),
+                args: vec![json!("2")],
+                env: test_env("test-warm-ext", s2.clone(), l2.clone()),
+            })
+            .await
+            .expect("second warm call");
+        assert_eq!(r2, json!({ "initCount": 1, "tag": "A", "prev": "two" }));
+        assert_eq!(
+            s1.lock().unwrap().get("last").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            s2.lock().unwrap().get("last").map(String::as_str),
+            Some("2")
+        );
+        assert_eq!(l1.lock().unwrap().len(), 1);
+        assert_eq!(l2.lock().unwrap().len(), 1);
+
+        // Changing config invalidates worker and re-runs initialize().
+        let s3 = Arc::new(Mutex::new(HashMap::new()));
+        let l3 = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+        let r3 = pool
+            .invoke(WarmInvokeRequest {
+                ext_id: "test-warm-ext",
+                script: script_v1.to_string(),
+                manifest: test_manifest(),
+                effective_config: cfg_b.clone(),
+                method: "ping".to_string(),
+                args: vec![json!("3")],
+                env: test_env("test-warm-ext", s3, l3),
+            })
+            .await
+            .expect("config changed call");
+        assert_eq!(r3, json!({ "initCount": 1, "tag": "B", "prev": "" }));
+
+        // Changing script invalidates worker and loads new script.
+        let s4 = Arc::new(Mutex::new(HashMap::new()));
+        let l4 = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+        let r4 = pool
+            .invoke(WarmInvokeRequest {
+                ext_id: "test-warm-ext",
+                script: script_v2,
+                manifest: test_manifest(),
+                effective_config: cfg_b,
+                method: "ping".to_string(),
+                args: vec![json!("4")],
+                env: test_env("test-warm-ext", s4, l4),
+            })
+            .await
+            .expect("script changed call");
+        assert_eq!(r4, json!({ "initCount": 11, "tag": "B", "prev": "" }));
+    }
+
+    #[tokio::test]
+    async fn warm_pool_recovers_after_js_error_and_eviction() {
+        let pool = WarmExtensionPool::new();
+        let script = r#"
+            var calls = 0;
+            registerExtension({
+                initialize: function() {},
+                maybeFail: function(shouldFail) {
+                    calls += 1;
+                    if (shouldFail) { throw new Error("boom"); }
+                    return calls;
+                }
+            });
+        "#;
+        let s = Arc::new(Mutex::new(HashMap::new()));
+        let l = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+        let err = pool
+            .invoke(WarmInvokeRequest {
+                ext_id: "test-warm-ext",
+                script: script.to_string(),
+                manifest: test_manifest(),
+                effective_config: HashMap::new(),
+                method: "maybeFail".to_string(),
+                args: vec![json!(true)],
+                env: test_env("test-warm-ext", s.clone(), l.clone()),
+            })
+            .await;
+        assert!(err.is_err());
+
+        let ok = pool
+            .invoke(WarmInvokeRequest {
+                ext_id: "test-warm-ext",
+                script: script.to_string(),
+                manifest: test_manifest(),
+                effective_config: HashMap::new(),
+                method: "maybeFail".to_string(),
+                args: vec![json!(false)],
+                env: test_env("test-warm-ext", s.clone(), l.clone()),
+            })
+            .await
+            .expect("subsequent call succeeds");
+        assert_eq!(ok, json!(1));
+
+        pool.evict("test-warm-ext");
+        let after_evict = pool
+            .invoke(WarmInvokeRequest {
+                ext_id: "test-warm-ext",
+                script: script.to_string(),
+                manifest: test_manifest(),
+                effective_config: HashMap::new(),
+                method: "maybeFail".to_string(),
+                args: vec![json!(false)],
+                env: test_env("test-warm-ext", s, l),
+            })
+            .await
+            .expect("post-evict call succeeds");
+        assert_eq!(after_evict, json!(1));
+    }
 }

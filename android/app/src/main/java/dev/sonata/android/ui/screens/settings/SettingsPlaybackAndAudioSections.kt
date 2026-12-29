@@ -543,10 +543,15 @@ internal fun DownloadsCategoryContent(
         secondaryText = secondaryText,
     ) {
         if (search.matches("Storage", "Depolama", "Хранилище", "Location", "Internal", "External", "Folder")) {
+            val locationSubtitle = if (settings.downloadStorageLocation == dev.sonata.android.data.DownloadStorageLocation.EXTERNAL) {
+                settings.downloadFolderRelativePath.ifBlank { "Music/Sonata" }
+            } else {
+                downloadStorageDetail(settings.downloadStorageLocation, strings)
+            }
             SettingsRow(
                 icon = SonataIcons.Folder,
                 title = strings.downloadLocation,
-                subtitle = downloadStorageDetail(settings.downloadStorageLocation, strings),
+                subtitle = locationSubtitle,
                 value = downloadStorageShortLabel(settings.downloadStorageLocation, strings),
                 primaryText = primaryText,
                 secondaryText = secondaryText,
@@ -875,7 +880,7 @@ internal fun PlaybackCategoryContent(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(dividerColor.copy(alpha = 0.45f))
-                                .border(1.dp, dividerColor, RoundedCornerShape(10.dp))
+                                .border(0.5.dp, dividerColor, RoundedCornerShape(10.dp))
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                         ) {
                             if (draftPresetName.isEmpty()) {

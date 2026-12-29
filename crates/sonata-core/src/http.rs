@@ -19,13 +19,23 @@ fn android_root_certs() -> &'static [reqwest::Certificate] {
 pub const SONATA_BROWSER_USER_AGENT: &str =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
 
-/// Returns a `reqwest::ClientBuilder` using compiled Mozilla root CAs on Android and the
-/// OS trust store on non-Android targets.
+/// Returns a `reqwest::ClientBuilder` enforcing TLS 1.2+/1.3, TCP_NODELAY, HTTP/2 keep-alive,
+/// and compiled Mozilla root CAs on Android (or the OS trust store on non-Android targets).
 pub fn http_client_builder() -> reqwest::ClientBuilder {
-    let builder = reqwest::Client::builder();
+    let builder = reqwest::Client::builder()
+        .min_tls_version(reqwest::tls::Version::TLS_1_2)
+        .tcp_nodelay(true)
+        .http2_keep_alive_interval(Some(Duration::from_secs(30)))
+        .http2_keep_alive_timeout(Duration::from_secs(10))
+        .http2_keep_alive_while_idle(true);
     #[cfg(target_os = "android")]
     let builder = builder.tls_certs_only(android_root_certs().iter().cloned());
     builder
+}
+
+/// Returns an HTTPS-only `reqwest::ClientBuilder` hardened for public API endpoints.
+pub fn https_client_builder() -> reqwest::ClientBuilder {
+    http_client_builder().https_only(true)
 }
 
 use std::collections::HashMap;
@@ -124,6 +134,7 @@ mod tests {
     #[test]
     fn http_client_builder_constructs_cleanly() {
         assert!(http_client_builder().build().is_ok());
+        assert!(https_client_builder().build().is_ok());
         #[cfg(target_os = "android")]
         assert!(android_root_certs().len() > 100);
     }

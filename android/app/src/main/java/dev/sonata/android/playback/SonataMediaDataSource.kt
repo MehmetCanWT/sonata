@@ -44,7 +44,7 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-import okhttp3.ConnectionPool
+import dev.sonata.android.data.SonataHttpClient
 import okhttp3.OkHttpClient
 import kotlin.math.pow
 
@@ -194,13 +194,12 @@ internal object MediaPipelineStore {
     private const val MAX_HTTP_FACTORIES_BY_UA = 16
 
     private val sharedOkHttpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(false)
-            .build()
+        SonataHttpClient.derived(httpsOnly = false) {
+            connectTimeout(8, TimeUnit.SECONDS)
+            readTimeout(15, TimeUnit.SECONDS)
+            followRedirects(true)
+            followSslRedirects(false)
+        }
     }
 
     private val contentBytesLock = Any()

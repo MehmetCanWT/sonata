@@ -69,8 +69,9 @@ impl UiEffects {
         self.manager.is_running()
     }
 
-    /// Detects UI state changes, queues corresponding region-scoped effects, and renders them into `buf`.
-    pub(crate) fn sync_and_render(&mut self, ctx: &FxFrameContext<'_>, buf: &mut Buffer) {
+    /// Detects UI state changes and queues region-scoped effects, returning the elapsed frame
+    /// duration when at least one effect should be rendered this frame.
+    pub(crate) fn prepare_frame(&mut self, ctx: &FxFrameContext<'_>) -> Option<FxDuration> {
         let now = Instant::now();
         let elapsed_ms = now
             .saturating_duration_since(self.last_frame)
@@ -87,15 +88,25 @@ impl UiEffects {
             if self.manager.is_running() {
                 self.manager = EffectManager::default();
             }
-            return;
+            return None;
         }
 
         self.sync_triggers(ctx);
-        self.process_with_elapsed(
-            FxDuration::from_millis(elapsed_ms.max(1)),
-            ctx.screen_area,
-            buf,
-        );
+        if self.manager.is_running() {
+            Some(FxDuration::from_millis(elapsed_ms.max(1)))
+        } else {
+            None
+        }
+    }
+
+    /// Renders prepared active effects into `buf`.
+    pub(crate) fn render_prepared(
+        &mut self,
+        elapsed: FxDuration,
+        screen_area: Rect,
+        buf: &mut Buffer,
+    ) {
+        self.process_with_elapsed(elapsed, screen_area, buf);
     }
 
     fn sync_triggers(&mut self, ctx: &FxFrameContext<'_>) {

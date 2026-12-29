@@ -236,7 +236,7 @@ class Faz4EcosystemTest {
     }
 
     @Test
-    fun `auto browser exposes browseable root categories, playlist drilldown, getItem, and search`() {
+    fun `auto browser exposes browseable root categories, playlist drilldown, getItem, and search`() = runTest {
         val liked = listOf(sampleTrack("liked_1", "Midnight Echo", "Luna"))
         val playlists = listOf(
             AndroidPlaylist("personal:p1", "Lossless Mix", null, isOwned = true),
@@ -337,8 +337,8 @@ class Faz4EcosystemTest {
         assertEquals(EnglishEcosystemStrings, en)
         assertEquals(TurkishEcosystemStrings, tr)
         assertEquals(RussianEcosystemStrings, ru)
-        assertEquals(tr, ecosystemStrings(AppLanguage.SYSTEM, Locale("tr", "TR")))
-        assertEquals(ru, ecosystemStrings(AppLanguage.SYSTEM, Locale("ru", "RU")))
+        assertEquals(tr, ecosystemStrings(AppLanguage.SYSTEM, Locale.forLanguageTag("tr-TR")))
+        assertEquals(ru, ecosystemStrings(AppLanguage.SYSTEM, Locale.forLanguageTag("ru-RU")))
         assertEquals(en, ecosystemStrings(AppLanguage.SYSTEM, Locale.US))
 
         assertEquals("Liked Music", en.autoLikedMusic)

@@ -165,7 +165,10 @@ pub(super) fn render_listening_stats(
                 Span::styled(
                     format!(" [{lbl}] "),
                     Style::default()
-                        .fg(app.theme.highlight_fg)
+                        .fg(crate::theme_tui::contrast_fg_on(
+                            app.theme.accent,
+                            app.theme.bg,
+                        ))
                         .bg(app.theme.accent)
                         .add_modifier(Modifier::BOLD),
                 )

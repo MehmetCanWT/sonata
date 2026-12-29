@@ -1,7 +1,7 @@
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Context, SharedString, div};
+use gpui::{AnyElement, App, Context, PathPromptOptions, SharedString, div};
 use i18n::t;
-use music::features::{Keeps, PlainDownloads};
+use music::features::Keeps;
 use state::{Network, Shelf, Sonata};
 use ui::{ActiveTheme as _, Button, Label, Switch};
 
@@ -31,11 +31,8 @@ impl SettingsView {
             }
         }
         cache.push(Slot::CacheUsage);
-        let mut downloads = vec![Slot::OfflineMode];
-        if session.downloads() && features.has::<PlainDownloads>() {
-            downloads.push(Slot::OpenDownloads);
-        }
-        downloads.push(Slot::DownloadsUsage);
+        let mut downloads = vec![Slot::OfflineMode, Slot::OpenDownloads, Slot::DownloadsUsage];
+        downloads.retain(|slot| *slot != Slot::OpenDownloads || session.downloads() || !self.playback.read(cx).vault().downloads_root().as_os_str().is_empty());
         vec![
             Group::new("settings-group-cache").rows(cache),
             Group::new("settings-group-downloads").rows(downloads),
@@ -82,8 +79,8 @@ impl SettingsView {
         .into_any_element()
     }
 
-    /// The row that opens the folder the active provider's downloads are saved in as plain
-    /// audio files. The folder is made when nothing was downloaded yet.
+    /// The row that shows the active downloads folder with buttons to open it or pick a new
+    /// folder. Always visible across providers so the download location can be configured.
     pub(super) fn open_downloads_row(&self, cx: &mut Context<Self>) -> AnyElement {
         // every account of a provider keeps its downloads in the provider's own folder
         let provider = self
@@ -92,21 +89,79 @@ impl SettingsView {
             .provider_slug()
             .map(music::credentials::kind);
         let vault = self.playback.read(cx).vault().clone();
+        let current_root = vault.downloads_root();
+        let current_label = current_root.to_string_lossy().into_owned();
+        let theme = *cx.theme();
 
-        Button::new("open-downloads")
-            .label(t!("settings-downloads-open"))
-            .outward(cx)
-            .disabled(provider.is_none())
-            .on_click(move |_, _, _| {
-                let Some(provider) = provider else { return };
-                let opened = vault
-                    .downloads_of(provider)
-                    .and_then(|folder| open::that_detached(folder).map_err(Into::into));
-                if let Err(error) = opened {
-                    log::warn!("settings: cannot open the {provider} downloads: {error:#}");
-                }
-            })
-            .into_any_element()
+        let open_vault = vault.clone();
+        let choose_vault = vault;
+        let control = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .max_w(gpui::px(220.))
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_size(theme.text(ui::Text::Small))
+                    .text_color(theme.muted_foreground)
+                    .child(current_label),
+            )
+            .child(
+                Button::new("open-downloads")
+                    .label(t!("settings-downloads-open"))
+                    .outward(cx)
+                    .on_click(move |_, _, _| {
+                        let target = match provider {
+                            Some(provider) => open_vault.downloads_of(provider),
+                            None => Ok(open_vault.downloads_root()),
+                        };
+                        let opened = target
+                            .and_then(|folder| open::that_detached(folder).map_err(Into::into));
+                        if let Err(error) = opened {
+                            log::warn!("settings: cannot open downloads folder: {error:#}");
+                        }
+                    }),
+            )
+            .child(
+                Button::new("choose-download-folder")
+                    .label("Choose folder")
+                    .small()
+                    .outline()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let receiver = cx.prompt_for_paths(PathPromptOptions {
+                            files: false,
+                            directories: true,
+                            multiple: false,
+                            prompt: None,
+                        });
+                        let vault = choose_vault.clone();
+                        let playback = this.playback.clone();
+                        cx.spawn(async move |this, cx| {
+                            if let Ok(Ok(Some(paths))) = receiver.await
+                                && let Some(path) = paths.into_iter().next()
+                            {
+                                match vault.set_downloads_root(path) {
+                                    Ok(()) => {
+                                        this.update(cx, |_, cx| {
+                                            playback.update(cx, |pb, cx| pb.measure_storage(cx));
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                    }
+                                    Err(error) => {
+                                        log::warn!(
+                                            "settings: cannot change the downloads folder: {error:#}"
+                                        );
+                                    }
+                                }
+                            }
+                        })
+                        .detach();
+                    })),
+            );
+        Row::new(t!("settings-downloads-open"), control).into_any_element()
     }
 
     /// What the downloads take on disk, with a button that removes them all once confirmed.

@@ -79,7 +79,8 @@ impl Cipher {
 /// encrypted, and whatever is left at the end of the track is appended as it is. Stripes count
 /// from the start of the file, so a body fed a download that starts part way has to know where.
 pub struct Striped {
-    cipher: Cipher,
+    /// `None` when the incoming bytes are already decrypted (a plain download).
+    cipher: Option<Cipher>,
     /// The tail of the last chunk, short of a whole block.
     pending: Vec<u8>,
     /// The index in the file of the next whole block, which is what decides an encrypted
@@ -92,6 +93,15 @@ impl Striped {
         Self::at(key, 0)
     }
 
+    /// A passthrough body for bytes that are already decrypted (such as a plain download).
+    pub fn plain() -> Self {
+        Self {
+            cipher: None,
+            pending: Vec::new(),
+            blocks: 0,
+        }
+    }
+
     /// A body for a download that starts at byte `start` of the file. The byte has to fall on a
     /// block boundary, since a block is only decrypted whole.
     pub fn at(key: &Secret, start: u64) -> Self {
@@ -100,21 +110,54 @@ impl Striped {
             "a striped download starts on a block boundary"
         );
         Self {
-            cipher: Cipher::new(key),
+            cipher: Some(Cipher::new(key)),
             pending: Vec::with_capacity(2 * BLOCK),
             blocks: start / BLOCK as u64,
         }
     }
 }
 
+/// Decrypts a `BF_CBC_STRIPE` stream from `reader` into `writer` using a bounded buffer.
+pub fn decrypt_reader(
+    key: &Secret,
+    reader: &mut dyn std::io::Read,
+    writer: &mut dyn std::io::Write,
+) -> Result<()> {
+    use sound::stream::Body as _;
+    let mut body = Striped::new(key);
+    let mut input = vec![0u8; 64 * 1024];
+    let mut output = Vec::with_capacity(64 * 1024 + BLOCK);
+    loop {
+        let read = reader.read(&mut input)?;
+        if read == 0 {
+            break;
+        }
+        output.clear();
+        body.feed(&input[..read], &mut output);
+        if !output.is_empty() {
+            writer.write_all(&output)?;
+        }
+    }
+    output.clear();
+    body.flush(&mut output);
+    if !output.is_empty() {
+        writer.write_all(&output)?;
+    }
+    Ok(())
+}
+
 impl sound::stream::Body for Striped {
     /// Decrypts every whole block in place where it sits in `pending`, then moves them out in
     /// one go, so a chunk costs no buffer of its own however many blocks it holds.
     fn feed(&mut self, chunk: &[u8], out: &mut Vec<u8>) {
+        let Some(cipher) = &self.cipher else {
+            out.extend_from_slice(chunk);
+            return;
+        };
         self.pending.extend_from_slice(chunk);
         let whole = self.pending.len() - self.pending.len() % BLOCK;
         for block in self.pending[..whole].as_chunks_mut::<BLOCK>().0 {
-            self.cipher.decrypt_block(block, self.blocks);
+            cipher.decrypt_block(block, self.blocks);
             self.blocks += 1;
         }
         out.extend_from_slice(&self.pending[..whole]);
@@ -122,13 +165,16 @@ impl sound::stream::Body for Striped {
     }
 
     fn flush(&mut self, out: &mut Vec<u8>) {
+        if self.cipher.is_none() {
+            return;
+        }
         // The tail is a partial block, and partial blocks are never encrypted.
         out.extend_from_slice(&self.pending);
         self.pending.clear();
     }
 
     fn confidential(&self) -> bool {
-        true
+        self.cipher.is_some()
     }
 }
 
@@ -300,5 +346,19 @@ mod tests {
                 "from block {block}"
             );
         }
+    }
+
+    #[test]
+    fn decrypt_reader_and_plain_body_match() {
+        let plain = plain();
+        let file = striped(&plain);
+        let mut cursor = std::io::Cursor::new(&file);
+        let mut out = Vec::new();
+        decrypt_reader(&KEY, &mut cursor, &mut out).unwrap();
+        assert_eq!(out, plain);
+
+        let body = Striped::plain();
+        assert!(!body.confidential());
+        assert_eq!(decrypt(body, &plain), plain);
     }
 }

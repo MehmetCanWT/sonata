@@ -9,7 +9,6 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -61,7 +60,9 @@ import coil3.request.crossfade
 import coil3.size.Precision
 import coil3.toBitmap
 import dev.sonata.android.LocalReduceAnimation
+import dev.sonata.android.ui.theme.BasicPalette
 import dev.sonata.android.ui.theme.LocalLunariaColors
+import dev.sonata.android.ui.theme.SonataMotion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
@@ -146,20 +147,19 @@ private data class ArtworkSeed(
 
 private val artworkSeedCache = LruCache<String, ArtworkSeed>(128)
 private const val PALETTE_SOURCE_PX = 128
-private const val PALETTE_FADE_MS = 260
 
 private val DefaultFallbackColors = listOf(
-    Color(0xFF1C1C1E),
-    Color(0xFF2C2C2E),
-    Color(0xFF0D0D0F),
-    Color(0xFF141416),
+    BasicPalette.DarkSurface,
+    BasicPalette.DarkSurfaceElevated,
+    BasicPalette.DarkLowest,
+    BasicPalette.LuminousCyanContainer,
 )
 
 private val BasicFallbackColors = listOf(
-    Color(0xFF1C1C1E),
-    Color(0xFF2C2C2E),
-    Color(0xFF0D0D0F),
-    Color(0xFF141416),
+    BasicPalette.DarkSurface,
+    BasicPalette.DarkSurfaceElevated,
+    BasicPalette.DarkLowest,
+    BasicPalette.LuminousCyanContainer,
 )
 
 @Composable
@@ -209,7 +209,7 @@ fun rememberArtworkPalette(
         return target
     }
 
-    val spec: AnimationSpec<Color> = tween(PALETTE_FADE_MS)
+    val spec: AnimationSpec<Color> = SonataMotion.ambientSpec(reduceMotion = reduceAnimation)
     return ArtworkPalette(
         background = animateColorAsState(target.background, spec, label = "artBg").value,
         wash = animateColorAsState(target.wash, spec, label = "artWash").value,
@@ -384,8 +384,8 @@ private val MeshSmoothAlphaSteps = FloatArray(FADE_CURVE_STOPS + 1) { i ->
 }
 private val MeshReadabilityScrim = Brush.verticalGradient(
     colors = listOf(
-        Color(0xFF0A0A0E).copy(alpha = 0.28f),
-        Color(0xFF0A0A0E).copy(alpha = 0.54f),
+        BasicPalette.DarkBackground.copy(alpha = 0.28f),
+        BasicPalette.DarkBackground.copy(alpha = 0.54f),
     ),
 )
 
@@ -433,7 +433,10 @@ fun MeshGradientBackground(
         c3State = rememberUpdatedState(tuned[3])
         baseColorState = rememberUpdatedState(dimmedBase)
     } else {
-        val colorSpec: AnimationSpec<Color> = tween(colorFadeMillis)
+        val colorSpec: AnimationSpec<Color> = tween(
+            durationMillis = colorFadeMillis,
+            easing = SonataMotion.SignatureEasing,
+        )
         c0State = animateColorAsState(tuned[0], colorSpec, label = "meshColor0")
         c1State = animateColorAsState(tuned[1], colorSpec, label = "meshColor1")
         c2State = animateColorAsState(tuned[2], colorSpec, label = "meshColor2")
@@ -454,7 +457,7 @@ fun MeshGradientBackground(
             }
             else -> phase.animateTo(
                 targetValue = phase.value + MeshDriftRadians,
-                animationSpec = tween(8_000, easing = FastOutSlowInEasing),
+                animationSpec = tween(8_000, easing = SonataMotion.SignatureEasing),
             )
         }
     }
@@ -523,11 +526,11 @@ fun MeshGradientBackground(
 
 
 private val FullArtworkBlurCache = LruCache<String, ImageBitmap>(8)
-private val FullArtworkBackdropFallback = Color(0xFF121212)
+private val FullArtworkBackdropFallback = BasicPalette.DarkBackground
 private val FullArtworkScrim = Brush.verticalGradient(
-    0f to Color(0xFF0A0A0E).copy(alpha = 0.44f),
-    0.55f to Color(0xFF0A0A0E).copy(alpha = 0.54f),
-    1f to Color(0xFF0A0A0E).copy(alpha = 0.68f),
+    0f to BasicPalette.DarkBackground.copy(alpha = 0.44f),
+    0.55f to BasicPalette.DarkBackground.copy(alpha = 0.54f),
+    1f to BasicPalette.DarkBackground.copy(alpha = 0.68f),
 )
 
 @Composable
@@ -566,6 +569,7 @@ fun FullArtworkBlurBackdrop(
     image: ImageBitmap?,
     modifier: Modifier = Modifier,
 ) {
+    val reduceAnimation = LocalReduceAnimation.current
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -573,7 +577,7 @@ fun FullArtworkBlurBackdrop(
     ) {
         Crossfade(
             targetState = image,
-            animationSpec = tween(320, easing = FastOutSlowInEasing),
+            animationSpec = SonataMotion.ambientSpec(reduceMotion = reduceAnimation),
             label = "fullArtworkBlurBackdrop",
         ) { bitmap ->
             if (bitmap != null) {

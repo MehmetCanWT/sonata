@@ -69,12 +69,12 @@ sealed interface DiscordRpcStatus {
 }
 
 /**
- * Discord User Gateway v9 Rich Presence client for Sonata built on OkHttp WebSockets.
+ * Discord User Gateway v10 Rich Presence client for Sonata built on OkHttp WebSockets.
  *
- * Connects to `wss://gateway.discord.gg/?v=9&encoding=json`, authenticates via `IDENTIFY`
+ * Connects to `wss://gateway.discord.gg/?v=10&encoding=json`, authenticates via `IDENTIFY`
  * (op 2) with unified Android Chrome Web client properties, maintains `HEARTBEAT` (op 1) with jitter,
  * supports `RESUME` (op 6) and exponential backoff reconnects on drops, proxies external
- * track artwork through `/api/v9/applications/{id}/external-assets` with per-URL caching
+ * track artwork through `/api/v10/applications/{id}/external-assets` with per-URL caching
  * and failure cooldowns, and sends throttled `SET_PRESENCE` (op 3) updates for active playback.
  */
 class DiscordRpcClient(
@@ -108,6 +108,7 @@ class DiscordRpcClient(
     private var presenceStatus: String = DEFAULT_PRESENCE_STATUS
     private var heartbeatAcked: Boolean = true
     private var reconnectAttempts: Int = 0
+    private var lastCloseLogKey: String? = null
     private var authRejected: Boolean = false
     private var isReady: Boolean = false
     private var disposed: Boolean = false
@@ -168,6 +169,7 @@ class DiscordRpcClient(
                 authRejected = false
                 refreshAttemptedForCurrentToken = false
                 reconnectAttempts = 0
+                lastCloseLogKey = null
             }
 
             if (normalizedToken == null || !resolvedConfig.enabled) {
@@ -792,6 +794,7 @@ class DiscordRpcClient(
                                 presenceStatus = resolvedStatus
                                 isReady = true
                                 reconnectAttempts = 0
+                                lastCloseLogKey = null
                                 _status.value = DiscordRpcStatus.Connected(displayName)
                             }
                             Log.i(TAG, "Discord gateway READY: user=${displayName.orEmpty()}")
@@ -805,6 +808,7 @@ class DiscordRpcClient(
                                 lastDisconnectedAtMs = 0L
                                 isReady = true
                                 reconnectAttempts = 0
+                                lastCloseLogKey = null
                                 displayName = connectedUsername
                                 _status.value = DiscordRpcStatus.Connected(displayName)
                             }
@@ -907,7 +911,13 @@ class DiscordRpcClient(
                 }
                 if (code != CLOSE_NORMAL && !disposed) {
                     val safeReason = DiscordApplication.redactSensitiveText(reason, activeToken)
-                    Log.w(TAG, "Discord gateway closed: code=$code http=$httpCode reason=$safeReason")
+                    val logKey = "$code:$httpCode:$safeReason"
+                    if (logKey != lastCloseLogKey) {
+                        lastCloseLogKey = logKey
+                        Log.w(TAG, "Discord gateway closed: code=$code http=$httpCode reason=$safeReason")
+                    } else {
+                        Log.d(TAG, "Discord gateway closed (repeated): code=$code http=$httpCode reason=$safeReason")
+                    }
                 }
                 if (disposed || !config.enabled || token != activeToken) {
                     if (!authRejected) {
@@ -974,11 +984,11 @@ class DiscordRpcClient(
         private const val DEFAULT_HEARTBEAT_INTERVAL_MS = 41_250L
         private const val MIN_HEARTBEAT_INTERVAL_MS = 5_000L
         private const val BASE_RECONNECT_DELAY_MS = 1_500L
-        private const val MAX_RECONNECT_DELAY_MS = 30_000L
+        private const val MAX_RECONNECT_DELAY_MS = 120_000L
         private const val RATE_LIMITED_MIN_DELAY_MS = 15_000L
         private const val SESSION_MAX_AGE_MS = 5 * 60_000L
         internal const val PRESENCE_MIN_INTERVAL_MS = 4_000L
-        private const val MAX_BACKOFF_SHIFT = 5
+        private const val MAX_BACKOFF_SHIFT = 7
         private const val MAX_CACHED_ASSETS = 200
         private const val ASSET_FAILURE_COOLDOWN_MS = 60_000L
 
@@ -997,12 +1007,12 @@ class DiscordRpcClient(
             return minIntervalMs - elapsed
         }
 
-        fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(0, TimeUnit.MILLISECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
-            .pingInterval(25, TimeUnit.SECONDS)
-            .build()
+        fun defaultOkHttpClient(): OkHttpClient = dev.sonata.android.data.SonataHttpClient.derived(httpsOnly = true) {
+            connectTimeout(15, TimeUnit.SECONDS)
+            readTimeout(0, TimeUnit.MILLISECONDS)
+            writeTimeout(15, TimeUnit.SECONDS)
+            pingInterval(25, TimeUnit.SECONDS)
+        }
 
         internal fun resolveDirectDiscordAsset(rawUrl: String): String? {
             val trimmed = rawUrl.trim()

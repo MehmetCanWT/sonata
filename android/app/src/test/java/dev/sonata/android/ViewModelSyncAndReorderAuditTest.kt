@@ -55,7 +55,7 @@ class ViewModelSyncAndReorderAuditTest {
         val job = launch {
             try {
                 started.complete(Unit)
-                runSuspendCatching { neverCompleting.await() }.getOrNull()
+                assertNull(runSuspendCatching { neverCompleting.await() }.getOrNull())
             } catch (_: CancellationException) {
                 cancelled = true
             }

@@ -4,7 +4,13 @@
 //! 2. **Built-in Palettes**: `tui` holds the built-in terminal themes.
 //! 3. **Loaders**: `load_for_tui` and `from_toml_str` resolve built-in and custom TOML themes.
 
+mod system;
 mod tui;
+
+pub(crate) use system::{
+    cached_terminal_palette, init_terminal_palette, quick_system_theme_fingerprint,
+    resolve_system_theme, SystemThemeSource, SYSTEM_THEME_NAME,
+};
 
 use serde::Deserialize;
 use std::fs;
@@ -129,6 +135,7 @@ impl Theme {
         vec![
             Self::sonata_obsidian(),
             Self::sonata_daylight(),
+            Self::system(),
             Self::catppuccin_mocha(),
             Self::ghostty_dark(),
             Self::tokyo_night(),
@@ -136,6 +143,10 @@ impl Theme {
             Self::rose_pine(),
             Self::nord(),
         ]
+    }
+
+    pub(crate) fn system() -> Self {
+        system::resolve_system_theme(system::cached_terminal_palette()).theme
     }
 
     pub(crate) fn with_transparency(&self, transparent: bool) -> Self {
@@ -275,8 +286,9 @@ mod tests {
             .collect();
         assert_eq!(tui_names[0], "Sonata Obsidian");
         assert_eq!(tui_names[1], "Sonata Daylight");
+        assert!(tui_names.contains(&"System".to_string()));
         assert!(tui_names.contains(&"Catppuccin Mocha".to_string()));
         assert!(tui_names.contains(&"Tokyo Night".to_string()));
-        assert_eq!(tui_names.len(), 8);
+        assert_eq!(tui_names.len(), 9);
     }
 }

@@ -12,7 +12,7 @@ exclude = [
 default-members = ["crates/sonata-tui"]
 
 [workspace.package]
-version = "1.2.4"
+version = "1.2.5"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/MehmetCanWT/sonata"
@@ -24,6 +24,7 @@ boa_engine = { version = "0.22", default-features = false, features = ["jsvalue-
 crossterm = "0.29"
 dirs = "7.0.0"
 flate2 = "1"
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 getrandom = "0.4.4"
 hmac = "0.12"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
@@ -34,7 +35,7 @@ ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "
 ratatui = "0.30"
 ratatui-image = { version = "12.0.0", default-features = false, features = ["crossterm"] }
 regex = "1"
-reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "form", "rustls", "cookies", "gzip"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "form", "rustls", "cookies", "gzip", "brotli", "deflate", "http2"] }
 roxmltree = "0.21"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
@@ -44,6 +45,7 @@ sha2 = "0.10"
 tachyonfx = { version = "0.25.3", default-features = false, features = ["std"] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net", "fs"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 toml = "1.2.3"
 tracing = "0.1"
@@ -65,6 +67,13 @@ undocumented_unsafe_blocks = "deny"
 [profile.release]
 lto = "thin"
 codegen-units = 8
+strip = true
+opt-level = 3
+
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
 strip = true
 opt-level = 3
 

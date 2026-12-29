@@ -63,6 +63,7 @@ fn load_mix_model_hints(
     cache_db: Option<&CacheDb>,
     stats_db: &StatsDb,
     candidates: &[Track],
+    clap_enabled: bool,
 ) -> MixModelHints {
     let Some(cache) = cache_db else {
         return MixModelHints::default();
@@ -97,20 +98,22 @@ fn load_mix_model_hints(
 
     let mut clap_by_id = HashMap::new();
     let mut clap_by_key = HashMap::new();
-    if let Ok(rows) = cache.list_clap_embeddings(4_000) {
-        let id_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
-        let key_set: HashSet<&str> = canonical_keys.iter().map(String::as_str).collect();
-        for row in rows {
-            let ana = ClapAnalysis {
-                model_version: row.model_version,
-                embedding: decode_embedding_fp16(&row.embedding_fp16),
-                top_anchors: row.anchor_scores,
-            };
-            if id_set.contains(row.track_id.as_str()) {
-                clap_by_id.insert(row.track_id.clone(), ana.clone());
-            }
-            if !row.canonical_key.is_empty() && key_set.contains(row.canonical_key.as_str()) {
-                clap_by_key.entry(row.canonical_key).or_insert(ana);
+    if clap_enabled {
+        if let Ok(rows) = cache.list_clap_embeddings(4_000) {
+            let id_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
+            let key_set: HashSet<&str> = canonical_keys.iter().map(String::as_str).collect();
+            for row in rows {
+                let ana = ClapAnalysis {
+                    model_version: row.model_version,
+                    embedding: decode_embedding_fp16(&row.embedding_fp16),
+                    top_anchors: row.anchor_scores,
+                };
+                if id_set.contains(row.track_id.as_str()) {
+                    clap_by_id.insert(row.track_id.clone(), ana.clone());
+                }
+                if !row.canonical_key.is_empty() && key_set.contains(row.canonical_key.as_str()) {
+                    clap_by_key.entry(row.canonical_key).or_insert(ana);
+                }
             }
         }
     }
@@ -142,7 +145,7 @@ fn prepare_mix_input(
     if let Ok(keys) = stats_db.list_disliked_keys() {
         req.disliked_track_ids.extend(keys);
     }
-    let hints = load_mix_model_hints(cache_db, stats_db, &req.candidates);
+    let hints = load_mix_model_hints(cache_db, stats_db, &req.candidates, req.clap_enabled);
     let cover_url_by_track_id = cache_db
         .map(|db| db.get_track_covers_map())
         .unwrap_or_default();

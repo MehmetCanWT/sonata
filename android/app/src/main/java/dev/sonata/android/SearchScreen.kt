@@ -850,7 +850,7 @@ internal fun SearchRecentSquareCard(
                 .aspectRatio(1f)
                 .clip(artShape)
                 .background(tokens.eclipseCard)
-                .border(0.75.dp, tokens.cardStroke, artShape),
+                .border(0.5.dp, tokens.cardStroke.copy(alpha = 0.65f), artShape),
             contentAlignment = Alignment.Center,
         ) {
             if (artReq != null) {
@@ -936,7 +936,7 @@ internal fun SearchSamplePortraitCard(
             .onGloballyPositioned { cardBounds.coordinates = it }
             .clip(cardShape)
             .background(LocalLunariaColors.current.eclipseCard)
-            .border(0.75.dp, LocalLunariaColors.current.cardStroke, cardShape)
+            .border(0.5.dp, LocalLunariaColors.current.cardStroke.copy(alpha = 0.65f), cardShape)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = {
@@ -1187,9 +1187,9 @@ private fun SearchArtistCircleCard(
                 .clip(CircleShape)
                 .background(tokens.eclipseCard)
                 .border(
-                    width = 1.dp,
+                    width = if (tokens.isCrimsonReliquary) 1.dp else 0.5.dp,
                     color = if (tokens.isCrimsonReliquary) tokens.petalLavender.copy(alpha = 0.45f)
-                    else tokens.cardStroke,
+                    else tokens.cardStroke.copy(alpha = 0.65f),
                     shape = CircleShape,
                 ),
             contentAlignment = Alignment.Center,
@@ -1266,7 +1266,7 @@ private fun SearchCollectionSquareCard(
                 .aspectRatio(1f)
                 .clip(artShape)
                 .background(tokens.eclipseCard)
-                .border(0.75.dp, tokens.cardStroke, artShape),
+                .border(0.5.dp, tokens.cardStroke.copy(alpha = 0.65f), artShape),
             contentAlignment = Alignment.Center,
         ) {
             if (request != null) {

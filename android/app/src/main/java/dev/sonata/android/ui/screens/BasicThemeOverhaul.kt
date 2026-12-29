@@ -197,12 +197,12 @@ fun SonataQuickResumeBentoGrid(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = PAGE_GUTTER),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         rows.forEach { rowItems ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 rowItems.forEach { track ->
                     val isCurrent = activeTrackId != null && track.id == activeTrackId
@@ -220,7 +220,7 @@ fun SonataQuickResumeBentoGrid(
                             .then(
                                 if (isCurrent) {
                                     Modifier.shadow(
-                                        elevation = 6.dp,
+                                        elevation = 8.dp,
                                         shape = tileShape,
                                         spotColor = tokens.activeGlowColor,
                                         ambientColor = tokens.activeGlowColor,
@@ -238,11 +238,17 @@ fun SonataQuickResumeBentoGrid(
                                 },
                             )
                             .border(
-                                width = if (isCurrent) 1.5.dp else 0.5.dp,
-                                color = if (isCurrent) {
-                                    tokens.petalLavender
+                                width = if (isCurrent) 1.dp else 0.5.dp,
+                                brush = if (isCurrent) {
+                                    Brush.linearGradient(
+                                        0f to tokens.petalLavender,
+                                        1f to tokens.petalLavender.copy(alpha = 0.45f),
+                                    )
                                 } else {
-                                    tokens.cardStroke.copy(alpha = 0.55f)
+                                    Brush.linearGradient(
+                                        0f to tokens.glassRimTopLeft.copy(alpha = if (tokens.isDark) 0.16f else 0.35f),
+                                        1f to tokens.cardStroke.copy(alpha = 0.45f),
+                                    )
                                 },
                                 shape = tileShape,
                             )
@@ -335,7 +341,7 @@ fun BasicMoodSleeveCard(
         modifier = modifier
             .clip(BasicMoodCardShape)
             .background(tone.stripe)
-            .border(0.75.dp, Color.White.copy(alpha = 0.14f), BasicMoodCardShape)
+            .border(0.5.dp, Color.White.copy(alpha = 0.18f), BasicMoodCardShape)
             .clickable(onClick = onClick),
     ) {
         if (artworkDrawableRes != null) {
@@ -875,11 +881,11 @@ fun BasicDetailHeroHeader(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(topInset + 44.dp)
+                        .height(topInset + 48.dp)
                         .align(Alignment.TopCenter)
                         .background(
                             dev.sonata.android.ui.smoothScrimBrush(
-                                from = Color.Black.copy(alpha = 0.45f),
+                                from = Color.Black.copy(alpha = 0.54f),
                                 to = Color.Black.copy(alpha = 0f),
                             ),
                         ),
@@ -1001,7 +1007,7 @@ fun BasicDetailHeroHeader(
             val haptics = LocalHapticFeedback.current
             val buttonHeight = 50.dp
             val iconButtonSize = BasicReleaseSideButton
-            val shuffleInactiveTint = if (tokens.isDark) Color(0xFFA0A0A8) else Color(0xFF6C6C76)
+            val shuffleInactiveTint = secondaryText
             val shuffleActiveBg = if (tokens.isDark) Color.White.copy(alpha = 0.12f) else Color.Black
             val shuffleActiveBorder = if (tokens.isDark) Color.White.copy(alpha = 0.36f) else Color.Black
             Row(
@@ -1040,7 +1046,7 @@ fun BasicDetailHeroHeader(
                             if (isShuffleEnabled) {
                                 Modifier.border(0.85.dp, shuffleActiveBorder, CircleShape)
                             } else {
-                                Modifier.border(0.75.dp, tokens.cardStroke, CircleShape)
+                                Modifier.border(0.5.dp, tokens.cardStroke.copy(alpha = 0.65f), CircleShape)
                             },
                         )
                         .clickable {
@@ -1103,8 +1109,8 @@ fun BasicDetailHeroHeader(
                             .clip(CircleShape)
                             .background(if (isSavedInLibrary) shuffleActiveBg else secondaryFill)
                             .border(
-                                if (isSavedInLibrary) 0.85.dp else 0.75.dp,
-                                if (isSavedInLibrary) shuffleActiveBorder else tokens.cardStroke,
+                                if (isSavedInLibrary) 0.85.dp else 0.5.dp,
+                                if (isSavedInLibrary) shuffleActiveBorder else tokens.cardStroke.copy(alpha = 0.65f),
                                 CircleShape,
                             )
                             .clickable {
@@ -1128,7 +1134,7 @@ fun BasicDetailHeroHeader(
                             .size(iconButtonSize)
                             .clip(CircleShape)
                             .background(secondaryFill)
-                            .border(0.75.dp, tokens.cardStroke, CircleShape)
+                            .border(0.5.dp, tokens.cardStroke.copy(alpha = 0.65f), CircleShape)
                             .clickable {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onDownloadAll()
@@ -1218,11 +1224,11 @@ fun BasicArtistHeroHeader(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(statusTop + 44.dp)
+                    .height(statusTop + 48.dp)
                     .align(Alignment.TopCenter)
                     .background(
                         dev.sonata.android.ui.smoothScrimBrush(
-                            from = Color.Black.copy(alpha = 0.45f),
+                            from = Color.Black.copy(alpha = 0.54f),
                             to = Color.Black.copy(alpha = 0f),
                         ),
                     ),
@@ -1293,7 +1299,7 @@ fun BasicArtistHeroHeader(
                         .size(BasicArtistSideButton)
                         .clip(CircleShape)
                         .background(secondaryFill)
-                        .border(0.75.dp, tokens.cardStroke, CircleShape)
+                        .border(0.5.dp, tokens.cardStroke.copy(alpha = 0.65f), CircleShape)
                         .clickable {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onShuffle()
@@ -1366,10 +1372,10 @@ fun BasicArtistHeroHeader(
             }
             Row(
                 modifier = Modifier
-                    .heightIn(min = 42.dp)
+                    .heightIn(min = 48.dp)
                     .clip(CircleShape)
                     .background(followFill)
-                    .border(if (isFollowing) 0.9.dp else 0.75.dp, followBorder, CircleShape)
+                    .border(if (isFollowing) 0.9.dp else 0.5.dp, if (isFollowing) followBorder else tokens.cardStroke.copy(alpha = 0.65f), CircleShape)
                     .clickable {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onToggleSubscribe()

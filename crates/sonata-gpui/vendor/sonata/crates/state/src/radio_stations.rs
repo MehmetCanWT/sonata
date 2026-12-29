@@ -222,7 +222,7 @@ impl RadioStations {
                         client.edit_radio_station(&id, &draft).await?;
                         let key = cover_key(&scope, &id);
                         blocking(move || {
-                            keep_cover(&open(&database)?, &key, draft.cover.as_deref())
+                            keep_cover(&*open(&database)?, &key, draft.cover.as_deref())
                         })
                         .await
                     }))
@@ -265,7 +265,7 @@ impl RadioStations {
                     let removed = join(io.spawn(async move {
                         client.remove_radio_station(&id).await?;
                         let key = cover_key(&scope, &id);
-                        blocking(move || keep_cover(&open(&database)?, &key, None)).await
+                        blocking(move || keep_cover(&*open(&database)?, &key, None)).await
                     }))
                     .await;
                     this.update(cx, |this, cx| {
@@ -552,7 +552,7 @@ impl RadioStations {
                 before.await;
             }
             let written = cx
-                .background_spawn(async move { change(&open(&database)?) })
+                .background_spawn(async move { change(&*open(&database)?) })
                 .await;
             if let Err(error) = written {
                 log::warn!("radio: cannot save the stations: {error:#}");
@@ -571,8 +571,8 @@ fn repin(was: &Track, now: Option<&Track>, cx: &mut App) {
     pins.update(cx, |pins, cx| pins.restation(&id, now, cx));
 }
 
-fn open(database: &Database) -> Result<Connection> {
-    database.open()
+fn open(database: &Database) -> Result<storage::Pooled> {
+    database.pooled()
 }
 
 fn read(database: &Database) -> Result<Vec<RadioStation>> {

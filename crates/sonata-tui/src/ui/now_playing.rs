@@ -3,6 +3,7 @@
 //! 1. **Artwork (`render_artwork`)**: Renders square-fitted album cover art via Kitty, Sixel, or Halfblock protocols and shows the live Signal Path / DSP badge on the bottom border.
 //! 2. **Centered Lyrics (`render_lyrics`)**: Anchors the active synced lyric line at vertical center (`visible_rows / 2`) with distance-graded brightness.
 
+use super::icons;
 use crate::app::App;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -18,11 +19,12 @@ pub(crate) fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let font_size = app.picker.font_size();
     let fw = font_size.width;
     let fh = font_size.height;
-    let inner_w = area.width.saturating_sub(2) as u32;
+    let inner_w = area.width.saturating_sub(4).max(4) as u32;
     let ideal_art_h = ((inner_w * fw.max(1) as u32) / fh.max(1) as u32) as i32 + 2;
-    let max_art_h = area.height.saturating_sub(6).max(8) as i32;
-    let art_h = (ideal_art_h + app.config.art_height_offset as i32)
-        .clamp(8.min(max_art_h), max_art_h) as u16;
+    let max_art_h = area.height.saturating_sub(6).max(6) as i32;
+    let min_art_h = 6.min(max_art_h);
+    let art_h =
+        (ideal_art_h + app.config.art_height_offset as i32).clamp(min_art_h, max_art_h) as u16;
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -34,14 +36,29 @@ pub(crate) fn render(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     render_lyrics(frame, chunks[1], app);
 }
 
-fn center_square_area(inner: Rect, font_size: FontSize) -> Rect {
-    let fw = font_size.width.max(1) as u32;
-    let fh = font_size.height.max(1) as u32;
-    let avail_w = (inner.width as u32) * fw;
-    let avail_h = (inner.height as u32) * fh;
-    let side = avail_w.min(avail_h);
-    let w_cells = ((side / fw) as u16).max(1).min(inner.width);
-    let h_cells = ((side / fh) as u16).max(1).min(inner.height);
+/// Fits an image of pixel dimensions `img_dims` (defaulting to square `1:1`) inside `inner`
+/// while preserving its aspect ratio under terminal cell metrics `font_size`, centered.
+pub(crate) fn fit_artwork_area(
+    inner: Rect,
+    font_size: FontSize,
+    img_dims: Option<(u32, u32)>,
+) -> Rect {
+    if inner.width == 0 || inner.height == 0 {
+        return Rect::default();
+    }
+    let fw = font_size.width.max(1) as f64;
+    let fh = font_size.height.max(1) as f64;
+    let (iw, ih) = img_dims.filter(|&(w, h)| w > 0 && h > 0).unwrap_or((1, 1));
+    let target_aspect = iw as f64 / ih as f64;
+    let avail_w = inner.width as f64 * fw;
+    let avail_h = inner.height as f64 * fh;
+    let (fit_w, fit_h) = if avail_w / avail_h > target_aspect {
+        (avail_h * target_aspect, avail_h)
+    } else {
+        (avail_w, avail_w / target_aspect)
+    };
+    let w_cells = (fit_w / fw).round().clamp(1.0, inner.width as f64) as u16;
+    let h_cells = (fit_h / fh).round().clamp(1.0, inner.height as f64) as u16;
     Rect {
         x: inner.x + (inner.width.saturating_sub(w_cells)) / 2,
         y: inner.y + (inner.height.saturating_sub(h_cells)) / 2,
@@ -178,7 +195,7 @@ pub(crate) fn render_artwork(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let s = sonata_runtime::i18n::strings(app.config.language);
     app.ui_rects.album_art_box = area;
     let has_motion = app.has_active_animated_artwork();
-    let art_title = if has_motion {
+    let raw_art_title = if has_motion {
         s.tui_motion_cover
     } else {
         match app.picker.protocol_type() {
@@ -186,22 +203,30 @@ pub(crate) fn render_artwork(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             _ => s.tui_album_art,
         }
     };
+    let clean_art_title = icons::truncate_display(
+        &icons::strip_decorative_prefix(raw_art_title),
+        area.width.saturating_sub(4) as usize,
+    );
+    let art_title = if clean_art_title.is_empty() {
+        String::new()
+    } else {
+        format!(" {clean_art_title} ")
+    };
     let mut block = Block::default()
         .title(art_title)
         .title_style(
             Style::default()
-                .fg(app.theme.fg)
+                .fg(app.theme.muted)
                 .add_modifier(Modifier::BOLD),
         )
-        .title_alignment(Alignment::Center)
-        .borders(Borders::RIGHT | Borders::BOTTOM)
-        .border_type(BorderType::Plain)
-        .padding(Padding::new(0, 0, 1, 0))
+        .title_alignment(Alignment::Left)
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(app.theme.border))
         .style(Style::default().bg(app.theme.surface).fg(app.theme.fg));
 
     if area.width >= 16 && area.height >= 4 {
-        let max_badge_chars = area.width.saturating_sub(6) as usize;
+        let max_badge_chars = area.width.saturating_sub(4) as usize;
         let (badge_text, badge_style) =
             if let Some(mixing) = app.mixing_state.as_ref().filter(|m| m.active) {
                 let raw = format_mixing_status_badge(app.config.language, mixing);
@@ -247,13 +272,67 @@ pub(crate) fn render_artwork(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    if inner.width < 4 || inner.height < 2 {
+    let art_inner = if inner.width >= 14 {
+        Rect {
+            x: inner.x + 1,
+            y: inner.y,
+            width: inner.width - 2,
+            height: inner.height,
+        }
+    } else {
+        inner
+    };
+
+    if art_inner.width < 8 || art_inner.height < 4 {
+        if app.last_art_rect.is_some() {
+            app.last_art_rect = None;
+            app.clear_kitty_images();
+        }
+        if inner.width > 0 && inner.height > 0 {
+            let max_w = inner.width as usize;
+            let lines = match app.playback.current_track() {
+                Some(t) if inner.height >= 2 => {
+                    let clean_title = super::sanitize_tui_text_cow(&t.title);
+                    let clean_artist = super::sanitize_tui_text_cow(&t.artist);
+                    vec![
+                        Line::from(Span::styled(
+                            icons::truncate_display_cow(&clean_title, max_w).into_owned(),
+                            Style::default()
+                                .fg(app.theme.accent)
+                                .add_modifier(Modifier::BOLD),
+                        )),
+                        Line::from(Span::styled(
+                            icons::truncate_display_cow(&clean_artist, max_w).into_owned(),
+                            Style::default().fg(app.theme.muted),
+                        )),
+                    ]
+                }
+                Some(t) => {
+                    let clean_title = super::sanitize_tui_text_cow(&t.title);
+                    vec![Line::from(Span::styled(
+                        icons::truncate_display_cow(&clean_title, max_w).into_owned(),
+                        Style::default()
+                            .fg(app.theme.accent)
+                            .add_modifier(Modifier::BOLD),
+                    ))]
+                }
+                None => vec![Line::from(Span::styled(
+                    icons::truncate_display_cow(s.no_track_playing, max_w).into_owned(),
+                    Style::default().fg(app.theme.muted),
+                ))],
+            };
+            let pad_top = inner.height.saturating_sub(lines.len() as u16) / 2;
+            let mut padded = vec![Line::raw(""); pad_top as usize];
+            padded.extend(lines);
+            frame.render_widget(Paragraph::new(padded).alignment(Alignment::Center), inner);
+        }
         return;
     }
 
+    let img_dims = if has_motion { None } else { app.album_art_dims };
     if app.picker.protocol_type() == ProtocolType::Kitty {
         if app.kitty_art_png.is_some() || has_motion {
-            let art_rect = center_square_area(inner, app.picker.font_size());
+            let art_rect = fit_artwork_area(art_inner, app.picker.font_size(), img_dims);
             app.last_art_rect = Some(art_rect);
             if let Some(image_id) = app.prepare_kitty_artwork_id(art_rect) {
                 super::kitty::render_unicode_placeholders(
@@ -264,13 +343,16 @@ pub(crate) fn render_artwork(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
                 );
             }
         } else {
-            app.last_art_rect = None;
+            if app.last_art_rect.is_some() {
+                app.last_art_rect = None;
+                app.clear_kitty_images();
+            }
             let placeholder = if app.playback.current_track().is_some() {
                 s.loading_cover
             } else {
                 s.no_track_playing
             };
-            render_centered_message(frame, inner, placeholder, app);
+            render_centered_message(frame, art_inner, placeholder, app);
         }
     } else {
         let font_size = app.picker.font_size();
@@ -283,9 +365,14 @@ pub(crate) fn render_artwork(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             app.album_art.as_mut()
         };
         if let Some(art_state) = art_state {
-            let art_rect = center_square_area(inner, font_size);
+            let art_rect = fit_artwork_area(art_inner, font_size, img_dims);
             app.last_art_rect = Some(art_rect);
-            let widget = StatefulImage::default().resize(Resize::Fit(Some(FilterType::Lanczos3)));
+            let filter = if has_motion {
+                FilterType::Triangle
+            } else {
+                FilterType::Lanczos3
+            };
+            let widget = StatefulImage::default().resize(Resize::Fit(Some(filter)));
             frame.render_stateful_widget(widget, art_rect, art_state);
         } else {
             app.last_art_rect = None;
@@ -294,14 +381,26 @@ pub(crate) fn render_artwork(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
             } else {
                 s.no_track_playing
             };
-            render_centered_message(frame, inner, placeholder, app);
+            render_centered_message(frame, art_inner, placeholder, app);
         }
     }
 }
 
 pub(crate) fn render_lyrics(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     let s = sonata_runtime::i18n::strings(app.config.language);
+    let show_offset_btns = area.width >= 26 && area.height >= 2;
+    let offset_tag = if app.lyrics_offset_ms != 0 {
+        Some(format!(
+            "[{}]",
+            App::format_lyrics_offset_value(app.lyrics_offset_ms)
+        ))
+    } else {
+        None
+    };
     let mut title_tags: Vec<String> = Vec::new();
+    if let Some(ref tag) = offset_tag {
+        title_tags.push(tag.clone());
+    }
     if let Some(active_id) = app.active_lyrics_provider_id.as_deref() {
         if let Some(prov) = app
             .lyrics_providers
@@ -317,32 +416,50 @@ pub(crate) fn render_lyrics(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     if app.config.lyrics_translate {
         title_tags.push(s.tui_badge_translate.to_string());
     }
-    if app.lyrics_offset_ms != 0 {
-        title_tags.push(format!(
-            "[{}]",
-            App::format_lyrics_offset_value(app.lyrics_offset_ms)
-        ));
-    }
-    let lyrics_title = if title_tags.is_empty() {
-        s.tui_lyrics_title.to_string()
+    let title_budget = area
+        .width
+        .saturating_sub(if show_offset_btns { 12 } else { 4 }) as usize;
+    let base_title = s.tui_lyrics_title.trim();
+    let raw_lyrics_title = if title_tags.is_empty() {
+        base_title.to_string()
     } else {
         format!(
-            " {} · {} ",
-            s.tui_lyrics_title.trim(),
-            title_tags.join(" · ")
+            "{base_title}{}{}",
+            icons::DOT_SEP,
+            title_tags.join(icons::DOT_SEP)
         )
+    };
+    let truncated_title = if icons::display_width(&raw_lyrics_title) <= title_budget {
+        raw_lyrics_title
+    } else if let Some(ref tag) = offset_tag {
+        // Keep the offset badge visible even when provider/mode tags must be dropped on narrow panes.
+        let with_offset = format!("{base_title} {tag}");
+        if icons::display_width(&with_offset) <= title_budget {
+            with_offset
+        } else if icons::display_width(tag) <= title_budget {
+            tag.clone()
+        } else {
+            icons::truncate_display(tag, title_budget)
+        }
+    } else {
+        icons::truncate_display(&raw_lyrics_title, title_budget)
+    };
+    let lyrics_title = if truncated_title.is_empty() {
+        String::new()
+    } else {
+        format!(" {truncated_title} ")
     };
     let block = Block::default()
         .title(lyrics_title)
         .title_style(
             Style::default()
-                .fg(app.theme.fg)
+                .fg(app.theme.muted)
                 .add_modifier(Modifier::BOLD),
         )
-        .title_alignment(Alignment::Center)
-        .borders(Borders::RIGHT)
-        .border_type(BorderType::Plain)
-        .padding(Padding::new(0, 0, 1, 0))
+        .title_alignment(Alignment::Left)
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .padding(Padding::new(1, 1, 0, 0))
         .border_style(Style::default().fg(app.theme.border))
         .style(Style::default().bg(app.theme.surface).fg(app.theme.fg));
 
@@ -350,27 +467,22 @@ pub(crate) fn render_lyrics(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
     app.ui_rects.lyrics_box = inner;
     frame.render_widget(block, area);
 
-    if area.width >= 24 && area.height >= 2 {
+    if show_offset_btns {
         let minus_rect = Rect {
-            x: area.x + area.width.saturating_sub(8),
+            x: area.x + area.width.saturating_sub(9),
             y: area.y,
             width: 3,
             height: 1,
         };
         let plus_rect = Rect {
-            x: area.x + area.width.saturating_sub(4),
+            x: area.x + area.width.saturating_sub(5),
             y: area.y,
             width: 3,
             height: 1,
         };
-        frame.render_widget(
-            Paragraph::new("[-]").style(Style::default().fg(app.theme.muted)),
-            minus_rect,
-        );
-        frame.render_widget(
-            Paragraph::new("[+]").style(Style::default().fg(app.theme.muted)),
-            plus_rect,
-        );
+        let btn_style = Style::default().fg(app.theme.muted).bg(app.theme.surface);
+        frame.render_widget(Paragraph::new("[-]").style(btn_style), minus_rect);
+        frame.render_widget(Paragraph::new("[+]").style(btn_style), plus_rect);
         app.ui_rects.ctrl_lyrics_offset_minus = minus_rect;
         app.ui_rects.ctrl_lyrics_offset_plus = plus_rect;
     }
@@ -477,7 +589,7 @@ pub(crate) fn render_lyrics(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
                     .map(|item| {
                         let clean = super::sanitize_tui_text(item.text.trim());
                         if clean.is_empty() {
-                            "♪".to_string()
+                            icons::NOTE.to_string()
                         } else {
                             clean
                         }
@@ -486,10 +598,11 @@ pub(crate) fn render_lyrics(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
                 let mut visual_rows: Vec<crate::app::TuiVisualRow> =
                     Vec::with_capacity(lines.len() * 3);
                 let mut focus_bounds: Vec<(usize, usize)> = Vec::with_capacity(lines.len());
+                let wrap_w = inner.width.saturating_sub(2).max(1);
 
                 for (i, item) in lines.iter().enumerate() {
                     let text = clean_texts[i].as_str();
-                    let ranges = wrap_char_ranges(text, inner.width);
+                    let ranges = wrap_char_ranges(text, wrap_w);
                     let line_row_start = visual_rows.len();
                     for (cs, ce) in ranges {
                         visual_rows.push(crate::app::TuiVisualRow::Primary {
@@ -507,7 +620,7 @@ pub(crate) fn render_lyrics(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
                         );
                         for sec in [rom, tr].into_iter().flatten() {
                             let clean_sec = super::sanitize_tui_text(sec);
-                            for (cs, ce) in wrap_char_ranges(&clean_sec, inner.width) {
+                            for (cs, ce) in wrap_char_ranges(&clean_sec, wrap_w) {
                                 let slice = char_slice_bounds(&clean_sec, cs, ce).to_string();
                                 if !slice.is_empty() {
                                     visual_rows.push(crate::app::TuiVisualRow::Secondary {
@@ -698,7 +811,7 @@ pub(crate) fn render_lyrics(frame: &mut Frame<'_>, area: Rect, app: &mut App) {
                                 lyric_line.spans.insert(
                                     0,
                                     Span::styled(
-                                        "▎ ",
+                                        icons::ACTIVE_BAR,
                                         Style::default()
                                             .fg(app.theme.accent)
                                             .add_modifier(Modifier::BOLD),
@@ -891,13 +1004,19 @@ fn step_tui_scroll_spring(mut pos: f32, mut vel: f32, target: f32, dt_secs: f32)
     }
 }
 
-/// Breaks `text` into word-wrapped character index ranges `(start_char, end_char)` fitting `width`.
+/// Breaks `text` into word-wrapped character index ranges `(start_char, end_char)` whose
+/// terminal display width fits within `width`.
 fn wrap_char_ranges(text: &str, width: u16) -> Vec<(usize, usize)> {
     let w = width.max(1) as usize;
     let chars: Vec<char> = text.chars().collect();
     if chars.is_empty() {
         return vec![(0, 0)];
     }
+    let mut enc = [0u8; 4];
+    let widths: Vec<usize> = chars
+        .iter()
+        .map(|ch| icons::display_width(ch.encode_utf8(&mut enc)))
+        .collect();
 
     let mut rows = Vec::new();
     let mut i = 0usize;
@@ -911,25 +1030,45 @@ fn wrap_char_ranges(text: &str, width: u16) -> Vec<(usize, usize)> {
         }
         let line_start = i;
         let mut line_end = i;
+        let mut line_w = 0usize;
         let mut cur = i;
         while cur < len {
             let ws_start = cur;
+            let mut ws_w = 0usize;
             while cur < len && chars[cur].is_whitespace() {
+                ws_w += widths[cur];
                 cur += 1;
             }
             let word_start = cur;
+            let mut word_w = 0usize;
             while cur < len && !chars[cur].is_whitespace() {
+                word_w += widths[cur];
                 cur += 1;
             }
             let word_end = cur;
             if word_start == word_end {
                 break;
             }
-            if word_end - line_start <= w {
+            let gap = if line_end == line_start { 0 } else { ws_w };
+            if line_w + gap + word_w <= w {
+                line_w += gap + word_w;
                 line_end = word_end;
             } else if line_end == line_start {
-                // Single word longer than viewport width: split at exact viewport boundary.
-                line_end = (line_start + w).min(word_end);
+                // Single word wider than viewport: split at exact display-width boundary.
+                let mut split_idx = line_start;
+                let mut used = 0usize;
+                while split_idx < word_end {
+                    let cw = widths[split_idx];
+                    if used > 0 && used + cw > w {
+                        break;
+                    }
+                    used += cw;
+                    split_idx += 1;
+                    if used >= w {
+                        break;
+                    }
+                }
+                line_end = split_idx.max(line_start + 1).min(word_end);
                 cur = line_end;
                 break;
             } else {
@@ -969,7 +1108,7 @@ fn render_active_tui_lyric_slice(
     let clean = super::sanitize_tui_text(item.text.trim());
     let text = clean.as_str();
     if text.is_empty() {
-        return Line::from(Span::styled("♪", glow_style));
+        return Line::from(Span::styled(icons::NOTE, glow_style));
     }
 
     let total_chars = text.chars().count();
@@ -1410,5 +1549,119 @@ mod tests {
         let badge = super::format_mixing_status_badge(AppLanguage::En, &nan_mixing);
         assert!(!badge.contains("BPM"));
         assert!(badge.ends_with("0%"));
+    }
+
+    #[test]
+    fn fit_artwork_area_preserves_aspect_ratio_and_centers() {
+        use super::fit_artwork_area;
+        use ratatui::layout::Rect;
+        use ratatui_image::FontSize;
+
+        let font = FontSize::from((10, 20)); // 1:2 cell aspect
+        let inner = Rect::new(2, 2, 40, 20); // 400x400 px box
+
+        // 1:1 square image fills full square box.
+        let sq = fit_artwork_area(inner, font, Some((600, 600)));
+        assert_eq!(sq, Rect::new(2, 2, 40, 20));
+
+        // 16:9 wide image fits full width and centers vertically.
+        let wide = fit_artwork_area(inner, font, Some((1600, 900)));
+        assert_eq!(wide.width, 40);
+        assert!(wide.height < 20);
+        assert_eq!(wide.x, 2);
+        assert!(wide.y > 2);
+
+        // Zero inner container returns empty rect safely.
+        assert_eq!(
+            fit_artwork_area(Rect::new(0, 0, 0, 5), font, Some((500, 500))),
+            Rect::default()
+        );
+    }
+
+    #[tokio::test]
+    async fn render_artwork_tiny_pane_clears_last_art_rect_and_shows_fallback_text() {
+        use ratatui::backend::TestBackend;
+        use ratatui::layout::Rect;
+        use ratatui::Terminal;
+        use sonata_core::providers::{ProviderSource, Track};
+        use sonata_runtime::config::AppConfig;
+
+        let (mut app, _srx, _arx) = crate::app::App::new_for_test(AppConfig::default());
+        app.playback.queue.push(Track {
+            id: "test-track-tiny".to_string(),
+            title: "Synthetic Long Title".to_string(),
+            artist: "Test Artist".to_string(),
+            album: String::new(),
+            duration_secs: Some(180),
+            thumbnail_url: None,
+            source: ProviderSource::YouTubeMusic,
+            audio_badge: None,
+            set_video_id: None,
+            liked: false,
+            album_id: None,
+            is_explicit: false,
+        });
+        app.playback.current_index = Some(0);
+        app.last_art_rect = Some(Rect::new(1, 1, 10, 5));
+
+        let mut term = Terminal::new(TestBackend::new(12, 4)).expect("tiny terminal");
+        term.draw(|f| super::render_artwork(f, Rect::new(0, 0, 12, 4), &mut app))
+            .expect("draw tiny artwork");
+        assert!(app.last_art_rect.is_none());
+        let buf = term.backend().buffer();
+        let row1: String = (1..11).map(|x| buf[(x, 1)].symbol()).collect();
+        assert!(
+            row1.contains("Synthet"),
+            "expected fallback title, got: {row1}"
+        );
+    }
+
+    #[tokio::test]
+    async fn render_lyrics_narrow_header_preserves_controls_and_wraps_active_line_within_bounds() {
+        use ratatui::backend::TestBackend;
+        use ratatui::layout::Rect;
+        use ratatui::Terminal;
+        use sonata_core::lyrics::{LyricsProviderResult, LyricsState, LyricsSyncKind};
+        use sonata_runtime::config::AppConfig;
+
+        let (mut app, _srx, _arx) = crate::app::App::new_for_test(AppConfig::default());
+        app.lyrics_offset_ms = 250;
+        app.active_lyrics_provider_id = Some("prov-1".to_string());
+        app.lyrics_providers.push(LyricsProviderResult {
+            provider_id: "prov-1".to_string(),
+            provider_name: "VeryLongProviderName".to_string(),
+            sync_kind: LyricsSyncKind::LineSynced,
+            lines: Vec::new(),
+            plain_lyrics: Vec::new(),
+            score: 100,
+        });
+        app.playback.position_secs = 2.0;
+        app.lyrics = LyricsState::Synced(vec![LyricLine::new(
+            1.0,
+            "Supercalifragilisticexpialidocious active lyric line",
+        )]);
+
+        let mut term = Terminal::new(TestBackend::new(28, 10)).expect("narrow lyrics");
+        term.draw(|f| super::render_lyrics(f, Rect::new(0, 0, 28, 10), &mut app))
+            .expect("draw narrow lyrics");
+        let buf = term.backend().buffer();
+        let header: String = (0..28).map(|x| buf[(x, 0)].symbol()).collect();
+        assert!(
+            header.contains("[-]") && header.contains("[+]"),
+            "header: {header}"
+        );
+        assert!(
+            header.contains("[+250ms]"),
+            "expected offset badge: {header}"
+        );
+        assert!(
+            header.ends_with('╮'),
+            "right border corner overwritten: {header}"
+        );
+
+        // Right border stays intact on every content row (no active bar overflow).
+        for y in 1..9u16 {
+            assert_eq!(buf[(27, y)].symbol(), "│", "row {y} right border broken");
+        }
     }
 }

@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.2.5] - 2026-12-29
+
+### Added
+- **Modernized HTTP/TLS & API Stack**: Unified Android networking on `SonataHttpClient` (shared HTTP/2 pool, `MODERN_TLS` HTTPS-only mode, removed all 6 legacy `HttpURLConnection` call sites), hardened Rust/GPUI TLS 1.2+/1.3 + `tcp_nodelay` + HTTP/2 keep-alive, and upgraded Discord REST API endpoints from `v9` to `v10`.
+- **TUI Nerd Font v3 Icon Pack**: Replaced ASCII glyphs with verified 1-cell Nerd Font v3 Material Design (`nf-md-*`) icons, added symmetric `center_in_cells()` alignment, and removed the solid accent background from the TUI Play button.
+
+### Changed
+- **Performance Optimizations (Desktop GPUI, TUI, Android & Core)**: Parallelized startup, warm extension runtime pool, pooled SQLite/mmap, dynamic artwork resizer/threads, visible-window TUI table rendering, shared Android `SonataEngineHolder`, narrowed Compose `StateFlow` slices, off-main-thread startup prefs/cache, and `LazyLayoutCacheWindow`.
+
+### Fixed
+- **ListenBrainz**: Sent MetaBrainz-compliant `User-Agent` and `Accept: application/json`, and detected HTML gateway verification pages and empty HTTP 200 responses cleanly.
+- **Discord OAuth2**: Classified permanent refresh rejections (`invalid_client`, `invalid_grant`, HTTP 401) to clear stale persisted sessions without breaking `AuthFailed` UI, extended offline reconnect backoff to 120s, and deduplicated repeated disconnect warnings.
+- **Desktop GPUI Wake Portal**: Cached refused portal inhibit flag combinations per session and silenced transient `zbus::proxy` `GetAll` request-object warnings.
+- **Zero Warnings & CI Hardening**: Patched `RUSTSEC-2026-0724` (`zbus`), eliminated live iTunes flakiness in `ThumbnailFallbackTest`, and cleared Clippy and Android Kotlin test warnings.
+
 ### Models & Serverless Discovery (Breaking)
 - **Removed custom bundled models**: Retired `Sonata Motif v2`, `Sonata Cadence v2`, and `Sonata Verse v1` (along with the on-device forced-alignment model). Installers, packages, and APKs now ship **zero bundled ONNX models**.
 - **Hugging Face auto-updating `MIT` / `Apache-2.0` models**: Clients download models directly from Hugging Face with LFS SHA-256 verification, atomic swaps, and automatic 24-hour latest-revision checks tracked in `hf-models-state.json`.

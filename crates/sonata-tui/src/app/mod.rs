@@ -80,10 +80,15 @@ pub(crate) struct App {
     pub themes: Vec<Theme>,
     pub base_theme: Theme,
     pub theme: TuiTheme,
+    pub system_theme_source: crate::theme::SystemThemeSource,
+    pub system_theme_fingerprint: Option<u64>,
+    pub system_theme_last_check: Instant,
     pub hyprland_window: Option<String>,
     pub hyprland_probe_inflight: bool,
     pub picker: Picker,
     pub album_art: Option<StatefulProtocol>,
+    pub album_art_image: Option<image::DynamicImage>,
+    pub album_art_dims: Option<(u32, u32)>,
     pub album_art_track_id: Option<String>,
     pub resolved_art_path: Option<std::path::PathBuf>,
     pub kitty_art_png: Option<Vec<u8>>,
@@ -245,15 +250,59 @@ impl Drop for App {
     }
 }
 
+pub(crate) struct PreloadedAppState {
+    pub themes: Vec<Theme>,
+    pub cache_db: Option<CacheDb>,
+    pub download_store: Option<sonata_runtime::downloads::DownloadStore>,
+    pub server_profiles: Vec<sonata_core::providers::servers::ServerProfile>,
+    pub personal_playlists: Vec<sonata_core::playlists::PersonalPlaylist>,
+}
+
+impl PreloadedAppState {
+    pub(crate) fn load(config: &AppConfig, paths: &CorePaths) -> Self {
+        Self {
+            themes: Theme::load_for_tui(&paths.themes_dir()),
+            cache_db: CacheDb::open_with_paths(paths, config.cache_limit_gb > 0),
+            download_store: sonata_runtime::downloads::DownloadStore::open(
+                config.effective_downloads_dir(),
+            )
+            .ok(),
+            server_profiles: sonata_core::providers::servers::load_server_profiles(paths)
+                .unwrap_or_default(),
+            personal_playlists: sonata_core::playlists::PersonalPlaylistStore::new(paths)
+                .list()
+                .unwrap_or_default(),
+        }
+    }
+}
+
+struct AppInit {
+    paths: CorePaths,
+    enable_integrations: bool,
+    preloaded: Option<PreloadedAppState>,
+}
+
 impl App {
-    pub(crate) fn new(
+    pub(crate) fn new_with_preloaded(
         config: AppConfig,
         picker: Picker,
         tx: mpsc::UnboundedSender<AppEvent>,
         driver: Arc<dyn PlaybackAudioDriver>,
         mpv_rx: mpsc::Receiver<MpvEvent>,
+        preloaded: PreloadedAppState,
     ) -> (Self, mpsc::Receiver<SessionEvent>) {
-        Self::new_with_paths(config, picker, tx, driver, mpv_rx, linux_core_paths(), true)
+        Self::new_with_paths(
+            config,
+            picker,
+            tx,
+            driver,
+            mpv_rx,
+            AppInit {
+                paths: linux_core_paths(),
+                enable_integrations: true,
+                preloaded: Some(preloaded),
+            },
+        )
     }
 
     #[cfg(test)]
@@ -282,8 +331,11 @@ impl App {
             app_tx,
             Arc::new(sonata_runtime::player::NoopAudioDriver),
             mpv_rx,
-            paths,
-            false,
+            AppInit {
+                paths,
+                enable_integrations: false,
+                preloaded: None,
+            },
         );
         app.suppress_config_save = true;
         app.test_temp_root = Some(temp_root);
@@ -296,11 +348,20 @@ impl App {
         tx: mpsc::UnboundedSender<AppEvent>,
         driver: Arc<dyn PlaybackAudioDriver>,
         mpv_rx: mpsc::Receiver<MpvEvent>,
-        paths: CorePaths,
-        enable_integrations: bool,
+        init: AppInit,
     ) -> (Self, mpsc::Receiver<SessionEvent>) {
+        let AppInit {
+            paths,
+            enable_integrations,
+            preloaded,
+        } = init;
+        let preloaded = preloaded.unwrap_or_else(|| PreloadedAppState::load(&config, &paths));
         config.motion_covers = true;
-        let themes = Theme::load_for_tui(&paths.themes_dir());
+        let initial_sys =
+            crate::theme::resolve_system_theme(crate::theme::cached_terminal_palette());
+        let system_theme_source = initial_sys.source;
+        let system_theme_fingerprint = Some(initial_sys.fingerprint);
+        let themes = preloaded.themes;
         let base_theme = themes
             .iter()
             .find(|t| t.name.eq_ignore_ascii_case(&config.theme))
@@ -319,9 +380,8 @@ impl App {
         let http = build_http_client();
         let cache_limit_bytes = Arc::new(AtomicU64::new(config.cache_limit_bytes()));
         let cookies = ExtractedCookies::default();
-        let cache_db = CacheDb::open_with_paths(&paths, config.cache_limit_gb > 0);
-        let download_store =
-            sonata_runtime::downloads::DownloadStore::open(config.effective_downloads_dir()).ok();
+        let cache_db = preloaded.cache_db;
+        let download_store = preloaded.download_store;
         let initial_synced_collection_ids: std::collections::HashSet<String> = download_store
             .as_ref()
             .and_then(|s| s.list_synced_collection_ids().ok())
@@ -336,7 +396,14 @@ impl App {
                 ..sonata_runtime::discord::DiscordConfig::default()
             }
         };
-        let discord_rpc = sonata_runtime::discord::DiscordRpcHandle::spawn(discord_cfg);
+        let discord_rpc = if enable_integrations {
+            sonata_runtime::discord::DiscordRpcHandle::spawn(discord_cfg)
+        } else {
+            sonata_runtime::discord::DiscordRpcHandle::spawn_with_session_path(
+                discord_cfg,
+                paths.config_dir.join("discord_oauth.json"),
+            )
+        };
         let mpris_tx = if enable_integrations {
             crate::mpris::spawn_mpris(tx.clone())
         } else {
@@ -344,11 +411,8 @@ impl App {
             mpris_tx
         };
         let server_client = sonata_core::providers::servers::ServerClient::new();
-        let server_profiles =
-            sonata_core::providers::servers::load_server_profiles(&paths).unwrap_or_default();
-        let personal_playlists = sonata_core::playlists::PersonalPlaylistStore::new(&paths)
-            .list()
-            .unwrap_or_default();
+        let server_profiles = preloaded.server_profiles;
+        let personal_playlists = preloaded.personal_playlists;
         let active_source = compute_tui_library_sources(
             config.streaming_enabled(),
             config.local_music_enabled,
@@ -465,10 +529,15 @@ impl App {
             themes,
             theme: TuiTheme::from_core(&base_theme),
             base_theme,
+            system_theme_source,
+            system_theme_fingerprint,
+            system_theme_last_check: Instant::now(),
             hyprland_window,
             hyprland_probe_inflight: false,
             picker,
             album_art: None,
+            album_art_image: None,
+            album_art_dims: None,
             album_art_track_id: None,
             resolved_art_path: None,
             kitty_art_png: None,
@@ -1111,6 +1180,8 @@ impl App {
                             orig == url || sonata_core::media::upscale_artwork_url(orig) == url
                         })
                 }) {
+                    self.album_art_dims = Some((image.width(), image.height()));
+                    self.album_art_image = Some(image.clone());
                     self.album_art = Some(self.picker.new_resize_protocol(image));
                     self.kitty_art_png = Some(png_bytes);
                     self.kitty_drawn_track = None;
@@ -1149,6 +1220,8 @@ impl App {
                     .current_track()
                     .is_some_and(|track| track.id == track_id)
                 {
+                    self.album_art_dims = Some((image.width(), image.height()));
+                    self.album_art_image = Some(image.clone());
                     self.album_art = Some(self.picker.new_resize_protocol(image));
                     self.kitty_art_png = Some(png_bytes);
                     self.kitty_drawn_track = None;

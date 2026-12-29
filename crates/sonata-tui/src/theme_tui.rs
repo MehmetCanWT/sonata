@@ -25,6 +25,56 @@ pub(crate) const fn to_ratatui_color(color: RgbColor) -> Color {
     }
 }
 
+fn color_luminance(color: Color) -> f32 {
+    let (r, g, b) = match color {
+        Color::Rgb(r, g, b) => (r, g, b),
+        Color::Black => (0x10, 0x10, 0x10),
+        Color::Red | Color::LightRed => (0xe0, 0x55, 0x61),
+        Color::Green | Color::LightGreen => (0x4a, 0xc9, 0x7c),
+        Color::Yellow | Color::LightYellow => (0xf2, 0xc9, 0x4c),
+        Color::Blue | Color::LightBlue => (0x5c, 0x9c, 0xf5),
+        Color::Magenta | Color::LightMagenta => (0xc6, 0x78, 0xdd),
+        Color::Cyan | Color::LightCyan => (0x56, 0xb6, 0xc2),
+        Color::Gray => (0xa8, 0xb2, 0xc1),
+        Color::DarkGray => (0x4b, 0x55, 0x63),
+        Color::White => (0xf0, 0xf4, 0xfc),
+        _ => (0x80, 0x80, 0x80),
+    };
+    let lin = |c: u8| {
+        let v = c as f32 / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+}
+
+fn color_contrast(a: Color, b: Color) -> f32 {
+    let la = color_luminance(a);
+    let lb = color_luminance(b);
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// Picks a crisp, readable foreground color for text rendered on top of `bg` (safe even when
+/// `preferred_bg` is `Color::Reset` in transparent terminal mode).
+pub(crate) fn contrast_fg_on(bg: Color, preferred_bg: Color) -> Color {
+    if matches!(bg, Color::Reset) {
+        return Color::Reset;
+    }
+    if !matches!(preferred_bg, Color::Reset) && color_contrast(preferred_bg, bg) >= 4.5 {
+        return preferred_bg;
+    }
+    let dark = Color::Rgb(0x0b, 0x0e, 0x14);
+    let light = Color::Rgb(0xf6, 0xf8, 0xfc);
+    if color_contrast(dark, bg) >= color_contrast(light, bg) {
+        dark
+    } else {
+        light
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct TuiTheme {
     pub name: String,
@@ -61,5 +111,31 @@ impl TuiTheme {
             warning: to_ratatui_color(theme.warning),
             error: to_ratatui_color(theme.error),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::contrast_fg_on;
+    use ratatui::style::Color;
+
+    #[test]
+    fn contrast_fg_on_handles_transparent_reset_and_light_or_dark_accents() {
+        // Bright cyan with transparent Color::Reset bg must use crisp dark ink, never Reset.
+        assert_eq!(
+            contrast_fg_on(Color::Rgb(0x6c, 0xe5, 0xff), Color::Reset),
+            Color::Rgb(0x0b, 0x0e, 0x14)
+        );
+        // Dark theme bg with high contrast is preserved.
+        let obsidian_bg = Color::Rgb(0x07, 0x0a, 0x11);
+        assert_eq!(
+            contrast_fg_on(Color::Rgb(0x6c, 0xe5, 0xff), obsidian_bg),
+            obsidian_bg
+        );
+        // Deep dark accent gets crisp light ink.
+        assert_eq!(
+            contrast_fg_on(Color::Rgb(0x00, 0x68, 0x8c), Color::Reset),
+            Color::Rgb(0xf6, 0xf8, 0xfc)
+        );
     }
 }

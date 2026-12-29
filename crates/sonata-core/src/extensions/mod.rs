@@ -28,7 +28,7 @@ use crate::extensions::manifest::{
 };
 use crate::extensions::runtime::network_guard::NetworkGuard;
 use crate::extensions::runtime::{
-    invoke_extension_method, load_extension_script, ExtensionHostBridge, RuntimeEnv,
+    load_extension_script, ExtensionHostBridge, RuntimeEnv, WarmExtensionPool, WarmInvokeRequest,
 };
 use crate::extensions::signed_session::{PendingSessionVerification, SignedSessionManager};
 use crate::extensions::store::{
@@ -161,6 +161,7 @@ pub struct ExtensionManager {
     signed_sessions: Arc<SignedSessionManager>,
     host_bridge: Arc<RwLock<Option<Arc<dyn ExtensionHostBridge>>>>,
     logs: ExtensionLogSink,
+    warm_pool: Arc<WarmExtensionPool>,
 }
 
 async fn prepare_audio_cache(
@@ -234,6 +235,7 @@ impl ExtensionManager {
             logs: Arc::new(Mutex::new(std::collections::VecDeque::with_capacity(
                 MAX_EXTENSION_LOG_ENTRIES,
             ))),
+            warm_pool: Arc::new(WarmExtensionPool::new()),
         }
     }
 
@@ -461,6 +463,7 @@ impl ExtensionManager {
             }
         }
         self.signed_sessions.clear_pending_for(ext_id);
+        self.warm_pool.evict(ext_id);
         Ok(())
     }
 
@@ -732,43 +735,18 @@ impl ExtensionManager {
 
         let manifest = record.manifest.clone();
         let method_owned = method.to_string();
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let worker = move || {
-            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                invoke_extension_method(
-                    &script,
-                    &manifest,
-                    &effective_config,
-                    &method_owned,
-                    args,
-                    env,
-                )
-            }));
-            let out = match res {
-                Ok(r) => r,
-                Err(payload) => {
-                    let msg = if let Some(s) = payload.downcast_ref::<&str>() {
-                        (*s).to_string()
-                    } else if let Some(s) = payload.downcast_ref::<String>() {
-                        s.clone()
-                    } else {
-                        "unknown panic payload".to_string()
-                    };
-                    Err(anyhow::anyhow!("extension worker thread panicked: {msg}"))
-                }
-            };
-            let _ = tx.send(out);
-        };
-        if let Err(err) = std::thread::Builder::new()
-            .name("sonata-ext".to_string())
-            .stack_size(8 * 1024 * 1024)
-            .spawn(worker)
-        {
-            bail!("spawn extension JS worker thread: {err}");
-        }
-        let val = rx
-            .await
-            .context("extension worker thread channel closed")??;
+        let val = self
+            .warm_pool
+            .invoke(WarmInvokeRequest {
+                ext_id,
+                script,
+                manifest,
+                effective_config,
+                method: method_owned,
+                args,
+                env,
+            })
+            .await?;
 
         // Persist KV storage changes back to ExtensionsState if modified.
         if storage_dirty.load(Ordering::Relaxed) {

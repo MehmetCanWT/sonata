@@ -20,9 +20,7 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
-import androidx.compose.animation.core.EaseInCubic
 import androidx.compose.animation.core.EaseInOut
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -216,7 +214,9 @@ import dev.sonata.android.ui.theme.BasicPalette
 import dev.sonata.android.ui.theme.CrimsonPalette
 import dev.sonata.android.ui.theme.CrimsonReliquaryTypography
 import dev.sonata.android.ui.theme.LocalLunariaColors
+import dev.sonata.android.ui.theme.Material3ExpressiveShapes
 import dev.sonata.android.ui.theme.Material3ExpressiveTypography
+import dev.sonata.android.ui.theme.SonataMotion
 import dev.sonata.android.ui.theme.SonataTypography as SonataSignatureTypography
 import dev.sonata.android.ui.theme.lunariaColorScheme
 import dev.sonata.android.ui.theme.lunariaTokens
@@ -408,6 +408,11 @@ fun SonataTheme(
         MaterialTheme(
             colorScheme = colorScheme,
             typography = typography,
+            shapes = if (designTheme == DesignTheme.MATERIAL_3) {
+                Material3ExpressiveShapes
+            } else {
+                MaterialTheme.shapes
+            },
             content = content,
         )
     }
@@ -629,10 +634,10 @@ fun smoothScrimBrush(
 private data class CollagePalette(val top: Color, val bottom: Color, val eyebrow: Color)
 
 private val BasicCollagePalettes = listOf(
-    CollagePalette(Color(0xFF1C1C1E), Color(0xFF2C2C2E), Color(0xFFE5E5EA)),
-    CollagePalette(Color(0xFF141416), Color(0xFF262629), Color(0xFFE5E5EA)),
-    CollagePalette(Color(0xFF18181B), Color(0xFF303036), Color(0xFFE5E5EA)),
-    CollagePalette(Color(0xFF111113), Color(0xFF232327), Color(0xFFE5E5EA)),
+    CollagePalette(BasicPalette.DarkSurface, BasicPalette.DarkSurfaceElevated, BasicPalette.DarkOnSurface),
+    CollagePalette(BasicPalette.DarkBackground, BasicPalette.DarkSurfaceHighest, BasicPalette.DarkOnSurface),
+    CollagePalette(BasicPalette.DarkSurfaceVariant, BasicPalette.LuminousCyanContainer, BasicPalette.DarkOnSurface),
+    CollagePalette(BasicPalette.DarkLowest, BasicPalette.DarkSurfaceElevated, BasicPalette.DarkOnSurface),
 )
 
 @Composable
@@ -649,9 +654,9 @@ fun ArtistCollageArt(
     val tokens = LocalLunariaColors.current
     val palette = BasicCollagePalettes[abs(title.hashCode()) % BasicCollagePalettes.size]
     val artPalette = rememberArtworkPalette(images.firstOrNull(), animated = false)
-    val accentGlow = if (artPalette.accent != Color.Unspecified) artPalette.accent else Color(0xFF8B7CF6)
+    val accentGlow = if (artPalette.accent != Color.Unspecified) artPalette.accent else BasicPalette.LuminousCobalt
     val baseTop = lerp(palette.top, accentGlow, 0.24f)
-    val baseBottom = lerp(palette.bottom, Color(0xFF0A0A0E), 0.55f)
+    val baseBottom = lerp(palette.bottom, BasicPalette.DarkBackground, 0.55f)
     val cardCorner = 16.dp
     val shape = remember(cardCorner) { RoundedCornerShape(cardCorner) }
     val w = cardWidth ?: 244.dp
@@ -697,7 +702,7 @@ fun ArtistCollageArt(
                     .size(diameter)
                     .shadow(6.dp, CircleShape, clip = true)
                     .border(1.5.dp, Color.White.copy(alpha = 0.34f), CircleShape)
-                    .background(Color(0xFF0C0C10).copy(alpha = 0.22f)),
+                    .background(BasicPalette.DarkLowest.copy(alpha = 0.22f)),
             )
         }
         if (showBrandLogo) {
@@ -740,12 +745,12 @@ fun ArtistCollageArt(
                 Text(
                     text = eyebrow,
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 10.sp,
-                        lineHeight = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.9.sp,
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.1.sp,
                     ),
-                    color = Color.White.copy(alpha = 0.92f),
+                    color = Color.White.copy(alpha = 0.90f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -776,8 +781,8 @@ fun ArtistCollageArt(
 
 private val ReleaseCardShape = RoundedCornerShape(12.dp)
 private val ReleaseBottomScrim = smoothScrimBrush(
-    from = Color(0xFF0C0C10).copy(alpha = 0f),
-    to = Color(0xFF0C0C10).copy(alpha = 0.88f),
+    from = BasicPalette.DarkLowest.copy(alpha = 0f),
+    to = BasicPalette.DarkLowest.copy(alpha = 0.88f),
     startFraction = 0.42f,
 )
 
@@ -801,8 +806,8 @@ fun ReleaseArt(
     val resolvedHeight = cardHeight ?: 330.dp
     val borderColor = Color.White.copy(alpha = if (tokens.isDark) 0.16f else 0.22f)
     val artPalette = rememberArtworkPalette(artworkUrl, animated = false)
-    val washTop = lerp(artPalette.wash, Color(0xFF121216), 0.36f)
-    val washBottom = lerp(artPalette.background, Color(0xFF09090D), 0.52f)
+    val washTop = lerp(artPalette.wash, BasicPalette.DarkSurface, 0.36f)
+    val washBottom = lerp(artPalette.background, BasicPalette.DarkBackground, 0.52f)
     val sleeveShape = remember { RoundedCornerShape(12.dp) }
     val sleeveSize = (resolvedWidth - 44.dp).coerceAtMost(resolvedHeight * 0.56f).coerceAtLeast(132.dp)
     val coverUrl = remember(artworkUrl) { artworkUrl.artworkAt(CARD_ART_PX) }
@@ -812,7 +817,7 @@ fun ReleaseArt(
             .width(resolvedWidth)
             .height(resolvedHeight)
             .clip(cardShape)
-            .background(Brush.verticalGradient(listOf(washTop, washBottom, Color(0xFF08080C))))
+            .background(Brush.verticalGradient(listOf(washTop, washBottom, BasicPalette.DarkLowest)))
             .border(1.dp, borderColor, cardShape),
     ) {
         // Soft ambient color-matched aura from the artwork itself (zero harsh side-cropping).
@@ -832,7 +837,7 @@ fun ReleaseArt(
                 .padding(top = 18.dp)
                 .size(sleeveSize)
                 .shadow(8.dp, sleeveShape, clip = true)
-                .background(Color(0xFF141418))
+                .background(BasicPalette.DarkSurfaceVariant)
                 .border(0.75.dp, Color.White.copy(alpha = 0.24f), sleeveShape),
             contentAlignment = Alignment.Center,
         ) {
@@ -887,12 +892,12 @@ fun ReleaseArt(
                 Text(
                     text = eyebrow,
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 10.sp,
-                        lineHeight = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.9.sp,
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.1.sp,
                     ),
-                    color = Color.White.copy(alpha = 0.92f),
+                    color = Color.White.copy(alpha = 0.90f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -950,7 +955,7 @@ fun ReplayCreditCard(
     val motionEnabled = !LocalReduceAnimation.current && dev.sonata.android.LocalAnimatedArtwork.current
     val cardCorner = 16.dp
     val cardShape = remember(cardCorner) { RoundedCornerShape(cardCorner) }
-    val scrimTint = Color(0xFF0E0E13)
+    val scrimTint = BasicPalette.DarkBackground
     val borderColor = Color.White.copy(alpha = if (tokens.isDark) 0.18f else 0.26f)
     Box(
         modifier = modifier
@@ -996,9 +1001,13 @@ fun ReplayCreditCard(
             )
         } else {
             val basicGradient = if (cardIndex % 2 == 0) {
-                Brush.linearGradient(listOf(Color(0xFF242428), Color(0xFF0D0D0F)))
+                Brush.linearGradient(
+                    listOf(BasicPalette.DarkSurfaceElevated, BasicPalette.DarkSurface, BasicPalette.DarkLowest),
+                )
             } else {
-                Brush.linearGradient(listOf(Color(0xFF1C1C20), Color(0xFF08080A)))
+                Brush.linearGradient(
+                    listOf(BasicPalette.LuminousCyanContainer, BasicPalette.DarkSurfaceVariant, BasicPalette.DarkLowest),
+                )
             }
             Box(
                 modifier = Modifier
@@ -1031,11 +1040,13 @@ fun ReplayCreditCard(
             Row(verticalAlignment = Alignment.Top) {
                 Text(
                     text = strings.yourListeningExperienceEyebrow,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.W700,
-                    letterSpacing = 1.4.sp,
-                    lineHeight = 13.sp,
-                    color = Color.White.copy(alpha = 0.72f),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.1.sp,
+                    ),
+                    color = Color.White.copy(alpha = 0.78f),
                     modifier = Modifier.weight(1f),
                 )
                 Spacer(Modifier.width(10.dp))
@@ -1060,17 +1071,20 @@ fun ReplayCreditCard(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = label.uppercase(Locale.ROOT),
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.W700,
-                letterSpacing = 1.8.sp,
-                color = Color.White.copy(alpha = 0.65f),
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.1.sp,
+                ),
+                color = Color.White.copy(alpha = 0.76f),
             )
             Spacer(Modifier.weight(0.85f))
             Row(verticalAlignment = Alignment.Bottom) {
                 Column(Modifier.weight(1f)) {
                     EmbossedCardLine(
-                        text = holder.ifBlank { strings.sonataListenerPlaceholder }.uppercase(androidx.compose.ui.platform.LocalConfiguration.current.locales.get(0) ?: Locale.ROOT),
+                        text = holder.ifBlank { strings.sonataListenerPlaceholder },
                         size = 13.sp,
                     )
                     if (!detail.isNullOrBlank()) {
@@ -1088,11 +1102,13 @@ fun ReplayCreditCard(
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
                             text = strings.memberSinceEyebrow,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontSize = 7.sp,
-                            lineHeight = 8.sp,
-                            letterSpacing = 0.8.sp,
-                            color = Color.White.copy(alpha = 0.55f),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                lineHeight = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                letterSpacing = 0.1.sp,
+                            ),
+                            color = Color.White.copy(alpha = 0.64f),
                             textAlign = TextAlign.End,
                         )
                         EmbossedCardLine(text = memberSince, size = 12.sp)
@@ -1484,7 +1500,7 @@ fun PillSegmentedControl(
                     val isSelected = index == selected
                     val textColor by animateColorAsState(
                         targetValue = if (isSelected) labelColor else tokens.onSurfaceSecondary,
-                        animationSpec = tween(160),
+                        animationSpec = SonataMotion.snappySpec(reduceMotion = reduceAnimation),
                         label = "segTextColor",
                     )
                     Box(
@@ -1533,10 +1549,11 @@ fun BottomFadeScrim(
     pageColor: Color = MaterialTheme.colorScheme.background,
 ) {
     val isDark = LocalLunariaColors.current.isDark
+    val reduceAnimation = LocalReduceAnimation.current
     val inset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val height by animateDpAsState(
         targetValue = inset + if (withMiniPlayer) 118.dp else 76.dp,
-        animationSpec = tween(220),
+        animationSpec = SonataMotion.standardSpec(reduceMotion = reduceAnimation),
         label = "bottomScrimHeight",
     )
     val maxAlpha = if (isDark) 0.42f else 0.22f
@@ -1544,7 +1561,8 @@ fun BottomFadeScrim(
         Brush.verticalGradient(
             colorStops = Array(12) { i ->
                 val t = i / 11f
-                t to pageColor.copy(alpha = EaseInCubic.transform(t) * maxAlpha)
+                val curved = 1f - SonataMotion.SignatureEasing.transform(1f - t)
+                t to pageColor.copy(alpha = curved * maxAlpha)
             },
         )
     }

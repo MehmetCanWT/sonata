@@ -1,5 +1,7 @@
 package dev.sonata.android
 
+import androidx.compose.animation.core.SnapSpec
+import androidx.compose.animation.core.TweenSpec
 import androidx.compose.ui.graphics.Color
 import dev.sonata.android.data.AudioQualityTier
 import dev.sonata.android.data.DesignTheme
@@ -18,6 +20,7 @@ import dev.sonata.android.ui.theme.BasicDarkTokens
 import dev.sonata.android.ui.theme.BasicLightTokens
 import dev.sonata.android.ui.theme.BasicPalette
 import dev.sonata.android.ui.theme.SonataAppFontFamily
+import dev.sonata.android.ui.theme.SonataMotion
 import dev.sonata.android.ui.theme.lunariaColorScheme
 import dev.sonata.android.ui.theme.lunariaTokens
 import dev.sonata.android.ui.components.ScrollActivityTracker
@@ -120,15 +123,15 @@ class SonataThemeAndPreferencesTest {
     fun lyricsTranslationDefaultsToAppLanguageAndHonorsExplicitOverride() {
         val defaults = SonataSettingsState()
         assertEquals(SonataPreferences.LYRICS_TRANSLATION_LANG_AUTO, defaults.lyricsTranslationLang)
-        assertEquals("tr", defaults.effectiveLyricsTranslationLang(java.util.Locale("tr", "TR")))
-        assertEquals("ru", defaults.effectiveLyricsTranslationLang(java.util.Locale("ru", "RU")))
+        assertEquals("tr", defaults.effectiveLyricsTranslationLang(java.util.Locale.forLanguageTag("tr-TR")))
+        assertEquals("ru", defaults.effectiveLyricsTranslationLang(java.util.Locale.forLanguageTag("ru-RU")))
         assertEquals("en", defaults.effectiveLyricsTranslationLang(java.util.Locale.US))
 
         val explicitTurkishApp = defaults.copy(appLanguage = dev.sonata.android.data.AppLanguage.TURKISH)
         assertEquals("tr", explicitTurkishApp.effectiveLyricsTranslationLang(java.util.Locale.US))
 
         val explicitOverride = explicitTurkishApp.copy(lyricsTranslationLang = "de")
-        assertEquals("de", explicitOverride.effectiveLyricsTranslationLang(java.util.Locale("tr", "TR")))
+        assertEquals("de", explicitOverride.effectiveLyricsTranslationLang(java.util.Locale.forLanguageTag("tr-TR")))
     }
 
     @Test
@@ -294,7 +297,7 @@ class SonataThemeAndPreferencesTest {
 
         val trSystem = dev.sonata.android.ui.i18n.resolveSonataStrings(
             dev.sonata.android.data.AppLanguage.SYSTEM,
-            java.util.Locale("tr", "TR"),
+            java.util.Locale.forLanguageTag("tr-TR"),
         )
         assertEquals("Ana Sayfa", trSystem.tabHome)
         assertEquals("Ayarlar", trSystem.settingsTitle)
@@ -308,7 +311,7 @@ class SonataThemeAndPreferencesTest {
 
         val forcedEn = dev.sonata.android.ui.i18n.resolveSonataStrings(
             dev.sonata.android.data.AppLanguage.ENGLISH,
-            java.util.Locale("tr", "TR"),
+            java.util.Locale.forLanguageTag("tr-TR"),
         )
         assertEquals("Home", forcedEn.tabHome)
 
@@ -320,7 +323,7 @@ class SonataThemeAndPreferencesTest {
 
         val ruSystem = dev.sonata.android.ui.i18n.resolveSonataStrings(
             dev.sonata.android.data.AppLanguage.SYSTEM,
-            java.util.Locale("ru", "RU"),
+            java.util.Locale.forLanguageTag("ru-RU"),
         )
         assertEquals("Главная", ruSystem.tabHome)
         assertEquals("Настройки", ruSystem.settingsTitle)
@@ -750,5 +753,39 @@ class SonataThemeAndPreferencesTest {
         )
         assertEquals(listOf("t-3", "t-2", "t-1"), ranked[0].tracks.map { it.id })
         assertEquals(listOf("art-2", "art-1"), ranked[1].cards.map { it.id })
+    }
+
+    @Test
+    fun sonataMotionConstantsAndReducedMotionSpecsMatchDesignSpec() {
+        assertEquals(160, SonataMotion.SnappyMs)
+        assertEquals(220, SonataMotion.StandardMs)
+        assertEquals(320, SonataMotion.AmbientMs)
+
+        // SignatureEasing is a crisp ease-out curve CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+        assertEquals(0f, SonataMotion.SignatureEasing.transform(0f), 0.001f)
+        assertEquals(1f, SonataMotion.SignatureEasing.transform(1f), 0.001f)
+        assertTrue(
+            "Expected SignatureEasing to decelerate rapidly (> 0.5 at midpoint)",
+            SonataMotion.SignatureEasing.transform(0.5f) > 0.75f,
+        )
+
+        val snappy = SonataMotion.snappySpec<Float>(reduceMotion = false)
+        assertTrue("Expected TweenSpec for snappySpec(false)", snappy is TweenSpec)
+        assertEquals(160, (snappy as TweenSpec).durationMillis)
+        assertEquals(SonataMotion.SignatureEasing, snappy.easing)
+
+        val standard = SonataMotion.standardSpec<Float>(reduceMotion = false)
+        assertTrue("Expected TweenSpec for standardSpec(false)", standard is TweenSpec)
+        assertEquals(220, (standard as TweenSpec).durationMillis)
+        assertEquals(SonataMotion.SignatureEasing, standard.easing)
+
+        val ambient = SonataMotion.ambientSpec<Float>(reduceMotion = false)
+        assertTrue("Expected TweenSpec for ambientSpec(false)", ambient is TweenSpec)
+        assertEquals(320, (ambient as TweenSpec).durationMillis)
+        assertEquals(SonataMotion.SignatureEasing, ambient.easing)
+
+        assertTrue("Expected SnapSpec for snappySpec(true)", SonataMotion.snappySpec<Float>(reduceMotion = true) is SnapSpec)
+        assertTrue("Expected SnapSpec for standardSpec(true)", SonataMotion.standardSpec<Float>(reduceMotion = true) is SnapSpec)
+        assertTrue("Expected SnapSpec for ambientSpec(true)", SonataMotion.ambientSpec<Float>(reduceMotion = true) is SnapSpec)
     }
 }

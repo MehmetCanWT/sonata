@@ -246,7 +246,7 @@ fun ServersScreen(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(cardBg)
                         .clickable(onClick = handleBack),
@@ -280,7 +280,7 @@ fun ServersScreen(
                 if (activeServer != null) {
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
                             .background(cardBg)
                             .clickable {
@@ -300,7 +300,7 @@ fun ServersScreen(
                     val addBtnFg = if (accent.luminance() > 0.5f) BasicPalette.NeutralInk else Color.White
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
                             .background(accent)
                             .clickable {
@@ -409,9 +409,9 @@ private fun ServersListContent(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .background(cardBg)
-                            .border(0.75.dp, dividerColor, RoundedCornerShape(18.dp))
+                            .border(0.5.dp, dividerColor, RoundedCornerShape(16.dp))
                             .padding(22.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -452,9 +452,9 @@ private fun ServersListContent(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .background(cardBg)
-                            .border(0.75.dp, dividerColor, RoundedCornerShape(18.dp)),
+                            .border(0.5.dp, dividerColor, RoundedCornerShape(16.dp)),
                     ) {
                         AndroidServerKind.entries.forEachIndexed { idx, protoKind ->
                             if (idx > 0) {
@@ -554,6 +554,8 @@ private fun ServerProfileCard(
     onRunSpeedTest: () -> Unit,
     onRescanServer: () -> Unit,
 ) {
+    val successColor = LocalLunariaColors.current.success
+    val switchThumbChecked = if (successColor.luminance() > 0.5f) BasicPalette.NeutralInk else Color.White
     val strings = LocalSonataStrings.current
     val endpointSummary = remember(server) {
         server.baseUrl.takeIf { it.isNotBlank() }
@@ -565,7 +567,7 @@ private fun ServerProfileCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(cardBg)
-            .border(0.75.dp, dividerColor, RoundedCornerShape(16.dp))
+            .border(0.5.dp, dividerColor, RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -607,8 +609,8 @@ private fun ServerProfileCard(
                 checked = server.enabled,
                 onCheckedChange = onToggleEnabled,
                 colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = Color(0xFF34C759),
+                    checkedThumbColor = switchThumbChecked,
+                    checkedTrackColor = successColor,
                 ),
             )
         }
@@ -634,13 +636,13 @@ private fun ServerProfileCard(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFF34C759).copy(alpha = 0.16f))
+                            .background(successColor.copy(alpha = 0.16f))
                             .padding(horizontal = 8.dp, vertical = 3.dp),
                     ) {
                         Text(
                             text = "${src.statusAlive}$lat",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = Color(0xFF34C759),
+                            color = successColor,
                         )
                     }
                 }
@@ -663,7 +665,7 @@ private fun ServerProfileCard(
                     Text(
                         text = if (server.enabled) s.serverStatusConnected else s.serverStatusDisabled,
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (server.enabled) Color(0xFF34C759) else secondaryText,
+                        color = if (server.enabled) successColor else secondaryText,
                     )
                 }
             }
@@ -688,7 +690,7 @@ private fun ServerProfileCard(
                 Text(
                     text = diagnostic.rescanSummary,
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                    color = Color(0xFF34C759),
+                    color = successColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1288,7 +1290,11 @@ private fun LibraryChip(
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-            color = if (selected) Color.White else primaryText,
+            color = if (selected) {
+                if (accent.luminance() > 0.5f) BasicPalette.NeutralInk else Color.White
+            } else {
+                primaryText
+            },
             maxLines = 1,
         )
     }
@@ -1316,7 +1322,7 @@ private fun ServerAlbumGridTile(
                 .aspectRatio(1f)
                 .clip(RoundedCornerShape(12.dp))
                 .background(cardBg)
-                .border(0.75.dp, dividerColor, RoundedCornerShape(12.dp)),
+                .border(0.5.dp, dividerColor, RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center,
         ) {
             if (req != null) {
@@ -1714,7 +1720,7 @@ private fun ServerEditorScreen(
         ) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
                     .background(cardBg)
                     .clickable(onClick = onCancel),
@@ -2047,12 +2053,14 @@ private fun ServerEditorScreen(
                             color = primaryText,
                             modifier = Modifier.weight(1f),
                         )
+                        val successColor = LocalLunariaColors.current.success
+                        val switchThumbChecked = if (successColor.luminance() > 0.5f) BasicPalette.NeutralInk else Color.White
                         Switch(
                             checked = enabled,
                             onCheckedChange = { enabled = it },
                             colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = Color(0xFF34C759),
+                                checkedThumbColor = switchThumbChecked,
+                                checkedTrackColor = successColor,
                             ),
                         )
                     }
@@ -2088,12 +2096,14 @@ private fun ServerEditorScreen(
                                     color = LocalLunariaColors.current.destructive,
                                 )
                             }
+                            val successColor = LocalLunariaColors.current.success
+                            val switchThumbChecked = if (successColor.luminance() > 0.5f) BasicPalette.NeutralInk else Color.White
                             Switch(
                                 checked = allowInsecureLanHttp,
                                 onCheckedChange = { allowInsecureLanHttp = it },
                                 colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = Color(0xFF34C759),
+                                    checkedThumbColor = switchThumbChecked,
+                                    checkedTrackColor = successColor,
                                 ),
                             )
                         }
@@ -2141,20 +2151,21 @@ private fun ServerEditorScreen(
 
             if (!testResultMessage.isNullOrBlank()) {
                 val destructiveColor = LocalLunariaColors.current.destructive
+                val successColor = LocalLunariaColors.current.success
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(EditorGroupShape)
                         .background(
                             if (testResultIsError) destructiveColor.copy(alpha = 0.14f)
-                            else Color(0xFF34C759).copy(alpha = 0.14f),
+                            else successColor.copy(alpha = 0.14f),
                         )
                         .padding(14.dp),
                 ) {
                     Text(
                         text = testResultMessage,
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (testResultIsError) destructiveColor else Color(0xFF34C759),
+                        color = if (testResultIsError) destructiveColor else successColor,
                     )
                 }
             }
@@ -2182,10 +2193,9 @@ private fun ServerEditorScreen(
 @Composable
 private fun EditorSectionLabel(title: String, color: Color) {
     Text(
-        text = title.uppercase(),
-        style = MaterialTheme.typography.labelSmall.copy(
+        text = title,
+        style = MaterialTheme.typography.labelLarge.copy(
             fontWeight = FontWeight.SemiBold,
-            letterSpacing = 0.6.sp,
         ),
         color = color,
         modifier = Modifier.padding(horizontal = 12.dp),

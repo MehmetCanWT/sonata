@@ -8,6 +8,7 @@ license.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 blowfish.workspace = true
+bytes.workspace = true
 cbc.workspace = true
 engine.workspace = true
 fastrand.workspace = true

@@ -262,7 +262,6 @@ class DownloadResumeJobService : JobService() {
         val notifications = DownloadNotificationController(appContext) {
             resolveAppSonataStrings(appContext)
         }
-        var rawEngine: SonataAndroidEngine? = null
         try {
             // Ensure DownloadManager loads persisted records before inspecting downloaded IDs.
             downloadManager.isDownloaded("")
@@ -274,11 +273,7 @@ class DownloadResumeJobService : JobService() {
                 return true
             }
 
-            val raw = SonataAndroidEngine(
-                configDir = appContext.filesDir.absolutePath,
-                cacheDir = appContext.cacheDir.absolutePath,
-            ).also { rawEngine = it }
-            val gateway = NativeSonataEngineGateway(raw)
+            val gateway = SonataEngineHolder.getOrCreateGateway(appContext)
             val catalogAuth: CatalogAuthGateway = gateway
             val media: MediaStreamGateway = gateway
             val serversGate: ServersGateway = gateway
@@ -357,6 +352,8 @@ class DownloadResumeJobService : JobService() {
                     track = input,
                     streamUrl = SonataViewModel.stripRangeQueryParam(stream.url),
                     exportToMusic = exportExternal,
+                    exportFolderRelativePath = liveSettings.downloadFolderRelativePath,
+                    exportTreeUri = liveSettings.downloadFolderTreeUri,
                     collectionId = initialCollectionId,
                     wifiOnly = liveSettings.wifiOnlyDownloads,
                     headers = stream.headers.associate { it.name to it.value },
@@ -378,6 +375,8 @@ class DownloadResumeJobService : JobService() {
                             track = input.copy(codec = recovered.badge.ifBlank { input.codec }),
                             streamUrl = SonataViewModel.stripRangeQueryParam(recovered.url),
                             exportToMusic = exportExternal,
+                        exportFolderRelativePath = liveSettings.downloadFolderRelativePath,
+                            exportTreeUri = liveSettings.downloadFolderTreeUri,
                             collectionId = initialCollectionId,
                             wifiOnly = liveSettings.wifiOnlyDownloads,
                             headers = recovered.headers.associate { it.name to it.value },
@@ -411,7 +410,6 @@ class DownloadResumeJobService : JobService() {
             if (pendingItems.isEmpty()) {
                 notifications.onQueueIdle()
             }
-            dev.sonata.android.data.runCatchingUnit { rawEngine?.close() }
             downloadManager.close()
         }
     }

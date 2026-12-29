@@ -9,7 +9,7 @@ use crate::app::{App, ModalButtonAction, TuiPlaylistAddTarget};
 use crate::theme_tui::to_ratatui_color;
 use crate::ui::sanitize_tui_text;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
     Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap,
@@ -71,10 +71,10 @@ pub(super) fn render_image_warning(
             let style = if i == selected {
                 Style::default()
                     .bg(app.theme.accent)
-                    .fg(match app.theme.bg {
-                        Color::Reset => Color::Black,
-                        c => c,
-                    })
+                    .fg(crate::theme_tui::contrast_fg_on(
+                        app.theme.accent,
+                        app.theme.bg,
+                    ))
                     .add_modifier(Modifier::BOLD)
             } else {
                 Style::default().bg(app.theme.highlight_bg).fg(app.theme.fg)
@@ -118,7 +118,10 @@ pub(super) fn render_theme_picker(
             let display =
                 sonata_runtime::i18n::display_theme_name(app.config.language, &t.name).into_owned();
             ListItem::new(Line::from(vec![
-                Span::styled(" ■ ", Style::default().fg(to_ratatui_color(t.accent))),
+                Span::styled(
+                    format!(" {} ", crate::ui::icons::BRAND_BAR),
+                    Style::default().fg(to_ratatui_color(t.accent)),
+                ),
                 Span::styled(display, Style::default().fg(app.theme.fg)),
             ]))
         })
@@ -230,7 +233,7 @@ pub(super) fn render_add_to_playlist(
         .map(|target| match target {
             TuiPlaylistAddTarget::Personal(ppl) => ListItem::new(Line::from(vec![
                 Span::styled(
-                    format!(" ★ [{}] ", s.personal_tag),
+                    format!(" {} [{}] ", crate::ui::icons::PERSONAL_PL, s.personal_tag),
                     Style::default().fg(app.theme.accent),
                 ),
                 Span::styled(
@@ -405,7 +408,13 @@ pub(super) fn render_local_music_manager(
         let sel = selected.min(dirs.len().saturating_sub(1));
         let items: Vec<ListItem> = dirs
             .iter()
-            .map(|dir| ListItem::new(format!("▤ {}", dir.to_string_lossy())))
+            .map(|dir| {
+                ListItem::new(format!(
+                    "{} {}",
+                    crate::ui::icons::LOCAL_FOLDER,
+                    dir.to_string_lossy()
+                ))
+            })
             .collect();
         let mut state = ListState::default();
         state.select(Some(sel));
@@ -442,7 +451,7 @@ pub(super) fn render_local_music_manager(
                 app.config.local_music_enabled,
             ),
             ("+", ModalButtonAction::LocalAdd, false),
-            ("↻", ModalButtonAction::LocalScan, false),
+            ("R", ModalButtonAction::LocalScan, false),
             (s.delete, ModalButtonAction::LocalRemove, false),
         ],
     );
@@ -550,7 +559,7 @@ pub(super) fn render_provider_accounts(
     let providers = [
         (
             sonata_core::providers::CatalogProvider::YouTubeMusic,
-            "▶",
+            "▸",
             ratatui::style::Color::Rgb(255, 0, 51),
         ),
         (
@@ -611,7 +620,7 @@ pub(super) fn render_provider_accounts(
         };
         let spans = vec![
             Span::styled(
-                if is_selected { "▶ " } else { "  " },
+                if is_selected { "▸ " } else { "  " },
                 Style::default().bg(row_bg).fg(app.theme.accent),
             ),
             Span::styled(
@@ -756,7 +765,7 @@ pub(super) fn render_lyrics_providers(
             };
             lines.push(Line::from(vec![
                 Span::styled(
-                    if is_sel { "▶ " } else { "  " },
+                    if is_sel { "▸ " } else { "  " },
                     Style::default().bg(bg).fg(app.theme.accent),
                 ),
                 Span::styled(

@@ -24,6 +24,7 @@ import dev.sonata.android.data.DownloadQualityTier
 import dev.sonata.android.data.DownloadQueueCoordinator
 import dev.sonata.android.data.DownloadQueueItem
 import dev.sonata.android.data.DownloadResumeScheduler
+import dev.sonata.android.data.DownloadStorageLocation
 import dev.sonata.android.data.DownloadRuntimeBridge
 import dev.sonata.android.data.DownloadedTrackInput
 import dev.sonata.android.data.DownloadedTrackRecord
@@ -358,6 +359,8 @@ internal class DownloadsController(
                         track = input,
                         streamUrl = SonataViewModel.stripRangeQueryParam(stream.url),
                         exportToMusic = liveSettings.usesExternalDownloadStorage(),
+                        exportFolderRelativePath = liveSettings.downloadFolderRelativePath,
+                        exportTreeUri = liveSettings.downloadFolderTreeUri,
                         collectionId = record.collectionId,
                         wifiOnly = liveSettings.wifiOnlyDownloads,
                         headers = stream.headers.associate { it.name to it.value },
@@ -915,6 +918,8 @@ internal class DownloadsController(
                                 track = input,
                                 streamUrl = SonataViewModel.stripRangeQueryParam(stream.url),
                                 exportToMusic = exportExternal,
+                                exportFolderRelativePath = preferences.state.value.downloadFolderRelativePath,
+                                exportTreeUri = preferences.state.value.downloadFolderTreeUri,
                                 collectionId = initialCollectionId,
                                 wifiOnly = wifiOnly,
                                 headers = stream.headers.associate { it.name to it.value },
@@ -940,6 +945,8 @@ internal class DownloadsController(
                                         track = input.copy(codec = recovered.badge.ifBlank { input.codec }),
                                         streamUrl = SonataViewModel.stripRangeQueryParam(recovered.url),
                                         exportToMusic = exportExternal,
+                                        exportFolderRelativePath = preferences.state.value.downloadFolderRelativePath,
+                                        exportTreeUri = preferences.state.value.downloadFolderTreeUri,
                                         collectionId = initialCollectionId,
                                         wifiOnly = wifiOnly,
                                         headers = recovered.headers.associate { it.name to it.value },
@@ -1219,8 +1226,63 @@ internal class DownloadsController(
         SmartOfflineSyncCoordinator.cancel()
     }
 
-    fun queryDownloadStorageStats(): SonataDownloadManager.DownloadStorageStats =
-        downloadManager.queryStorageStats(preferences.state.value.downloadStorageLocation)
+    fun queryDownloadStorageStats(): SonataDownloadManager.DownloadStorageStats {
+        val state = preferences.state.value
+        return downloadManager.queryStorageStats(
+            location = state.downloadStorageLocation,
+            relativePath = state.downloadFolderRelativePath,
+        )
+    }
+
+    fun moveDownloadsToSelectedFolder(
+        location: DownloadStorageLocation,
+        treeUri: String,
+        relativePath: String,
+    ) {
+        scope.launch(ioDispatcher) {
+            val lang = preferences.state.value.appLanguage
+            val isTr = lang == dev.sonata.android.data.AppLanguage.TURKISH ||
+                (lang == dev.sonata.android.data.AppLanguage.SYSTEM &&
+                    java.util.Locale.getDefault().language.startsWith("tr", ignoreCase = true))
+            val isRu = lang == dev.sonata.android.data.AppLanguage.RUSSIAN ||
+                (lang == dev.sonata.android.data.AppLanguage.SYSTEM &&
+                    java.util.Locale.getDefault().language.startsWith("ru", ignoreCase = true))
+            val existingCount = downloadManager.downloads.value.size
+            if (existingCount > 0) {
+                val startMsg = when {
+                    isTr -> "İndirilen şarkılar taşınıyor..."
+                    isRu -> "Перенос загруженных треков..."
+                    else -> "Moving downloaded tracks..."
+                }
+                statusEmitter(startMsg)
+            }
+            val result = downloadManager.migrateDownloadsToFolder(
+                exportToMusic = location == DownloadStorageLocation.EXTERNAL,
+                exportFolderRelativePath = relativePath,
+                exportTreeUri = treeUri.takeIf { location == DownloadStorageLocation.EXTERNAL && it.isNotBlank() },
+            )
+            onRefreshOpenDownloadsDetail()
+            val targetLabel = relativePath.ifBlank { stringsProvider().storageLocationInternal }
+            val summary = when {
+                result.movedCount == 0 && result.failedCount == 0 -> when {
+                    isTr -> "İndirme klasörü ayarlandı: $targetLabel"
+                    isRu -> "Папка загрузок выбрана: $targetLabel"
+                    else -> "Download folder set: $targetLabel"
+                }
+                result.failedCount > 0 -> when {
+                    isTr -> "${result.movedCount} şarkı taşındı, ${result.failedCount} başarısız"
+                    isRu -> "Перенесено: ${result.movedCount}, ошибок: ${result.failedCount}"
+                    else -> "Moved ${result.movedCount} tracks, ${result.failedCount} failed"
+                }
+                else -> when {
+                    isTr -> "${result.movedCount} şarkı yeni klasöre taşındı"
+                    isRu -> "Перенесено треков: ${result.movedCount}"
+                    else -> "Moved ${result.movedCount} tracks to the selected folder"
+                }
+            }
+            statusEmitter(summary)
+        }
+    }
 
     fun queryPageCacheBytes(): Long =
         PageCacheStore.getInstance(application).totalDiskBytes()

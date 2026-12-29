@@ -14,11 +14,9 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -40,10 +38,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -54,8 +54,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -117,8 +119,12 @@ import coil3.toBitmap
 import dev.sonata.android.DetailShareIcon
 import dev.sonata.android.LocalAppBackdrop
 import dev.sonata.android.LocalGlassDarkSurface
+import dev.sonata.android.LocalLiquidGlassEnabled
 import dev.sonata.android.LocalNowPlayingExtras
+import dev.sonata.android.LocalReduceAnimation
+import dev.sonata.android.LocalReduceDynamicBlur
 import dev.sonata.android.adaptiveLiquidGlass
+import dev.sonata.android.isGlassSupported
 import dev.sonata.android.MixingStatusPill
 import dev.sonata.android.MixingVisualState
 import dev.sonata.android.PlaybackClockState
@@ -161,6 +167,7 @@ import dev.sonata.android.ui.player.NowPlayingQueuePanel
 import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.rememberSafeTopInset
 import dev.sonata.android.ui.rememberSmoothLyricClock
+import dev.sonata.android.ui.theme.SonataMotion
 import dev.sonata.android.viewmodel.LyricsUiState
 import dev.sonata.android.viewmodel.PlaybackUiState
 import dev.sonata.android.viewmodel.VideoModeUiState
@@ -411,7 +418,7 @@ private fun rememberExpressiveNowPlayingColors(
 
     if (reduceAnimation) return effectiveTarget
 
-    val spec = tween<Color>(340, easing = FastOutSlowInEasing)
+    val spec = SonataMotion.ambientSpec<Color>(reduceAnimation)
     return ExpressiveNowPlayingColors(
         background = animateColorAsState(effectiveTarget.background, spec, label = "m3NpBg").value,
         panelBackground = effectiveTarget.panelBackground,
@@ -567,6 +574,7 @@ internal fun Material3ExpressiveNowPlayingScreen(
     }
     if (showPlayerOptions) BackHandler { showPlayerOptions = false }
 
+    val reduceMotion = LocalReduceAnimation.current
     val panelOpen = lyricsState.showLyrics || showQueue
     val effectiveArtwork = remember(track.id, track.thumbnailUrl) { track.effectiveArtworkUrl() }
     val colors = rememberExpressiveNowPlayingColors(
@@ -772,8 +780,8 @@ internal fun Material3ExpressiveNowPlayingScreen(
 
                 AnimatedVisibility(
                     visible = mixingState.active,
-                    enter = fadeIn(tween(180)),
-                    exit = fadeOut(tween(180)),
+                    enter = fadeIn(SonataMotion.snappySpec(reduceMotion)),
+                    exit = fadeOut(SonataMotion.snappySpec(reduceMotion)),
                 ) {
                     MixingStatusPill(
                         mixingState = mixingState,
@@ -893,8 +901,8 @@ internal fun Material3ExpressiveNowPlayingScreen(
                             AnimatedContent(
                                 targetState = panelOpen,
                                 transitionSpec = {
-                                    fadeIn(tween(240, easing = FastOutSlowInEasing)) togetherWith
-                                        fadeOut(tween(180, easing = FastOutSlowInEasing))
+                                    fadeIn(SonataMotion.standardSpec(reduceMotion)) togetherWith
+                                        fadeOut(SonataMotion.snappySpec(reduceMotion))
                                 },
                                 label = "m3StagePanelSwitch",
                                 modifier = Modifier.fillMaxSize(),
@@ -1027,8 +1035,8 @@ internal fun Material3ExpressiveNowPlayingScreen(
                         // Lower controls (collapses smoothly during immersive lyrics scroll)
                         AnimatedVisibility(
                             visible = !lyricsState.showLyrics || lyricsControlsVisible || isSelectingLyricsToShare,
-                            enter = fadeIn(tween(220)) + expandVertically(tween(240)),
-                            exit = fadeOut(tween(220)) + shrinkVertically(tween(240)),
+                            enter = fadeIn(SonataMotion.standardSpec(reduceMotion)) + expandVertically(SonataMotion.standardSpec(reduceMotion)),
+                            exit = fadeOut(SonataMotion.standardSpec(reduceMotion)) + shrinkVertically(SonataMotion.standardSpec(reduceMotion)),
                         ) {
                             M3ExpressiveControlStack(
                                 track = track,
@@ -1160,28 +1168,47 @@ private fun M3ExpressiveTopBar(
     val strings = LocalSonataStrings.current
     val extras = LocalNowPlayingExtras.current
     val eco = remember(extras.settings.appLanguage) { ecosystemStrings(extras.settings.appLanguage) }
-    Box(modifier = modifier.height(54.dp)) {
-        val glassFallback = colors.onBackground.copy(alpha = 0.12f)
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .size(40.dp)
-                .adaptiveLiquidGlass(shape = CircleShape, fallbackColor = glassFallback)
-                .clip(CircleShape)
-                .clickable(onClick = onDismiss),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = M3ChevronDownIcon,
-                contentDescription = strings.close,
-                tint = colors.onBackground,
-                modifier = Modifier.size(22.dp),
-            )
+    Box(modifier = modifier.heightIn(min = 56.dp)) {
+        val tonalBg = colors.onBackground.copy(alpha = 0.14f)
+        val glassOn = LocalLiquidGlassEnabled.current && isGlassSupported() && !LocalReduceDynamicBlur.current
+        val tonalColors = IconButtonDefaults.filledTonalIconButtonColors(
+            containerColor = tonalBg,
+            contentColor = colors.onBackground,
+        )
+        if (glassOn) {
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .size(48.dp)
+                    .adaptiveLiquidGlass(shape = CircleShape, fallbackColor = tonalBg),
+            ) {
+                Icon(
+                    imageVector = M3ChevronDownIcon,
+                    contentDescription = strings.close,
+                    tint = colors.onBackground,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        } else {
+            FilledTonalIconButton(
+                onClick = onDismiss,
+                colors = tonalColors,
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .size(48.dp),
+            ) {
+                Icon(
+                    imageVector = M3ChevronDownIcon,
+                    contentDescription = strings.close,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
         }
         Column(
             modifier = Modifier
                 .align(Alignment.Center)
-                .padding(horizontal = 96.dp)
+                .padding(horizontal = 108.dp)
                 .then(
                     if (showVideoToggle) {
                         Modifier.clickable(
@@ -1196,7 +1223,7 @@ private fun M3ExpressiveTopBar(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(
-                text = if (videoModeEnabled) strings.videoMode.uppercase(LocalConfiguration.current.locales.get(0) ?: Locale.ROOT) else eyebrow,
+                text = if (videoModeEnabled) strings.videoMode else eyebrow,
                 style = MaterialTheme.typography.labelMedium.copy(
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Normal,
@@ -1224,52 +1251,96 @@ private fun M3ExpressiveTopBar(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (showShareLyricsAction) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .adaptiveLiquidGlass(shape = CircleShape, fallbackColor = glassFallback)
-                        .clip(CircleShape)
-                        .clickable(onClick = onToggleShareLyrics),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = DetailShareIcon,
-                        contentDescription = strings.lyricShare.shareLyricsAction,
-                        tint = if (isSelectingLyricsToShare) colors.onBackground else colors.onBackgroundMuted,
-                        modifier = Modifier.size(19.dp),
-                    )
+                val shareTint = if (isSelectingLyricsToShare) colors.onBackground else colors.onBackgroundMuted
+                if (glassOn) {
+                    IconButton(
+                        onClick = onToggleShareLyrics,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .adaptiveLiquidGlass(shape = CircleShape, fallbackColor = tonalBg),
+                    ) {
+                        Icon(
+                            imageVector = DetailShareIcon,
+                            contentDescription = strings.lyricShare.shareLyricsAction,
+                            tint = shareTint,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                } else {
+                    FilledTonalIconButton(
+                        onClick = onToggleShareLyrics,
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = tonalBg,
+                            contentColor = shareTint,
+                        ),
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(
+                            imageVector = DetailShareIcon,
+                            contentDescription = strings.lyricShare.shareLyricsAction,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
                 }
             } else {
-                Box(
+                val outputTint = colors.onBackground.copy(alpha = 0.90f)
+                if (glassOn) {
+                    IconButton(
+                        onClick = onOpenAudioOutput,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .adaptiveLiquidGlass(shape = CircleShape, fallbackColor = tonalBg),
+                    ) {
+                        Icon(
+                            imageVector = M3CastIcon,
+                            contentDescription = LocalSonataStrings.current.audioOutput.title,
+                            tint = outputTint,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                } else {
+                    FilledTonalIconButton(
+                        onClick = onOpenAudioOutput,
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = tonalBg,
+                            contentColor = outputTint,
+                        ),
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(
+                            imageVector = M3CastIcon,
+                            contentDescription = LocalSonataStrings.current.audioOutput.title,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+            if (glassOn) {
+                IconButton(
+                    onClick = onOpenOptions,
                     modifier = Modifier
-                        .size(40.dp)
-                        .adaptiveLiquidGlass(shape = CircleShape, fallbackColor = glassFallback)
-                        .clip(CircleShape)
-                        .clickable(onClick = onOpenAudioOutput),
-                    contentAlignment = Alignment.Center,
+                        .size(48.dp)
+                        .adaptiveLiquidGlass(shape = CircleShape, fallbackColor = tonalBg),
                 ) {
                     Icon(
-                        imageVector = M3CastIcon,
-                        contentDescription = LocalSonataStrings.current.audioOutput.title,
-                        tint = colors.onBackground.copy(alpha = 0.90f),
+                        imageVector = SonataIcons.MoreVert,
+                        contentDescription = strings.options,
+                        tint = colors.onBackground,
                         modifier = Modifier.size(20.dp),
                     )
                 }
-            }
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .adaptiveLiquidGlass(shape = CircleShape, fallbackColor = glassFallback)
-                    .clip(CircleShape)
-                    .clickable(onClick = onOpenOptions),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = SonataIcons.MoreVert,
-                    contentDescription = strings.options,
-                    tint = colors.onBackground,
-                    modifier = Modifier.size(20.dp),
-                )
+            } else {
+                FilledTonalIconButton(
+                    onClick = onOpenOptions,
+                    colors = tonalColors,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        imageVector = SonataIcons.MoreVert,
+                        contentDescription = strings.options,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
         }
     }
@@ -1695,23 +1766,27 @@ private fun M3PeekingArtworkCarousel(
                 if (!qualityTag.isNullOrBlank()) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(Color.Black.copy(alpha = 0.62f))
-                            .border(0.75.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(7.dp))
-                            .clickable(onClick = onOpenAudioPipeline)
-                            .padding(horizontal = 8.dp, vertical = 5.dp),
-                        contentAlignment = Alignment.Center,
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .clickable(onClick = onOpenAudioPipeline),
+                        contentAlignment = Alignment.CenterStart,
                     ) {
-                        Text(
-                            text = qualityTag,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = 0.5.sp,
-                            ),
-                            color = Color.White,
-                            maxLines = 1,
-                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(Color.Black.copy(alpha = 0.68f))
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = qualityTag,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                ),
+                                color = Color.White,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 } else {
                     Spacer(Modifier.width(1.dp))
@@ -1815,7 +1890,7 @@ private fun M3ExpressiveControlStack(
             ) {
                 IconButton(
                     onClick = onShareInApp,
-                    modifier = Modifier.size(44.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
                         imageVector = M3ShareNodesIcon,
@@ -1830,7 +1905,7 @@ private fun M3ExpressiveControlStack(
                 ) {
                     IconButton(
                         onClick = onAddToPlaylist,
-                        modifier = Modifier.size(44.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Icon(
                             imageVector = M3AddCircleOutlineIcon,
@@ -1841,7 +1916,7 @@ private fun M3ExpressiveControlStack(
                     }
                     IconButton(
                         onClick = onToggleStar,
-                        modifier = Modifier.size(44.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Icon(
                             imageVector = if (isLiked) SonataIcons.HeartFilled else SonataIcons.Heart,
@@ -2011,16 +2086,27 @@ private fun M3ExpressiveControlStack(
                     modifier = Modifier.size(30.dp),
                 )
             }
-            IconButton(
+            val reduceMotion = LocalReduceAnimation.current
+            val playCornerRadius by animateDpAsState(
+                targetValue = if (playbackState.isPlaying) 22.dp else 36.dp,
+                animationSpec = SonataMotion.snappySpec(reduceMotion),
+                label = "m3NpPlayMorph",
+            )
+            Surface(
                 onClick = onTogglePlayPause,
-                modifier = Modifier.size(62.dp),
+                shape = RoundedCornerShape(playCornerRadius),
+                color = colors.onBackground,
+                contentColor = colors.background,
+                modifier = Modifier.size(72.dp),
             ) {
-                Icon(
-                    imageVector = if (playbackState.isPlaying) SonataIcons.Pause else SonataIcons.Play,
-                    contentDescription = if (playbackState.isPlaying) strings.pause else strings.play,
-                    tint = colors.onBackground,
-                    modifier = Modifier.size(44.dp),
-                )
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (playbackState.isPlaying) SonataIcons.Pause else SonataIcons.Play,
+                        contentDescription = if (playbackState.isPlaying) strings.pause else strings.play,
+                        tint = colors.background,
+                        modifier = Modifier.size(34.dp),
+                    )
+                }
             }
             IconButton(
                 onClick = onNext,
@@ -2055,7 +2141,7 @@ private fun M3ExpressiveControlStack(
         ) {
             IconButton(
                 onClick = onOpenAudioControls,
-                modifier = Modifier.size(44.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Icon(
                     imageVector = M3SpeakerOutputIcon,
@@ -2066,7 +2152,7 @@ private fun M3ExpressiveControlStack(
             }
             IconButton(
                 onClick = onToggleQueue,
-                modifier = Modifier.size(44.dp),
+                modifier = Modifier.size(48.dp),
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     Icon(
@@ -2103,7 +2189,7 @@ private fun M3ToggleTransportIcon(
 ) {
     IconButton(
         onClick = onClick,
-        modifier = Modifier.size(44.dp),
+        modifier = Modifier.size(48.dp),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             Icon(
@@ -2142,7 +2228,7 @@ private fun M3ExpressiveSeekBar(
 ) {
     val thumbRadius by animateDpAsState(
         targetValue = if (scrubbing) 9.dp else 7.dp,
-        animationSpec = tween(140),
+        animationSpec = SonataMotion.snappySpec(LocalReduceAnimation.current),
         label = "m3SeekThumb",
     )
     var widthPx by remember { mutableFloatStateOf(1f) }

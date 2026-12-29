@@ -593,8 +593,9 @@ impl ModelAnalyzer {
         let Some(cache_db) = self.cache_db.clone() else {
             return;
         };
+        type AnalysisCandidate = (TrackId, Track, Option<Arc<dyn Player>>);
         let mut seen = HashSet::new();
-        let mut candidates: Vec<(TrackId, Track, Option<Arc<dyn Player>>)> = Vec::new();
+        let mut candidates: Vec<AnalysisCandidate> = Vec::new();
         let now = Instant::now();
         {
             let sonata = Sonata::global(cx);

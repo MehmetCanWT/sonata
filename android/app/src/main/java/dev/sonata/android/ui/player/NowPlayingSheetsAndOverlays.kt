@@ -193,11 +193,11 @@ private fun GlowActionTile(
 ) {
     Box(
         modifier = Modifier
-            .size(40.dp)
+            .size(48.dp)
             .then(
                 if (active) {
                     Modifier.drawBehind {
-                        val glowRadius = size.maxDimension * 0.9f
+                        val glowRadius = size.maxDimension * 0.8f
                         drawCircle(
                             brush = Brush.radialGradient(
                                 0f to activeGlowColor.copy(alpha = 0.28f),
@@ -295,11 +295,11 @@ internal fun NowPlayingQueuePanel(
                     modifier = Modifier
                         .clip(SquirclePillShape())
                         .background(Color.White.copy(alpha = 0.14f))
-                        .padding(horizontal = 6.dp, vertical = 3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        .padding(horizontal = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(0.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = onToggleShuffle, modifier = Modifier.size(30.dp)) {
+                    IconButton(onClick = onToggleShuffle, modifier = Modifier.size(48.dp)) {
                         Icon(
                             imageVector = SonataIcons.Shuffle,
                             contentDescription = strings.shuffle,
@@ -308,7 +308,7 @@ internal fun NowPlayingQueuePanel(
                         )
                     }
                     val repeatIsAutoplay = repeatMode == Player.REPEAT_MODE_OFF && autoplayEnabled
-                    IconButton(onClick = onToggleRepeat, modifier = Modifier.size(30.dp)) {
+                    IconButton(onClick = onToggleRepeat, modifier = Modifier.size(48.dp)) {
                         Icon(
                             imageVector = when {
                                 repeatMode == Player.REPEAT_MODE_ONE -> SonataIcons.RepeatOne
@@ -325,7 +325,7 @@ internal fun NowPlayingQueuePanel(
                             modifier = Modifier.size(17.dp),
                         )
                     }
-                    IconButton(onClick = onToggleAutoplay, modifier = Modifier.size(30.dp)) {
+                    IconButton(onClick = onToggleAutoplay, modifier = Modifier.size(48.dp)) {
                         Icon(
                             imageVector = SonataIcons.Infinity,
                             contentDescription = strings.autoplay,
@@ -599,7 +599,7 @@ internal fun NowPlayingUpdateDialog(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(24.dp))
                 .background(dialogSurface)
-                .border(1.dp, dialogBorder, RoundedCornerShape(24.dp))
+                .border(0.5.dp, dialogBorder, RoundedCornerShape(24.dp))
                 .padding(22.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -651,10 +651,9 @@ internal fun NowPlayingUpdateDialog(
                             is ChangelogEntry.Heading -> {
                                 if (idx > 0) Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = entry.title.uppercase(),
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        letterSpacing = 0.8.sp,
+                                    text = entry.title,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.SemiBold,
                                     ),
                                     color = themeAccent,
                                 )
@@ -777,7 +776,7 @@ internal fun NowPlayingUpdateDialog(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(46.dp)
+                        .height(48.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(themeTokens.eclipseCard)
                         .clickable {
@@ -796,7 +795,7 @@ internal fun NowPlayingUpdateDialog(
                     Box(
                         modifier = Modifier
                             .weight(1.35f)
-                            .height(46.dp)
+                            .height(48.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(themeTokens.petalLavender)
                             .clickable(onClick = onDownloadOrInstall),

@@ -19,6 +19,9 @@ use std::io::{self, Write};
 /// Dedicated Kitty image ID for the static album cover (outside 0..15 ANSI range so tmux never
 /// optimizes `38;5;50` down to a basic SGR color).
 pub(crate) const KITTY_STATIC_IMAGE_ID: u8 = 50;
+/// Explicit virtual placement ID pinned to every uploaded/resized image so shrinking never leaves
+/// a stale larger placement active behind `U+10EEEE` placeholder cells.
+pub(crate) const KITTY_PLACEMENT_ID: u8 = 1;
 /// Base Kitty image ID for animated motion cover frames (`60..204`).
 pub(crate) const KITTY_MOTION_BASE_ID: u8 = 60;
 /// Maximum number of pre-uploaded motion frames (`60..204` stays well within 256-color indices `16..=231`).
@@ -403,7 +406,7 @@ pub(crate) fn write_upload_virtual_b64(
         if c_idx == 0 {
             let _ = write!(
                 apc_buf,
-                "\x1b_Ga=T,f=100,U=1,i={image_id},c={},r={},q=2,m={more};",
+                "\x1b_Ga=T,f=100,U=1,i={image_id},p={KITTY_PLACEMENT_ID},c={},r={},q=2,m={more};",
                 rect.width, rect.height
             );
         } else {
@@ -425,25 +428,27 @@ pub(crate) fn write_update_virtual_placement(
     if rect.width == 0 || rect.height == 0 {
         return Ok(());
     }
-    let seq = format!(
-        "\x1b_Ga=p,U=1,i={image_id},c={},r={},q=2\x1b\\",
+    let del = format!("\x1b_Ga=d,d=i,i={image_id},p={KITTY_PLACEMENT_ID},q=2\x1b\\");
+    crate::write_kitty_apc(out, del.as_bytes())?;
+    let place = format!(
+        "\x1b_Ga=p,U=1,i={image_id},p={KITTY_PLACEMENT_ID},c={},r={},q=2\x1b\\",
         rect.width, rect.height
     );
-    crate::write_kitty_apc(out, seq.as_bytes())
+    crate::write_kitty_apc(out, place.as_bytes())
 }
 
-/// Deletes only Sonata's own Kitty image IDs (`50` and `60..60+motion_count`), preserving images
-/// rendered in other tmux panes.
+/// Deletes only Sonata's own Kitty image IDs (`50` and `60..60+motion_count`), freeing terminal
+/// image data (`d=I`) while preserving images rendered in other tmux panes.
 pub(crate) fn write_delete_sonata_images(
     out: &mut impl Write,
     motion_count: usize,
 ) -> io::Result<()> {
-    let static_del = format!("\x1b_Ga=d,d=i,i={KITTY_STATIC_IMAGE_ID},q=2\x1b\\");
+    let static_del = format!("\x1b_Ga=d,d=I,i={KITTY_STATIC_IMAGE_ID},q=2\x1b\\");
     crate::write_kitty_apc(out, static_del.as_bytes())?;
     let count = motion_count.min(MAX_KITTY_MOTION_FRAMES);
     for idx in 0..count {
         let id = KITTY_MOTION_BASE_ID + (idx as u8);
-        let seq = format!("\x1b_Ga=d,d=i,i={id},q=2\x1b\\");
+        let seq = format!("\x1b_Ga=d,d=I,i={id},q=2\x1b\\");
         crate::write_kitty_apc(out, seq.as_bytes())?;
     }
     Ok(())
@@ -508,6 +513,7 @@ mod tests {
             "must not wipe images in other tmux panes"
         );
         assert!(text.contains("i=50"));
+        assert!(text.contains("d=I"));
         assert!(text.contains("i=60"));
         assert!(text.contains("i=62"));
     }
@@ -517,10 +523,26 @@ mod tests {
         let mut out = Vec::new();
         write_upload_virtual_b64(&mut out, 60, b"AAAA", Rect::new(1, 1, 12, 6)).expect("upload");
         let text = String::from_utf8_lossy(&out);
-        assert!(text.contains("a=T,f=100,U=1,i=60,c=12,r=6,q=2,m=0;AAAA"));
+        assert!(text.contains("a=T,f=100,U=1,i=60,p=1,c=12,r=6,q=2,m=0;AAAA"));
         assert!(!text.contains("z=-1"));
         assert!(!text.contains("\x1b[s"));
         assert!(!text.contains("\x1b[u"));
+    }
+
+    #[test]
+    fn update_virtual_placement_replaces_pinned_placement_without_freeing_image() {
+        let mut out = Vec::new();
+        write_update_virtual_placement(&mut out, KITTY_STATIC_IMAGE_ID, Rect::new(2, 2, 14, 7))
+            .expect("update placement");
+        let text = String::from_utf8_lossy(&out);
+        let del_idx = text
+            .find("a=d,d=i,i=50,p=1,q=2")
+            .expect("delete old placement p=1 without freeing image data");
+        let place_idx = text
+            .find("a=p,U=1,i=50,p=1,c=14,r=7,q=2")
+            .expect("re-place pinned placement p=1 at new dimensions");
+        assert!(del_idx < place_idx);
+        assert!(!text.contains("d=I"));
     }
 
     #[test]

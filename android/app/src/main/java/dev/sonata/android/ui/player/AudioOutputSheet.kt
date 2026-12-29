@@ -15,7 +15,6 @@ import android.content.IntentFilter
 import android.media.AudioManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -74,6 +73,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.sonata.android.AudioOutputDeviceInfo
+import dev.sonata.android.LocalReduceAnimation
 import dev.sonata.android.OutputDeviceKind
 import dev.sonata.android.data.AppLanguage
 import dev.sonata.android.data.AudioPipelineInfo
@@ -82,7 +82,9 @@ import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.ThinSlider
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.i18n.ecosystemStrings
+import dev.sonata.android.ui.theme.BasicPalette
 import dev.sonata.android.ui.theme.LocalLunariaColors
+import dev.sonata.android.ui.theme.SonataMotion
 import dev.sonata.android.ui.theme.SonataRadioWavesIcon
 import kotlin.math.roundToInt
 
@@ -268,13 +270,14 @@ fun AudioOutputSheet(
             )
 
             // Card 1: Current Device ("<DisplayName>’s Phone")
+            val reduceAnimation = LocalReduceAnimation.current
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(cardShape)
                     .background(if (isLocalActive) activeCardBg else cardBg)
                     .border(
-                        width = if (isLocalActive) 1.dp else 0.6.dp,
+                        width = 0.5.dp,
                         color = if (isLocalActive) activeAccent.copy(alpha = 0.40f) else cardBorder,
                         shape = cardShape,
                     )
@@ -339,7 +342,7 @@ fun AudioOutputSheet(
             }
             val chevronRotation by animateFloatAsState(
                 targetValue = if (castSectionExpanded) 90f else 0f,
-                animationSpec = tween(180),
+                animationSpec = SonataMotion.snappySpec(reduceAnimation),
                 label = "castChevronRotation",
             )
 
@@ -349,7 +352,7 @@ fun AudioOutputSheet(
                     .clip(cardShape)
                     .background(if (isCastActive) activeCardBg else cardBg)
                     .border(
-                        width = if (isCastActive) 1.dp else 0.6.dp,
+                        width = 0.5.dp,
                         color = if (isCastActive) {
                             activeAccent.copy(alpha = 0.40f)
                         } else {
@@ -428,8 +431,10 @@ fun AudioOutputSheet(
 
                 AnimatedVisibility(
                     visible = castSectionExpanded,
-                    enter = expandVertically(tween(200)) + fadeIn(tween(180)),
-                    exit = shrinkVertically(tween(180)) + fadeOut(tween(130)),
+                    enter = expandVertically(SonataMotion.standardSpec(reduceAnimation)) +
+                        fadeIn(SonataMotion.snappySpec(reduceAnimation)),
+                    exit = shrinkVertically(SonataMotion.snappySpec(reduceAnimation)) +
+                        fadeOut(SonataMotion.snappySpec(reduceAnimation)),
                 ) {
                     Column(
                         modifier = Modifier
@@ -570,7 +575,7 @@ fun AudioOutputSheet(
                     .fillMaxWidth()
                     .clip(cardShape)
                     .background(cardBg)
-                    .border(0.6.dp, cardBorder, cardShape)
+                    .border(0.5.dp, cardBorder, cardShape)
                     .padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -583,7 +588,7 @@ fun AudioOutputSheet(
                 }
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .clickable {
                             if (sliderFraction > 0.01f) {
@@ -634,7 +639,7 @@ fun AudioOutputSheet(
                     .fillMaxWidth()
                     .clip(cardShape)
                     .background(cardBg)
-                    .border(0.6.dp, cardBorder, cardShape)
+                    .border(0.5.dp, cardBorder, cardShape)
                     .clickable {
                         onDismiss()
                         onOpenAudioPipeline()
@@ -696,7 +701,7 @@ fun AudioOutputSheet(
 
 @Composable
 private fun ActiveCheckBadge(accent: Color) {
-    val fg = if (accent.luminance() > 0.5f) Color(0xFF141416) else Color.White
+    val fg = if (accent.luminance() > 0.5f) BasicPalette.OnLuminousCyan else Color.White
     Box(
         modifier = Modifier
             .size(22.dp)

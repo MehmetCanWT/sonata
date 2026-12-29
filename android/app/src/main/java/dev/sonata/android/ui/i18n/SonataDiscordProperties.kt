@@ -1,0 +1,57 @@
+package dev.sonata.android.ui.i18n
+
+interface SonataDiscordProperties : SonataStringSections {
+    val catDiscord: String get() = discord.catDiscord
+    val discordSummary: String get() = discord.discordSummary
+    val hdrDiscordAccount: String get() = discord.hdrDiscordAccount
+    val hdrDiscordPresence: String get() = discord.hdrDiscordPresence
+    val discordSignInTitle: String get() = discord.discordSignInTitle
+    val discordSignInSubtitle: String get() = discord.discordSignInSubtitle
+    val discordSignInCompleting: String get() = discord.discordSignInCompleting
+    val discordSignInVerifying: String get() = discord.discordSignInVerifying
+    val discordSignInVerifyFailed: String get() = discord.discordSignInVerifyFailed
+    val discordTokenTab: String get() = discord.discordTokenTab
+    val discordWebTab: String get() = discord.discordWebTab
+    val discordManualTokenTitle: String get() = discord.discordManualTokenTitle
+    val discordManualTokenHint: String get() = discord.discordManualTokenHint
+    val discordManualTokenLabel: String get() = discord.discordManualTokenLabel
+    val discordManualTokenInvalid: String get() = discord.discordManualTokenInvalid
+    val discordSignInAction: String get() = discord.discordSignInAction
+    val discordSignInActionDesc: String get() = discord.discordSignInActionDesc
+    val discordSignOutAction: String get() = discord.discordSignOutAction
+    val discordSignOutDesc: String get() = discord.discordSignOutDesc
+    val discordConsentTitle: String get() = discord.discordConsentTitle
+    val discordConsentBody: String get() = discord.discordConsentBody
+    val discordConsentContinue: String get() = discord.discordConsentContinue
+    val discordEnableRpc: String get() = discord.discordEnableRpc
+    val discordEnableRpcDesc: String get() = discord.discordEnableRpcDesc
+    val discordActivityType: String get() = discord.discordActivityType
+    val discordActivityListening: String get() = discord.discordActivityListening
+    val discordActivityPlaying: String get() = discord.discordActivityPlaying
+    val discordActivityWatching: String get() = discord.discordActivityWatching
+    val discordActivityCompeting: String get() = discord.discordActivityCompeting
+    val discordShowTimestamps: String get() = discord.discordShowTimestamps
+    val discordShowTimestampsDesc: String get() = discord.discordShowTimestampsDesc
+    val discordShowArtwork: String get() = discord.discordShowArtwork
+    val discordShowArtworkDesc: String get() = discord.discordShowArtworkDesc
+    val discordShowButtons: String get() = discord.discordShowButtons
+    val discordShowButtonsDesc: String get() = discord.discordShowButtonsDesc
+    val discordSimpleSummaryTitle: String get() = discord.discordSimpleSummaryTitle
+    val discordSimpleSummaryDesc: String get() = discord.discordSimpleSummaryDesc
+    val discordStatusLabel: String get() = discord.discordStatusLabel
+    val discordStatusConnected: String get() = discord.discordStatusConnected
+    val discordStatusConnectedAs: (String) -> String get() = discord.discordStatusConnectedAs
+    val discordStatusConnecting: String get() = discord.discordStatusConnecting
+    val discordStatusReconnecting: String get() = discord.discordStatusReconnecting
+    val discordStatusDisconnected: String get() = discord.discordStatusDisconnected
+    val discordStatusAuthFailed: String get() = discord.discordStatusAuthFailed
+    val discordStatusConnectionFailed: String get() = discord.discordStatusConnectionFailed
+    val discordStatusError: (String) -> String get() = discord.discordStatusError
+    val discordReconnect: String get() = discord.discordReconnect
+    val discordWebViewRendererGoneTitle: String get() = discord.discordWebViewRendererGoneTitle
+    val discordWebViewRendererGoneBody: String get() = discord.discordWebViewRendererGoneBody
+    val discordWebViewUnavailableTitle: String get() = discord.discordWebViewUnavailableTitle
+    val discordWebViewUnavailableBody: String get() = discord.discordWebViewUnavailableBody
+    val discordWebViewLoadErrorTitle: String get() = discord.discordWebViewLoadErrorTitle
+    val discordWebViewLoadErrorBody: String get() = discord.discordWebViewLoadErrorBody
+}

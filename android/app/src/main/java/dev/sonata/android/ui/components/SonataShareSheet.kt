@@ -194,10 +194,10 @@ private fun buildShareCardPalette(
     val artSecondary = artPalette.meshColors.getOrNull(1) ?: artPalette.wash
     val artDeep = artPalette.meshColors.getOrNull(3) ?: artPalette.background
 
-    val themeAnchorTop = Color(0xFF1C1C1E)
-    val themeAnchorBot = Color(0xFF0A0A0C)
-    val themeGlow = Color(0xFFE5E5EA)
-    val themeAccent = Color(0xFFD1D1D6)
+    val themeAnchorTop = theme.eclipseCard
+    val themeAnchorBot = theme.eclipseBase
+    val themeGlow = theme.onSurfacePrimary
+    val themeAccent = theme.onSurfaceSecondary
 
     return ShareCardVisualPalette(
         topColor = lerpColor(artDeep, themeAnchorTop, 0.44f),
@@ -308,19 +308,26 @@ internal fun SonataShareSheet(
                     )
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.14f))
-                            .border(0.75.dp, Color.White.copy(alpha = 0.25f), CircleShape)
                             .clickable(onClick = onDismiss),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            imageVector = SonataIcons.Close,
-                            contentDescription = strings.close,
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp),
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.14f))
+                                .border(0.5.dp, Color.White.copy(alpha = 0.25f), CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = SonataIcons.Close,
+                                contentDescription = strings.close,
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
                     }
                 }
 
@@ -493,8 +500,7 @@ private fun ShareCardPreview(
                         text = target.localizedEyebrowLabel(shareStrings),
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.2.sp,
+                            fontWeight = FontWeight.SemiBold,
                         ),
                         color = Color.White.copy(alpha = 0.92f),
                     )
@@ -574,7 +580,6 @@ private fun ShareCardPreview(
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.8.sp,
                         ),
                         color = Color.White.copy(alpha = 0.84f),
                     )
@@ -609,7 +614,6 @@ private fun ShareCardPreview(
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.5.sp,
                 ),
                 color = Color.White.copy(alpha = 0.54f),
             )
@@ -694,7 +698,7 @@ private fun ShareTargetArtworkVisual(
                                 .size(artSize * 0.28f)
                                 .clip(CircleShape)
                                 .background(palette.glowPrimary.copy(alpha = 0.85f))
-                                .border(2.dp, Color(0xFF0A090F), CircleShape),
+                                .border(2.dp, theme.eclipseBase, CircleShape),
                         )
                     }
                 } else {
@@ -800,8 +804,8 @@ private fun ShareActionPill(
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(14.dp)
-    val tintTop = Color(0xFF222226).copy(alpha = 0.90f)
-    val tintBot = Color(0xFF141416).copy(alpha = 0.95f)
+    val tintTop = theme.eclipseCard.copy(alpha = 0.92f)
+    val tintBot = theme.eclipseBase.copy(alpha = 0.95f)
     val rimBrush = Brush.linearGradient(
         listOf(
             Color.White.copy(alpha = 0.24f),

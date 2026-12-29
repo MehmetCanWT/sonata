@@ -26,7 +26,7 @@ pub(crate) use settings::{
     settings_row_at, settings_row_index, visible_settings_count, SettingsRow, SETTINGS_TAB_COUNT,
 };
 
-/// Records the active modal popup bounds and renders a clickable top-right `[×]` close badge.
+/// Records the active modal popup bounds and renders a clickable top-right `[x]` close badge.
 pub(super) fn begin_modal_mouse(frame: &mut Frame<'_>, popup: Rect, app: &mut App) {
     app.ui_rects.modal = ModalMouseRects {
         popup,
@@ -40,7 +40,12 @@ pub(super) fn begin_modal_mouse(frame: &mut Frame<'_>, popup: Rect, app: &mut Ap
             height: 1,
         };
         frame.render_widget(
-            Paragraph::new("[×]").style(Style::default().fg(app.theme.muted).bg(app.theme.surface)),
+            Paragraph::new(crate::ui::icons::center_in_cells(
+                crate::ui::icons::CLOSE,
+                3,
+            ))
+            .alignment(Alignment::Center)
+            .style(Style::default().fg(app.theme.muted).bg(app.theme.surface)),
             close_rect,
         );
         app.ui_rects.modal.close_btn = close_rect;
@@ -67,7 +72,10 @@ pub(super) fn render_modal_button_bar(
         let style = if highlighted {
             Style::default()
                 .bg(app.theme.accent)
-                .fg(app.theme.highlight_fg)
+                .fg(crate::theme_tui::contrast_fg_on(
+                    app.theme.accent,
+                    app.theme.bg,
+                ))
                 .add_modifier(ratatui::style::Modifier::BOLD)
         } else {
             Style::default().bg(app.theme.highlight_bg).fg(app.theme.fg)

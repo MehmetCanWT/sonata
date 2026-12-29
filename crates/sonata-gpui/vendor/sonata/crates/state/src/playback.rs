@@ -4134,11 +4134,12 @@ impl Playback {
     pub fn download(
         &self,
         id: &str,
+        label: Option<String>,
         progress: music::Fraction,
     ) -> Option<BoxFuture<'static, Result<()>>> {
         self.engine
             .as_deref()
-            .map(|engine| engine.download(&TrackId::Provider(id.to_owned()), progress))
+            .map(|engine| engine.download(&TrackId::Provider(id.to_owned()), label, progress))
     }
 
     /// Whether a streaming track plays with no network, which takes a download the provider can

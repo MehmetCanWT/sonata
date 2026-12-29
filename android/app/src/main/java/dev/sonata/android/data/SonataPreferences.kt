@@ -573,7 +573,9 @@ data class SonataSettingsState(
     val downloadIncludeExtensions: Boolean = true,
     val autoDownloadPlayedFlac: Boolean = false,
     val autoUpgradeDownloadsToFlac: Boolean = false,
-    val downloadStorageLocation: DownloadStorageLocation = DownloadStorageLocation.INTERNAL,
+    val downloadStorageLocation: DownloadStorageLocation = DownloadStorageLocation.EXTERNAL,
+    val downloadFolderRelativePath: String = "Music/Sonata",
+    val downloadFolderTreeUri: String = "",
     val wifiOnlyDownloads: Boolean = true,
     val exportDownloads: Boolean = false,
     val autoDownloadLiked: Boolean = false,
@@ -653,7 +655,7 @@ data class SonataSettingsState(
     }
 
     fun usesExternalDownloadStorage(): Boolean =
-        downloadStorageLocation == DownloadStorageLocation.EXTERNAL || exportDownloads
+        downloadStorageLocation == DownloadStorageLocation.EXTERNAL
 
     fun isStreamingEnabled(): Boolean = SonataPreferences.isStreamingEnabled(personalOnlyMode)
 
@@ -1036,6 +1038,27 @@ class SonataPreferences internal constructor(
             _discordToken.value = null
             _discordIsOAuth.value = false
         }
+        val clear = {
+            discordAuthStore.edit {
+                remove(KEY_DISCORD_AUTH_SECRET)
+                remove(KEY_DISCORD_REFRESH_SECRET)
+                remove(KEY_DISCORD_EXPIRES_AT_SEC)
+                remove(KEY_DISCORD_IS_OAUTH)
+            }
+        }
+        if (loadAsync) {
+            ioScope.launch { clear() }
+        } else {
+            clear()
+        }
+    }
+
+    /**
+     * Removes persisted Discord OAuth2 secrets after permanent rejection without clearing
+     * in-memory state so the current UI stays in AuthFailed while the next cold start
+     * does not replay dead credentials.
+     */
+    fun clearPersistedDiscordOAuthSecrets() {
         val clear = {
             discordAuthStore.edit {
                 remove(KEY_DISCORD_AUTH_SECRET)
@@ -1781,6 +1804,17 @@ class SonataPreferences internal constructor(
                         d.downloadStorageLocation
                     }
                 },
+            ),
+            stringField(
+                "download_folder_relative_path",
+                { it.downloadFolderRelativePath },
+                { s, v -> s.copy(downloadFolderRelativePath = v) },
+                blankFallsBackToDefault = true,
+            ),
+            stringField(
+                "download_folder_tree_uri",
+                { it.downloadFolderTreeUri },
+                { s, v -> s.copy(downloadFolderTreeUri = v) },
             ),
             boolField("wifi_only_downloads", { it.wifiOnlyDownloads }, { s, v -> s.copy(wifiOnlyDownloads = v) }),
             boolField(KEY_EXPORT_DOWNLOADS, { it.exportDownloads }, { s, v -> s.copy(exportDownloads = v) }),

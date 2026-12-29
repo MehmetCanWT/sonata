@@ -497,15 +497,18 @@ impl PlayerBar {
                         .size(artwork)
                         .when(away, |this| this.invisible())
                         .child(Artwork::new(cover).size(artwork))
-                        .when_some(motion_image.filter(|_| !away), |this, image| {
-                            this.child(
-                                div().absolute().inset_0().child(
-                                    MotionArtwork::new(image)
-                                        .size(artwork)
-                                        .corner_radius(Artwork::rounding(cx)),
-                                ),
-                            )
-                        }),
+                        .when_some(
+                            motion_image.filter(|_| window.is_fullscreen() && !away),
+                            |this, image| {
+                                this.child(
+                                    div().absolute().inset_0().child(
+                                        MotionArtwork::new(image)
+                                            .size(artwork)
+                                            .corner_radius(Artwork::rounding(cx)),
+                                    ),
+                                )
+                            },
+                        ),
                 )
                 .seen_as(COVER_FLIGHT)
                 // The island rides along with the sheet as a sidebar slides, and a cover that flew

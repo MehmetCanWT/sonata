@@ -25,6 +25,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub const DEFAULT_LASTFM_API_URL: &str = "https://ws.audioscrobbler.com/2.0/";
 pub const DEFAULT_LISTENBRAINZ_API_URL: &str = "https://api.listenbrainz.org/1/submit-listens";
 pub const SCROBBLE_THRESHOLD_SECS: u64 = 40;
+pub const SCROBBLE_USER_AGENT: &str = crate::SONATA_REPO_USER_AGENT;
 
 const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
@@ -368,7 +369,7 @@ impl ScrobbleClient {
         let http = crate::providers::http_client_builder()
             .timeout(DEFAULT_HTTP_TIMEOUT)
             .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
-            .user_agent(crate::SONATA_USER_AGENT)
+            .user_agent(SCROBBLE_USER_AGENT)
             .build()
             .unwrap_or_else(|_| {
                 crate::providers::http_client_builder()
@@ -530,6 +531,7 @@ impl ScrobbleClient {
         let resp = self
             .http
             .post(&self.listenbrainz_url)
+            .header(reqwest::header::ACCEPT, "application/json")
             .header("Authorization", format!("Token {}", cfg.token.trim()))
             .json(&payload)
             .send()
@@ -537,12 +539,23 @@ impl ScrobbleClient {
             .map_err(|err| CoreError::from_reqwest("listenbrainz", &err))?;
 
         let status = resp.status();
-        if status.is_success() {
-            return Ok(());
-        }
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
         let body = read_response_text_limited(resp, MAX_SCROBBLE_RESPONSE_BYTES, "listenbrainz")
             .await
             .unwrap_or_default();
+        if status.is_success() {
+            if is_html_response(content_type.as_deref(), &body) {
+                return Err(CoreError::invalid_response(
+                    "listenbrainz",
+                    "ListenBrainz gateway returned an HTML verification page instead of JSON",
+                ));
+            }
+            return Ok(());
+        }
         Err(map_scrobble_http_status(
             "listenbrainz",
             status.as_u16(),
@@ -567,6 +580,7 @@ impl ScrobbleClient {
         let resp = match send_validation_request(|| {
             self.http
                 .get(&url)
+                .header(reqwest::header::ACCEPT, "application/json")
                 .header("Authorization", format!("Token {token}"))
         })
         .await
@@ -584,6 +598,11 @@ impl ScrobbleClient {
         };
 
         let status = resp.status();
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
         let body =
             match read_response_text_limited(resp, MAX_SCROBBLE_RESPONSE_BYTES, "listenbrainz")
                 .await
@@ -606,6 +625,26 @@ impl ScrobbleClient {
                 service: "listenbrainz".to_string(),
                 username: configured_user.to_string(),
                 message: scrub_secret_message(&err.to_string(), &[token]),
+            };
+        }
+
+        if is_html_response(content_type.as_deref(), &body) {
+            return ScrobbleCheckResult {
+                ok: false,
+                service: "listenbrainz".to_string(),
+                username: configured_user.to_string(),
+                message: "ListenBrainz gateway returned an HTML verification page instead of JSON; retry later or check network/VPN".to_string(),
+            };
+        }
+        if body.trim().is_empty() {
+            return ScrobbleCheckResult {
+                ok: false,
+                service: "listenbrainz".to_string(),
+                username: configured_user.to_string(),
+                message: format!(
+                    "ListenBrainz returned an empty response (HTTP {})",
+                    status.as_u16()
+                ),
             };
         }
 
@@ -732,6 +771,20 @@ async fn send_validation_request(
         }
         Err(err) => Err(err),
     }
+}
+
+fn is_html_response(content_type: Option<&str>, body: &str) -> bool {
+    if let Some(ct) = content_type {
+        let lower = ct.to_ascii_lowercase();
+        if lower.contains("text/html") || lower.contains("application/xhtml") {
+            return true;
+        }
+    }
+    let trimmed = body.trim_start();
+    if trimmed.len() >= 14 && trimmed[..14].eq_ignore_ascii_case("<!doctype html") {
+        return true;
+    }
+    trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("<html")
 }
 
 fn listenbrainz_validate_url(submit_url: &str) -> String {
@@ -1212,5 +1265,77 @@ mod tests {
         assert_eq!(err.service, "lastfm");
         assert!(err.message.contains("10"));
         assert!(err.message.contains("Invalid API key"));
+    }
+
+    #[test]
+    fn scrobble_user_agent_follows_metabrainz_format() {
+        assert!(SCROBBLE_USER_AGENT.starts_with("Sonata/"));
+        assert!(SCROBBLE_USER_AGENT.contains("(https://github.com/MehmetCanWT/sonata)"));
+    }
+
+    #[tokio::test]
+    async fn listenbrainz_validate_and_submit_reject_html_gateway_challenge_and_send_json_headers()
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+        let addr = listener.local_addr().expect("local addr");
+        let html_body = "<!DOCTYPE html><html><title>Verifying your browser</title></html>";
+
+        let server = tokio::spawn(async move {
+            let mut captured = Vec::new();
+            for idx in 0..3 {
+                let (mut sock, _) = listener.accept().await.expect("accept");
+                let mut buf = vec![0u8; 8192];
+                let n = sock.read(&mut buf).await.expect("read");
+                captured.push(String::from_utf8_lossy(&buf[..n]).to_string());
+                let resp = if idx < 2 {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html_body}",
+                        html_body.len()
+                    )
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                };
+                sock.write_all(resp.as_bytes()).await.expect("write");
+            }
+            captured
+        });
+
+        let client = ScrobbleClient::with_endpoints(
+            format!("http://{addr}/lastfm"),
+            format!("http://{addr}/1/submit-listens"),
+        );
+        let cfg = ListenBrainzConfig {
+            enabled: true,
+            token: "test-token-1".to_string(),
+            username: "test_user".to_string(),
+        };
+        let track = ScrobbleTrack {
+            title: "Test Track".to_string(),
+            artist: "Test Artist".to_string(),
+            album: "Test Album".to_string(),
+            duration_secs: Some(180),
+        };
+
+        let val_html = client.validate_listenbrainz(&cfg).await;
+        assert!(!val_html.ok);
+        assert!(val_html.message.contains("HTML verification page"));
+
+        let submit_err = client
+            .listenbrainz_submit(&cfg, &track, Some(1_700_000_000))
+            .await
+            .expect_err("HTML 200 must fail submit");
+        assert!(submit_err.to_string().contains("HTML verification page"));
+
+        let val_empty = client.validate_listenbrainz(&cfg).await;
+        assert!(!val_empty.ok);
+        assert!(val_empty.message.contains("empty response"));
+
+        let requests = server.await.expect("server join");
+        assert_eq!(requests.len(), 3);
+        for req in &requests {
+            let lower = req.to_ascii_lowercase();
+            assert!(lower.contains("accept: application/json"), "req={req}");
+            assert!(lower.contains("user-agent: sonata/"), "req={req}");
+        }
     }
 }

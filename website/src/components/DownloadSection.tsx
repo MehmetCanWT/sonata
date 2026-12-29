@@ -217,6 +217,7 @@ export function DownloadSection({ t, release }: DownloadSectionProps) {
           <div
             role="tabpanel"
             aria-labelledby={`${baseId}-tab-${platform}`}
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users need to focus the selected tab panel.
             tabIndex={0}
             className="rounded-[20px] border border-border bg-[var(--surface-low)] p-6 sm:p-8 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring"
           >

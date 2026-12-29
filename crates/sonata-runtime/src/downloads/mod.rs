@@ -240,6 +240,29 @@ fn sanitize_id(id: &str) -> String {
     }
 }
 
+fn sanitize_path_segment(value: &str, fallback: &str) -> String {
+    let cleaned: String = value
+        .chars()
+        .map(|ch| {
+            if ch.is_control() || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+            {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect::<String>()
+        .trim_matches([' ', '.'])
+        .chars()
+        .take(96)
+        .collect();
+    if cleaned.is_empty() {
+        fallback.to_owned()
+    } else {
+        cleaned
+    }
+}
+
 fn sanitize_container(container: &str) -> String {
     let cleaned: String = container
         .trim()
@@ -705,7 +728,10 @@ impl DownloadStore {
 
         let safe_id = sanitize_id(&input.track.id);
         let container = sanitize_container(&input.container);
-        let audio_rel = format!("{AUDIO_SUBDIR}/{safe_id}.{container}");
+        let artist = sanitize_path_segment(&input.track.artist, "Unknown Artist");
+        let album = sanitize_path_segment(&input.track.album, "Unknown Album");
+        let title = sanitize_path_segment(&input.track.title, "Unknown Track");
+        let audio_rel = format!("{AUDIO_SUBDIR}/{artist}/{album}/{title} - {safe_id}.{container}");
         let audio_path = self.root.join(&audio_rel);
         let file_size_bytes = write_audio(&audio_path)?;
 

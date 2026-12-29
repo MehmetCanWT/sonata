@@ -88,6 +88,7 @@ export function ShowcaseSection({ t }: ShowcaseSectionProps) {
           <div
             role="tabpanel"
             aria-labelledby={`${baseId}-tab-${activeTab.id}`}
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users need to focus the selected tab panel.
             tabIndex={0}
             className="flex flex-col gap-5 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring"
           >

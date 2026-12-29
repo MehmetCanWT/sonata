@@ -1159,6 +1159,8 @@ impl App {
         self.theme = TuiTheme::from_core(&self.base_theme.with_transparency(transparent));
         if let Color::Rgb(r, g, b) = self.theme.bg {
             self.picker.set_background_color(Some([r, g, b, 255]));
+        } else {
+            self.picker.set_background_color(None::<[u8; 4]>);
         }
         if let Some(addr) = self.ensure_hyprland_window() {
             let opacity = if transparent {
@@ -1341,6 +1343,37 @@ impl App {
         );
     }
 
+    pub(crate) fn uses_system_theme(&self) -> bool {
+        self.base_theme.name == crate::theme::SYSTEM_THEME_NAME
+    }
+
+    pub(crate) fn refresh_system_theme_if_changed(&mut self) -> bool {
+        if !self.uses_system_theme()
+            || self.system_theme_last_check.elapsed() < std::time::Duration::from_millis(1500)
+        {
+            return false;
+        }
+        self.system_theme_last_check = std::time::Instant::now();
+        let osc = crate::theme::cached_terminal_palette();
+        let fp = crate::theme::quick_system_theme_fingerprint(osc);
+        if self.system_theme_fingerprint == Some(fp) {
+            return false;
+        }
+        let res = crate::theme::resolve_system_theme(osc);
+        self.system_theme_source = res.source;
+        self.system_theme_fingerprint = Some(res.fingerprint);
+        if let Some(slot) = self
+            .themes
+            .iter_mut()
+            .find(|t| t.name == crate::theme::SYSTEM_THEME_NAME)
+        {
+            *slot = res.theme.clone();
+        }
+        self.base_theme = res.theme;
+        self.sync_appearance();
+        true
+    }
+
     pub(crate) fn cycle_theme(&mut self, forward: bool) {
         if self.themes.is_empty() {
             return;
@@ -1359,16 +1392,34 @@ impl App {
         self.config.theme = self.base_theme.name.clone();
         self.save_config_async();
         let s = sonata_runtime::i18n::strings(self.config.language);
-        self.status_line = format!(
-            "{}: {}",
-            s.theme_label,
+        let display = if self.uses_system_theme() {
+            format!(
+                "{} ({})",
+                self.base_theme.name,
+                self.system_theme_source.label()
+            )
+        } else {
             sonata_runtime::i18n::display_theme_name(self.config.language, &self.base_theme.name)
-        );
+                .into_owned()
+        };
+        self.status_line = format!("{}: {}", s.theme_label, display);
     }
 
     pub(crate) fn apply_theme_by_index(&mut self, idx: usize) {
         if let Some(t) = self.themes.get(idx).cloned() {
-            self.base_theme = t;
+            if t.name == crate::theme::SYSTEM_THEME_NAME {
+                let res =
+                    crate::theme::resolve_system_theme(crate::theme::cached_terminal_palette());
+                self.system_theme_source = res.source;
+                self.system_theme_fingerprint = Some(res.fingerprint);
+                self.system_theme_last_check = std::time::Instant::now();
+                if let Some(slot) = self.themes.get_mut(idx) {
+                    *slot = res.theme.clone();
+                }
+                self.base_theme = res.theme;
+            } else {
+                self.base_theme = t;
+            }
             self.sync_appearance();
         }
     }

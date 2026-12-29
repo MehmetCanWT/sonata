@@ -104,9 +104,9 @@ pub(super) fn render_equalizer(
         .split(inner);
 
     let state_badge = if app.config.eq_enabled {
-        format!("● {}", s.on_upper)
+        format!("{} {}", crate::ui::icons::BULLET, s.on_upper)
     } else {
-        format!("○ {}", s.off_upper)
+        format!("{} {}", crate::ui::icons::BULLET_HOLLOW, s.off_upper)
     };
     let state_style = if app.config.eq_enabled {
         Style::default()
@@ -1003,7 +1003,11 @@ pub(super) fn render_audio_pipeline(frame: &mut Frame<'_>, area: Rect, app: &mut
         body_lines.push(Line::from(vec![
             Span::raw("     "),
             Span::styled(
-                format!("⚠ {}", s.output_device_fallback_notice),
+                format!(
+                    "{} {}",
+                    crate::ui::icons::WARN,
+                    s.output_device_fallback_notice
+                ),
                 Style::default().fg(app.theme.warning),
             ),
         ]));
@@ -1012,7 +1016,11 @@ pub(super) fn render_audio_pipeline(frame: &mut Frame<'_>, area: Rect, app: &mut
         body_lines.push(Line::from(vec![
             Span::raw("     "),
             Span::styled(
-                format!("ℹ {}", s.exclusive_unsupported_notice),
+                format!(
+                    "{} {}",
+                    crate::ui::icons::INFO,
+                    s.exclusive_unsupported_notice
+                ),
                 Style::default().fg(app.theme.warning),
             ),
         ]));
@@ -1021,7 +1029,7 @@ pub(super) fn render_audio_pipeline(frame: &mut Frame<'_>, area: Rect, app: &mut
         body_lines.push(Line::from(vec![
             Span::raw("     "),
             Span::styled(
-                format!("⚠ {}", s.dac_busy_notice),
+                format!("{} {}", crate::ui::icons::WARN, s.dac_busy_notice),
                 Style::default().fg(app.theme.warning),
             ),
         ]));

@@ -28,7 +28,7 @@ class LiveAutoDataProvider(
     private val collectionTracksProvider: (String) -> List<AndroidTrack> = { emptyList() },
     private val artistTracksProvider: (String) -> List<AndroidTrack> = { emptyList() },
     private val collectionLoader: suspend (String, Boolean) -> List<AndroidTrack> = { _, _ -> emptyList() },
-    private val catalogSearchProvider: (String) -> List<AndroidHomeShelf> = { emptyList() },
+    private val catalogSearchProvider: suspend (String) -> List<AndroidHomeShelf> = { emptyList() },
     private val coldBootstrapAwaiter: suspend () -> Unit = {},
     private val homeShelvesLoader: suspend () -> List<AndroidHomeShelf> = { homeShelvesProvider() },
     private val personalMixesLoader: suspend () -> List<AndroidPersonalMix> = { personalMixesProvider() },
@@ -50,7 +50,7 @@ class LiveAutoDataProvider(
     override fun getCollectionTracks(collectionId: String): List<AndroidTrack> = collectionTracksProvider(collectionId)
     override fun getArtistTracks(artistId: String): List<AndroidTrack> = artistTracksProvider(artistId)
     override suspend fun loadCollection(id: String, artist: Boolean) = collectionLoader(id, artist)
-    override fun searchCatalog(query: String): List<AndroidHomeShelf> = catalogSearchProvider(query)
+    override suspend fun searchCatalog(query: String): List<AndroidHomeShelf> = catalogSearchProvider(query)
     override suspend fun awaitColdBootstrap() = coldBootstrapAwaiter()
     override suspend fun loadHomeShelves(): List<AndroidHomeShelf> = homeShelvesLoader()
     override suspend fun loadPersonalMixes(): List<AndroidPersonalMix> = personalMixesLoader()

@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use env_logger::{Env, Logger, Target};
 use log::{Log, Metadata, Record};
 
-const CONSOLE: &str = "warn,symphonia=error,lofty=error,discord_rich_presence=error";
-const DISK: &str = "warn,symphonia=error,lofty=error,discord_rich_presence=error,sonata=debug,sonata::memory=info,sonata_core=debug,sonata_runtime=debug,ui=debug,music=debug,sound=debug,engine=debug,spotify=debug,soloist=debug,deezer=debug,youtube=debug,tidal=debug,subsonic=debug,plex=debug,jellyfin=debug,apple=debug,soundcloud=debug,artwork=debug,local=debug,scrobble=debug,lyrics=debug,lyric_sources=debug,ytmusic=debug,state::ahead=debug,state::potoken=debug,state::lyrics=debug,state::listening=debug,state::playback=debug,state::ai_filter=info,logic::lyrics=debug,webview=debug,gpui::window=info,gpui::window::a11y=warn";
+const CONSOLE: &str = "warn,symphonia=error,lofty=error,zbus::proxy=error";
+const DISK: &str = "warn,symphonia=error,lofty=error,zbus::proxy=error,sonata=debug,sonata::memory=info,sonata_core=debug,sonata_runtime=debug,ui=debug,music=debug,sound=debug,engine=debug,spotify=debug,soloist=debug,deezer=debug,youtube=debug,tidal=debug,subsonic=debug,plex=debug,jellyfin=debug,apple=debug,soundcloud=debug,artwork=debug,local=debug,scrobble=debug,lyrics=debug,lyric_sources=debug,ytmusic=debug,state::ahead=debug,state::potoken=debug,state::lyrics=debug,state::listening=debug,state::playback=debug,state::ai_filter=info,logic::lyrics=debug,webview=debug,gpui::window=info,gpui::window::a11y=warn";
 const FILTER: &str = "SONATA_LOG";
 const PREVIOUS: &str = "sonata.log.1";
 const LIMIT: u64 = 16 * 1024 * 1024;

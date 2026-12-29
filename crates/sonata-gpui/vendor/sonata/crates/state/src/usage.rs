@@ -27,8 +27,8 @@ impl Store {
         Self { database }
     }
 
-    fn open(&self) -> Result<rusqlite::Connection> {
-        self.database.open().context("cannot open flags")
+    fn open(&self) -> Result<storage::Pooled> {
+        self.database.pooled().context("cannot open flags")
     }
 
     fn read(&self) -> Result<(bool, bool)> {

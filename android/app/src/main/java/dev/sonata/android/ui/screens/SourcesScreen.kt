@@ -61,7 +61,6 @@ import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.contrastingForegroundFor
 import dev.sonata.android.ui.i18n.SourcesStrings
 import dev.sonata.android.ui.i18n.sourcesStrings
-import dev.sonata.android.ui.theme.BasicPalette
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import java.util.Locale
 import uniffi.sonata_android.AndroidServerHealthReport
@@ -86,8 +85,7 @@ data class ServerDiagnosticState(
     val rescanError: String? = null,
 )
 
-private val SourcesGroupShape = RoundedCornerShape(14.dp)
-private val SourcesSwitchGreen = Color(0xFF34C759)
+private val SourcesGroupShape = RoundedCornerShape(16.dp)
 
 /**
  * Reusable inset-grouped Sources / Kaynaklar content embedded inside Settings.
@@ -451,16 +449,17 @@ fun SourcesHubContent(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
                                     )
+                                    val successColor = LocalLunariaColors.current.success
                                     Box(
                                         modifier = Modifier
                                             .size(22.dp)
                                             .clip(CircleShape)
                                             .background(
-                                                if (checked) SourcesSwitchGreen else Color.Transparent,
+                                                if (checked) successColor else Color.Transparent,
                                             )
                                             .border(
                                                 width = 1.dp,
-                                                color = if (checked) SourcesSwitchGreen else secondaryText.copy(alpha = 0.45f),
+                                                color = if (checked) successColor else secondaryText.copy(alpha = 0.45f),
                                                 shape = CircleShape,
                                             ),
                                         contentAlignment = Alignment.Center,
@@ -469,7 +468,7 @@ fun SourcesHubContent(
                                             Icon(
                                                 imageVector = SonataIcons.Check,
                                                 contentDescription = null,
-                                                tint = Color.White,
+                                                tint = contrastingForegroundFor(successColor),
                                                 modifier = Modifier.size(14.dp),
                                             )
                                         }
@@ -714,17 +713,18 @@ private fun SourceServerDiagnosticRow(
                     }
                 }
                 health != null && health.alive -> {
+                    val successColor = LocalLunariaColors.current.success
                     val latText = health.latencyMs?.let { " · ${src.latencyMs(it.toLong())}" }.orEmpty()
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .background(SourcesSwitchGreen.copy(alpha = 0.16f))
+                            .background(successColor.copy(alpha = 0.16f))
                             .padding(horizontal = 8.dp, vertical = 3.dp),
                     ) {
                         Text(
                             text = "${src.statusAlive}$latText",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = SourcesSwitchGreen,
+                            color = successColor,
                         )
                     }
                 }
@@ -772,7 +772,7 @@ private fun SourceServerDiagnosticRow(
             Text(
                 text = "$summary — ${speedReport.sampleNote}",
                 style = MaterialTheme.typography.bodySmall,
-                color = if (speedReport.alive && speedReport.downloadMbps != null) SourcesSwitchGreen else secondaryText,
+                color = if (speedReport.alive && speedReport.downloadMbps != null) LocalLunariaColors.current.success else secondaryText,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -806,7 +806,7 @@ private fun SourceServerDiagnosticRow(
             Text(
                 text = "${src.rescanLocalMusic}: ${diagnostic.rescanSummary}",
                 style = MaterialTheme.typography.bodySmall,
-                color = SourcesSwitchGreen,
+                color = LocalLunariaColors.current.success,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -880,10 +880,9 @@ private fun SourcesSectionGroup(
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(
-            text = header.uppercase(),
-            style = MaterialTheme.typography.labelSmall.copy(
+            text = header,
+            style = MaterialTheme.typography.labelLarge.copy(
                 fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.6.sp,
             ),
             color = secondaryText,
             modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 7.dp),
@@ -920,8 +919,10 @@ private fun SourcesSwitchRow(
     onCheckedChange: (Boolean) -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
+    val successColor = LocalLunariaColors.current.success
+    val thumbColor = if (checked) contrastingForegroundFor(successColor) else Color.White
     val trackColor by animateColorAsState(
-        targetValue = if (checked) SourcesSwitchGreen else Color(0xFF787880).copy(alpha = 0.36f),
+        targetValue = if (checked) successColor else Color(0xFF787880).copy(alpha = 0.36f),
         animationSpec = tween(180),
         label = "sourcesSwitchTrack",
     )
@@ -989,7 +990,7 @@ private fun SourcesSwitchRow(
                     .offset(x = thumbOffset)
                     .size(26.dp)
                     .clip(CircleShape)
-                    .background(Color.White)
+                    .background(thumbColor)
                     .border(0.5.dp, Color(0xFF111114).copy(alpha = 0.08f), CircleShape),
             )
         }

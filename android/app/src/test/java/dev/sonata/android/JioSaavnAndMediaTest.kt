@@ -50,9 +50,9 @@ class JioSaavnAndMediaTest {
         // 1. Lookup without album misses and negative-caches with resolvedWithAlbum = false.
         assertNull(
             CanvasResolver.resolve(
-                videoId = "vid_1",
-                title = "Blinding Lights",
-                artist = "The Weeknd",
+                videoId = "test-track-1",
+                title = "Test Track",
+                artist = "Test Artist",
                 album = null,
                 gateway = gateway,
             )
@@ -62,9 +62,9 @@ class JioSaavnAndMediaTest {
         // 2. Repeated lookup without album hits negative cache (no duplicate network call).
         assertNull(
             CanvasResolver.resolve(
-                videoId = "vid_1",
-                title = "Blinding Lights",
-                artist = "The Weeknd",
+                videoId = "test-track-1",
+                title = "Test Track",
+                artist = "Test Artist",
                 album = null,
                 gateway = gateway,
             )
@@ -73,24 +73,24 @@ class JioSaavnAndMediaTest {
 
         // 3. Providing album metadata retries once and caches the discovered MotionMedia.
         val resolved = CanvasResolver.resolve(
-            videoId = "vid_1",
-            title = "Blinding Lights",
-            artist = "The Weeknd",
-            album = "After Hours",
+            videoId = "test-track-1",
+            title = "Test Track",
+            artist = "Test Artist",
+            album = "Test Album",
             gateway = gateway,
         )
         assertEquals(2, calls.get())
         assertEquals("Apple Music", resolved?.source)
         assertTrue(resolved?.isHls == true)
         assertEquals("https://mvod.itunes.apple.com/tall_2.m3u8", resolved?.portraitUrl)
-        assertEquals(resolved, CanvasResolver.cached("vid_1"))
+        assertEquals(resolved, CanvasResolver.cached("test-track-1"))
 
         // 4. Subsequent lookup hits positive cache without calling gateway again.
         val cachedHit = CanvasResolver.resolve(
-            videoId = "vid_1",
-            title = "Blinding Lights",
-            artist = "The Weeknd",
-            album = "After Hours",
+            videoId = "test-track-1",
+            title = "Test Track",
+            artist = "Test Artist",
+            album = "Test Album",
             gateway = gateway,
         )
         assertEquals(2, calls.get())

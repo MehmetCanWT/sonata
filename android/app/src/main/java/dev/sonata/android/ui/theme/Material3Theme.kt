@@ -2,12 +2,14 @@
  * Material 3 Expressive & Material You Dynamic Color Theme for Sonata Android.
  *
  * Supports Android 12+ (minSdk 31) wallpaper Dynamic Color when enabled, with a refined
- * fallback M3 Expressive tonal palette, tabular numeric labels, and tonal Liquid Glass.
+ * fallback M3 Expressive tonal palette, tabular numeric labels, opaque tonal M3 surfaces,
+ * and optional toggleable Liquid Glass floating chrome.
  */
 package dev.sonata.android.ui.theme
 
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -29,7 +31,15 @@ import dev.sonata.android.data.DesignTheme
 import dev.sonata.android.data.MaterialPaletteStyle
 import kotlin.math.abs
 import kotlin.math.pow
-import kotlin.math.roundToInt
+
+/** Material 3 Expressive shape scale wired into [androidx.compose.material3.MaterialTheme.shapes]. */
+val Material3ExpressiveShapes: Shapes = Shapes(
+    extraSmall = RoundedCornerShape(4.dp),
+    small = RoundedCornerShape(8.dp),
+    medium = RoundedCornerShape(12.dp),
+    large = RoundedCornerShape(16.dp),
+    extraLarge = RoundedCornerShape(28.dp),
+)
 
 val Material3FallbackDarkColorScheme: ColorScheme = darkColorScheme(
     primary = Color(0xFFD0BCFF),
@@ -44,6 +54,10 @@ val Material3FallbackDarkColorScheme: ColorScheme = darkColorScheme(
     onTertiary = Color(0xFF492532),
     tertiaryContainer = Color(0xFF633B48),
     onTertiaryContainer = Color(0xFFFFD8E4),
+    error = Color(0xFFF2B8B5),
+    onError = Color(0xFF601410),
+    errorContainer = Color(0xFF8C1D18),
+    onErrorContainer = Color(0xFFF9DEDC),
     background = Color(0xFF141218),
     onBackground = Color(0xFFE6E0E9),
     surface = Color(0xFF141218),
@@ -55,6 +69,11 @@ val Material3FallbackDarkColorScheme: ColorScheme = darkColorScheme(
     surfaceContainer = Color(0xFF211F26),
     surfaceContainerHigh = Color(0xFF2B2930),
     surfaceContainerHighest = Color(0xFF36343B),
+    inverseSurface = Color(0xFFE6E0E9),
+    inverseOnSurface = Color(0xFF322F35),
+    inversePrimary = Color(0xFF6750A4),
+    surfaceTint = Color(0xFFD0BCFF),
+    scrim = Color(0xFF000000),
     outline = Color(0xFF938F99),
     outlineVariant = Color(0xFF49454F),
 )
@@ -72,6 +91,10 @@ val Material3FallbackLightColorScheme: ColorScheme = lightColorScheme(
     onTertiary = Color(0xFFFFFFFF),
     tertiaryContainer = Color(0xFFFFD8E4),
     onTertiaryContainer = Color(0xFF31111D),
+    error = Color(0xFFB3261E),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFF9DEDC),
+    onErrorContainer = Color(0xFF410E0B),
     background = Color(0xFFFEF7FF),
     onBackground = Color(0xFF1D1B20),
     surface = Color(0xFFFEF7FF),
@@ -83,6 +106,11 @@ val Material3FallbackLightColorScheme: ColorScheme = lightColorScheme(
     surfaceContainer = Color(0xFFF3EDF7),
     surfaceContainerHigh = Color(0xFFECE6F0),
     surfaceContainerHighest = Color(0xFFE6E0E9),
+    inverseSurface = Color(0xFF322F35),
+    inverseOnSurface = Color(0xFFF5EFF7),
+    inversePrimary = Color(0xFFD0BCFF),
+    surfaceTint = Color(0xFF6750A4),
+    scrim = Color(0xFF000000),
     outline = Color(0xFF79747E),
     outlineVariant = Color(0xFFCAC4D0),
 )
@@ -148,13 +176,39 @@ private fun relativeLuminance(color: Color): Double {
     return 0.2126 * lin(color.red) + 0.7152 * lin(color.green) + 0.0722 * lin(color.blue)
 }
 
+private fun contrastRatio(first: Color, second: Color): Double {
+    val l1 = relativeLuminance(first)
+    val l2 = relativeLuminance(second)
+    return (maxOf(l1, l2) + 0.05) / (minOf(l1, l2) + 0.05)
+}
+
 private fun bestOnColor(bg: Color, preferredLight: Color, preferredDark: Color): Color {
-    val bgL = relativeLuminance(bg)
-    val lightL = relativeLuminance(preferredLight)
-    val darkL = relativeLuminance(preferredDark)
-    val lightContrast = (maxOf(bgL, lightL) + 0.05) / (minOf(bgL, lightL) + 0.05)
-    val darkContrast = (maxOf(bgL, darkL) + 0.05) / (minOf(bgL, darkL) + 0.05)
-    return if (lightContrast >= darkContrast) preferredLight else preferredDark
+    val bestPreferred = if (contrastRatio(bg, preferredLight) >= contrastRatio(bg, preferredDark)) {
+        preferredLight
+    } else {
+        preferredDark
+    }
+    if (contrastRatio(bg, bestPreferred) >= 4.5) return bestPreferred
+    val nearBlack = Color(0xFF0D0D12)
+    return if (contrastRatio(bg, Color.White) >= contrastRatio(bg, nearBlack)) Color.White else nearBlack
+}
+
+private fun tonalColorWithContrast(
+    hue: Float,
+    sat: Float,
+    initialTone: Float,
+    against: Color,
+    darken: Boolean,
+    minContrast: Double = 4.6,
+): Color {
+    var tone = initialTone
+    val step = if (darken) -3f else 3f
+    repeat(30) {
+        val candidate = tonalColor(hue, sat, tone)
+        if (contrastRatio(candidate, against) >= minContrast) return candidate
+        tone = (tone + step).coerceIn(2f, 98f)
+    }
+    return tonalColor(hue, sat, if (darken) 4f else 96f)
 }
 
 /**
@@ -216,48 +270,105 @@ fun generateMaterial3ColorScheme(
     val neutralVarSat = (neutralSat * 1.65f).coerceAtMost(0.22f)
 
     return if (darkTheme) {
-        val primary = tonalColor(baseHue, pSat, 78f)
-        val primaryContainer = tonalColor(baseHue, (pSat * 0.90f).coerceAtMost(0.85f), 28f)
-        val secondary = tonalColor(sHue, sSat, 76f)
-        val secondaryContainer = tonalColor(sHue, sSat, 26f)
-        val tertiary = tonalColor(tHue, tSat, 78f)
-        val tertiaryContainer = tonalColor(tHue, tSat, 28f)
         val bg = tonalColor(baseHue, neutralSat, 7.5f)
+        val primary = tonalColorWithContrast(baseHue, pSat, 78f, bg, darken = false)
+        val primaryContainer = tonalColor(baseHue, (pSat * 0.90f).coerceAtMost(0.85f), 26f)
+        val secondary = tonalColorWithContrast(sHue, sSat, 76f, bg, darken = false)
+        val secondaryContainer = tonalColor(sHue, sSat, 25f)
+        val tertiary = tonalColorWithContrast(tHue, tSat, 78f, bg, darken = false)
+        val tertiaryContainer = tonalColor(tHue, tSat, 26f)
+        val onSurface = tonalColor(baseHue, neutralSat * 0.6f, 91f)
+        val surfaceContainerHighest = tonalColor(baseHue, neutralSat, 21.5f)
+        val onSurfaceVariant = tonalColorWithContrast(
+            baseHue,
+            neutralVarSat * 0.8f,
+            78f,
+            surfaceContainerHighest,
+            darken = false,
+        )
+        val inverseSurface = onSurface
+        val inverseOnSurface = tonalColorWithContrast(
+            baseHue,
+            neutralSat,
+            18f,
+            inverseSurface,
+            darken = true,
+        )
+        val inversePrimary = tonalColorWithContrast(
+            baseHue,
+            pSat,
+            40f,
+            inverseSurface,
+            darken = true,
+        )
         darkColorScheme(
             primary = primary,
             onPrimary = bestOnColor(primary, Color.White, tonalColor(baseHue, pSat, 14f)),
             primaryContainer = primaryContainer,
-            onPrimaryContainer = bestOnColor(primaryContainer, tonalColor(baseHue, pSat, 92f), Color(0xFF101014)),
+            onPrimaryContainer = bestOnColor(primaryContainer, tonalColor(baseHue, pSat, 94f), Color(0xFF101014)),
             secondary = secondary,
             onSecondary = bestOnColor(secondary, Color.White, tonalColor(sHue, sSat, 14f)),
             secondaryContainer = secondaryContainer,
-            onSecondaryContainer = bestOnColor(secondaryContainer, tonalColor(sHue, sSat, 92f), Color(0xFF101014)),
+            onSecondaryContainer = bestOnColor(secondaryContainer, tonalColor(sHue, sSat, 94f), Color(0xFF101014)),
             tertiary = tertiary,
             onTertiary = bestOnColor(tertiary, Color.White, tonalColor(tHue, tSat, 14f)),
             tertiaryContainer = tertiaryContainer,
-            onTertiaryContainer = bestOnColor(tertiaryContainer, tonalColor(tHue, tSat, 92f), Color(0xFF101014)),
+            onTertiaryContainer = bestOnColor(tertiaryContainer, tonalColor(tHue, tSat, 94f), Color(0xFF101014)),
+            error = Color(0xFFF2B8B5),
+            onError = Color(0xFF601410),
+            errorContainer = Color(0xFF8C1D18),
+            onErrorContainer = Color(0xFFF9DEDC),
             background = bg,
-            onBackground = tonalColor(baseHue, neutralSat * 0.6f, 91f),
+            onBackground = onSurface,
             surface = bg,
-            onSurface = tonalColor(baseHue, neutralSat * 0.6f, 91f),
+            onSurface = onSurface,
             surfaceVariant = tonalColor(baseHue, neutralVarSat, 26f),
-            onSurfaceVariant = tonalColor(baseHue, neutralVarSat * 0.8f, 78f),
+            onSurfaceVariant = onSurfaceVariant,
             surfaceContainerLowest = tonalColor(baseHue, neutralSat, 5f),
             surfaceContainerLow = tonalColor(baseHue, neutralSat, 11f),
             surfaceContainer = tonalColor(baseHue, neutralSat, 13.5f),
             surfaceContainerHigh = tonalColor(baseHue, neutralSat, 17f),
-            surfaceContainerHighest = tonalColor(baseHue, neutralSat, 21.5f),
+            surfaceContainerHighest = surfaceContainerHighest,
+            inverseSurface = inverseSurface,
+            inverseOnSurface = inverseOnSurface,
+            inversePrimary = inversePrimary,
+            surfaceTint = primary,
+            scrim = Color(0xFF000000),
             outline = tonalColor(baseHue, neutralVarSat * 0.8f, 56f),
             outlineVariant = tonalColor(baseHue, neutralVarSat, 28f),
         )
     } else {
-        val primary = tonalColor(baseHue, pSat, 40f)
-        val primaryContainer = tonalColor(baseHue, (pSat * 0.92f).coerceAtMost(0.85f), 90f)
-        val secondary = tonalColor(sHue, sSat, 42f)
-        val secondaryContainer = tonalColor(sHue, sSat, 90f)
-        val tertiary = tonalColor(tHue, tSat, 42f)
-        val tertiaryContainer = tonalColor(tHue, tSat, 90f)
         val bg = tonalColor(baseHue, neutralSat, 98.5f)
+        val primary = tonalColorWithContrast(baseHue, pSat, 40f, bg, darken = true)
+        val primaryContainer = tonalColor(baseHue, (pSat * 0.92f).coerceAtMost(0.85f), 90f)
+        val secondary = tonalColorWithContrast(sHue, sSat, 42f, bg, darken = true)
+        val secondaryContainer = tonalColor(sHue, sSat, 90f)
+        val tertiary = tonalColorWithContrast(tHue, tSat, 42f, bg, darken = true)
+        val tertiaryContainer = tonalColor(tHue, tSat, 90f)
+        val onSurface = tonalColor(baseHue, neutralSat, 12f)
+        val surfaceContainerHighest = tonalColor(baseHue, neutralSat, 89.5f)
+        val onSurfaceVariant = tonalColorWithContrast(
+            baseHue,
+            neutralVarSat,
+            32f,
+            surfaceContainerHighest,
+            darken = true,
+        )
+        val inverseSurface = tonalColor(baseHue, neutralSat, 19f)
+        val inverseOnSurface = tonalColorWithContrast(
+            baseHue,
+            neutralSat * 0.6f,
+            94f,
+            inverseSurface,
+            darken = false,
+        )
+        val inversePrimary = tonalColorWithContrast(
+            baseHue,
+            pSat,
+            78f,
+            inverseSurface,
+            darken = false,
+        )
         lightColorScheme(
             primary = primary,
             onPrimary = bestOnColor(primary, Color.White, Color(0xFF101014)),
@@ -271,17 +382,26 @@ fun generateMaterial3ColorScheme(
             onTertiary = bestOnColor(tertiary, Color.White, Color(0xFF101014)),
             tertiaryContainer = tertiaryContainer,
             onTertiaryContainer = bestOnColor(tertiaryContainer, Color.White, tonalColor(tHue, tSat, 14f)),
+            error = Color(0xFFB3261E),
+            onError = Color(0xFFFFFFFF),
+            errorContainer = Color(0xFFF9DEDC),
+            onErrorContainer = Color(0xFF410E0B),
             background = bg,
-            onBackground = tonalColor(baseHue, neutralSat, 12f),
+            onBackground = onSurface,
             surface = bg,
-            onSurface = tonalColor(baseHue, neutralSat, 12f),
+            onSurface = onSurface,
             surfaceVariant = tonalColor(baseHue, neutralVarSat, 90f),
-            onSurfaceVariant = tonalColor(baseHue, neutralVarSat, 32f),
+            onSurfaceVariant = onSurfaceVariant,
             surfaceContainerLowest = Color.White,
             surfaceContainerLow = tonalColor(baseHue, neutralSat, 96.5f),
             surfaceContainer = tonalColor(baseHue, neutralSat, 94.5f),
             surfaceContainerHigh = tonalColor(baseHue, neutralSat, 92f),
-            surfaceContainerHighest = tonalColor(baseHue, neutralSat, 89.5f),
+            surfaceContainerHighest = surfaceContainerHighest,
+            inverseSurface = inverseSurface,
+            inverseOnSurface = inverseOnSurface,
+            inversePrimary = inversePrimary,
+            surfaceTint = primary,
+            scrim = Color(0xFF000000),
             outline = tonalColor(baseHue, neutralVarSat, 48f),
             outlineVariant = tonalColor(baseHue, neutralVarSat, 79f),
         )
@@ -353,16 +473,18 @@ fun material3Tokens(
     glassTint = colorScheme.surfaceContainerHigh.copy(alpha = if (darkTheme) 0.58f else 0.66f),
     glassRimTopLeft = colorScheme.primary.copy(alpha = if (darkTheme) 0.28f else 0.22f),
     glassRimBottomRight = colorScheme.outlineVariant.copy(alpha = 0.20f),
-    glassShadowColor = Color(0xFF0E0D14).copy(alpha = if (darkTheme) 0.32f else 0.10f),
+    glassShadowColor = colorScheme.scrim.copy(alpha = if (darkTheme) 0.32f else 0.10f),
     pillIndicatorColor = colorScheme.primary.copy(alpha = if (darkTheme) 0.18f else 0.14f),
     pillIndicatorRimColor = colorScheme.primary.copy(alpha = 0.32f),
     heroCardScrimColor = colorScheme.scrim,
-    destructive = Color(0xFFE57373),
+    destructive = colorScheme.error,
+    success = if (darkTheme) Color(0xFF6DD58C) else Color(0xFF146C2E),
+    warning = if (darkTheme) Color(0xFFFFCA62) else Color(0xFF8C5000),
     activeGlowColor = colorScheme.primary.copy(alpha = if (darkTheme) 0.30f else 0.18f),
-    cardCornerRadius = 18.dp,
-    miniPlayerHeight = 64.dp,
-    miniPlayerShape = RoundedCornerShape(22.dp),
-    navBarShape = RoundedCornerShape(28.dp),
+    cardCornerRadius = 16.dp,
+    miniPlayerHeight = 58.dp,
+    miniPlayerShape = RoundedCornerShape(percent = 50),
+    navBarShape = RoundedCornerShape(percent = 50),
     tabPillShape = RoundedCornerShape(percent = 50),
     heroFullBleed = false,
     openLatestReleaseStack = false,

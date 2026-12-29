@@ -161,13 +161,32 @@ fn main() -> ExitCode {
         };
         let models_dir = core_paths.automix_models_dir();
         let sonata_models = Arc::new(sonata_runtime::models::SonataModelsOwner::new(models_dir));
-        let model_status = sonata_models.status(true);
+        let model_status = sonata_models.status(false);
         log::info!(
-            "models: dir={} all_verified={} total_bytes={}",
+            "models: dir={} all_present={} total_bytes={}",
             model_status.models_dir.display(),
             model_status.all_verified,
             model_status.total_bytes
         );
+        {
+            let models_bg = sonata_models.clone();
+            io.handle().spawn_blocking(move || {
+                let verified = models_bg.status(true);
+                if !verified.all_verified {
+                    log::warn!(
+                        "models: background SHA-256 verification incomplete dir={} total_bytes={}",
+                        verified.models_dir.display(),
+                        verified.total_bytes
+                    );
+                } else {
+                    log::debug!(
+                        "models: background SHA-256 verified dir={} total_bytes={}",
+                        verified.models_dir.display(),
+                        verified.total_bytes
+                    );
+                }
+            });
+        }
         let providers: Vec<Arc<dyn music::MusicProvider>> = vec![
             Arc::new(youtube::YouTubeProvider::new()),
             Arc::new(deezer::DeezerProvider::new()),

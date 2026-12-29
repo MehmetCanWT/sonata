@@ -583,10 +583,10 @@ class PlaybackOrchestrationTest {
                 canSkipNext = { sentinel.hashCode() != 0 },
                 canSkipPrevious = { sentinel.hashCode() != 0 },
                 shouldAutoAdvanceOnEnd = { sentinel.hashCode() != 0 },
-                onSkipNext = { sentinel.toString() },
-                onSkipPrevious = { sentinel.toString() },
-                onPlayFromEmpty = { sentinel.toString() },
-                onTrackEnded = { sentinel.toString() },
+                onSkipNext = { assertTrue(sentinel.hashCode() != 0) },
+                onSkipPrevious = { assertTrue(sentinel.hashCode() != 0) },
+                onPlayFromEmpty = { assertTrue(sentinel.hashCode() != 0) },
+                onTrackEnded = { assertTrue(sentinel.hashCode() != 0) },
             ),
         )
         assertTrue(coordinator.hasActiveQueueCallbacks())

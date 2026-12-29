@@ -222,6 +222,11 @@ impl Cache {
     pub fn open(&self) -> Result<Pooled> {
         self.file.pooled()
     }
+
+    /// Releases cached SQLite page memory held by idle pooled connections.
+    pub fn release_idle_memory(&self) {
+        self.file.release_idle_memory();
+    }
 }
 
 /// Adds the banner column to an older folder index and drops its rows so the next scan lists

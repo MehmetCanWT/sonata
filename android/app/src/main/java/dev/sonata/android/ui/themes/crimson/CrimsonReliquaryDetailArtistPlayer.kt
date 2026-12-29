@@ -7,7 +7,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -420,14 +419,14 @@ internal fun CrimsonDetailScreen(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
                                 .background(
                                     if (isPlaylistShuffleEnabled) tokens.petalLavender.copy(alpha = 0.16f) else tokens.eclipseCard,
                                 )
                                 .border(
-                                    0.85.dp,
-                                    if (isPlaylistShuffleEnabled) tokens.petalLavender.copy(alpha = 0.40f) else tokens.cardStroke,
+                                    0.5.dp,
+                                    if (isPlaylistShuffleEnabled) tokens.petalLavender.copy(alpha = 0.40f) else tokens.cardStroke.copy(alpha = 0.72f),
                                     CircleShape,
                                 )
                                 .clickable(onClick = onTogglePlaylistShuffle),
@@ -460,14 +459,14 @@ internal fun CrimsonDetailScreen(
                         if (onToggleSaveToLibrary != null) {
                             Box(
                                 modifier = Modifier
-                                    .size(44.dp)
+                                    .size(48.dp)
                                     .clip(CircleShape)
                                     .background(
                                         if (isSavedInLibrary) tokens.petalLavender.copy(alpha = 0.16f) else tokens.eclipseCard,
                                     )
                                     .border(
-                                        0.85.dp,
-                                        if (isSavedInLibrary) tokens.petalLavender.copy(alpha = 0.40f) else tokens.cardStroke,
+                                        0.5.dp,
+                                        if (isSavedInLibrary) tokens.petalLavender.copy(alpha = 0.40f) else tokens.cardStroke.copy(alpha = 0.72f),
                                         CircleShape,
                                     )
                                     .clickable(onClick = onToggleSaveToLibrary),
@@ -486,14 +485,14 @@ internal fun CrimsonDetailScreen(
                             val downloadActive = isSynced || allDownloaded
                             Box(
                                 modifier = Modifier
-                                    .size(44.dp)
+                                    .size(48.dp)
                                     .clip(CircleShape)
                                     .background(
                                         if (downloadActive) tokens.petalLavender.copy(alpha = 0.14f) else tokens.eclipseCard,
                                     )
                                     .border(
-                                        0.85.dp,
-                                        if (downloadActive) tokens.petalLavender.copy(alpha = 0.34f) else tokens.cardStroke,
+                                        0.5.dp,
+                                        if (downloadActive) tokens.petalLavender.copy(alpha = 0.34f) else tokens.cardStroke.copy(alpha = 0.72f),
                                         CircleShape,
                                     )
                                     .clickable(onClick = onDownloadAll),
@@ -519,10 +518,10 @@ internal fun CrimsonDetailScreen(
                         if (onMoreOptions != null) {
                             Box(
                                 modifier = Modifier
-                                    .size(44.dp)
+                                    .size(48.dp)
                                     .clip(CircleShape)
                                     .background(tokens.eclipseCard)
-                                    .border(0.85.dp, tokens.cardStroke, CircleShape)
+                                    .border(0.5.dp, tokens.cardStroke.copy(alpha = 0.72f), CircleShape)
                                     .clickable(onClick = onMoreOptions),
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -799,7 +798,7 @@ internal fun CrimsonArtistScreen(
                                 }
                                 Row(
                                     modifier = Modifier
-                                        .heightIn(min = 44.dp)
+                                        .heightIn(min = 48.dp)
                                         .clip(CircleShape)
                                         .background(
                                             if (artist.isSubscribed) {
@@ -809,11 +808,11 @@ internal fun CrimsonArtistScreen(
                                             },
                                         )
                                         .border(
-                                            width = 0.85.dp,
+                                            width = 0.5.dp,
                                             color = if (artist.isSubscribed) {
                                                 tokens.petalLavender.copy(alpha = 0.56f)
                                             } else {
-                                                tokens.cardStroke
+                                                tokens.cardStroke.copy(alpha = 0.72f)
                                             },
                                             shape = CircleShape,
                                         )
@@ -1025,10 +1024,10 @@ internal fun CrimsonArtistScreen(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(48.dp)
                         .adaptiveLiquidGlass(shape = CircleShape, fallbackColor = tokens.eclipseSurface.copy(alpha = 0.90f))
                         .clip(CircleShape)
-                        .border(0.85.dp, tokens.cardStroke, CircleShape)
+                        .border(0.5.dp, tokens.cardStroke.copy(alpha = 0.72f), CircleShape)
                         .clickable(onClick = onBack),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -1044,10 +1043,10 @@ internal fun CrimsonArtistScreen(
                     if (artist != null) {
                         Box(
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(48.dp)
                                 .adaptiveLiquidGlass(shape = CircleShape, fallbackColor = tokens.eclipseSurface.copy(alpha = 0.90f))
                                 .clip(CircleShape)
-                                .border(0.85.dp, tokens.cardStroke, CircleShape)
+                                .border(0.5.dp, tokens.cardStroke.copy(alpha = 0.72f), CircleShape)
                                 .clickable { onShareArtist(artist) },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -1064,7 +1063,7 @@ internal fun CrimsonArtistScreen(
                             uniffi.sonata_android.AndroidAccountProfile(name = "", email = null, handle = null, avatarUrl = it)
                         },
                         signedIn = !userAvatarUrl.isNullOrBlank(),
-                        size = 44.dp,
+                        size = 48.dp,
                         onClick = onAvatarClick,
                     )
                 }
@@ -1137,7 +1136,7 @@ internal fun CrimsonNowPlayingScreen(
             fontFamily = FontFamily.Serif,
             fontWeight = FontWeight.SemiBold,
         ),
-        landscapeArtistColor = Color(0xFFD0BFC4),
+        landscapeArtistColor = tokens.onSurfaceSecondary,
         timeLabelColor = Color.White.copy(alpha = 0.65f),
         stageArtWidthFraction = 0.86f,
         heroShape = CrimsonHeroShape,
@@ -1199,7 +1198,7 @@ internal fun CrimsonNowPlayingScreen(
             if (isShareMode) {
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(48.dp)
                         .adaptiveLiquidGlass(
                             shape = CircleShape,
                             fallbackColor = Color.White.copy(alpha = if (isSelectingLyricsToShare) 0.24f else 0.14f),
@@ -1218,7 +1217,7 @@ internal fun CrimsonNowPlayingScreen(
             } else {
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(48.dp)
                         .adaptiveLiquidGlass(
                             shape = CircleShape,
                             fallbackColor = Color.White.copy(alpha = if (liked) 0.24f else 0.14f),
@@ -1238,7 +1237,7 @@ internal fun CrimsonNowPlayingScreen(
             Spacer(Modifier.width(8.dp))
             Box(
                 modifier = Modifier
-                    .size(38.dp)
+                    .size(48.dp)
                     .adaptiveLiquidGlass(
                         shape = CircleShape,
                         fallbackColor = Color.White.copy(alpha = 0.14f),

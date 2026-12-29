@@ -148,7 +148,7 @@ class ExtensionSessionAndDownloadPolicyTest {
             ),
         )
         org.junit.Assert.assertEquals(androidx.media3.common.C.ENCODING_PCM_FLOAT, out24.encoding)
-        dsp.flush()
+        dsp.flush(androidx.media3.common.audio.AudioProcessor.StreamMetadata.DEFAULT)
         // 1 stereo frame: +0.5 full scale on L (0x400000), -0.5 full scale on R (0xC00000) in LE 24-bit
         val in24 = java.nio.ByteBuffer.allocateDirect(6).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
             put(0x00.toByte()); put(0x00.toByte()); put(0x40.toByte())
@@ -169,7 +169,7 @@ class ExtensionSessionAndDownloadPolicyTest {
             ),
         )
         org.junit.Assert.assertEquals(androidx.media3.common.C.ENCODING_PCM_FLOAT, out32.encoding)
-        dsp.flush()
+        dsp.flush(androidx.media3.common.audio.AudioProcessor.StreamMetadata.DEFAULT)
         val in32 = java.nio.ByteBuffer.allocateDirect(8).order(java.nio.ByteOrder.nativeOrder()).apply {
             putInt(1 shl 30)
             putInt(-(1 shl 30))

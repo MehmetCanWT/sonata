@@ -243,7 +243,7 @@ internal class GmsPlatformBridge(context: Context) : SonataPlatformBridge {
     override fun stopCastDiscovery() {
         runOnMain {
             if (discoveryRegistered) {
-                runCatching { mediaRouter?.removeCallback(mediaRouterCallback) }
+                dev.sonata.android.data.runCatchingUnit { mediaRouter?.removeCallback(mediaRouterCallback) }
                 discoveryRegistered = false
             }
             _castState.update { it.copy(isDiscovering = false) }
@@ -262,7 +262,7 @@ internal class GmsPlatformBridge(context: Context) : SonataPlatformBridge {
 
     override fun disconnectCastSession() {
         runOnMain {
-            runCatching {
+            dev.sonata.android.data.runCatchingUnit {
                 sessionManager?.endCurrentSession(true)
                 mediaRouter?.let { router ->
                     if (!router.selectedRoute.isDefault) {
@@ -333,7 +333,7 @@ internal class GmsPlatformBridge(context: Context) : SonataPlatformBridge {
         runOnMain {
             val session = activeCastSession
             if (session != null && session.isConnected) {
-                runCatching { session.volume = clamped.toDouble() }
+                dev.sonata.android.data.runCatchingUnit { session.volume = clamped.toDouble() }
             }
             val selected = mediaRouter?.selectedRoute
             if (selected != null && !selected.isDefault && selected.volumeMax > 0) {
@@ -423,7 +423,7 @@ internal class GmsPlatformBridge(context: Context) : SonataPlatformBridge {
             }
             messageClient.addListener(listener)
             awaitClose {
-                runCatching { messageClient.removeListener(listener) }
+                dev.sonata.android.data.runCatchingUnit { messageClient.removeListener(listener) }
             }
         }
     }
@@ -432,10 +432,10 @@ internal class GmsPlatformBridge(context: Context) : SonataPlatformBridge {
         released = true
         runOnMain {
             if (discoveryRegistered) {
-                runCatching { mediaRouter?.removeCallback(mediaRouterCallback) }
+                dev.sonata.android.data.runCatchingUnit { mediaRouter?.removeCallback(mediaRouterCallback) }
                 discoveryRegistered = false
             }
-            runCatching {
+            dev.sonata.android.data.runCatchingUnit {
                 sessionManager?.removeSessionManagerListener(sessionListener, CastSession::class.java)
             }
             detachSession()

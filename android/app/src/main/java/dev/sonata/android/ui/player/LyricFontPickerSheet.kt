@@ -300,7 +300,7 @@ fun LyricFontPickerSheet(
                     modifier = Modifier
                         .clip(importShape)
                         .background(tokens.eclipseCard)
-                        .border(1.dp, tokens.cardStroke, importShape)
+                        .border(0.5.dp, tokens.cardStroke, importShape)
                         .clickable(enabled = !importingLocal) {
                             openDocumentLauncher.launch(
                                 arrayOf(
@@ -351,7 +351,7 @@ fun LyricFontPickerSheet(
                     .height(46.dp)
                     .clip(searchShape)
                     .background(tokens.eclipseCard.copy(alpha = 0.85f))
-                    .border(1.dp, tokens.cardStroke, searchShape)
+                    .border(0.5.dp, tokens.cardStroke, searchShape)
                     .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -444,7 +444,7 @@ fun LyricFontPickerSheet(
                             .clip(chipShape)
                             .background(chipBg)
                             .border(
-                                width = 1.dp,
+                                width = 0.5.dp,
                                 color = if (isSelected) Color.Transparent else tokens.cardStroke,
                                 shape = chipShape,
                             )
@@ -651,10 +651,9 @@ private fun FontSectionLabel(
     tokens: LunariaThemeTokens,
 ) {
     Text(
-        text = text.uppercase(),
-        style = MaterialTheme.typography.labelSmall.copy(
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 0.8.sp,
+        text = text,
+        style = MaterialTheme.typography.labelMedium.copy(
+            fontWeight = FontWeight.SemiBold,
         ),
         color = tokens.onSurfaceSecondary,
         modifier = Modifier.padding(top = 6.dp, bottom = 2.dp, start = 4.dp),
@@ -675,7 +674,7 @@ private fun OnlineGoogleFontActionCard(
             .fillMaxWidth()
             .clip(shape)
             .background(tokens.petalLavender.copy(alpha = if (tokens.isDark) 0.14f else 0.10f))
-            .border(1.dp, tokens.petalLavender.copy(alpha = 0.45f), shape)
+            .border(0.5.dp, tokens.petalLavender.copy(alpha = 0.45f), shape)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -751,7 +750,7 @@ private fun LyricFontPreviewCard(
         )
         .clip(shape)
         .background(cardBg)
-        .border(width = if (isSelected) 1.5.dp else 1.dp, color = accentBorder, shape = shape)
+        .border(width = if (isSelected) 1.dp else 0.5.dp, color = accentBorder, shape = shape)
         .clickable(enabled = !isDownloading, onClick = onClick)
         .padding(14.dp)
 
@@ -807,7 +806,7 @@ private fun LyricFontPreviewCard(
                 if (canDelete) {
                     Box(
                         modifier = Modifier
-                            .size(32.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
                             .clickable(onClick = onDelete),
                         contentAlignment = Alignment.Center,

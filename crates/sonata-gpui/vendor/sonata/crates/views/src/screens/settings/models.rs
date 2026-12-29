@@ -234,7 +234,7 @@ impl SettingsView {
         } else {
             "Check HF updates".into()
         };
-        let sync_entity = model_analyzer.clone();
+        let sync_entity = model_analyzer;
 
         div()
             .flex()

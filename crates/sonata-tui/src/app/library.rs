@@ -2403,15 +2403,71 @@ impl App {
         );
         self.sync_discord_rpc();
         let s = sonata_runtime::i18n::strings(self.config.language);
-        self.status_line = format!(
-            "{}: {}",
-            s.discord_rpc,
-            if self.config.discord_rpc_enabled {
-                s.enabled
-            } else {
-                s.disabled
+        self.status_line = if self.config.discord_rpc_enabled && !self.discord_rpc.is_signed_in() {
+            format!(
+                "{}: {} · {}",
+                s.discord_rpc, s.enabled, s.discord_sign_in_hint
+            )
+        } else {
+            format!(
+                "{}: {}",
+                s.discord_rpc,
+                if self.config.discord_rpc_enabled {
+                    s.enabled
+                } else {
+                    s.disabled
+                }
+            )
+        };
+    }
+
+    pub(crate) fn activate_discord_account(&mut self) {
+        use sonata_runtime::discord::DiscordRpcStatus;
+        let s = sonata_runtime::i18n::strings(self.config.language);
+        match self.discord_rpc.status() {
+            DiscordRpcStatus::Authorizing => {
+                self.discord_rpc.cancel_oauth_login();
+                self.status_line = s.cancel.to_string();
             }
-        );
+            DiscordRpcStatus::Connected { .. }
+            | DiscordRpcStatus::Connecting
+            | DiscordRpcStatus::Reconnecting => {
+                self.discord_rpc.sign_out();
+                self.status_line = s.discord_signed_out.to_string();
+            }
+            DiscordRpcStatus::Error(_) => {
+                self.discord_rpc.reconnect();
+                self.status_line = s.discord_reconnecting.to_string();
+            }
+            DiscordRpcStatus::NotSignedIn
+            | DiscordRpcStatus::AuthFailed
+            | DiscordRpcStatus::Disabled
+            | DiscordRpcStatus::Disconnected => {
+                if !self.config.discord_rpc_enabled {
+                    self.config.discord_rpc_enabled = true;
+                    self.save_config_async();
+                    self.discord_rpc.try_update_config(
+                        sonata_runtime::player::ListenTelemetryController::discord_config_from(
+                            &self.config,
+                        ),
+                    );
+                }
+                match self.discord_rpc.start_oauth_login() {
+                    Ok(_) => {
+                        self.status_line = s.discord_oauth_opened.to_string();
+                    }
+                    Err(err) => {
+                        self.status_line = format!("Discord: {err}");
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn reconnect_discord_rpc(&mut self) {
+        self.discord_rpc.reconnect();
+        let s = sonata_runtime::i18n::strings(self.config.language);
+        self.status_line = s.discord_reconnecting.to_string();
     }
 
     pub(crate) fn test_server_form(&mut self, form: &ServerFormState) {

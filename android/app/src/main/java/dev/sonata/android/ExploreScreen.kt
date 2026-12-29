@@ -71,6 +71,7 @@ import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.components.MoodCoverArtwork
 import dev.sonata.android.ui.sonataThemeAccent
 import dev.sonata.android.data.DesignTheme
+import dev.sonata.android.ui.theme.BasicPalette
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import dev.sonata.android.ui.themes.crimson.CrimsonExploreScreen
 import dev.sonata.android.ui.themes.material3.Material3ExploreScreen
@@ -127,12 +128,12 @@ internal fun MoodCategoryPlatformTile(
         DesignTheme.MATERIAL_3 -> RoundedCornerShape(18.dp)
     }
     val containerColor = when (designTheme) {
-        DesignTheme.BASIC -> if (tokens.isDark) Color(0xFF1A1A1E) else Color(0xFFF3F3F6)
+        DesignTheme.BASIC -> if (tokens.isDark) BasicPalette.DarkSurfaceElevated else BasicPalette.LightSurfaceElevated
         DesignTheme.CRIMSON_RELIQUARY -> tokens.eclipseCard
         DesignTheme.MATERIAL_3 -> scheme.surfaceContainerHigh
     }
     val borderColor = when (designTheme) {
-        DesignTheme.BASIC -> tokens.cardStroke.copy(alpha = if (tokens.isDark) 0.55f else 0.75f)
+        DesignTheme.BASIC -> tokens.cardStroke.copy(alpha = if (tokens.isDark) 0.50f else 0.65f)
         DesignTheme.CRIMSON_RELIQUARY -> tokens.cardStroke
         DesignTheme.MATERIAL_3 -> scheme.outlineVariant.copy(alpha = 0.24f)
     }
@@ -176,7 +177,7 @@ internal fun MoodCategoryPlatformTile(
             .height(76.dp)
             .clip(cardShape)
             .background(containerColor)
-            .border(0.75.dp, borderColor, cardShape)
+            .border(0.5.dp, borderColor, cardShape)
             .clickable(onClick = onClick)
             .padding(start = 13.dp, end = 9.dp, top = 9.dp, bottom = 9.dp),
     ) {
@@ -321,7 +322,7 @@ internal fun MoodCoverTile(
     Box(
         modifier = modifier
             .clip(shape)
-            .border(0.75.dp, tokens.cardStroke, shape)
+            .border(0.5.dp, tokens.cardStroke.copy(alpha = 0.65f), shape)
             .clickable(onClick = onClick),
     ) {
         MoodCoverArtwork(
@@ -946,11 +947,11 @@ internal fun ExploreEditorialHeroCard(
             ),
     ) {
         Text(
-            text = eyebrow.uppercase(),
+            text = eyebrow,
             style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 11.sp,
+                fontSize = 11.5.sp,
                 fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.6.sp,
+                letterSpacing = 0.1.sp,
             ),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
@@ -985,7 +986,7 @@ internal fun ExploreEditorialHeroCard(
                 .aspectRatio(1.42f)
                 .clip(heroShape)
                 .background(tokens.eclipseCard)
-                .border(0.75.dp, tokens.cardStroke, heroShape),
+                .border(0.5.dp, tokens.cardStroke.copy(alpha = 0.65f), heroShape),
         ) {
             if (artRequest != null) {
                 AsyncImage(
@@ -1070,7 +1071,7 @@ internal fun ExploreViralHitRow(
                 .size(50.dp)
                 .clip(thumbShape)
                 .background(tokens.eclipseCard)
-                .border(0.75.dp, tokens.cardStroke, thumbShape),
+                .border(0.5.dp, tokens.cardStroke.copy(alpha = 0.65f), thumbShape),
             contentAlignment = Alignment.Center,
         ) {
             if (thumbReq != null) {

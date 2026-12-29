@@ -18,7 +18,7 @@ use image::{
     codecs::{gif::GifDecoder, webp::WebPDecoder},
     imageops,
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::panic::Location;
@@ -65,6 +65,8 @@ const SOFT_SIGMA: f32 = 1.6;
 /// still loading, so a copy this small drawn larger looks the same, and costs a fraction of
 /// a full decode to blur, hold and upload.
 const SOFT_EDGE: u32 = 256;
+/// Keeps animated covers from retaining hundreds of full-size frames in the GPU image cache.
+const MAX_MOTION_FRAMES: usize = 60;
 const SMALL_BYTES: usize = 64 * 1024;
 const BIG_BYTES: usize = 256 * 1024;
 const MAX_PENDING: usize = 8;
@@ -77,7 +79,13 @@ pub const PREFETCH_REACH: f32 = 0.5;
 /// How many covers decode at once. A decode holds the whole source image, so this bounds
 /// the transient memory, and running decodes on their own threads keeps those buffers in a
 /// couple of malloc arenas rather than one per worker thread.
-const DECODERS: usize = 2;
+/// How many covers decode at once. Bounded to 2..=4 so decoding scales on multi-core CPUs
+/// without inflating transient decode buffers or allocator arenas.
+fn decoder_thread_count() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get().clamp(2, 4))
+        .unwrap_or(2)
+}
 /// How long a condemned cover is held before it is dropped. One redraw of every window
 /// is all it takes for anything still on screen to ask for its cover again, and that
 /// redraw is already on its way when the batch is condemned.
@@ -260,7 +268,7 @@ fn on_decoder<T: Send + 'static>(
 fn decoders() -> mpsc::Sender<Job> {
     let (sender, receiver) = mpsc::channel::<Job>();
     let receiver = Arc::new(Mutex::new(receiver));
-    for index in 0..DECODERS {
+    for index in 0..decoder_thread_count() {
         let receiver = receiver.clone();
         let started = std::thread::Builder::new()
             .name(format!("artwork-{index}"))
@@ -317,26 +325,55 @@ fn animated_frames<'a>(
     edge: u32,
 ) -> Result<Vec<Frame>, ImageCacheError> {
     let mut frames = Vec::new();
+    let mut stride = 1usize;
+    let mut source_index = 0usize;
     for frame in decoder.into_frames() {
         match frame {
             Ok(frame) => {
-                let delay = frame.delay();
-                frames.push(Frame::from_parts(
-                    artwork_frame(DynamicImage::ImageRgba8(frame.into_buffer()), edge),
-                    0,
-                    0,
-                    delay,
-                ));
+                let delay_ms = (Duration::from(frame.delay()).as_millis() as u64).max(16);
+                if source_index.is_multiple_of(stride) {
+                    frames.push((
+                        artwork_frame(DynamicImage::ImageRgba8(frame.into_buffer()), edge),
+                        delay_ms,
+                    ));
+                    if frames.len() > MAX_MOTION_FRAMES {
+                        frames = compact_motion_frames(frames);
+                        stride = stride.saturating_mul(2);
+                    }
+                } else if let Some((_, previous_delay)) = frames.last_mut() {
+                    *previous_delay = previous_delay.saturating_add(delay_ms);
+                }
             }
             Err(error) => log::debug!("Skipping artwork animation frame: {error}"),
         }
+        source_index = source_index.saturating_add(1);
     }
     if frames.is_empty() {
         return Err(ImageCacheError::Asset(
             "Animated artwork contained no decodable frames".into(),
         ));
     }
-    Ok(frames)
+    Ok(frames
+        .into_iter()
+        .map(|(image, delay_ms)| {
+            Frame::from_parts(
+                image,
+                0,
+                0,
+                image::Delay::from_numer_denom_ms(delay_ms.min(u32::MAX as u64) as u32, 1),
+            )
+        })
+        .collect())
+}
+
+fn compact_motion_frames(frames: Vec<(RgbaImage, u64)>) -> Vec<(RgbaImage, u64)> {
+    let mut frames = frames.into_iter();
+    let mut compact = Vec::with_capacity(MAX_MOTION_FRAMES.div_ceil(2));
+    while let Some((image, delay_ms)) = frames.next() {
+        let delay_ms = delay_ms.saturating_add(frames.next().map_or(0, |(_, delay)| delay));
+        compact.push((image, delay_ms));
+    }
+    compact
 }
 
 /// Crops a decoded cover to its centre square, scales it down to `edge` and swaps it to
@@ -400,9 +437,12 @@ fn scaled(
         .resize_alg(ResizeAlg::Convolution(filter))
         .use_alpha(false);
     let mut target = DynamicImage::new(width, height, image.color());
+    thread_local! {
+        static RESIZER: RefCell<Resizer> = RefCell::new(Resizer::new());
+    }
     let resized = CroppedImage::new(&image, left, top, across, down)
         .map_err(ResizeError::from)
-        .and_then(|view| Resizer::new().resize(&view, &mut target, &options));
+        .and_then(|view| RESIZER.with(|r| r.borrow_mut().resize(&view, &mut target, &options)));
     match resized {
         Ok(()) => target,
         Err(error) => {
@@ -1416,11 +1456,16 @@ impl Element for MotionArtwork {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let size = snapped(self.size, window);
         let tall = self.tall.map_or(size, |t| snapped(t, window));
-        let frame_index = motion_frame_index(
-            &self.image,
-            MOTION_EPOCH.get_or_init(Instant::now).elapsed(),
-        );
-        if self.image.frame_count() > 1 {
+        let animate = self.image.frame_count() > 1 && !cx.reduce_motion();
+        let frame_index = if animate {
+            motion_frame_index(
+                &self.image,
+                MOTION_EPOCH.get_or_init(Instant::now).elapsed(),
+            )
+        } else {
+            0
+        };
+        if animate {
             window.request_animation_frame();
         }
         let style = Style {

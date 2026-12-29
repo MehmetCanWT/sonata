@@ -27,33 +27,43 @@ type IconProps = SVGProps<SVGSVGElement> & {
   size?: number;
 };
 
-function renderSimpleIcon(icon: SimpleIcon, defaultFill?: string) {
-  return function BrandSvg({ size = 20, className, style, ...props }: IconProps) {
-    return (
-      <svg
-        role="img"
-        viewBox="0 0 24 24"
-        width={size}
-        height={size}
-        fill={defaultFill ?? "currentColor"}
-        aria-hidden="true"
-        className={cn("shrink-0", className)}
-        style={style}
-        {...props}
-      >
-        <path d={icon.path} />
-      </svg>
-    );
-  };
+type BrandSvgProps = IconProps & {
+  icon: SimpleIcon;
+  defaultFill?: string;
+};
+
+function BrandSvg({
+  icon,
+  defaultFill,
+  size = 20,
+  className,
+  style,
+  ...props
+}: BrandSvgProps) {
+  return (
+    <svg
+      role="img"
+      viewBox="0 0 24 24"
+      width={size}
+      height={size}
+      fill={defaultFill ?? "currentColor"}
+      aria-hidden="true"
+      className={cn("shrink-0", className)}
+      style={style}
+      {...props}
+    >
+      <path d={icon.path} />
+    </svg>
+  );
 }
 
-export const DeezerIcon = renderSimpleIcon(siDeezer, "#A238FF");
-export const TidalIcon = renderSimpleIcon(siTidal);
-export const YouTubeMusicIcon = renderSimpleIcon(siYoutubemusic, "#FF0033");
-export const JellyfinIcon = renderSimpleIcon(siJellyfin, "#00A4DC");
-export const AndroidIcon = renderSimpleIcon(siAndroid, "#3DDC84");
-export const AndroidAutoIcon = renderSimpleIcon(siAndroidauto, "#3DDC84");
-export const WearOsIcon = renderSimpleIcon(siWearos, "#60A5FA");
+export const DeezerIcon = (props: IconProps) => <BrandSvg icon={siDeezer} defaultFill="#A238FF" {...props} />;
+export const TidalIcon = (props: IconProps) => <BrandSvg icon={siTidal} {...props} />;
+export const YouTubeMusicIcon = (props: IconProps) => <BrandSvg icon={siYoutubemusic} defaultFill="#FF0033" {...props} />;
+export const JellyfinIcon = (props: IconProps) => <BrandSvg icon={siJellyfin} defaultFill="#00A4DC" {...props} />;
+export const AndroidIcon = (props: IconProps) => <BrandSvg icon={siAndroid} defaultFill="#3DDC84" {...props} />;
+export const AndroidAutoIcon = (props: IconProps) => <BrandSvg icon={siAndroidauto} defaultFill="#3DDC84" {...props} />;
+export const WearOsIcon = (props: IconProps) => <BrandSvg icon={siWearos} defaultFill="#60A5FA" {...props} />;
 
 /** Crisp solid/high-contrast Tux penguin silhouette (legible down to 14px in dark & light themes) */
 export function LinuxIcon({ size = 20, className, ...props }: IconProps) {
@@ -85,18 +95,18 @@ export function LinuxIcon({ size = 20, className, ...props }: IconProps) {
     </svg>
   );
 }
-export const ArchIcon = renderSimpleIcon(siArchlinux, "#1793D1");
-export const NixOsIcon = renderSimpleIcon(siNixos, "#5277C3");
-export const DebianIcon = renderSimpleIcon(siDebian, "#D70A53");
-export const FedoraIcon = renderSimpleIcon(siFedora, "#51A2DA");
-export const FlatpakIcon = renderSimpleIcon(siFlatpak, "#4A90D9");
-export const AppleIcon = renderSimpleIcon(siApple);
-export const HomebrewIcon = renderSimpleIcon(siHomebrew, "#FBB040");
-export const RustIcon = renderSimpleIcon(siRust, "#F74C00");
-export const KotlinIcon = renderSimpleIcon(siKotlin, "#7F52FF");
-export const GitHubIcon = renderSimpleIcon(siGithub);
-export const DiscordIcon = renderSimpleIcon(siDiscord, "#5865F2");
-export const LastFmIcon = renderSimpleIcon(siLastdotfm, "#D51007");
+export const ArchIcon = (props: IconProps) => <BrandSvg icon={siArchlinux} defaultFill="#1793D1" {...props} />;
+export const NixOsIcon = (props: IconProps) => <BrandSvg icon={siNixos} defaultFill="#5277C3" {...props} />;
+export const DebianIcon = (props: IconProps) => <BrandSvg icon={siDebian} defaultFill="#D70A53" {...props} />;
+export const FedoraIcon = (props: IconProps) => <BrandSvg icon={siFedora} defaultFill="#51A2DA" {...props} />;
+export const FlatpakIcon = (props: IconProps) => <BrandSvg icon={siFlatpak} defaultFill="#4A90D9" {...props} />;
+export const AppleIcon = (props: IconProps) => <BrandSvg icon={siApple} {...props} />;
+export const HomebrewIcon = (props: IconProps) => <BrandSvg icon={siHomebrew} defaultFill="#FBB040" {...props} />;
+export const RustIcon = (props: IconProps) => <BrandSvg icon={siRust} defaultFill="#F74C00" {...props} />;
+export const KotlinIcon = (props: IconProps) => <BrandSvg icon={siKotlin} defaultFill="#7F52FF" {...props} />;
+export const GitHubIcon = (props: IconProps) => <BrandSvg icon={siGithub} {...props} />;
+export const DiscordIcon = (props: IconProps) => <BrandSvg icon={siDiscord} defaultFill="#5865F2" {...props} />;
+export const LastFmIcon = (props: IconProps) => <BrandSvg icon={siLastdotfm} defaultFill="#D51007" {...props} />;
 
 /** Sonata lossless double-wave glyph matching Android ic_lossless.xml */
 export function LosslessWaveIcon({ size = 22, className, ...props }: IconProps) {

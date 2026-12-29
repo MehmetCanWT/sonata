@@ -534,7 +534,7 @@ internal fun CrimsonHomeScreen(
                                                 onClick = { onOpenCard(dispatchCard, shelf.tracks) },
                                                 onLongClick = { bounds ->
                                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                    onCardLongClick(dispatchCard, strings.videos.uppercase(), false, bounds)
+                                                    onCardLongClick(dispatchCard, strings.videos, false, bounds)
                                                 },
                                                 squareThumbnails = settings.squareVideoThumbnails,
                                             )
@@ -607,10 +607,10 @@ private fun CrimsonAsymmetricHeroCard(
         reduceAnimation = reduceAnimation,
     )
     val typeTag = when (card.kind) {
-        AndroidHomeCardKind.ALBUM -> strings.albumLabel.uppercase()
-        AndroidHomeCardKind.PLAYLIST -> strings.playlistLabel.uppercase()
-        AndroidHomeCardKind.ARTIST -> strings.artists.uppercase()
-        else -> strings.songs.uppercase()
+        AndroidHomeCardKind.ALBUM -> strings.albumLabel
+        AndroidHomeCardKind.PLAYLIST -> strings.playlistLabel
+        AndroidHomeCardKind.ARTIST -> strings.artists
+        else -> strings.songs
     }
 
     Row(
@@ -633,7 +633,7 @@ private fun CrimsonAsymmetricHeroCard(
                 .size(176.dp)
                 .clip(CrimsonHeroShape)
                 .background(tokens.eclipseCard)
-                .border(0.9.dp, tokens.petalLavender.copy(alpha = 0.42f), CrimsonHeroShape),
+                .border(0.5.dp, tokens.petalLavender.copy(alpha = 0.42f), CrimsonHeroShape),
             contentAlignment = Alignment.Center,
         ) {
             if (artReq != null) {
@@ -678,7 +678,7 @@ private fun CrimsonAsymmetricHeroCard(
             Text(
                 text = typeTag,
                 style = MaterialTheme.typography.labelSmall.copy(
-                    letterSpacing = 2.6.sp,
+                    letterSpacing = 0.2.sp,
                 ),
                 color = tokens.onSurfaceSecondary,
                 maxLines = 1,
@@ -703,7 +703,7 @@ private fun CrimsonAsymmetricHeroCard(
                         .shadow(10.dp, CircleShape, clip = false, ambientColor = tokens.activeGlowColor, spotColor = tokens.activeGlowColor)
                         .clip(CircleShape)
                         .background(tokens.petalLavender)
-                        .border(0.75.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                        .border(0.5.dp, Color.White.copy(alpha = 0.22f), CircleShape)
                         .clickable {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onPlay()
@@ -719,10 +719,10 @@ private fun CrimsonAsymmetricHeroCard(
                 }
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(tokens.eclipseCard.copy(alpha = 0.72f))
-                        .border(0.75.dp, tokens.cardStroke, CircleShape)
+                        .border(0.5.dp, tokens.cardStroke.copy(alpha = 0.72f), CircleShape)
                         .clickable {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onLongClick(cardBounds.boundsInRoot())
@@ -761,7 +761,7 @@ private fun CrimsonTriptychCard(
             .onGloballyPositioned { bounds.coordinates = it }
             .clip(CrimsonCardShape)
             .background(tokens.eclipseCard)
-            .border(0.85.dp, tokens.cardStroke, CrimsonCardShape)
+            .border(0.5.dp, tokens.cardStroke.copy(alpha = 0.72f), CrimsonCardShape)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = {
@@ -827,10 +827,10 @@ private fun CrimsonQuickStationChip(
     val haptics = LocalHapticFeedback.current
     Row(
         modifier = Modifier
-            .heightIn(min = 40.dp)
+            .heightIn(min = 48.dp)
             .clip(CircleShape)
             .background(tokens.eclipseCard)
-            .border(0.75.dp, tokens.petalLavender.copy(alpha = 0.42f), CircleShape)
+            .border(0.5.dp, tokens.petalLavender.copy(alpha = 0.42f), CircleShape)
             .clickable {
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()

@@ -6,7 +6,6 @@ package dev.sonata.android.ui.player
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -61,6 +60,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import dev.sonata.android.CapsulePillShape
 import dev.sonata.android.LocalNowPlayingExtras
+import dev.sonata.android.LocalReduceAnimation
 import dev.sonata.android.PlaybackClockState
 import dev.sonata.android.PlaybackService
 import dev.sonata.android.R
@@ -80,6 +80,7 @@ import dev.sonata.android.ui.lyrics.effectiveLyricsPositionMs
 import dev.sonata.android.ui.lyrics.resolveActiveLyricIndex
 import dev.sonata.android.ui.nowPlayingAccent
 import dev.sonata.android.ui.sonataThemeAccent
+import dev.sonata.android.ui.theme.SonataMotion
 import kotlinx.coroutines.delay
 import uniffi.sonata_android.AndroidLyricLine
 
@@ -167,7 +168,7 @@ internal fun NowPlayingActionRowBlock(
             ) {
                 IconButton(
                     onClick = onToggleShuffle,
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
                         imageVector = SonataIcons.Shuffle,
@@ -180,7 +181,7 @@ internal fun NowPlayingActionRowBlock(
                 val repeatIsAutoplay = repeatMode == Player.REPEAT_MODE_OFF && autoplayEnabled
                 IconButton(
                     onClick = onToggleRepeat,
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
                         imageVector = when {
@@ -204,7 +205,7 @@ internal fun NowPlayingActionRowBlock(
                 }
                 IconButton(
                     onClick = extras.onToggleAutoplay,
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
                         imageVector = SonataIcons.Infinity,
@@ -420,7 +421,7 @@ internal fun NowPlayingScrubberAndTransportBlock(
     val hasPrevious by remember(playbackState.activeTrack, playbackState.repeatMode, playbackState.queueIndex, clock) {
         derivedStateOf { playbackState.hasPrevious(clock.positionMs) }
     }
-    val sideButtonSize = if (compactTransport) 44.dp else 64.dp
+    val sideButtonSize = if (compactTransport) 48.dp else 64.dp
     val sideIconSize = if (compactTransport) 34.dp else 53.dp
     val playButtonSize = if (compactTransport) 52.dp else 88.dp
     val playIconSize = if (compactTransport) 36.dp else 54.dp
@@ -515,16 +516,23 @@ internal fun ActionCutoutTile(
     val tileShape = RoundedCornerShape(10.dp)
     Box(
         modifier = Modifier
-            .size(40.dp)
+            .size(48.dp)
             .clip(tileShape)
-            .background(if (active) Color.White.copy(alpha = 0.24f) else Color.Transparent)
-            .then(
-                if (active) Modifier.border(0.75.dp, Color.White.copy(alpha = 0.28f), tileShape) else Modifier
-            )
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        content()
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(tileShape)
+                .background(if (active) Color.White.copy(alpha = 0.24f) else Color.Transparent)
+                .then(
+                    if (active) Modifier.border(0.5.dp, Color.White.copy(alpha = 0.28f), tileShape) else Modifier
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            content()
+        }
     }
 }
 
@@ -580,9 +588,10 @@ internal fun CurrentLyricStrip(
             resolveActiveLyricIndex(lyrics, cleanedStripLines, pos).coerceAtLeast(0)
         }
     }
+    val reduceAnimation = LocalReduceAnimation.current
     val stripAlpha by animateFloatAsState(
         targetValue = if (lyricsLoading || lyrics.isNotEmpty() || showUnavailable) 1f else 0f,
-        animationSpec = tween(280),
+        animationSpec = SonataMotion.standardSpec(reduceAnimation),
         label = "lyricStripAlpha",
     )
 
@@ -611,7 +620,8 @@ internal fun CurrentLyricStrip(
                 AnimatedContent(
                     targetState = activeIndex,
                     transitionSpec = {
-                        fadeIn(tween(140, delayMillis = 80)) togetherWith fadeOut(tween(100))
+                        fadeIn(SonataMotion.snappySpec(reduceAnimation)) togetherWith
+                            fadeOut(SonataMotion.snappySpec(reduceAnimation))
                     },
                     label = "liveLyricStripLine",
                     modifier = Modifier

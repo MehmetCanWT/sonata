@@ -38,33 +38,73 @@ impl SettingsView {
         groups
     }
 
-    /// Shows the live local Discord IPC status and a Reconnect button without requiring login.
+    /// Shows the live Discord OAuth2 + Gateway v10 status and Sign in / Reconnect / Sign out actions.
     pub(super) fn discord_status_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = *cx.theme();
         let on = self.settings.read(cx).discord_presence();
         let status = Sonata::global(cx).discord.read(cx).status().clone();
-        let (color, text): (_, SharedString) = if !on {
-            (theme.muted_foreground, t!("settings-discord-status-off"))
-        } else {
-            match status {
-                DiscordStatus::Off => (theme.muted_foreground, t!("settings-discord-status-off")),
-                DiscordStatus::WaitingForDiscord => {
-                    (rgb(0xf0b232).into(), t!("settings-discord-status-waiting"))
-                }
-                DiscordStatus::Connected => {
-                    (rgb(0x23a55a).into(), t!("settings-discord-status-connected"))
-                }
-                DiscordStatus::Error(err) => (
-                    theme.danger,
-                    t!("settings-discord-status-error", error = err),
-                ),
+        let (color, text): (_, SharedString) = match &status {
+            DiscordStatus::Authorizing => (
+                rgb(0xf0b232).into(),
+                t!("settings-discord-status-authorizing"),
+            ),
+            DiscordStatus::NotSignedIn => (
+                theme.muted_foreground,
+                t!("settings-discord-status-signed-out"),
+            ),
+            DiscordStatus::AuthFailed => {
+                (theme.danger, t!("settings-discord-status-auth-failed"))
             }
+            DiscordStatus::Off if !on => {
+                (theme.muted_foreground, t!("settings-discord-status-off"))
+            }
+            DiscordStatus::Off => (
+                theme.muted_foreground,
+                t!("settings-discord-status-off"),
+            ),
+            DiscordStatus::Connecting => (
+                rgb(0xf0b232).into(),
+                t!("settings-discord-status-connecting"),
+            ),
+            DiscordStatus::Reconnecting => (
+                rgb(0xf0b232).into(),
+                t!("settings-discord-status-reconnecting"),
+            ),
+            DiscordStatus::Connected(Some(user)) => (
+                rgb(0x23a55a).into(),
+                t!("settings-discord-status-connected-user", user = user.clone()),
+            ),
+            DiscordStatus::Connected(None) => (
+                rgb(0x23a55a).into(),
+                t!("settings-discord-status-connected"),
+            ),
+            DiscordStatus::Error(err) => (
+                theme.danger,
+                t!("settings-discord-status-error", error = err.clone()),
+            ),
         };
+
+        let show_sign_in = matches!(
+            status,
+            DiscordStatus::NotSignedIn | DiscordStatus::AuthFailed
+        );
+        let show_cancel = matches!(status, DiscordStatus::Authorizing);
+        let show_reconnect = matches!(
+            status,
+            DiscordStatus::Connected(_) | DiscordStatus::Error(_)
+        );
+        let show_sign_out = matches!(
+            status,
+            DiscordStatus::Connecting
+                | DiscordStatus::Connected(_)
+                | DiscordStatus::Reconnecting
+                | DiscordStatus::Error(_)
+        );
 
         let controls = div()
             .flex()
             .items_center()
-            .gap_3()
+            .gap_2()
             .child(
                 div()
                     .flex()
@@ -74,13 +114,39 @@ impl SettingsView {
                     .child(div().size(px_dot()).flex_none().rounded_full().bg(color))
                     .child(
                         Label::new(text)
-                            .spoken("discord-ipc-status")
+                            .spoken("discord-gateway-status")
                             .text_size(theme.text(Text::Small))
                             .text_color(color)
                             .truncate(),
                     ),
             )
-            .when(on, |row| {
+            .when(show_sign_in, |row| {
+                row.child(
+                    Button::new("discord-sign-in")
+                        .flex_none()
+                        .primary()
+                        .small()
+                        .label(t!("settings-discord-sign-in"))
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            let discord = Sonata::global(cx).discord.clone();
+                            discord.update(cx, |discord, cx| discord.sign_in(cx));
+                        })),
+                )
+            })
+            .when(show_cancel, |row| {
+                row.child(
+                    Button::new("discord-cancel-sign-in")
+                        .flex_none()
+                        .secondary()
+                        .small()
+                        .label(t!("settings-discord-cancel"))
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            let discord = Sonata::global(cx).discord.clone();
+                            discord.update(cx, |discord, cx| discord.cancel_sign_in(cx));
+                        })),
+                )
+            })
+            .when(show_reconnect, |row| {
                 row.child(
                     Button::new("discord-reconnect")
                         .flex_none()
@@ -90,6 +156,19 @@ impl SettingsView {
                         .on_click(cx.listener(|_, _, _, cx| {
                             let discord = Sonata::global(cx).discord.clone();
                             discord.update(cx, |discord, cx| discord.reconnect(cx));
+                        })),
+                )
+            })
+            .when(show_sign_out, |row| {
+                row.child(
+                    Button::new("discord-sign-out")
+                        .flex_none()
+                        .secondary()
+                        .small()
+                        .label(t!("settings-discord-sign-out"))
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            let discord = Sonata::global(cx).discord.clone();
+                            discord.update(cx, |discord, cx| discord.sign_out(cx));
                         })),
                 )
             });

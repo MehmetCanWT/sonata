@@ -12,7 +12,6 @@ package dev.sonata.android.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -89,6 +88,8 @@ import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import dev.sonata.android.ui.theme.LunariaThemeTokens
+import dev.sonata.android.ui.theme.SonataMotion
+import dev.sonata.android.ui.theme.sonataSpecularRim
 import uniffi.sonata_android.AndroidCatalogProvider
 
 /**
@@ -154,16 +155,12 @@ fun OnboardingScreen(
                 if (step > 0 || onBackExit != null) {
                     Box(
                         modifier = Modifier
-                            .size(42.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
                             .background(
                                 tokens.eclipseCard.copy(alpha = if (tokens.isDark) 0.56f else 0.78f),
                             )
-                            .border(
-                                width = 0.75.dp,
-                                color = tokens.glassRimTopLeft.copy(alpha = if (tokens.isDark) 0.45f else 0.9f),
-                                shape = CircleShape,
-                            )
+                            .sonataSpecularRim(shape = CircleShape, strokeWidth = 0.75.dp)
                             .clickable {
                                 if (step > 0) {
                                     setStep(0)
@@ -181,7 +178,7 @@ fun OnboardingScreen(
                         )
                     }
                 } else {
-                    Spacer(Modifier.size(42.dp))
+                    Spacer(Modifier.size(48.dp))
                 }
 
                 OnboardingStepIndicator(
@@ -190,7 +187,7 @@ fun OnboardingScreen(
                     tokens = tokens,
                 )
 
-                Spacer(Modifier.size(42.dp))
+                Spacer(Modifier.size(48.dp))
             }
 
             AnimatedContent(
@@ -198,13 +195,13 @@ fun OnboardingScreen(
                 transitionSpec = {
                     val forward = targetState > initialState
                     val slideIn = slideInHorizontally(
-                        animationSpec = tween(320, easing = FastOutSlowInEasing),
+                        animationSpec = tween(SonataMotion.AmbientMs, easing = SonataMotion.SignatureEasing),
                         initialOffsetX = { full -> if (forward) full / 3 else -full / 3 },
-                    ) + fadeIn(tween(240))
+                    ) + fadeIn(tween(SonataMotion.StandardMs, easing = SonataMotion.SignatureEasing))
                     val slideOut = slideOutHorizontally(
-                        animationSpec = tween(260, easing = FastOutSlowInEasing),
+                        animationSpec = tween(SonataMotion.StandardMs, easing = SonataMotion.SignatureEasing),
                         targetOffsetX = { full -> if (forward) -full / 3 else full / 3 },
-                    ) + fadeOut(tween(180))
+                    ) + fadeOut(tween(SonataMotion.SnappyMs, easing = SonataMotion.SignatureEasing))
                     slideIn togetherWith slideOut
                 },
                 label = "onboarding_step_transition",
@@ -312,11 +309,6 @@ private fun OnboardingNameStep(
             )
 
             val pillShape = RoundedCornerShape(percent = 50)
-            val borderColor = if (fieldFocused) {
-                tokens.onSurfacePrimary.copy(alpha = 0.55f)
-            } else {
-                tokens.cardStroke.copy(alpha = if (tokens.isDark) 0.9f else 1f)
-            }
             val fieldBg = tokens.eclipseCard.copy(alpha = if (tokens.isDark) 0.72f else 0.92f)
 
             Row(
@@ -325,7 +317,11 @@ private fun OnboardingNameStep(
                     .height(56.dp)
                     .clip(pillShape)
                     .background(fieldBg)
-                    .border(width = 1.dp, color = borderColor, shape = pillShape)
+                    .sonataSpecularRim(
+                        shape = pillShape,
+                        strokeWidth = if (fieldFocused) 1.dp else 0.75.dp,
+                        accentGlow = fieldFocused,
+                    )
                     .padding(horizontal = 18.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -399,8 +395,8 @@ private fun OnboardingNameStep(
         Spacer(Modifier.height(28.dp))
 
         val ctaShape = RoundedCornerShape(percent = 50)
-        val ctaBg = if (tokens.isDark) Color.White else Color(0xFF141416)
-        val ctaFg = if (tokens.isDark) Color(0xFF0C0C0E) else Color.White
+        val ctaBg = MaterialTheme.colorScheme.primary
+        val ctaFg = MaterialTheme.colorScheme.onPrimary
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -484,8 +480,8 @@ private fun OnboardingConnectStep(
 
         // Large prominent Local Mode hero button
         val heroShape = RoundedCornerShape(22.dp)
-        val heroBg = if (tokens.isDark) Color.White else Color(0xFF141416)
-        val heroFg = if (tokens.isDark) Color(0xFF0C0C0E) else Color.White
+        val heroBg = MaterialTheme.colorScheme.primary
+        val heroFg = MaterialTheme.colorScheme.onPrimary
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -633,7 +629,7 @@ private fun ProviderSignInTile(
         modifier = modifier
             .clip(tileShape)
             .background(tokens.eclipseCard.copy(alpha = if (tokens.isDark) 0.72f else 0.92f))
-            .border(1.dp, tokens.cardStroke.copy(alpha = 0.9f), tileShape)
+            .sonataSpecularRim(shape = tileShape, strokeWidth = 0.5.dp)
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

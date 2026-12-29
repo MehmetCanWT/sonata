@@ -334,7 +334,6 @@ object SmartOfflineSyncCoordinator {
         syncMutex.withLock {
             activeJob = currentCoroutineContext()[Job]
             var ownedDownloadManager: SonataDownloadManager? = null
-            var ownedRawEngine: SonataAndroidEngine? = null
             try {
                 val prefsStore = appContext.getSharedPreferences(SONATA_PREFS_NAME, Context.MODE_PRIVATE)
                 val persistedLastRun = prefsStore.getLong(KEY_LAST_RUN_MS, _status.value.lastRunAtMs)
@@ -386,12 +385,7 @@ object SmartOfflineSyncCoordinator {
                 }
 
                 val gateways = attachedGateways ?: SmartSyncGateways.from(
-                    NativeSonataEngineGateway(
-                        SonataAndroidEngine(
-                            configDir = appContext.filesDir.absolutePath,
-                            cacheDir = appContext.cacheDir.absolutePath,
-                        ).also { ownedRawEngine = it },
-                    ),
+                    SonataEngineHolder.getOrCreateGateway(appContext),
                 )
 
                 _status.value = SmartSyncStatus(
@@ -598,6 +592,8 @@ object SmartOfflineSyncCoordinator {
                             track = input,
                             streamUrl = SonataViewModel.stripRangeQueryParam(stream.url),
                             exportToMusic = exportExternal,
+                            exportFolderRelativePath = liveSettings.downloadFolderRelativePath,
+                            exportTreeUri = liveSettings.downloadFolderTreeUri,
                             collectionId = candidate.collectionId,
                             wifiOnly = config.wifiOnly,
                             headers = stream.headers.associate { it.name to it.value },
@@ -628,6 +624,8 @@ object SmartOfflineSyncCoordinator {
                                     track = input.copy(codec = recovered.badge.ifBlank { input.codec }),
                                     streamUrl = SonataViewModel.stripRangeQueryParam(recovered.url),
                                     exportToMusic = exportExternal,
+                                    exportFolderRelativePath = liveSettings.downloadFolderRelativePath,
+                                    exportTreeUri = liveSettings.downloadFolderTreeUri,
                                     collectionId = candidate.collectionId,
                                     wifiOnly = config.wifiOnly,
                                     headers = recovered.headers.associate { it.name to it.value },
@@ -696,7 +694,6 @@ object SmartOfflineSyncCoordinator {
                 finished
             } finally {
                 activeJob = null
-                dev.sonata.android.data.runCatchingUnit { ownedRawEngine?.close() }
                 ownedDownloadManager?.close()
             }
         }

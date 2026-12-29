@@ -83,7 +83,6 @@ internal val ICON_SIZE = 20.dp
 internal val ICON_BADGE_SIZE = 32.dp
 internal val ICON_GAP = 12.dp
 internal val TEXT_INSET = ROW_INSET + ICON_BADGE_SIZE + ICON_GAP
-internal val IosSwitchGreen = Color(0xFF34C759)
 
 internal enum class SettingsChoiceKind(val title: String) {
     STREAMING_QUALITY("Streaming Quality"),
@@ -246,10 +245,9 @@ internal fun SettingsGroup(
     ) {
         if (!header.isNullOrBlank()) {
             Text(
-                text = header.uppercase(Locale.US),
-                style = MaterialTheme.typography.labelSmall.copy(
+                text = header,
+                style = MaterialTheme.typography.labelLarge.copy(
                     fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.6.sp,
                 ),
                 color = secondaryText,
                 modifier = Modifier.padding(start = 12.dp, bottom = 7.dp),
@@ -558,8 +556,14 @@ internal fun MonochromeIosSwitch(
     enabled: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
+    val successColor = dev.sonata.android.ui.theme.LocalLunariaColors.current.success
+    val thumbColor = if (checked && successColor.luminance() > 0.5f) {
+        BasicPalette.NeutralInk
+    } else {
+        Color.White
+    }
     val trackColor by animateColorAsState(
-        targetValue = if (checked) IosSwitchGreen else Color(0xFF787880).copy(alpha = 0.36f),
+        targetValue = if (checked) successColor else Color(0xFF787880).copy(alpha = 0.36f),
         animationSpec = tween(180),
         label = "iosSwitchTrack",
     )
@@ -582,7 +586,7 @@ internal fun MonochromeIosSwitch(
                 .offset(x = thumbOffset)
                 .size(26.dp)
                 .clip(CircleShape)
-                .background(Color.White)
+                .background(thumbColor)
                 .border(0.5.dp, BasicPalette.NeutralInk.copy(alpha = 0.08f), CircleShape),
         )
     }

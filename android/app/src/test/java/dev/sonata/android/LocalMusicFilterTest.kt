@@ -60,9 +60,9 @@ class LocalMusicFilterTest {
     fun preservesNormalMusicTracks() {
         assertFalse(
             LocalMusicScanner.isExcludedNonMusicAudio(
-                title = "Instant Crush",
-                relativePath = "Music/FLAC/Daft Punk/",
-                folderName = "Daft Punk",
+                title = "Test Track",
+                relativePath = "Music/FLAC/Test Artist/",
+                folderName = "Test Artist",
                 durationMs = 337_000L,
             ),
         )

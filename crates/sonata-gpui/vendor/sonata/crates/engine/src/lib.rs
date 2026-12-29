@@ -273,6 +273,7 @@ enum Command {
     /// Fetch a whole track into the downloads without playing it, and say how that went.
     Download {
         id: TrackId,
+        label: Option<String>,
         progress: Fraction,
         done: oneshot::Sender<Result<()>>,
     },
@@ -288,7 +289,7 @@ enum Command {
         start: Duration,
         max_duration: Duration,
         target_sample_rate: u32,
-        done: oneshot::Sender<Result<(Vec<f32>, f64, f64, f64)>>,
+        done: oneshot::Sender<Result<music::PcmWindow>>,
     },
 }
 
@@ -395,13 +396,14 @@ impl Player for Handle {
         Some(self.spectrum.clone())
     }
 
-    fn download(&self, track_id: &TrackId, progress: Fraction) -> BoxFuture<'static, Result<()>> {
+    fn download(&self, track_id: &TrackId, label: Option<String>, progress: Fraction) -> BoxFuture<'static, Result<()>> {
         let (done, answer) = oneshot::channel();
         let sent = match self.shelf {
             Some(_) => self
                 .commands
                 .send(Command::Download {
                     id: track_id.clone(),
+                    label,
                     progress,
                     done,
                 })
@@ -455,7 +457,7 @@ impl Player for Handle {
         start: Duration,
         max_duration: Duration,
         target_sample_rate: u32,
-    ) -> BoxFuture<'static, Result<(Vec<f32>, f64, f64, f64)>> {
+    ) -> music::PcmWindowFuture {
         if track_id.is_station() {
             return Box::pin(async {
                 Err(anyhow!("cannot decode PCM window for a live radio station"))
@@ -895,10 +897,10 @@ async fn engine_loop<F: Fetch>(
                             jobs.send(Job::Unqueue).ok();
                         }
                     }
-                    Command::Download { id, progress, done } => {
+                    Command::Download { id, label, progress, done } => {
                         let fetch = fetch.clone();
                         tokio::spawn(async move {
-                            done.send(download(&*fetch, &id, ask, &progress).await).ok();
+                            done.send(download(&*fetch, &id, ask, &progress, label).await).ok();
                         });
                     }
                     Command::Unseal { ids, done } => {
@@ -1797,7 +1799,7 @@ fn normalisation(enabled: bool, loudness: Option<Loudness>) -> f32 {
 
 /// Fetches all of track `id` into the downloads, the way a play would fetch it, and holds on to
 /// it until the last byte is in. A track already downloaded costs nothing.
-async fn download<F: Fetch>(fetch: &F, id: &TrackId, ask: Ask, progress: &Fraction) -> Result<()> {
+async fn download<F: Fetch>(fetch: &F, id: &TrackId, ask: Ask, progress: &Fraction, label: Option<String>) -> Result<()> {
     let shelf = fetch.shelf().context("this provider keeps nothing")?;
     // the shelf files a track under the text of its id
     let kept = id.to_string();
@@ -1805,10 +1807,7 @@ async fn download<F: Fetch>(fetch: &F, id: &TrackId, ask: Ask, progress: &Fracti
     if shelf.holds(&kept) {
         return Ok(());
     }
-    let label = match shelf.keeps_plain() {
-        true => fetch.label(id).await,
-        false => None,
-    };
+    let label = if !shelf.keeps_plain() { None } else { label.or(fetch.label(id).await) };
     shelf.want(&kept, label);
     let fetched = async {
         let loaded = fetch.load(id, ask).await?;

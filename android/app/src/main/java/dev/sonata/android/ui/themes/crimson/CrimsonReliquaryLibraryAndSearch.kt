@@ -251,7 +251,7 @@ internal fun CrimsonLibraryScreen(
                         )
                         Column(
                             modifier = Modifier
-                                .heightIn(min = 40.dp)
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable {
                                     if (!selected) {
@@ -293,7 +293,7 @@ internal fun CrimsonLibraryScreen(
                     .padding(horizontal = PAGE_GUTTER, vertical = 6.dp)
                     .clip(CrimsonCardShape)
                     .background(tokens.eclipseCard)
-                    .border(0.75.dp, tokens.cardStroke, CrimsonCardShape),
+                    .border(0.5.dp, tokens.cardStroke.copy(alpha = 0.72f), CrimsonCardShape),
             ) {
                 CrimsonLibRow(
                     icon = SonataIcons.Download,
@@ -369,7 +369,7 @@ internal fun CrimsonLibraryScreen(
                                     .size(134.dp)
                                     .clip(CrimsonCardShape)
                                     .background(tokens.eclipseCard)
-                                    .border(0.75.dp, tokens.cardStroke, CrimsonCardShape),
+                                    .border(0.5.dp, tokens.cardStroke.copy(alpha = 0.72f), CrimsonCardShape),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 if (artReq != null) {
@@ -436,7 +436,7 @@ internal fun CrimsonLibraryScreen(
                                     .size(78.dp)
                                     .clip(CircleShape)
                                     .background(tokens.eclipseCard)
-                                    .border(1.dp, tokens.petalLavender.copy(alpha = 0.45f), CircleShape),
+                                    .border(0.5.dp, tokens.petalLavender.copy(alpha = 0.45f), CircleShape),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 if (artReq != null) {
@@ -505,7 +505,7 @@ internal fun CrimsonLibraryScreen(
                                     .aspectRatio(1f)
                                     .clip(CrimsonCardShape)
                                     .background(tokens.eclipseCard)
-                                    .border(0.85.dp, tokens.cardStroke, CrimsonCardShape),
+                                    .border(0.5.dp, tokens.cardStroke.copy(alpha = 0.72f), CrimsonCardShape),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 if (req != null) {
@@ -720,12 +720,12 @@ internal fun CrimsonSearchScreen(
                         searchState.recentSearches.take(10).forEach { chip ->
                             Row(
                                 modifier = Modifier
-                                    .heightIn(min = 38.dp)
+                                    .heightIn(min = 48.dp)
                                     .clip(CircleShape)
                                     .background(tokens.eclipseCard)
-                                    .border(0.75.dp, tokens.cardStroke, CircleShape)
+                                    .border(0.5.dp, tokens.cardStroke.copy(alpha = 0.72f), CircleShape)
                                     .clickable { onSearchQuery(chip) }
-                                    .padding(start = 13.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                    .padding(start = 14.dp, end = 0.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
@@ -736,7 +736,7 @@ internal fun CrimsonSearchScreen(
                                 )
                                 Box(
                                     modifier = Modifier
-                                        .size(28.dp)
+                                        .size(48.dp)
                                         .clip(CircleShape)
                                         .clickable {
                                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)

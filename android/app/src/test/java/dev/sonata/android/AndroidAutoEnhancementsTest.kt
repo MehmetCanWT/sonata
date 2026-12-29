@@ -368,7 +368,7 @@ class AndroidAutoEnhancementsTest {
     }
 
     @Test
-    fun `search queues remain separate and only include displayed results`() {
+    fun `search queues remain separate and only include displayed results`() = runTest {
         val browser = browser(object : SonataAutoBrowser.AutoDataProvider {
             override fun searchTracks(query: String) = listOf(song("shared")) + (1..25).map { song("$query-$it") }
         })

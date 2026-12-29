@@ -5,11 +5,11 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import okhttp3.FormBody
+import okhttp3.Request
 import org.json.JSONArray
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 /**
  * On-demand batched lyrics translation and romanization backed by Google's lightweight
@@ -170,31 +170,38 @@ object LyricsTranslator {
         all
     }
 
+    private val httpClient by lazy {
+        SonataHttpClient.derived(httpsOnly = true) {
+            connectTimeout(TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+            readTimeout(TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+        }
+    }
+
     private fun requestBatch(
         batch: Batch,
         targetLang: String,
         romanize: Boolean,
     ): List<String>? {
-        var conn: HttpURLConnection? = null
         return try {
             val dt = if (romanize) "rm" else "t"
-            val form = "client=dict-chrome-ex&sl=auto&tl=${encode(targetLang)}&dt=$dt&q=${encode(batch.payload)}"
-            val bodyBytes = form.toByteArray(Charsets.UTF_8)
+            val formBody = FormBody.Builder()
+                .add("client", "dict-chrome-ex")
+                .add("sl", "auto")
+                .add("tl", targetLang)
+                .add("dt", dt)
+                .add("q", batch.payload)
+                .build()
+            val request = Request.Builder()
+                .url(ENDPOINT)
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", "application/json")
+                .post(formBody)
+                .build()
 
-            conn = (URL(ENDPOINT).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                doOutput = true
-                connectTimeout = TIMEOUT_MS
-                readTimeout = TIMEOUT_MS
-                setRequestProperty("User-Agent", USER_AGENT)
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-                setFixedLengthStreamingMode(bodyBytes.size)
+            val responseText = httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return null
+                response.body.string()
             }
-            conn.outputStream.use { it.write(bodyBytes) }
-
-            if (conn.responseCode !in 200..299) return null
-            val responseText = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             val root = JSONArray(responseText)
             val segments = root.optJSONArray(0) ?: return null
 
@@ -218,8 +225,6 @@ object LyricsTranslator {
             }
         } catch (_: Exception) {
             null
-        } finally {
-            conn?.disconnect()
         }
     }
 
@@ -240,6 +245,4 @@ object LyricsTranslator {
             Character.isLetter(cp) && Character.UnicodeScript.of(cp) != Character.UnicodeScript.LATIN
         }
     }
-
-    private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
 }

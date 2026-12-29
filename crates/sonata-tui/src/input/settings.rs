@@ -59,11 +59,13 @@ pub(super) fn handle_theme_picker_key(app: &mut App, key: KeyEvent) {
             let s = sonata_runtime::i18n::strings(app.config.language);
             app.config.theme = app.theme.name.clone();
             app.save_config_async();
-            app.status_line = format!(
-                "{}: {}",
-                s.theme_saved,
+            let display = if app.uses_system_theme() {
+                format!("{} ({})", app.theme.name, app.system_theme_source.label())
+            } else {
                 sonata_runtime::i18n::display_theme_name(app.config.language, &app.theme.name)
-            );
+                    .into_owned()
+            };
+            app.status_line = format!("{}: {}", s.theme_saved, display);
             app.modal = ActiveModal::None;
         }
         KeyCode::Esc | KeyCode::Char('q') => {
@@ -197,6 +199,7 @@ pub(super) fn activate_settings_row(app: &mut App, row: SettingsRow) {
         SettingsRow::SmartSyncInterval => app.cycle_smart_sync_interval(true),
         SettingsRow::ActiveUserCounter => app.toggle_active_user_counter(),
         SettingsRow::DiscordRpc => app.toggle_discord_rpc(),
+        SettingsRow::DiscordAccount => app.activate_discord_account(),
         SettingsRow::LastFm => {
             app.modal = ActiveModal::LastFmConfig(crate::app::LastFmFormState::from_config(
                 &app.scrobble_config,
@@ -257,6 +260,11 @@ pub(super) fn step_settings_row_left(app: &mut App, row: SettingsRow) {
         SettingsRow::SmartSyncInterval => app.cycle_smart_sync_interval(false),
         SettingsRow::ActiveUserCounter => app.toggle_active_user_counter(),
         SettingsRow::DiscordRpc => app.toggle_discord_rpc(),
+        SettingsRow::DiscordAccount => {
+            if app.discord_rpc.is_signed_in() {
+                app.reconnect_discord_rpc();
+            }
+        }
         SettingsRow::LastFm => app.toggle_lastfm_enabled(),
         SettingsRow::ListenBrainz => app.toggle_listenbrainz_enabled(),
         _ => {}

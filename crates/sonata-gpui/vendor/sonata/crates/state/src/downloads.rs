@@ -210,6 +210,8 @@ pub struct Downloads {
     /// The provider the lists below belong to.
     provider: Option<&'static str>,
     tracks: HashMap<String, Entry>,
+    /// Metadata retained while a download is queued, so plain files keep their library folders.
+    track_metadata: HashMap<String, Track>,
     sets: HashMap<(Collection, ItemId), Set>,
     /// The songs picked one by one this run while they are still to download, so the list of
     /// running downloads can name them. A song leaves once it is in or taken off.
@@ -339,6 +341,7 @@ impl Downloads {
             io,
             provider: None,
             tracks: HashMap::new(),
+            track_metadata: HashMap::new(),
             sets: HashMap::new(),
             songs: HashMap::new(),
             queue: VecDeque::new(),
@@ -847,6 +850,7 @@ impl Downloads {
     /// removed again as they end.
     pub fn remove_all(&mut self, cx: &mut Context<Self>) {
         self.tracks.clear();
+        self.track_metadata.clear();
         self.songs.clear();
         self.sets.clear();
         self.queue.clear();
@@ -1094,6 +1098,7 @@ impl Downloads {
         let Some(id) = track.provider_id().map(str::to_owned) else {
             return;
         };
+        self.track_metadata.insert(id.clone(), track.clone());
         match self.tracks.get_mut(&id) {
             Some(entry) => {
                 entry.single |= single;
@@ -1170,7 +1175,14 @@ impl Downloads {
                 continue;
             }
             let progress = Fraction::default();
-            let Some(download) = self.playback.read(cx).download(&id, progress.clone()) else {
+            let label = self.track_metadata.get(&id).map(|track| {
+                let artist = track.artists.trim();
+                let artist = if artist.is_empty() { "Unknown Artist" } else { artist };
+                let album = track.album.trim();
+                let album = if album.is_empty() { "Singles" } else { album };
+                format!("{artist}/{album}/{}", track.name)
+            });
+            let Some(download) = self.playback.read(cx).download(&id, label, progress.clone()) else {
                 self.queue.push_front(id);
                 return;
             };
@@ -1500,6 +1512,7 @@ impl Downloads {
     fn clear(&mut self, cx: &mut Context<Self>) {
         self.provider = None;
         self.tracks.clear();
+        self.track_metadata.clear();
         self.sets.clear();
         self.queue.clear();
         self.running.clear();

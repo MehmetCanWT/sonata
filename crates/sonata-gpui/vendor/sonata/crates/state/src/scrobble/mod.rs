@@ -263,17 +263,28 @@ pub struct Scrobbling {
     waiting: Option<AbortHandle>,
 }
 
+/// Dependencies injected into [`Scrobbling::new`].
+pub struct ScrobblingDeps<'a> {
+    pub playback: Entity<Playback>,
+    pub session: Entity<Session>,
+    pub settings: Entity<AppSettings>,
+    pub network: &'a Entity<Network>,
+    pub database: Database,
+    pub stats_db: Option<Arc<sonata_core::stats::StatsDb>>,
+    pub io: Io,
+}
+
 impl Scrobbling {
-    pub fn new(
-        playback: Entity<Playback>,
-        session: Entity<Session>,
-        settings: Entity<AppSettings>,
-        network: &Entity<Network>,
-        database: Database,
-        stats_db: Option<Arc<sonata_core::stats::StatsDb>>,
-        io: Io,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(deps: ScrobblingDeps<'_>, cx: &mut Context<Self>) -> Self {
+        let ScrobblingDeps {
+            playback,
+            session,
+            settings,
+            network,
+            database,
+            stats_db,
+            io,
+        } = deps;
         // the network coming back is the likeliest moment for waiting listens to get through
         cx.subscribe(network, |this, _, _: &Reconnected, _| {
             this.rows.iter_mut().for_each(|row| row.hand(true))

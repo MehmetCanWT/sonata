@@ -209,18 +209,34 @@ fn hold_one(held: &mut Option<objc2_io_kit::IOPMAssertionID>, on: bool, kind: &s
 /// inhibitor is taken before the old one is released. A failed request is retried every `RETRY`
 /// while the old one stays held, and a refused one waits for the next `Want`.
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn want_mask(want: Want) -> u8 {
+    u8::from(want.system) | (u8::from(want.display) << 1)
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
 async fn inhibit(mut receiver: watch::Receiver<Want>) {
     let mut proxy = None;
     let mut held = None;
+    let mut refused_masks: u8 = 0;
     loop {
         let want = *receiver.borrow_and_update();
         let mut failed = false;
         match want.system || want.display {
-            true => match acquire(&mut proxy, want).await {
-                Ok(request) => release(held.replace(request)).await,
-                Err(NotHeld::Refused) => {}
-                Err(NotHeld::Failed) => failed = true,
-            },
+            true => {
+                let mask_bit = 1u8 << want_mask(want);
+                if (refused_masks & mask_bit) == 0 {
+                    match acquire(&mut proxy, want).await {
+                        Ok(request) => release(held.replace(request)).await,
+                        Err(NotHeld::Refused) => {
+                            refused_masks |= mask_bit;
+                        }
+                        Err(NotHeld::Failed) => {
+                            refused_masks = 0;
+                            failed = true;
+                        }
+                    }
+                }
+            }
             false => release(held.take()).await,
         }
         let changed = match failed {

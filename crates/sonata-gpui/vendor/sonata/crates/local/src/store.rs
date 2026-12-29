@@ -49,8 +49,8 @@ impl Store {
         Self { database }
     }
 
-    fn open(&self) -> Result<rusqlite::Connection> {
-        self.database.open().context("cannot open local playlists")
+    fn open(&self) -> Result<storage::Pooled> {
+        self.database.pooled().context("cannot open local playlists")
     }
 
     /// Repairs durable references only for exact moves whose old paths are no longer indexed.

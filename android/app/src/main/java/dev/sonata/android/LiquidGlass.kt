@@ -44,6 +44,7 @@ import dev.sonata.android.backdrop.highlight.Highlight
 import dev.sonata.android.backdrop.highlight.HighlightElement
 import dev.sonata.android.backdrop.internal.ShapeProvider
 import dev.sonata.android.backdrop.shadow.Shadow
+import dev.sonata.android.ui.theme.BasicPalette
 import dev.sonata.android.ui.theme.LocalLunariaColors
 import dev.sonata.android.ui.theme.sonataSpecularRim
 
@@ -300,7 +301,11 @@ fun Modifier.lightweightLiquidGlass(
                 Modifier
             },
         )
-        .border(GLASS_EDGE_WIDTH, if (useGlass) GLASS_EDGE_COLOR else tokens.cardStroke, shape)
+        .border(
+            width = if (useGlass) GLASS_EDGE_WIDTH else 0.5.dp,
+            color = if (useGlass) GLASS_EDGE_COLOR else tokens.cardStroke.copy(alpha = 0.65f),
+            shape = shape,
+        )
 }
 
 /**
@@ -323,33 +328,33 @@ fun Modifier.liquidGlass(
     val polarityMismatch = darkSurface != tokens.isDark
     if (!LocalLiquidGlassEnabled.current || !isGlassSupported()) {
         val fallbackBg = if (polarityMismatch) {
-            if (darkSurface) Color(0xFF141418) else Color(0xFFF6F2F8)
+            if (darkSurface) BasicPalette.DarkSurface else BasicPalette.LightBackground
         } else {
             tokens.eclipseSurface
         }
         val fallbackBorder = if (polarityMismatch) {
-            if (darkSurface) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.12f)
+            if (darkSurface) Color(0xFFDCEEFF).copy(alpha = 0.14f) else BasicPalette.NeutralInk.copy(alpha = 0.10f)
         } else {
-            tokens.cardStroke
+            tokens.cardStroke.copy(alpha = 0.65f)
         }
         return clip(shape)
             .background(fallbackBg, shape)
-            .border(GLASS_EDGE_WIDTH, fallbackBorder, shape)
+            .border(0.5.dp, fallbackBorder, shape)
     }
     if (LocalReduceDynamicBlur.current) {
         val reducedBg = if (polarityMismatch) {
-            if (darkSurface) Color(0xFF141418) else Color(0xFFF6F2F8)
+            if (darkSurface) BasicPalette.DarkSurface else BasicPalette.LightBackground
         } else {
             MaterialTheme.colorScheme.surface
         }
         val reducedBorder = if (polarityMismatch) {
-            if (darkSurface) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.12f)
+            if (darkSurface) Color(0xFFDCEEFF).copy(alpha = 0.14f) else BasicPalette.NeutralInk.copy(alpha = 0.10f)
         } else {
-            GLASS_EDGE_COLOR
+            tokens.settingsDivider
         }
         return clip(shape)
             .background(reducedBg, shape)
-            .border(GLASS_EDGE_WIDTH, reducedBorder, shape)
+            .border(0.5.dp, reducedBorder, shape)
     }
     val glassPerformance = LocalGlassPerformance.current
     val backdrop = LocalAppBackdrop.current
@@ -362,7 +367,7 @@ fun Modifier.liquidGlass(
     val lensAmountPx = with(density) { (LENS_AMOUNT * LENS_MAX_DP).dp.toPx() } * resolutionScale
     // Keep floating controls translucent and polarity-matched even when the theme uses a denser tint for menus.
     val surfaceTintColor = surfaceTint ?: if (polarityMismatch) {
-        if (darkSurface) Color(0xFF121216).copy(alpha = 0.34f) else Color(0xFFF6F2F8).copy(alpha = 0.44f)
+        if (darkSurface) BasicPalette.DarkSurface.copy(alpha = 0.34f) else BasicPalette.LightBackground.copy(alpha = 0.44f)
     } else {
         tokens.glassTint.copy(alpha = if (darkSurface) 0.28f else 0.34f)
     }
@@ -421,16 +426,11 @@ fun Modifier.sonataThemeGlassButton(
     val tokens = LocalLunariaColors.current
     val glassOn = LocalLiquidGlassEnabled.current && isGlassSupported() && !LocalReduceDynamicBlur.current
     if (glassOn) {
-        val baseGlass = this.liquidGlass(
+        return this.liquidGlass(
             shape = shape,
             surfaceTint = surfaceTint,
             chromaticAberration = chromaticAberration,
-        )
-        return if (tokens.isBasic) {
-            baseGlass
-        } else {
-            baseGlass.sonataSpecularRim(shape = shape, strokeWidth = 0.75.dp)
-        }
+        ).sonataSpecularRim(shape = shape, strokeWidth = 0.75.dp)
     }
     return this
         .shadow(
@@ -442,7 +442,7 @@ fun Modifier.sonataThemeGlassButton(
         )
         .clip(shape)
         .background(fallbackColor, shape)
-        .border(GLASS_EDGE_WIDTH, tokens.cardStroke, shape)
+        .border(0.5.dp, tokens.cardStroke.copy(alpha = 0.65f), shape)
 }
 
 /**

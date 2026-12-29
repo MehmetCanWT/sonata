@@ -15,16 +15,17 @@ use std::time::Duration;
 use anyhow::Result;
 use async_trait::async_trait;
 use engine::{self, Fetch, Loudness};
-use music::vault::{Recording, Shelf};
-use music::{Ask, Encoding, PlaybackFactory, TrackId};
+use music::vault::{PlainExport, Recording, Shelf};
+use music::{Ask, Encoding, MusicApi as _, PlaybackFactory, TrackId};
 use reqwest::header::HeaderMap;
 use rodio::Source as _;
 use serde::{Deserialize, Serialize};
 use sound::decode::{self, Decoded, Media};
 use sound::ranged::{self, Address, Reach};
+use sound::stream::{Body as _, Source};
 
 use crate::client::{self, DeezerClient, Opened};
-use crate::decrypt::BLOCK;
+use crate::decrypt::{self, BLOCK};
 use crate::{Stream, Striped};
 
 /// A track downloading and decrypting, and how long and how loud Deezer says it is.
@@ -41,11 +42,99 @@ pub struct Loaded {
 
 /// Starts the playback engine for a session, signed in or offline.
 pub fn factory(client: DeezerClient) -> Arc<dyn PlaybackFactory> {
-    engine::factory(move |config| Deezer {
-        client: client.clone(),
-        media: ranged::media("deezer", || client.http().clone()),
-        shelf: config.vault.as_ref().map(|vault| vault.shelf("deezer")),
+    engine::factory(move |config| {
+        let export_client = client.clone();
+        let export: Arc<PlainExport> = Arc::new(move |raw_facts, reader, writer| {
+            let mut facts = serde_json::from_slice::<Facts>(raw_facts)
+                .map_err(|error| anyhow::anyhow!("cannot read kept deezer facts: {error}"))?;
+            if facts.decrypted {
+                std::io::copy(reader, writer)?;
+                return Ok(raw_facts.to_vec());
+            }
+            let key = export_client.track_key(&facts.effective_id);
+            decrypt::decrypt_reader(&key, reader, writer)?;
+            facts.decrypted = true;
+            serde_json::to_vec(&facts).map_err(Into::into)
+        });
+        Deezer {
+            client: client.clone(),
+            media: ranged::media("deezer", || client.http().clone()),
+            shelf: config
+                .vault
+                .as_ref()
+                .map(|vault| vault.shelf("deezer").plain().with_plain_export(export)),
+        }
     })
+}
+
+/// Decrypts a `BF_CBC_STRIPE` source on the fly into plain audio bytes for downloads.
+struct DecryptedSource<S> {
+    inner: S,
+    body: Striped,
+    done: bool,
+}
+
+impl<S: Source> DecryptedSource<S> {
+    fn new(inner: S, key: &decrypt::Secret) -> Self {
+        Self {
+            inner,
+            body: Striped::new(key),
+            done: false,
+        }
+    }
+}
+
+impl<S: Source> Source for DecryptedSource<S> {
+    async fn chunk(&mut self) -> Result<Option<bytes::Bytes>> {
+        if self.done {
+            return Ok(None);
+        }
+        loop {
+            match self.inner.chunk().await? {
+                Some(chunk) => {
+                    let mut out = Vec::with_capacity(chunk.len() + BLOCK);
+                    self.body.feed(&chunk, &mut out);
+                    if !out.is_empty() {
+                        return Ok(Some(bytes::Bytes::from(out)));
+                    }
+                }
+                None => {
+                    self.done = true;
+                    let mut out = Vec::new();
+                    self.body.flush(&mut out);
+                    return Ok((!out.is_empty()).then(|| bytes::Bytes::from(out)));
+                }
+            }
+        }
+    }
+}
+
+/// Either a raw striped source (for encrypted cache entries) or a decrypted source (for plain
+/// downloads).
+enum StreamSource<S> {
+    Raw(Box<Recording<S>>),
+    Decrypted(Box<Recording<DecryptedSource<S>>>),
+}
+
+impl<S: Source> Source for StreamSource<S> {
+    async fn chunk(&mut self) -> Result<Option<bytes::Bytes>> {
+        match self {
+            Self::Raw(source) => source.chunk().await,
+            Self::Decrypted(source) => source.chunk().await,
+        }
+    }
+}
+
+fn track_label(track: &music::Track) -> String {
+    let artist = track.artists.trim();
+    let artist = if artist.is_empty() {
+        "Unknown Artist"
+    } else {
+        artist
+    };
+    let album = track.album.trim();
+    let album = if album.is_empty() { "Singles" } else { album };
+    format!("{artist}/{album}/{}", track.name)
 }
 
 struct Deezer {
@@ -66,6 +155,10 @@ struct Facts {
     /// The `get_url` format the kept stream was served in. Missing from what an older Sonata
     /// kept.
     format: Option<String>,
+    /// Whether the kept bytes are already decrypted (true for plain downloads, false for sealed
+    /// cache entries or legacy sealed downloads).
+    #[serde(default)]
+    decrypted: bool,
 }
 
 /// What a download asks Deezer for a fresh url of the stream it is fetching with.
@@ -90,8 +183,13 @@ impl Deezer {
                 log::warn!("playback: the kept facts of {id} do not read: {error}")
             })
             .ok()?;
-        let key = self.client.track_key(&facts.effective_id);
-        let stream = Stream::pulling(kept.source, Some(kept.length), Striped::new(&key))
+        let body = if facts.decrypted {
+            Striped::plain()
+        } else {
+            let key = self.client.track_key(&facts.effective_id);
+            Striped::new(&key)
+        };
+        let stream = Stream::pulling(kept.source, Some(kept.length), body)
             .primed()
             .await
             .inspect_err(|error| log::warn!("playback: the kept copy of {id} broke: {error:#}"))
@@ -149,6 +247,17 @@ impl Fetch for Deezer {
         self.shelf.as_ref()
     }
 
+    async fn label(&self, track: &TrackId) -> Option<String> {
+        let id = track.provider()?;
+        match self.client.track(id).await {
+            Ok(track) => Some(track_label(&track)),
+            Err(error) => {
+                log::warn!("deezer: cannot name download {id}: {error:#}");
+                None
+            }
+        }
+    }
+
     /// Resolves the stream url and its key together, since one answer carries both, at the
     /// chosen level or the best below it the license covers. The download starts decrypting as
     /// it arrives.
@@ -161,24 +270,41 @@ impl Fetch for Deezer {
         let opened = self.client.open_stream(id, ask.quality).await?;
         let total = opened.response.content_length();
         let reach = self.reach(id, &opened);
-        let body = match &self.shelf {
+        let plain_download = self
+            .shelf
+            .as_ref()
+            .is_some_and(|shelf| shelf.keeps_plain() && shelf.is_wanted(id));
+        let (body, stream_body) = match &self.shelf {
             Some(shelf) => {
                 let facts = Facts {
                     effective_id: opened.effective_id.clone(),
                     duration_s: opened.duration.map(|duration| duration.as_secs()),
                     lufs: opened.loudness.map(|loudness| loudness.lufs),
                     format: Some(opened.format.to_owned()),
+                    decrypted: plain_download,
                 };
-                shelf.keep(
-                    id,
-                    served,
-                    move || serde_json::to_vec(&facts).ok(),
-                    opened.response,
-                )
+                let describe = move || serde_json::to_vec(&facts).ok();
+                if plain_download {
+                    let decrypted = DecryptedSource::new(opened.response, &opened.key);
+                    (
+                        StreamSource::Decrypted(Box::new(
+                            shelf.keep(id, served, describe, decrypted),
+                        )),
+                        Striped::plain(),
+                    )
+                } else {
+                    (
+                        StreamSource::Raw(Box::new(shelf.keep(id, served, describe, opened.response))),
+                        Striped::new(&opened.key),
+                    )
+                }
             }
-            None => Recording::through(opened.response),
+            None => (
+                StreamSource::Raw(Box::new(Recording::through(opened.response))),
+                Striped::new(&opened.key),
+            ),
         };
-        let stream = Stream::pulling(body, total, Striped::new(&opened.key))
+        let stream = Stream::pulling(body, total, stream_body)
             .primed()
             .await?;
         Ok(Loaded {

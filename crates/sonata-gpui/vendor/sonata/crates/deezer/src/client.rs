@@ -17,10 +17,10 @@ use music::features::{
 };
 use music::{
     AccountChoice, Album, AlbumCatalogue, AlbumDetail, Artist, ArtistCatalogue, ArtistProfile,
-    ArtistRef, Encoding, Featured, Genre, GenreDetail, GenreItem, GenreSection, HomeFeed, Isrc,
-    ItemId, MediaKind, MusicApi, Offer, Page, Pages, Playlist, PlaylistDetail, Quality, RadioSeed,
-    ReleaseDate, SUGGESTIONS, SavedArtist, Track, UpcomingRelease, UserProfile, distinct_covers,
-    escape,
+    ArtistRef, Encoding, Featured, Feed, Genre, GenreDetail, GenreItem, GenreSection, HomeFeed,
+    Isrc, ItemId, MediaKind, MusicApi, Offer, Page, Pages, Playlist, PlaylistDetail, Quality,
+    RadioSeed, ReleaseDate, SUGGESTIONS, SavedArtist, Track, UpcomingRelease, UserProfile,
+    distinct_covers, escape,
 };
 use serde_json::{Value, json};
 use tokio::sync::RwLock;
@@ -155,6 +155,11 @@ const PACE: Duration = Duration::from_millis(110);
 const RETRIES: u32 = 3;
 const BACKOFF: Duration = Duration::from_secs(1);
 
+/// Short-lived cache windows so concurrent `home_paged` and `editors_picks` calls coalesce
+/// into one fetch instead of doubling the quota-paced burst on every Home load.
+const HOME_CACHE_TTL: Duration = Duration::from_secs(15);
+const TASTE_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+
 /// How long an album waits for its full tracklist before it opens with the tracks the album
 /// answer embeds.
 const TRACKLIST_WAIT: Duration = Duration::from_secs(10);
@@ -250,7 +255,14 @@ struct Inner {
     /// The Flow cards a page has shown, by playlist id. No call describes a Flow on its own, so
     /// its page takes the name and picture from here.
     flows: Mutex<HashMap<String, Playlist>>,
+    /// Coalesced cache for `shelves("home")` so `home_paged` and `editors_picks` share one call.
+    home_shelves_cache: tokio::sync::Mutex<HomeShelvesCache>,
+    /// Coalesced cache for taste discovery sections across `home_paged` and `editors_picks`.
+    taste_cache: tokio::sync::Mutex<TasteCache>,
 }
+
+type HomeShelvesCache = Option<(Instant, (String, Vec<GenreSection>))>;
+type TasteCache = Option<(Instant, (Vec<GenreSection>, Vec<Featured>))>;
 
 /// A track's audio as it starts to arrive, with the key that decrypts it and what the gateway
 /// said about its length and loudness.
@@ -304,7 +316,9 @@ impl DeezerClient {
     }
 
     fn unopened(arl: &str) -> Result<Self> {
-        let http = reqwest::Client::builder()
+        let http = music::tls::preconfigure(reqwest::Client::builder())
+            .tcp_nodelay(true)
+            .connect_timeout(std::time::Duration::from_secs(10))
             .user_agent("Mozilla/5.0 (X11; Linux x86_64; rv:142.0) Gecko/20100101 Firefox/142.0")
             .build()
             .context("cannot build the deezer http client")?;
@@ -330,6 +344,8 @@ impl DeezerClient {
                 slot: Mutex::new(Instant::now()),
                 portraits: Mutex::new(HashMap::new()),
                 flows: Mutex::new(HashMap::new()),
+                home_shelves_cache: tokio::sync::Mutex::new(None),
+                taste_cache: tokio::sync::Mutex::new(None),
             }),
         };
         Ok(client)
@@ -1475,22 +1491,26 @@ impl MusicApi for DeezerClient {
                 }
             }
         }
-        for id in missing {
-            let Ok(detail) = self
+        let missing_futs = missing.into_iter().map(|id| async move {
+            let detail = self
                 .public(&format!("/artist/{}", escape::component(&id)))
                 .await
-            else {
-                continue;
-            };
-            let Some(cover) = detail
+                .ok()?;
+            let cover = detail
                 .get("picture_big")
+                .or_else(|| detail.get("picture_medium"))
                 .and_then(Value::as_str)
-                .map(str::to_owned)
-            else {
-                continue;
-            };
-            lock(&self.inner.portraits).insert(id.clone(), cover.clone());
-            images.insert(id, cover);
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)?;
+            Some((id, cover))
+        });
+        let fetched = futures::future::join_all(missing_futs).await;
+        if fetched.iter().any(Option::is_some) {
+            let mut known = lock(&self.inner.portraits);
+            for (id, cover) in fetched.into_iter().flatten() {
+                known.insert(id.clone(), cover.clone());
+                images.insert(id, cover);
+            }
         }
         Ok(images)
     }
@@ -1925,25 +1945,53 @@ impl MusicApi for DeezerClient {
     /// The web player's home page, enriched strictly from the listener's taste profile.
     async fn home(&self) -> Result<HomeFeed> {
         let (home_res, taste_res) = tokio::join!(
-            self.shelves("home"),
-            self.taste_discovery_sections(),
+            self.cached_home_shelves(),
+            self.cached_taste_discovery_sections(),
         );
         let (_, mut sections) = home_res?;
         if let Ok((taste_sections, _)) = taste_res {
-            let existing: HashSet<String> = sections
-                .iter()
-                .map(|s| s.title.trim().to_ascii_lowercase())
-                .collect();
-            for section in taste_sections {
-                if !existing.contains(&section.title.trim().to_ascii_lowercase()) {
-                    sections.push(section);
-                }
-            }
+            merge_taste_sections(&mut sections, taste_sections);
         }
         Ok(HomeFeed {
             sections,
             ..HomeFeed::default()
         })
+    }
+
+    /// Streams the base home page shelves immediately as lot 1, then appends taste discovery
+    /// shelves as lot 2 once they finish so the Home screen never blocks on secondary calls.
+    async fn home_paged(&self) -> Result<Feed> {
+        let (sink, feed) = tokio::sync::mpsc::channel(2);
+        let client = self.clone();
+        tokio::spawn(async move {
+            let mut sections = match client.cached_home_shelves().await {
+                Ok((_, sections)) => sections,
+                Err(error) => {
+                    sink.send(Err(error)).await.ok();
+                    return;
+                }
+            };
+            let base = HomeFeed {
+                sections: sections.clone(),
+                ..HomeFeed::default()
+            };
+            if sink.send(Ok(base)).await.is_err() {
+                return;
+            }
+            if let Ok((taste_sections, _)) = client.cached_taste_discovery_sections().await {
+                let before = sections.len();
+                merge_taste_sections(&mut sections, taste_sections);
+                if sections.len() > before {
+                    sink.send(Ok(HomeFeed {
+                        sections,
+                        ..HomeFeed::default()
+                    }))
+                    .await
+                    .ok();
+                }
+            }
+        });
+        Ok(feed)
     }
 
     async fn genres(&self) -> Result<Vec<Genre>> {
@@ -1970,6 +2018,30 @@ impl MusicApi for DeezerClient {
 }
 
 impl DeezerClient {
+    async fn cached_home_shelves(&self) -> Result<(String, Vec<GenreSection>)> {
+        let mut cache = self.inner.home_shelves_cache.lock().await;
+        if let Some((saved, ref value)) = *cache
+            && saved.elapsed() < HOME_CACHE_TTL
+        {
+            return Ok(value.clone());
+        }
+        let fresh = self.shelves("home").await?;
+        *cache = Some((Instant::now(), fresh.clone()));
+        Ok(fresh)
+    }
+
+    async fn cached_taste_discovery_sections(&self) -> Result<(Vec<GenreSection>, Vec<Featured>)> {
+        let mut cache = self.inner.taste_cache.lock().await;
+        if let Some((saved, ref value)) = *cache
+            && saved.elapsed() < TASTE_CACHE_TTL
+        {
+            return Ok(value.clone());
+        }
+        let fresh = self.taste_discovery_sections().await?;
+        *cache = Some((Instant::now(), fresh.clone()));
+        Ok(fresh)
+    }
+
     async fn taste_discovery_sections(&self) -> Result<(Vec<GenreSection>, Vec<Featured>)> {
         let (user_id, loved_id) = {
             let s = self.inner.session.read().await;
@@ -2016,21 +2088,28 @@ impl DeezerClient {
             }
         }
 
-        let mut related_artists: Vec<(String, String)> = Vec::new();
+        let seed_futures = seed_artist_ids.iter().map(|aid| {
+            let p_rel = format!("/artist/{}/related?limit=6", escape::component(aid));
+            let p_rad = format!("/artist/{}/radio?limit=15", escape::component(aid));
+            let p_alb = format!("/artist/{}/albums?limit=6", escape::component(aid));
+            async move {
+                tokio::join!(
+                    self.public(&p_rel),
+                    self.public(&p_rad),
+                    self.public(&p_alb),
+                )
+            }
+        });
+        let seed_results = futures::future::join_all(seed_futures).await;
+
+        let mut related_artists: Vec<(String, String, Option<String>)> = Vec::new();
         let mut seen_rel = HashSet::new();
         let mut radio_tracks: Vec<Track> = Vec::new();
         let mut album_items: Vec<Album> = Vec::new();
         let mut seen_albums = HashSet::new();
+        let mut discovered_portraits: Vec<(String, String)> = Vec::new();
 
-        for aid in &seed_artist_ids {
-            let p_rel = format!("/artist/{}/related?limit=6", escape::component(aid));
-            let p_rad = format!("/artist/{}/radio?limit=15", escape::component(aid));
-            let p_alb = format!("/artist/{}/albums?limit=6", escape::component(aid));
-            let (rel_res, rad_res, alb_res) = tokio::join!(
-                self.public(&p_rel),
-                self.public(&p_rad),
-                self.public(&p_alb),
-            );
+        for (rel_res, rad_res, alb_res) in seed_results {
             if let Ok(rel) = rel_res
                 && let Some(arr) = rel.get("data").and_then(Value::as_array)
             {
@@ -2039,7 +2118,16 @@ impl DeezerClient {
                         && let Some(name) = wire::plain(item, &["name"])
                         && seen_rel.insert(id.clone())
                     {
-                        related_artists.push((id, name));
+                        let cover = item
+                            .get("picture_big")
+                            .or_else(|| item.get("picture_medium"))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned);
+                        if let Some(ref url) = cover {
+                            discovered_portraits.push((id.clone(), url.clone()));
+                        }
+                        related_artists.push((id, name, cover));
                     }
                 }
             }
@@ -2058,15 +2146,21 @@ impl DeezerClient {
                 }
             }
         }
-
-        let mut related_top_tracks: Vec<Track> = Vec::new();
-        for (rid, _) in related_artists.iter().take(3) {
-            if let Ok(top) = self
-                .public(&format!("/artist/{}/top?limit=5", escape::component(rid)))
-                .await
-            {
-                related_top_tracks.extend(wire::track_list(&top));
+        if !discovered_portraits.is_empty() {
+            let mut known = lock(&self.inner.portraits);
+            for (id, url) in discovered_portraits {
+                known.entry(id).or_insert(url);
             }
+        }
+
+        let top_futures = related_artists.iter().take(3).map(|(rid, _, _)| {
+            let path = format!("/artist/{}/top?limit=5", escape::component(rid));
+            async move { self.public(&path).await }
+        });
+        let top_results = futures::future::join_all(top_futures).await;
+        let mut related_top_tracks: Vec<Track> = Vec::new();
+        for top in top_results.into_iter().flatten() {
+            related_top_tracks.extend(wire::track_list(&top));
         }
 
         // Assemble diversified taste tracks (max 2 per artist, deduplicated)
@@ -2127,17 +2221,22 @@ impl DeezerClient {
         }
 
         if !related_artists.is_empty() {
-            let ids: Vec<String> = related_artists
+            let missing_ids: Vec<String> = related_artists
                 .iter()
                 .take(12)
-                .map(|(id, _)| id.clone())
+                .filter(|(_, _, cover)| cover.is_none())
+                .map(|(id, _, _)| id.clone())
                 .collect();
-            let covers = self.artist_images(ids).await.unwrap_or_default();
+            let fetched_covers = if missing_ids.is_empty() {
+                HashMap::new()
+            } else {
+                self.artist_images(missing_ids).await.unwrap_or_default()
+            };
             let artists = related_artists
                 .into_iter()
                 .take(12)
-                .map(|(id, name)| {
-                    let cover = covers.get(&id).cloned();
+                .map(|(id, name, cover)| {
+                    let cover = cover.or_else(|| fetched_covers.get(&id).cloned());
                     GenreItem::Artist(SavedArtist {
                         id: ItemId::provider(id),
                         name,
@@ -2169,12 +2268,24 @@ impl DeezerClient {
     }
 }
 
+fn merge_taste_sections(sections: &mut Vec<GenreSection>, taste_sections: Vec<GenreSection>) {
+    let mut existing: HashSet<String> = sections
+        .iter()
+        .map(|s| s.title.trim().to_ascii_lowercase())
+        .collect();
+    for section in taste_sections {
+        if existing.insert(section.title.trim().to_ascii_lowercase()) {
+            sections.push(section);
+        }
+    }
+}
+
 #[async_trait]
 impl EditorsPicks for DeezerClient {
     async fn editors_picks(&self) -> Result<GenreDetail> {
         let (taste_res, home_res) = tokio::join!(
-            self.taste_discovery_sections(),
-            self.shelves("home"),
+            self.cached_taste_discovery_sections(),
+            self.cached_home_shelves(),
         );
         let mut sections = Vec::new();
         let mut featured = Vec::new();

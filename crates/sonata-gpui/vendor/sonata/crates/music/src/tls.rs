@@ -21,6 +21,12 @@ static CONFIG: LazyLock<Option<ClientConfig>> = LazyLock::new(config);
 /// The plain client behind [`client`].
 static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     preconfigure(reqwest::Client::builder())
+        .tcp_nodelay(true)
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .pool_idle_timeout(std::time::Duration::from_secs(90))
+        .http2_keep_alive_interval(Some(std::time::Duration::from_secs(30)))
+        .http2_keep_alive_timeout(std::time::Duration::from_secs(10))
+        .http2_keep_alive_while_idle(true)
         .build()
         .unwrap_or_default()
 });
@@ -118,7 +124,7 @@ fn config() -> Option<ClientConfig> {
         verifier: OnceLock::new(),
     });
     let mut config = ClientConfig::builder_with_provider(provider)
-        .with_protocol_versions(rustls::ALL_VERSIONS)
+        .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
         .inspect_err(|error| log::warn!("tls: cannot share one tls setup: {error}"))
         .ok()?
         .dangerous()

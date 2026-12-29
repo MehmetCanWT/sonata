@@ -21,11 +21,11 @@ import android.util.Base64
 import androidx.core.content.ContextCompat
 import dev.sonata.android.BuildConfig
 import dev.sonata.android.R
+import dev.sonata.android.data.SonataHttpClient
 import dev.sonata.android.data.SonataThumbnailInterceptor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -45,11 +45,11 @@ import kotlin.math.min
 class SonataAutoArtworkProvider : ContentProvider() {
 
     private val httpClient by lazy {
-        OkHttpClient.Builder()
-            .followRedirects(false)
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .build()
+        SonataHttpClient.derived(httpsOnly = false) {
+            followRedirects(false)
+            connectTimeout(10, TimeUnit.SECONDS)
+            readTimeout(15, TimeUnit.SECONDS)
+        }
     }
     private val writesSincePrune = AtomicInteger(0)
 

@@ -567,22 +567,19 @@ mod tests {
 
     #[test]
     fn a_concert_album_loses_to_the_studio_one() {
-        let typed = song("Bohemian Rhapsody", "Queen", 0);
+        let typed = song("Test Track", "Test Artist", 0);
         let found = vec![
             on(
-                track("Bohemian Rhapsody", "Queen", 360),
-                "Live at Rock in Rio",
+                track("Test Track", "Test Artist", 360),
+                "Live at Test Venue",
             ),
-            on(
-                track("Bohemian Rhapsody", "Queen", 354),
-                "A Night at the Opera",
-            ),
+            on(track("Test Track", "Test Artist", 354), "Test Album"),
         ];
         let chosen = best(&typed, found.clone(), Proof::Name).unwrap();
-        assert_eq!(&*chosen.track.album, "A Night at the Opera");
+        assert_eq!(&*chosen.track.album, "Test Album");
 
-        let mut known = song("Bohemian Rhapsody", "Queen", 354);
-        known.album = "A Night at the Opera".into();
+        let mut known = song("Test Track", "Test Artist", 354);
+        known.album = "Test Album".into();
         let concert = vec![found[0].clone()];
         assert_eq!(picked(&known, concert, Proof::Name), None);
     }

@@ -17,18 +17,21 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import dev.sonata.android.data.SonataHttpClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import okhttp3.Request
+import okhttp3.Response
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
 
 enum class ApkInstallLaunchResult {
@@ -79,17 +82,17 @@ object ApkUpdater {
             "Refusing untrusted APK update URL (${preferredParsedUrl.protocol}://${preferredParsedUrl.host})"
         }
 
-        var connection: HttpURLConnection? = null
+        var response: Response? = null
         try {
             var effectiveUrlString = preferredUrlString
-            connection = openValidatedConnection(
+            response = openValidatedConnection(
                 preferredUrlString,
                 acceptHeader = "application/octet-stream, */*",
                 allowMissing = preferredUrlString != urlString,
             )
-            if (connection == null) {
+            if (response == null) {
                 effectiveUrlString = urlString
-                connection = openValidatedConnection(
+                response = openValidatedConnection(
                     urlString,
                     acceptHeader = "application/octet-stream, */*",
                 )
@@ -100,8 +103,8 @@ object ApkUpdater {
             require(!resolvedExpectedSha256.isNullOrBlank()) {
                 "Missing release SHA-256 checksum; refusing unverified APK install"
             }
-            val conn = requireNotNull(connection)
-            val totalBytes = conn.contentLengthLong.takeIf { it > 0L } ?: -1L
+            val activeResponse = requireNotNull(response)
+            val totalBytes = activeResponse.body.contentLength().takeIf { it > 0L } ?: -1L
             require(totalBytes <= MAX_APK_BYTES) {
                 "APK archive exceeds maximum allowed size ($totalBytes bytes)"
             }
@@ -110,7 +113,7 @@ object ApkUpdater {
             val sha256 = MessageDigest.getInstance("SHA-256")
             onProgress(if (totalBytes > 0L) 0f else null, 0L, totalBytes)
 
-            conn.inputStream.use { input ->
+            activeResponse.body.byteStream().use { input ->
                 FileOutputStream(tempFile).use { output ->
                     val buffer = ByteArray(32 * 1024)
                     while (true) {
@@ -174,7 +177,7 @@ object ApkUpdater {
             finalFile.delete()
             throw t
         } finally {
-            connection?.disconnect()
+            response?.close()
         }
     }
 
@@ -361,33 +364,41 @@ object ApkUpdater {
         }
     }
 
+    private val httpClient by lazy {
+        SonataHttpClient.derived(httpsOnly = true) {
+            followRedirects(false)
+            followSslRedirects(false)
+            connectTimeout(15, TimeUnit.SECONDS)
+            readTimeout(30, TimeUnit.SECONDS)
+        }
+    }
+
     private suspend fun fetchExpectedSha256FromRelease(apkUrl: URL): String? {
         val (sumsUrl, assetName) = deriveSha256SumsUrl(apkUrl) ?: return null
-        var conn: HttpURLConnection? = null
         return try {
-            conn = openValidatedConnection(sumsUrl.toString(), acceptHeader = "text/plain, */*", allowMissing = true)
+            val response = openValidatedConnection(sumsUrl.toString(), acceptHeader = "text/plain, */*", allowMissing = true)
                 ?: return null
-            val out = ByteArrayOutputStream()
-            conn.inputStream.use { input ->
-                val buf = ByteArray(4096)
-                var total = 0
-                while (true) {
-                    coroutineContext.ensureActive()
-                    val read = input.read(buf)
-                    if (read < 0) break
-                    total += read
-                    if (total > MAX_SHA256SUMS_BYTES) return null
-                    out.write(buf, 0, read)
+            response.use { active ->
+                val out = ByteArrayOutputStream()
+                active.body.byteStream().use { input ->
+                    val buf = ByteArray(4096)
+                    var total = 0
+                    while (true) {
+                        coroutineContext.ensureActive()
+                        val read = input.read(buf)
+                        if (read < 0) break
+                        total += read
+                        if (total > MAX_SHA256SUMS_BYTES) return null
+                        out.write(buf, 0, read)
+                    }
                 }
+                val text = out.toString(StandardCharsets.UTF_8.name())
+                parseSha256Sums(text, assetName)
             }
-            val text = out.toString(StandardCharsets.UTF_8.name())
-            parseSha256Sums(text, assetName)
         } catch (ce: kotlinx.coroutines.CancellationException) {
             throw ce
         } catch (_: Throwable) {
             null
-        } finally {
-            conn?.disconnect()
         }
     }
 
@@ -395,7 +406,7 @@ object ApkUpdater {
         initialUrl: String,
         acceptHeader: String,
         allowMissing: Boolean = false,
-    ): HttpURLConnection? {
+    ): Response? {
         var currentUrl = initialUrl
         var redirects = 0
         while (true) {
@@ -404,17 +415,16 @@ object ApkUpdater {
             require(isAllowedUpdateUrl(parsedUrl)) {
                 "Refusing untrusted APK update URL (${parsedUrl.protocol}://${parsedUrl.host})"
             }
-            val conn = (parsedUrl.openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = false
-                connectTimeout = 15_000
-                readTimeout = 30_000
-                setRequestProperty("User-Agent", "Sonata-Android-Updater")
-                setRequestProperty("Accept", acceptHeader)
-            }
-            val code = conn.responseCode
+            val request = Request.Builder()
+                .url(currentUrl)
+                .header("User-Agent", "Sonata-Android-Updater")
+                .header("Accept", acceptHeader)
+                .build()
+            val response = httpClient.newCall(request).execute()
+            val code = response.code
             if (code in 300..399) {
-                val location = conn.getHeaderField("Location")
-                conn.disconnect()
+                val location = response.header("Location")
+                response.close()
                 require(!location.isNullOrBlank() && redirects < 8) {
                     "Invalid redirect while downloading update ($code)"
                 }
@@ -426,15 +436,15 @@ object ApkUpdater {
                 redirects++
                 continue
             }
-            if (allowMissing && code == HttpURLConnection.HTTP_NOT_FOUND) {
-                conn.disconnect()
+            if (allowMissing && code == 404) {
+                response.close()
                 return null
             }
             if (code !in 200..299) {
-                conn.disconnect()
+                response.close()
                 throw IllegalArgumentException("Download failed with HTTP $code")
             }
-            return conn
+            return response
         }
     }
 

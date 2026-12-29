@@ -42,7 +42,7 @@ exclude = [
 ]
 
 [workspace.package]
-version = "1.2.4"
+version = "1.2.5"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/MehmetCanWT/sonata"
@@ -98,7 +98,6 @@ clap_complete = "4.6"
 flate2 = "1"
 cpal = "0.18"
 dirs = "7"
-discord-rich-presence = "1.2"
 deunicode = "1.6"
 env_logger = "0.11"
 fastrand = "2.5"
@@ -354,6 +353,13 @@ large_types_passed_by_value = "warn"
 lto = "thin"
 codegen-units = 8
 strip = "debuginfo"
+
+[profile.dist]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+strip = true
+opt-level = 3
 
 [profile.fast]
 inherits = "release"

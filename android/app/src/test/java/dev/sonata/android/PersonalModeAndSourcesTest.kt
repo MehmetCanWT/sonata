@@ -249,8 +249,8 @@ class PersonalModeAndSourcesTest {
         assertEquals(EnglishSourcesStrings, en)
         assertEquals(TurkishSourcesStrings, tr)
         assertEquals(RussianSourcesStrings, ru)
-        assertEquals(tr, sourcesStrings(AppLanguage.SYSTEM, Locale("tr", "TR")))
-        assertEquals(ru, sourcesStrings(AppLanguage.SYSTEM, Locale("ru", "RU")))
+        assertEquals(tr, sourcesStrings(AppLanguage.SYSTEM, Locale.forLanguageTag("tr-TR")))
+        assertEquals(ru, sourcesStrings(AppLanguage.SYSTEM, Locale.forLanguageTag("ru-RU")))
         assertEquals(en, sourcesStrings(AppLanguage.SYSTEM, Locale.US))
 
         assertEquals("Sources", en.sourcesTitle)
@@ -738,7 +738,7 @@ class PersonalModeAndSourcesTest {
             }
             assertTrue("Expected IOException on 0-byte 2xx EOF", threw)
         } finally {
-            runCatching { server.close() }
+            dev.sonata.android.data.runCatchingUnit { server.close() }
             serverThread.join(2_000L)
         }
     }
@@ -841,7 +841,7 @@ class PersonalModeAndSourcesTest {
             }
             assertTrue("Expected IOException on mismatched Content-Range start", threwMismatch)
         } finally {
-            runCatching { server.close() }
+            dev.sonata.android.data.runCatchingUnit { server.close() }
             serverThread.join(2_000L)
         }
     }

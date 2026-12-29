@@ -83,7 +83,10 @@ pub fn factory(api: Arc<YtMusic>) -> Arc<dyn PlaybackFactory> {
     engine::factory(move |config| YouTube {
         api: api.clone(),
         media: ranged::media("youtube", reqwest::Client::new),
-        shelf: config.vault.as_ref().map(|vault| vault.shelf("youtube")),
+        shelf: config
+            .vault
+            .as_ref()
+            .map(|vault| vault.shelf("youtube").plain()),
     })
 }
 

@@ -80,7 +80,6 @@ import uniffi.sonata_android.AndroidTrack
 
 private val HeadUnitSurface = Color(0xFF0C0D12)
 private val HeadUnitBorder = Color(0xFF232630)
-private val StatusConnectedGreen = Color(0xFF34C759)
 private const val PREVIEW_POLL_INTERVAL_MS = 300L
 private const val SAMPLE_CURRENT_POSITION_MS = 6_000L
 
@@ -797,9 +796,10 @@ private fun CarStatusPill(
     secondaryText: Color,
     accentTint: Color,
 ) {
-    val dotColor = if (connected) StatusConnectedGreen else accentTint.copy(alpha = 0.85f)
+    val successColor = LocalLunariaColors.current.success
+    val dotColor = if (connected) successColor else accentTint.copy(alpha = 0.85f)
     val bgColor = if (connected) {
-        StatusConnectedGreen.copy(alpha = 0.14f)
+        successColor.copy(alpha = 0.14f)
     } else {
         secondaryText.copy(alpha = 0.12f)
     }

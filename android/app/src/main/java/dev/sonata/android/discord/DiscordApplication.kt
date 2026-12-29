@@ -18,7 +18,7 @@ object DiscordApplication {
     const val MAX_BUTTON_LABEL_LEN = 32
     const val MAX_BUTTON_URL_LEN = 512
     const val GATEWAY_URL = "wss://gateway.discord.gg/?v=10&encoding=json"
-    const val API_BASE_URL = "https://discord.com/api/v9"
+    const val API_BASE_URL = "https://discord.com/api/v10"
     const val CURRENT_USER_URL = "$API_BASE_URL/users/@me"
     const val OAUTH_REDIRECT_URI = "sonata-auth://discord/callback"
     const val GATEWAY_USER_AGENT = AuthWebViewSupport.DISCORD_ANDROID_USER_AGENT

@@ -9,10 +9,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -127,6 +124,7 @@ import dev.sonata.android.ui.lyrics.LyricsProviderHeaderButton
 import dev.sonata.android.ui.lyrics.LyricsProviderPickerSheet
 import dev.sonata.android.ui.lyrics.buildLyricShareLines
 import dev.sonata.android.ui.theme.LocalLunariaColors
+import dev.sonata.android.ui.theme.SonataMotion
 import dev.sonata.android.ui.themes.crimson.CrimsonNowPlayingScreen
 import dev.sonata.android.ui.themes.material3.Material3NowPlayingScreen
 import dev.sonata.android.playback.mapMusicToVideoMs
@@ -571,16 +569,14 @@ internal fun NowPlayingScreen(
     val heroHeight = (statusBarTop + topHandleStripHeight + 8.dp + portraitSlotHeightDp - headerHeight + 16.dp)
         .coerceIn(260.dp, screenHeight * 0.74f)
 
+    val reduceAnimation = LocalReduceAnimation.current
     val coverScale by animateFloatAsState(
         targetValue = when {
             scrubbing -> 0.94f
             playbackState.isPlaying -> 1.0f
             else -> 0.88f
         },
-        animationSpec = tween(
-            durationMillis = 500,
-            easing = CubicBezierEasing(0.215f, 0.61f, 0.355f, 1f),
-        ),
+        animationSpec = SonataMotion.ambientSpec(reduceAnimation),
         label = "nowPlayingCoverScale",
     )
 
@@ -621,7 +617,7 @@ internal fun NowPlayingScreen(
         // Smooth crossfade between selected Now Playing backdrop and FullArtworkBlurBackdrop (lyrics/queue mode)
         Crossfade(
             targetState = panelOpen to settings.playerBackdropMode,
-            animationSpec = tween(320, easing = FastOutSlowInEasing),
+            animationSpec = SonataMotion.ambientSpec(reduceAnimation),
             label = "nowPlayingBgCrossfade",
         ) { (blurred, backdropMode) ->
             if (blurred || backdropMode == PlayerBackdropMode.BLURRED_COVER) {
@@ -662,8 +658,8 @@ internal fun NowPlayingScreen(
         // (covers phones and portrait tablets).
         AnimatedVisibility(
             visible = showPortraitHero,
-            enter = fadeIn(tween(260)),
-            exit = fadeOut(tween(220)),
+            enter = fadeIn(SonataMotion.standardSpec(reduceAnimation)),
+            exit = fadeOut(SonataMotion.standardSpec(reduceAnimation)),
             modifier = Modifier.align(Alignment.TopCenter),
         ) {
             Box(
@@ -779,8 +775,8 @@ internal fun NowPlayingScreen(
 
             AnimatedVisibility(
                 visible = mixingState.active,
-                enter = fadeIn(tween(180)),
-                exit = fadeOut(tween(180)),
+                enter = fadeIn(SonataMotion.snappySpec(reduceAnimation)),
+                exit = fadeOut(SonataMotion.snappySpec(reduceAnimation)),
             ) {
                 MixingStatusPill(
                     mixingState = mixingState,
@@ -1325,10 +1321,12 @@ internal fun NowPlayingLandscapeLayout(
             }
         }
 
+        val landscapeReduceAnimation = LocalReduceAnimation.current
         AnimatedContent(
             targetState = activePane,
             transitionSpec = {
-                fadeIn(tween(220, delayMillis = 90)) togetherWith fadeOut(tween(140))
+                fadeIn(SonataMotion.standardSpec(landscapeReduceAnimation)) togetherWith
+                    fadeOut(SonataMotion.snappySpec(landscapeReduceAnimation))
             },
             label = "landscapeTabletPane",
             modifier = Modifier
@@ -1599,11 +1597,12 @@ internal fun NowPlayingPortraitLayout(
                 .padding(top = 8.dp, bottom = 14.dp)
                 .onSizeChanged { onPortraitSlotHeightChanged(it.height) },
         ) {
+            val portraitReduceAnimation = LocalReduceAnimation.current
             AnimatedContent(
                 targetState = panelOpen,
                 transitionSpec = {
-                    fadeIn(tween(240, easing = FastOutSlowInEasing)) togetherWith
-                        fadeOut(tween(180, easing = FastOutSlowInEasing))
+                    fadeIn(SonataMotion.standardSpec(portraitReduceAnimation)) togetherWith
+                        fadeOut(SonataMotion.snappySpec(portraitReduceAnimation))
                 },
                 label = "heroToPanelTransition",
                 modifier = Modifier.fillMaxSize(),
@@ -1951,8 +1950,10 @@ internal fun NowPlayingPortraitLayout(
 
         AnimatedVisibility(
             visible = !lyricsState.showLyrics || lyricsControlsVisible || isSelectingLyricsToShare,
-            enter = fadeIn(tween(220)) + expandVertically(tween(240)),
-            exit = fadeOut(tween(240)) + shrinkVertically(tween(260)),
+            enter = fadeIn(SonataMotion.standardSpec(LocalReduceAnimation.current)) +
+                expandVertically(SonataMotion.standardSpec(LocalReduceAnimation.current)),
+            exit = fadeOut(SonataMotion.standardSpec(LocalReduceAnimation.current)) +
+                shrinkVertically(SonataMotion.standardSpec(LocalReduceAnimation.current)),
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth(),

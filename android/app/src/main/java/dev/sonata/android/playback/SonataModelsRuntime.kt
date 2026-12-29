@@ -168,7 +168,12 @@ class SonataOnnxModelOwner : SonataModelsRunner, Closeable {
         require(modelFile.isFile) { "Missing ONNX model file: ${modelFile.name}" }
         val runtimeEnv = getOrCreateEnv()
         return OrtSession.SessionOptions().use { opts ->
+            opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            opts.setMemoryPatternOptimization(true)
             opts.setIntraOpNumThreads(ORT_INTRA_THREADS)
+            dev.sonata.android.data.runCatchingUnit {
+                opts.addXnnpack(mapOf("intra_op_num_threads" to ORT_INTRA_THREADS.toString()))
+            }
             runtimeEnv.createSession(modelFile.absolutePath, opts).also {
                 Log.i(TAG, "Loaded ONNX session kind=$kind file=${modelFile.absolutePath} bytes=${modelFile.length()}")
             }

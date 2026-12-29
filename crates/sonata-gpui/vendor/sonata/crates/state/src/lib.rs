@@ -274,9 +274,10 @@ async fn trim_when_quiet(mut requests: tokio::sync::watch::Receiver<()>) {
     }
 }
 
-/// Returns free glibc heap pages to the kernel. Call it off the main thread, since it locks the
-/// heap while it walks it.
+/// Returns free glibc heap and idle SQLite cache pages to the kernel. Call it off the main thread,
+/// since it locks the heap while it walks it.
 pub(crate) fn trim_heap() {
+    storage::Cache::standard().release_idle_memory();
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     unsafe {
         libc::malloc_trim(0);
@@ -484,13 +485,15 @@ pub fn init(
     let scan = cx.new(|cx| Scan::new(session.clone(), cx));
     let scrobbling = cx.new(|cx| {
         Scrobbling::new(
-            playback.clone(),
-            session.clone(),
-            settings.clone(),
-            &network,
-            database.clone(),
-            stats_db.clone(),
-            io.clone(),
+            scrobble::ScrobblingDeps {
+                playback: playback.clone(),
+                session: session.clone(),
+                settings: settings.clone(),
+                network: &network,
+                database: database.clone(),
+                stats_db: stats_db.clone(),
+                io: io.clone(),
+            },
             cx,
         )
     });

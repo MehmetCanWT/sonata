@@ -278,7 +278,9 @@ fn client() -> Result<reqwest::Client> {
             false => attempt.error("the soloist download was sent somewhere unexpected"),
         }
     });
-    reqwest::Client::builder()
+    music::tls::preconfigure(reqwest::Client::builder())
+        .https_only(true)
+        .tcp_nodelay(true)
         .redirect(redirects)
         .connect_timeout(CONNECT_PATIENCE)
         .timeout(DOWNLOAD_PATIENCE)

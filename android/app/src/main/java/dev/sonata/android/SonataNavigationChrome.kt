@@ -6,7 +6,6 @@ package dev.sonata.android
 import android.content.Intent
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -59,13 +58,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -83,14 +79,14 @@ import dev.sonata.android.ui.SonataThemeHeaderLogo
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.data.DesignTheme
 import dev.sonata.android.ui.theme.LocalLunariaColors
+import dev.sonata.android.ui.theme.SonataMotion
+import dev.sonata.android.ui.theme.sonataSpecularRim
 import dev.sonata.android.ui.artworkAt
 import dev.sonata.android.ui.effectiveArtworkAt
 import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.rememberSafeTopInset
 import dev.sonata.android.ui.theme.SonataRadioWavesIcon
-import dev.sonata.android.ui.themes.crimson.CrimsonBottomChrome
 import dev.sonata.android.ui.themes.crimson.CrimsonTopChrome
-import dev.sonata.android.ui.themes.material3.Material3BottomChrome
 import dev.sonata.android.ui.themes.material3.Material3TopChrome
 import dev.sonata.android.viewmodel.AppNavigationUiState
 import dev.sonata.android.ui.theme.SonataTabIconSize
@@ -359,13 +355,13 @@ internal fun FloatingTopChrome(
                         .height(48.dp)
                         .adaptiveLiquidGlass(shape = capsuleShape, chromaticAberration = false)
                         .clip(capsuleShape)
-                        .padding(horizontal = 6.dp),
+                        .padding(horizontal = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(0.dp),
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
                             .background(
                                 if (detailSearchActive) glassInk.copy(alpha = 0.16f) else Color.Transparent,
@@ -388,7 +384,7 @@ internal fun FloatingTopChrome(
                     )
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
                             .background(
                                 if (detailSortOrder != DetailTrackSortOrder.DEFAULT) glassInk.copy(alpha = 0.16f) else Color.Transparent,
@@ -411,7 +407,7 @@ internal fun FloatingTopChrome(
                     )
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
                             .clickable {
                                 if (onDetailMoreClick != null) {
@@ -484,14 +480,14 @@ internal fun FloatingTopChrome(
                     .height(48.dp)
                     .adaptiveLiquidGlass(shape = capsuleShape, chromaticAberration = false)
                     .clip(capsuleShape)
-                    .padding(horizontal = 5.dp),
+                    .padding(horizontal = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(0.dp),
             ) {
                 if (!showListeningHistory) {
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
                             .clickable(onClick = onHistoryClick),
                         contentAlignment = Alignment.Center,
@@ -514,6 +510,7 @@ internal fun FloatingTopChrome(
                     profile = accountProfile,
                     signedIn = signedIn,
                     size = 34.dp,
+                    touchSize = 48.dp,
                     onClick = onAvatarClick,
                 )
             }
@@ -556,7 +553,7 @@ internal fun SonataFloatingTopBar(
     ) {
         Box(
             modifier = Modifier
-                .size(40.dp)
+                .size(48.dp)
                 .adaptiveLiquidGlass(shape = CircleShape, chromaticAberration = false)
                 .clip(CircleShape),
             contentAlignment = Alignment.Center,
@@ -569,13 +566,13 @@ internal fun SonataFloatingTopBar(
                 .height(48.dp)
                 .adaptiveLiquidGlass(shape = capsuleShape, chromaticAberration = false)
                 .clip(capsuleShape)
-                .padding(horizontal = 6.dp),
+                .padding(horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(0.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
                     .clickable(enabled = isInteractive, onClick = onHistoryClick),
                 contentAlignment = Alignment.Center,
@@ -597,6 +594,7 @@ internal fun SonataFloatingTopBar(
                 profile = accountProfile,
                 signedIn = signedIn,
                 size = 34.dp,
+                touchSize = 48.dp,
                 enabled = isInteractive,
                 onClick = onAvatarClick,
             )
@@ -630,6 +628,7 @@ internal fun AvatarCircleContent(
     signedIn: Boolean,
     size: Dp,
     enabled: Boolean = true,
+    touchSize: Dp = maxOf(size, 48.dp),
     onClick: () -> Unit,
 ) {
     val avatar = if (signedIn) profile?.avatarUrl else null
@@ -637,26 +636,33 @@ internal fun AvatarCircleContent(
     val glassInk = glassContentColor()
     Box(
         modifier = Modifier
-            .size(size)
+            .size(touchSize)
             .clip(CircleShape)
-            .background(glassInk.copy(alpha = 0.08f))
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        if (avatarRequest != null) {
-            AsyncImage(
-                model = avatarRequest,
-                contentDescription = dev.sonata.android.ui.i18n.LocalSonataStrings.current.account,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().clip(CircleShape),
-            )
-        } else {
-            Icon(
-                imageVector = SonataIcons.Person,
-                contentDescription = dev.sonata.android.ui.i18n.LocalSonataStrings.current.account,
-                tint = glassInk,
-                modifier = Modifier.size(18.dp),
-            )
+        Box(
+            modifier = Modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(glassInk.copy(alpha = 0.08f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (avatarRequest != null) {
+                AsyncImage(
+                    model = avatarRequest,
+                    contentDescription = dev.sonata.android.ui.i18n.LocalSonataStrings.current.account,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize().clip(CircleShape),
+                )
+            } else {
+                Icon(
+                    imageVector = SonataIcons.Person,
+                    contentDescription = dev.sonata.android.ui.i18n.LocalSonataStrings.current.account,
+                    tint = glassInk,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
     }
 }
@@ -709,39 +715,6 @@ internal fun SonataGlassNavBar(
     personalOnlyMode: Boolean = false,
 ) {
     val themeTokens = LocalLunariaColors.current
-    when (themeTokens.designTheme) {
-        DesignTheme.CRIMSON_RELIQUARY -> {
-            CrimsonBottomChrome(
-                selectedTab = selectedTab,
-                onTabSelected = onTabSelected,
-                activeTrack = activeTrack,
-                isPlaying = isPlaying,
-                isBuffering = isBuffering,
-                onPlayPause = onPlayPause,
-                onNext = onNext,
-                onPrevious = onPrevious,
-                onExpand = onExpand,
-                personalOnlyMode = personalOnlyMode,
-            )
-            return
-        }
-        DesignTheme.MATERIAL_3 -> {
-            Material3BottomChrome(
-                selectedTab = selectedTab,
-                onTabSelected = onTabSelected,
-                activeTrack = activeTrack,
-                isPlaying = isPlaying,
-                isBuffering = isBuffering,
-                onPlayPause = onPlayPause,
-                onNext = onNext,
-                onPrevious = onPrevious,
-                onExpand = onExpand,
-                personalOnlyMode = personalOnlyMode,
-            )
-            return
-        }
-        DesignTheme.BASIC -> Unit
-    }
     val glassSupported = LocalLiquidGlassEnabled.current && isGlassSupported()
     val reduceBlur = LocalReduceDynamicBlur.current
     val contentColor = glassContentColor()
@@ -843,7 +816,7 @@ internal fun SonataGlassNavBar(
         colors = FloatingTabBarDefaults.colors(
             backgroundColor = if (glassSupported) Color.Transparent else fallbackSurface,
             accessoryBackgroundColor = if (glassSupported) Color.Transparent else fallbackSurface,
-            indicatorColor = Color.Transparent,
+            indicatorColor = themeTokens.pillIndicatorColor,
         ),
         shapes = FloatingTabBarDefaults.shapes(
             tabBarShape = navBarShape,
@@ -986,11 +959,12 @@ internal fun GlassMiniPlayer(
     modifier: Modifier = Modifier,
 ) {
     val themeTokens = LocalLunariaColors.current
+    val reduceAnimation = LocalReduceAnimation.current
     val pressSource = remember { MutableInteractionSource() }
     val isPressed by pressSource.collectIsPressedAsState()
     val pressScale by animateFloatAsState(
         targetValue = if (isPressed) 1.03f else 1f,
-        animationSpec = spring(stiffness = 400f),
+        animationSpec = SonataMotion.snappySpec(reduceAnimation),
         label = "miniPressScale",
     )
     val barHeight = when {
@@ -1050,9 +1024,9 @@ internal fun GlassMiniPlayer(
                 .fillMaxWidth()
                 .padding(
                     start = 12.dp,
-                    end = if (isInline) 6.dp else 10.dp,
-                    top = 5.dp,
-                    bottom = 5.dp,
+                    end = if (isInline) 2.dp else 6.dp,
+                    top = if (isInline) 0.dp else 5.dp,
+                    bottom = if (isInline) 0.dp else 5.dp,
                 ),
         ) {
             val artShape = RoundedCornerShape(12.dp)
@@ -1083,56 +1057,31 @@ internal fun GlassMiniPlayer(
                 }
             }
             Spacer(Modifier.width(if (isInline) 8.dp else 12.dp))
-            if (themeTokens.isBasic || isInline) {
-                // Violet stacked two-line layout (`Violet.png`): Bold title above soft orchid artist.
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clipToBounds(),
-                ) {
-                    MarqueeText(
-                        text = track.title,
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontSize = if (isInline) 13.5.sp else 15.5.sp,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                        color = contentColor,
-                        enabled = isPlaying,
-                    )
-                    Text(
-                        text = track.artist,
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = if (isInline) 11.5.sp else 13.sp),
-                        color = themeTokens.onSurfaceSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            } else {
-                // Moonflower inline capsule layout (`moonflower.png`): "Saturn Return — Luma Vale".
-                val inlineLine = remember(track.title, track.artist, contentColor, themeTokens.onSurfaceSecondary) {
-                    buildAnnotatedString {
-                        withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = contentColor)) {
-                            append(track.title)
-                        }
-                        if (track.artist.isNotBlank()) {
-                            withStyle(SpanStyle(fontWeight = FontWeight.Normal, color = themeTokens.onSurfaceSecondary)) {
-                                append(" — ")
-                                append(track.artist)
-                            }
-                        }
-                    }
-                }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clipToBounds(),
+            ) {
+                MarqueeText(
+                    text = track.title,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontSize = if (isInline) 13.5.sp else 15.5.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = contentColor,
+                    enabled = isPlaying,
+                )
                 Text(
-                    text = inlineLine,
-                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.5.sp),
+                    text = track.artist,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = if (isInline) 11.5.sp else 13.sp),
+                    color = themeTokens.onSurfaceSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
                 )
             }
             if (isBuffering) {
                 Box(
-                    modifier = Modifier.size(if (isInline) 34.dp else 40.dp),
+                    modifier = Modifier.size(48.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     CircularProgressIndicator(
@@ -1146,31 +1095,33 @@ internal fun GlassMiniPlayer(
                 val playAccent = dev.sonata.android.ui.sonataThemeAccent()
                 IconButton(
                     onClick = onPlayPause,
-                    modifier = Modifier
-                        .size(if (isInline) 34.dp else 40.dp)
-                        .then(
-                            if (isPlaying && !isInline) {
-                                Modifier
-                                    .clip(CircleShape)
-                                    .background(playAccent.copy(alpha = 0.16f), CircleShape)
-                            } else {
-                                Modifier
-                            },
-                        ),
+                    modifier = Modifier.size(48.dp),
                 ) {
-                    Icon(
-                        imageVector = if (isPlaying) SonataIcons.Pause else SonataIcons.Play,
-                        contentDescription = if (isPlaying) miniStrings.pause else miniStrings.play,
-                        tint = if (isPlaying) playAccent else contentColor,
-                        modifier = Modifier.size(if (isInline) 18.dp else 20.dp),
-                    )
+                    Box(
+                        modifier = if (isPlaying && !isInline) {
+                            Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(playAccent.copy(alpha = 0.16f), CircleShape)
+                        } else {
+                            Modifier
+                        },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) SonataIcons.Pause else SonataIcons.Play,
+                            contentDescription = if (isPlaying) miniStrings.pause else miniStrings.play,
+                            tint = if (isPlaying) playAccent else contentColor,
+                            modifier = Modifier.size(if (isInline) 18.dp else 20.dp),
+                        )
+                    }
                 }
             }
             if (!isInline) {
                 val nextDesc = LocalSonataStrings.current.next
                 IconButton(
                     onClick = onNext,
-                    modifier = Modifier.size(38.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
                         imageVector = SonataIcons.FastForward,

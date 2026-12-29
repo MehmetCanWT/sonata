@@ -95,7 +95,7 @@ pub(crate) async fn run_ext_cli(args: &[String]) -> Result<()> {
             let path = args
                 .get(1)
                 .ok_or_else(|| anyhow::anyhow!("usage: sonata ext install-file <path>"))?;
-            let bytes = std::fs::read(Path::new(path))?;
+            let bytes = tokio::fs::read(Path::new(path)).await?;
             let installed = mgr.install_from_sflx_bytes(&bytes)?;
             println!(
                 "Installed {} v{}",

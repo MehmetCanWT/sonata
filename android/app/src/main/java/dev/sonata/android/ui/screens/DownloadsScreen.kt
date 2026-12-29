@@ -47,7 +47,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import java.util.Locale
 import dev.sonata.android.data.ActiveDownload
@@ -96,7 +95,7 @@ fun DownloadsManagerSheet(
     val activeList = remember(activeDownloads) { activeDownloads.values.toList() }
     val pillShape = remember { RoundedCornerShape(percent = 50) }
     val itemShape = remember(themeTokens.cardCornerRadius) {
-        RoundedCornerShape(themeTokens.cardCornerRadius.coerceAtMost(18.dp))
+        RoundedCornerShape(themeTokens.cardCornerRadius.coerceAtMost(14.dp))
     }
 
     ModalBottomSheet(
@@ -181,7 +180,7 @@ fun DownloadsManagerSheet(
                                 Row(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(40.dp)
+                                        .height(48.dp)
                                         .clip(pillShape)
                                         .background(playAllBg)
                                         .clickable(onClick = onPlayAllOffline),
@@ -198,7 +197,7 @@ fun DownloadsManagerSheet(
                                 }
                                 Box(
                                     modifier = Modifier
-                                        .height(40.dp)
+                                        .height(48.dp)
                                         .sonataGlassSurface(shape = pillShape)
                                         .clip(pillShape)
                                         .clickable(onClick = onClearAllDownloads)
@@ -300,9 +299,8 @@ fun DownloadsManagerSheet(
                 item(key = "dl_active_header") {
                     Text(
                         text = dev.sonata.android.ui.i18n.LocalSonataStrings.current.activeDownloadsHeader(activeList.size),
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            letterSpacing = 0.8.sp,
-                            fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = FontWeight.SemiBold,
                         ),
                         color = themeTokens.onSurfaceSecondary,
                     )
@@ -380,10 +378,9 @@ fun DownloadsManagerSheet(
             // Downloaded tracks list
             item(key = "dl_saved_header") {
                 Text(
-                    text = dev.sonata.android.ui.i18n.LocalSonataStrings.current.downloaded.uppercase(),
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        letterSpacing = 0.8.sp,
-                        fontWeight = FontWeight.Bold,
+                    text = dev.sonata.android.ui.i18n.LocalSonataStrings.current.downloaded,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = FontWeight.SemiBold,
                     ),
                     color = themeTokens.onSurfaceSecondary,
                 )
@@ -490,23 +487,30 @@ fun DownloadsManagerSheet(
                             trackId = rec.videoId,
                             likedTint = dev.sonata.android.ui.sonataThemeAccent(),
                             unlikedTint = themeTokens.onSurfacePrimary.copy(alpha = 0.70f),
-                            buttonSize = 32.dp,
-                            iconSize = 16.dp,
+                            buttonSize = 48.dp,
+                            iconSize = 18.dp,
                         )
                         Box(
                             modifier = Modifier
-                                .size(32.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
-                                .background(themeTokens.onSurfacePrimary.copy(alpha = 0.08f))
                                 .clickable { onRemoveDownload(rec.videoId) },
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(
-                                imageVector = SonataIcons.Close,
-                                contentDescription = dev.sonata.android.ui.i18n.LocalSonataStrings.current.deleteDownload,
-                                tint = themeTokens.onSurfacePrimary.copy(alpha = 0.72f),
-                                modifier = Modifier.size(14.dp),
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(themeTokens.onSurfacePrimary.copy(alpha = 0.08f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = SonataIcons.Close,
+                                    contentDescription = dev.sonata.android.ui.i18n.LocalSonataStrings.current.deleteDownload,
+                                    tint = themeTokens.onSurfacePrimary.copy(alpha = 0.72f),
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -523,10 +527,10 @@ private fun DownloadToggleChip(
     modifier: Modifier = Modifier,
 ) {
     val themeTokens = LocalLunariaColors.current
-    val shape = remember { RoundedCornerShape(12.dp) }
+    val shape = remember { RoundedCornerShape(14.dp) }
     Box(
         modifier = modifier
-            .height(36.dp)
+            .height(48.dp)
             .clip(shape)
             .background(
                 if (active) themeTokens.petalLavender.copy(alpha = 0.22f) else themeTokens.onSurfacePrimary.copy(alpha = 0.08f),

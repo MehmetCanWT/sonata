@@ -53,7 +53,7 @@ data class LunariaThemeTokens(
         colors = listOf(eclipseSurface, eclipseBase),
     ),
     val glassTint: Color = if (isDark) {
-        Color(0xFF121212).copy(alpha = 0.40f)
+        BasicPalette.DarkSurface.copy(alpha = 0.40f)
     } else {
         Color(0xFFFAFAFA).copy(alpha = 0.40f)
     },
@@ -64,6 +64,8 @@ data class LunariaThemeTokens(
     val pillIndicatorRimColor: Color = Color.White.copy(alpha = if (isDark) 0.20f else 0.65f),
     val heroCardScrimColor: Color = Color(0xFF0C0C10),
     val destructive: Color = Color(0xFFE57373),
+    val success: Color = if (isDark) BasicPalette.SuccessDark else BasicPalette.SuccessLight,
+    val warning: Color = if (isDark) BasicPalette.WarningDark else BasicPalette.WarningLight,
     val activeGlowColor: Color = Color.White.copy(alpha = if (isDark) 0.34f else 0.16f),
     val cardCornerRadius: Dp = 12.dp,
     val miniPlayerHeight: Dp = 56.dp,

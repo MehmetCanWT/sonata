@@ -206,7 +206,7 @@ class AndroidSecurityHardeningTest {
         val dsp = SonataDspAudioProcessor()
         val configured = dsp.configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_16BIT))
         assertEquals(48_000, configured.sampleRate)
-        dsp.flush()
+        dsp.flush(AudioProcessor.StreamMetadata.DEFAULT)
 
         val failure = AtomicReference<Throwable?>(null)
         val done = CountDownLatch(1)

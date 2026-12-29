@@ -23,7 +23,7 @@ pub(super) fn render_header_actions(
         )
     };
     let home_sync = home.clone();
-    let home_refresh = home.clone();
+    let home_refresh = home;
 
     div()
         .flex()

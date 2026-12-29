@@ -1569,16 +1569,16 @@ mod tests {
     fn an_artist_folder_banner_is_picked_up_without_replacing_cover_or_portrait() {
         let _scanning = alone();
         let (root, dir, index) = scratch();
-        let artist_dir = dir.join("Radiohead");
-        let album_dir = artist_dir.join("OK Computer");
+        let artist_dir = dir.join("Test Artist");
+        let album_dir = artist_dir.join("Test Album");
         fs::create_dir_all(&album_dir).unwrap();
         flac(
             &album_dir.join("01.flac"),
             &[
-                "ALBUM=OK Computer",
-                "ALBUMARTIST=Radiohead",
-                "ARTIST=Radiohead",
-                "TITLE=Airbag",
+                "ALBUM=Test Album",
+                "ALBUMARTIST=Test Artist",
+                "ARTIST=Test Artist",
+                "TITLE=Test Track",
             ],
         );
         let banner = artist_dir.join("Banner.png");
@@ -1586,7 +1586,7 @@ mod tests {
 
         let roots = std::slice::from_ref(&dir);
         let first = scan(roots, root.path(), &index);
-        let artist_id = wire::artist_id("Radiohead");
+        let artist_id = wire::artist_id("Test Artist");
         let expected = format!("file://{}", banner.display());
 
         assert_eq!(

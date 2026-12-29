@@ -124,6 +124,7 @@ import dev.sonata.android.ui.screens.settings.audioQualityShortLabel
 import dev.sonata.android.ui.screens.settings.formatStorageBytes
 import dev.sonata.android.ui.screens.settings.localizedTitle
 import dev.sonata.android.ui.theme.LocalLunariaColors
+import dev.sonata.android.ui.theme.SonataMotion
 import kotlinx.coroutines.launch
 import uniffi.sonata_android.AndroidAccountProfile
 import uniffi.sonata_android.AndroidCatalogProvider
@@ -287,6 +288,8 @@ data class SettingsDownloadsBundle(
     val onClearMediaCache: () -> Unit = {},
     val onClearImageCache: () -> Unit = {},
     val onClearAllDownloads: () -> Unit = {},
+    val onPickDownloadFolder: () -> Unit = {},
+    val onSelectDownloadStorage: (dev.sonata.android.data.DownloadStorageLocation) -> Unit = {},
 )
 
 @Immutable
@@ -623,7 +626,7 @@ fun SonataSettingsScreen(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(cardBg)
                         .border(0.5.dp, dividerColor.copy(alpha = 0.65f), CircleShape)
@@ -673,11 +676,15 @@ fun SonataSettingsScreen(
                     val forward = targetState != SettingsRoute.Root &&
                         (initialState == SettingsRoute.Root || targetState is SettingsRoute.Choice)
                     if (forward) {
-                        (slideInHorizontally(tween(240)) { it / 5 } + fadeIn(tween(200))) togetherWith
-                            (slideOutHorizontally(tween(200)) { -it / 8 } + fadeOut(tween(140)))
+                        (slideInHorizontally(tween(SonataMotion.StandardMs, easing = SonataMotion.SignatureEasing)) { it / 5 } +
+                            fadeIn(tween(SonataMotion.StandardMs, easing = SonataMotion.SignatureEasing))) togetherWith
+                            (slideOutHorizontally(tween(SonataMotion.StandardMs, easing = SonataMotion.SignatureEasing)) { -it / 8 } +
+                                fadeOut(tween(SonataMotion.SnappyMs, easing = SonataMotion.SignatureEasing)))
                     } else {
-                        (slideInHorizontally(tween(240)) { -it / 5 } + fadeIn(tween(200))) togetherWith
-                            (slideOutHorizontally(tween(200)) { it / 8 } + fadeOut(tween(140)))
+                        (slideInHorizontally(tween(SonataMotion.StandardMs, easing = SonataMotion.SignatureEasing)) { -it / 5 } +
+                            fadeIn(tween(SonataMotion.StandardMs, easing = SonataMotion.SignatureEasing))) togetherWith
+                            (slideOutHorizontally(tween(SonataMotion.StandardMs, easing = SonataMotion.SignatureEasing)) { it / 8 } +
+                                fadeOut(tween(SonataMotion.SnappyMs, easing = SonataMotion.SignatureEasing)))
                     }
                 },
                 label = "sonataSettingsRoute",
@@ -701,6 +708,8 @@ fun SonataSettingsScreen(
                                 secondaryText = secondaryText,
                                 accentTint = accentTint,
                                 onUpdateSettings = onUpdateSettings,
+                                onSelectDownloadStorage = downloads.onSelectDownloadStorage,
+                                onPickDownloadFolder = downloads.onPickDownloadFolder,
                                 onSelectDone = navigateBack,
                             )
                         }

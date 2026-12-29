@@ -333,26 +333,39 @@ internal class EcosystemAndStatsController(
 
     private suspend fun refreshDiscordOAuthToken(): String? = withContext(ioDispatcher) {
         val refresh = preferences.getDiscordRefreshToken() ?: return@withContext null
-        val res = dev.sonata.android.discord.DiscordOAuth.refreshAccessToken(
-            httpClient = discordOAuthHttpClient,
-            refreshToken = refresh,
-        )
-        res.getOrNull()?.let { tokenSet ->
-            preferences.saveDiscordOAuthSession(
-                accessToken = tokenSet.accessToken,
-                refreshToken = tokenSet.refreshToken.ifBlank { refresh },
-                expiresInSec = tokenSet.expiresInSec,
+        when (
+            val res = dev.sonata.android.discord.DiscordOAuth.refreshAccessTokenDetailed(
+                httpClient = discordOAuthHttpClient,
+                refreshToken = refresh,
             )
-            tokenSet.accessToken
+        ) {
+            is dev.sonata.android.discord.DiscordOAuthRefreshResult.Success -> {
+                val tokenSet = res.tokenSet
+                preferences.saveDiscordOAuthSession(
+                    accessToken = tokenSet.accessToken,
+                    refreshToken = tokenSet.refreshToken.ifBlank { refresh },
+                    expiresInSec = tokenSet.expiresInSec,
+                )
+                tokenSet.accessToken
+            }
+            is dev.sonata.android.discord.DiscordOAuthRefreshResult.PermanentRejection -> {
+                android.util.Log.w(
+                    "SonataDiscordRpc",
+                    "Clearing rejected Discord OAuth2 session (http=${res.httpCode} error=${res.errorCode.orEmpty()})",
+                )
+                preferences.clearPersistedDiscordOAuthSecrets()
+                null
+            }
+            is dev.sonata.android.discord.DiscordOAuthRefreshResult.TransientFailure -> null
         }
     }
 
     private val discordOAuthHttpClient: okhttp3.OkHttpClient by lazy {
-        okhttp3.OkHttpClient.Builder()
-            .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
-            .writeTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
-            .build()
+        dev.sonata.android.data.SonataHttpClient.derived(httpsOnly = true) {
+            connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            writeTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+        }
     }
 
     fun saveDiscordToken(token: String) {

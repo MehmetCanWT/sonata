@@ -11,7 +11,6 @@ package dev.sonata.android.ui.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -63,6 +62,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import dev.sonata.android.LocalReduceAnimation
 import dev.sonata.android.SonataViewModel
 import dev.sonata.android.data.AppLanguage
 import dev.sonata.android.data.isPersonalTrackId
@@ -76,6 +76,7 @@ import dev.sonata.android.ui.i18n.localizePlaylistName
 import dev.sonata.android.ui.i18n.sourcesStrings
 import dev.sonata.android.ui.rememberArtworkRequest
 import dev.sonata.android.ui.theme.LocalLunariaColors
+import dev.sonata.android.ui.theme.SonataMotion
 import dev.sonata.android.viewmodel.isAnyLikedCollectionId
 import uniffi.sonata_android.AndroidPlaylist
 import uniffi.sonata_android.AndroidTrack
@@ -134,10 +135,13 @@ fun AddToPlaylistSheet(
         BackHandler(onBack = onDismiss)
     }
 
+    val reduceAnimation = LocalReduceAnimation.current
     AnimatedVisibility(
         visible = visible,
-        enter = slideInVertically(tween(240)) { it / 6 } + fadeIn(tween(180)),
-        exit = slideOutVertically(tween(200)) { it / 6 } + fadeOut(tween(150)),
+        enter = slideInVertically(SonataMotion.standardSpec(reduceAnimation)) { it / 6 } +
+            fadeIn(SonataMotion.snappySpec(reduceAnimation)),
+        exit = slideOutVertically(SonataMotion.snappySpec(reduceAnimation)) { it / 6 } +
+            fadeOut(SonataMotion.snappySpec(reduceAnimation)),
         modifier = modifier.fillMaxSize(),
     ) {
         var selectedIds by remember(targets) { mutableStateOf(emptySet<String>()) }
@@ -282,11 +286,9 @@ fun AddToPlaylistSheet(
 
             val strings = dev.sonata.android.ui.i18n.LocalSonataStrings.current
             Text(
-                text = (if (hasPersonalTrack) srcStrings.addToPersonalPlaylist else strings.addToPlaylist).uppercase(),
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 12.sp,
+                text = if (hasPersonalTrack) srcStrings.addToPersonalPlaylist else strings.addToPlaylist,
+                style = MaterialTheme.typography.labelLarge.copy(
                     fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.8.sp,
                 ),
                 color = themeTokens.onSurfaceSecondary,
                 modifier = Modifier.padding(horizontal = PAGE_GUTTER, vertical = 12.dp),

@@ -28,6 +28,7 @@ import dev.sonata.android.data.AutoDownloadLikedReaction
 import dev.sonata.android.data.CanvasMedia
 import dev.sonata.android.data.CanvasResolver
 import dev.sonata.android.data.DeviceAutoEqReaction
+import dev.sonata.android.data.DownloadStorageLocation
 import dev.sonata.android.data.DownloadedTrackRecord
 import dev.sonata.android.data.ExtensionSessionKeepAliveScheduler
 import dev.sonata.android.data.LocalMusicReaction
@@ -86,6 +87,71 @@ import dev.sonata.android.viewmodel.LazyStreamCachePort
 import dev.sonata.android.viewmodel.LazyVideoModePort
 import dev.sonata.android.viewmodel.LibraryActionsPort
 import dev.sonata.android.viewmodel.LibraryAndPlaylistsController
+import dev.sonata.android.viewmodel.addToQueue
+import dev.sonata.android.viewmodel.addTracksToPlaylists
+import dev.sonata.android.viewmodel.addTracksToQueue
+import dev.sonata.android.viewmodel.applyInitialBootstrapLibrary
+import dev.sonata.android.viewmodel.canRemoveTrackFromCollection
+import dev.sonata.android.viewmodel.clearAddToPlaylistStatus
+import dev.sonata.android.viewmodel.closeArtist
+import dev.sonata.android.viewmodel.computeOwnedPlaylistIds
+import dev.sonata.android.viewmodel.createPlaylistWithTracks
+import dev.sonata.android.viewmodel.currentLikedTracksSnapshot
+import dev.sonata.android.viewmodel.currentPersonalPlaylistsSnapshot
+import dev.sonata.android.viewmodel.deduplicatePersonalPlaylist
+import dev.sonata.android.viewmodel.deletePersonalPlaylist
+import dev.sonata.android.viewmodel.deletePlaylist
+import dev.sonata.android.viewmodel.dismissAddToPlaylist
+import dev.sonata.android.viewmodel.downloadCollectionById
+import dev.sonata.android.viewmodel.editPlaylist
+import dev.sonata.android.viewmodel.enqueueCollectionLater
+import dev.sonata.android.viewmodel.enqueueCollectionNext
+import dev.sonata.android.viewmodel.exportPlaylistContent
+import dev.sonata.android.viewmodel.getAutoPlaylistTracks
+import dev.sonata.android.viewmodel.getCachedArtistPage
+import dev.sonata.android.viewmodel.getLocalPlaylistTracks
+import dev.sonata.android.viewmodel.importPersonalPlaylistContent
+import dev.sonata.android.viewmodel.initDislikedTracksFromPrefs
+import dev.sonata.android.viewmodel.initLocalLikedIdsFromPrefs
+import dev.sonata.android.viewmodel.initPinnedAndSavedFromPrefs
+import dev.sonata.android.viewmodel.initSavedLikedCoverUrl
+import dev.sonata.android.viewmodel.initSubscribedArtistsFromPrefs
+import dev.sonata.android.viewmodel.isCollectionPinned
+import dev.sonata.android.viewmodel.isDeletablePlaylist
+import dev.sonata.android.viewmodel.isOwnedEditablePlaylist
+import dev.sonata.android.viewmodel.isPlaylistSavedToLibrary
+import dev.sonata.android.viewmodel.isPlaylistShuffleEnabled
+import dev.sonata.android.viewmodel.mergePlaylistsWithLocal
+import dev.sonata.android.viewmodel.onCleared
+import dev.sonata.android.viewmodel.openAddToPlaylist
+import dev.sonata.android.viewmodel.openAlbum
+import dev.sonata.android.viewmodel.openAlbumOrPlaylist
+import dev.sonata.android.viewmodel.openCard
+import dev.sonata.android.viewmodel.openDislikedSongsPlaylist
+import dev.sonata.android.viewmodel.openDownloadsPlaylist
+import dev.sonata.android.viewmodel.openPinnedCollection
+import dev.sonata.android.viewmodel.openPlaylist
+import dev.sonata.android.viewmodel.playCollectionAll
+import dev.sonata.android.viewmodel.playCollectionShuffled
+import dev.sonata.android.viewmodel.playCollectionTrack
+import dev.sonata.android.viewmodel.playNext
+import dev.sonata.android.viewmodel.putCachedArtistPage
+import dev.sonata.android.viewmodel.reconcileRemoteLikedTracks
+import dev.sonata.android.viewmodel.refreshFollowedArtists
+import dev.sonata.android.viewmodel.removeFromLastPlayed
+import dev.sonata.android.viewmodel.removeTrackFromCollection
+import dev.sonata.android.viewmodel.removeTrackFromPersonalPlaylist
+import dev.sonata.android.viewmodel.reorderCollectionTrack
+import dev.sonata.android.viewmodel.reportPlaylistExportWriteError
+import dev.sonata.android.viewmodel.reportPlaylistImportError
+import dev.sonata.android.viewmodel.saveMixToLibrary
+import dev.sonata.android.viewmodel.syncSavedMixPlaylist
+import dev.sonata.android.viewmodel.toggleArtistSubscription
+import dev.sonata.android.viewmodel.toggleDislikeTrack
+import dev.sonata.android.viewmodel.togglePinCollection
+import dev.sonata.android.viewmodel.togglePlaylistShuffle
+import dev.sonata.android.viewmodel.toggleSaveExternalPlaylist
+import dev.sonata.android.viewmodel.toggleShuffleAndPlay
 import dev.sonata.android.viewmodel.LibraryUiState
 import dev.sonata.android.viewmodel.LyricsUiState
 import dev.sonata.android.viewmodel.NavigationUiPort
@@ -580,8 +646,8 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 }
             },
             catalogSearchProvider = { query ->
-                runCatching {
-                    kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                runSuspendCatching {
+                    kotlinx.coroutines.withContext(Dispatchers.IO) {
                         kotlinx.coroutines.withTimeoutOrNull(4_500L) {
                             val engine = authEngineController.requireCatalogAuthOrNull()
                                 ?: return@withTimeoutOrNull emptyList()
@@ -1265,14 +1331,9 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
                 }
 
                 val engine: SonataEngineGateway = runCatching {
-                    NativeSonataEngineGateway(
-                        SonataAndroidEngine(
-                            configDir = application.filesDir.absolutePath,
-                            cacheDir = application.cacheDir.absolutePath,
-                        ).also { eng ->
-                            dev.sonata.android.data.runCatchingUnit { eng.setJsCipherSolver(cipherSolver) }
-                        },
-                    )
+                    val sharedRaw = dev.sonata.android.data.SonataEngineHolder.getOrCreate(application)
+                    dev.sonata.android.data.runCatchingUnit { sharedRaw.setJsCipherSolver(cipherSolver) }
+                    dev.sonata.android.data.SonataEngineHolder.getOrCreateGateway(application)
                 }.getOrElse { err ->
                     authEngineController.markBootstrapFailed(activeDeferred, err)
                     sessionCoordinator.onBootstrapFailed()
@@ -1619,6 +1680,42 @@ class SonataViewModel(application: Application) : AndroidViewModel(application) 
 
     // Downloads & Cache
     fun queryDownloadStorageStats(): SonataDownloadManager.DownloadStorageStats = downloadsController.queryDownloadStorageStats()
+    fun setDownloadStorageLocationAndMove(location: DownloadStorageLocation) {
+        updateSettings {
+            it.copy(
+                downloadStorageLocation = location,
+                exportDownloads = location == DownloadStorageLocation.EXTERNAL,
+            )
+        }
+        val state = preferences.state.value
+        val displayPath = if (location == DownloadStorageLocation.INTERNAL) {
+            ""
+        } else {
+            state.downloadFolderRelativePath
+        }
+        downloadsController.moveDownloadsToSelectedFolder(
+            location = location,
+            treeUri = if (location == DownloadStorageLocation.EXTERNAL) state.downloadFolderTreeUri else "",
+            relativePath = displayPath,
+        )
+    }
+
+    fun setDownloadFolderAndMove(treeUri: String, displayPath: String) {
+        val cleanPath = displayPath.trim().ifBlank { "Music/Sonata" }
+        updateSettings {
+            it.copy(
+                downloadStorageLocation = DownloadStorageLocation.EXTERNAL,
+                exportDownloads = true,
+                downloadFolderTreeUri = treeUri,
+                downloadFolderRelativePath = cleanPath,
+            )
+        }
+        downloadsController.moveDownloadsToSelectedFolder(
+            location = DownloadStorageLocation.EXTERNAL,
+            treeUri = treeUri,
+            relativePath = cleanPath,
+        )
+    }
     fun downloadTrack(track: AndroidTrack, collectionId: String? = null) = downloadsController.downloadTrack(track, collectionId)
     fun downloadCollection(tracks: List<AndroidTrack>, collectionId: String) = downloadsController.downloadCollection(tracks, collectionId)
     fun toggleCollectionOfflineSync(tracks: List<AndroidTrack>, collectionId: String) = downloadsController.toggleCollectionOfflineSync(tracks, collectionId)

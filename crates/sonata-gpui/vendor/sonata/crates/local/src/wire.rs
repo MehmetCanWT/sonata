@@ -1148,8 +1148,8 @@ mod tests {
 
     #[test]
     fn infer_stem_with_leading_track_number() {
-        let (title, artist) = infer_from_stem("01 - Bohemian Rhapsody");
-        assert_eq!(title.as_deref(), Some("Bohemian Rhapsody"));
+        let (title, artist) = infer_from_stem("01 - Test Track");
+        assert_eq!(title.as_deref(), Some("Test Track"));
         assert_eq!(artist, None);
     }
 

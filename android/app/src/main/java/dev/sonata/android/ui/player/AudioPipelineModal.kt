@@ -63,6 +63,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.sonata.android.LocalReduceAnimation
 import dev.sonata.android.data.AudioPipelineInfo
 import dev.sonata.android.data.NormalizationMode
 import dev.sonata.android.data.formatDspSummaryText
@@ -74,7 +75,9 @@ import dev.sonata.android.playback.AndroidBitPerfectState
 import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.i18n.LocalSonataStrings
 import dev.sonata.android.ui.i18n.SonataStrings
+import dev.sonata.android.ui.theme.BasicPalette
 import dev.sonata.android.ui.theme.LocalLunariaColors
+import dev.sonata.android.ui.theme.SonataMotion
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -309,7 +312,7 @@ fun AudioPipelineModal(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(20.dp))
                     .background(cardBg)
-                    .border(0.75.dp, cardBorder, RoundedCornerShape(20.dp))
+                    .border(0.5.dp, cardBorder, RoundedCornerShape(20.dp))
                     .padding(horizontal = 16.dp, vertical = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -406,8 +409,10 @@ fun AudioPipelineModal(
             Spacer(modifier = Modifier.height(12.dp))
 
             // Collapsible Technical Details Card
+            val reduceAnimation = LocalReduceAnimation.current
             val chevronRotation by animateFloatAsState(
                 targetValue = if (showTechnical) 180f else 0f,
+                animationSpec = SonataMotion.snappySpec(reduceAnimation),
                 label = "technicalDetailsChevron",
             )
             Column(
@@ -415,7 +420,7 @@ fun AudioPipelineModal(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(18.dp))
                     .background(cardBg)
-                    .border(0.6.dp, cardBorder, RoundedCornerShape(18.dp)),
+                    .border(0.5.dp, cardBorder, RoundedCornerShape(18.dp)),
             ) {
                 Row(
                     modifier = Modifier
@@ -470,7 +475,7 @@ fun AudioPipelineModal(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
                         .background(activeAccent.copy(alpha = 0.14f))
-                        .border(0.75.dp, activeAccent.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                        .border(0.5.dp, activeAccent.copy(alpha = 0.40f), RoundedCornerShape(16.dp))
                         .clickable { onOpenEqualizerStudio() }
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -494,7 +499,7 @@ fun AudioPipelineModal(
 
             // Clean Bottom Pill CTA ("Tamam" / "Done")
             val buttonBg = themeTokens.onSurfacePrimary
-            val buttonFg = if (buttonBg.luminance() > 0.5f) Color(0xFF141416) else Color.White
+            val buttonFg = if (buttonBg.luminance() > 0.5f) BasicPalette.OnLuminousCyan else Color.White
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -560,7 +565,7 @@ private fun PipelineStageCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
             .background(cardBg)
-            .border(0.6.dp, resolvedBorder, RoundedCornerShape(18.dp))
+            .border(0.5.dp, resolvedBorder, RoundedCornerShape(18.dp))
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -584,11 +589,9 @@ private fun PipelineStageCard(
                 )
             }
             Text(
-                text = title.uppercase(Locale.ROOT),
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.85.sp,
+                text = title,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.SemiBold,
                 ),
                 color = if (highlighted) activeAccent else themeTokens.onSurfaceSecondary,
                 maxLines = 1,
@@ -816,7 +819,7 @@ fun AudioControlsSheet(
                     .clip(RoundedCornerShape(18.dp))
                     .background(cardBg)
                     .border(
-                        width = 0.6.dp,
+                        width = 0.5.dp,
                         color = cardBorder,
                         shape = RoundedCornerShape(18.dp),
                     )
@@ -878,7 +881,7 @@ fun AudioControlsSheet(
                     .clip(RoundedCornerShape(18.dp))
                     .background(cardBg)
                     .border(
-                        width = 0.6.dp,
+                        width = 0.5.dp,
                         color = cardBorder,
                         shape = RoundedCornerShape(18.dp),
                     )
@@ -898,7 +901,7 @@ fun AudioControlsSheet(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
                         .background(accent.copy(alpha = 0.15f))
-                        .border(0.75.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                        .border(0.5.dp, accent.copy(alpha = 0.40f), RoundedCornerShape(16.dp))
                         .clickable { onOpenEqualizerStudio() }
                         .padding(horizontal = 16.dp, vertical = 13.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -936,7 +939,6 @@ private fun StatusBadge(
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
             .background(bg)
-            .border(1.dp, fg.copy(alpha = 0.35f), RoundedCornerShape(999.dp))
             .padding(horizontal = 10.dp, vertical = 5.dp),
     ) {
         Text(
@@ -966,7 +968,7 @@ private fun SelectableGlassChip(
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
             .background(bg)
-            .border(1.dp, border, RoundedCornerShape(999.dp))
+            .border(0.5.dp, border, RoundedCornerShape(999.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
@@ -1012,8 +1014,8 @@ private fun ToggleRow(
             checked = checked,
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = Color(0xFF34C759),
+                checkedThumbColor = if (themeTokens.success.luminance() > 0.5f) BasicPalette.OnLuminousCyan else Color.White,
+                checkedTrackColor = themeTokens.success,
                 uncheckedThumbColor = Color.White,
                 uncheckedTrackColor = themeTokens.onSurfaceSecondary.copy(alpha = 0.35f),
             ),

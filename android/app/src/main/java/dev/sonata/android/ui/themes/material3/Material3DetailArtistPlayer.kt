@@ -7,7 +7,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -16,9 +15,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import dev.sonata.android.ui.components.DragHandleSide
 import dev.sonata.android.ui.components.buildStableOccurrenceKeys
@@ -56,8 +53,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -116,7 +115,10 @@ import dev.sonata.android.Shape8
 import dev.sonata.android.SonataViewModel
 import androidx.compose.runtime.CompositionLocalProvider
 import dev.sonata.android.LocalAppBackdrop
+import dev.sonata.android.LocalLiquidGlassEnabled
+import dev.sonata.android.LocalReduceDynamicBlur
 import dev.sonata.android.adaptiveLiquidGlass
+import dev.sonata.android.isGlassSupported
 import dev.sonata.android.backdrop.backdrops.LayerBackdrop
 import dev.sonata.android.backdrop.backdrops.layerBackdrop
 import dev.sonata.android.backdrop.backdrops.rememberLayerBackdrop
@@ -433,14 +435,9 @@ internal fun Material3DetailScreen(
                                 onClick = onTogglePlaylistShuffle,
                                 shape = CircleShape,
                                 colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = if (isPlaylistShuffleEnabled) scheme.primary.copy(alpha = 0.14f) else scheme.secondaryContainer,
-                                    contentColor = if (isPlaylistShuffleEnabled) scheme.primary else scheme.onSecondaryContainer,
+                                    containerColor = if (isPlaylistShuffleEnabled) scheme.primaryContainer else scheme.secondaryContainer,
+                                    contentColor = if (isPlaylistShuffleEnabled) scheme.onPrimaryContainer else scheme.onSecondaryContainer,
                                 ),
-                                border = if (isPlaylistShuffleEnabled) {
-                                    BorderStroke(0.85.dp, scheme.primary.copy(alpha = 0.36f))
-                                } else {
-                                    null
-                                },
                                 modifier = Modifier.weight(1f).height(48.dp),
                             ) {
                                 Icon(SonataIcons.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -448,49 +445,30 @@ internal fun Material3DetailScreen(
                                 Text(strings.shuffle, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             if (onToggleSaveToLibrary != null) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (isSavedInLibrary) scheme.primary.copy(alpha = 0.14f) else scheme.surfaceContainerHigh,
-                                        )
-                                        .then(
-                                            if (isSavedInLibrary) {
-                                                Modifier.border(0.85.dp, scheme.primary.copy(alpha = 0.36f), CircleShape)
-                                            } else {
-                                                Modifier
-                                            },
-                                        )
-                                        .clickable(onClick = onToggleSaveToLibrary),
-                                    contentAlignment = Alignment.Center,
+                                FilledTonalIconButton(
+                                    onClick = onToggleSaveToLibrary,
+                                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                        containerColor = if (isSavedInLibrary) scheme.primaryContainer else scheme.surfaceContainerHigh,
+                                        contentColor = if (isSavedInLibrary) scheme.onPrimaryContainer else scheme.onSurface,
+                                    ),
+                                    modifier = Modifier.size(48.dp),
                                 ) {
                                     Icon(
                                         imageVector = if (isSavedInLibrary) SonataIcons.HeartFilled else SonataIcons.Heart,
                                         contentDescription = if (isSavedInLibrary) strings.removeFromLibrary else strings.addToLibrary,
-                                        tint = if (isSavedInLibrary) scheme.primary else scheme.onSurface,
                                         modifier = Modifier.size(20.dp),
                                     )
                                 }
                             }
                             if (onDownloadAll != null && (detailState.collectionTracks.isNotEmpty() || isSynced || isDownloading)) {
                                 val downloadActive = isSynced || allDownloaded
-                                Box(
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (downloadActive) scheme.primary.copy(alpha = 0.12f) else scheme.surfaceContainerHigh,
-                                        )
-                                        .then(
-                                            if (downloadActive) {
-                                                Modifier.border(0.85.dp, scheme.primary.copy(alpha = 0.32f), CircleShape)
-                                            } else {
-                                                Modifier
-                                            },
-                                        )
-                                        .clickable(onClick = onDownloadAll),
-                                    contentAlignment = Alignment.Center,
+                                FilledTonalIconButton(
+                                    onClick = onDownloadAll,
+                                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                        containerColor = if (downloadActive) scheme.primaryContainer else scheme.surfaceContainerHigh,
+                                        contentColor = if (downloadActive) scheme.onPrimaryContainer else scheme.onSurface,
+                                    ),
+                                    modifier = Modifier.size(48.dp),
                                 ) {
                                     if (isDownloading) {
                                         CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
@@ -498,25 +476,23 @@ internal fun Material3DetailScreen(
                                         Icon(
                                             imageVector = if (allDownloaded) SonataIcons.DownloadDone else SonataIcons.Download,
                                             contentDescription = strings.download,
-                                            tint = if (allDownloaded) scheme.primary else scheme.onSurface,
                                             modifier = Modifier.size(20.dp),
                                         )
                                     }
                                 }
                             }
                             if (onMoreOptions != null) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(CircleShape)
-                                        .background(scheme.surfaceContainerHigh)
-                                        .clickable(onClick = onMoreOptions),
-                                    contentAlignment = Alignment.Center,
+                                FilledTonalIconButton(
+                                    onClick = onMoreOptions,
+                                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                        containerColor = scheme.surfaceContainerHigh,
+                                        contentColor = scheme.onSurface,
+                                    ),
+                                    modifier = Modifier.size(48.dp),
                                 ) {
                                     Icon(
                                         imageVector = SonataIcons.MoreHoriz,
                                         contentDescription = strings.options,
-                                        tint = scheme.onSurface,
                                         modifier = Modifier.size(20.dp),
                                     )
                                 }
@@ -781,17 +757,9 @@ internal fun Material3ArtistScreen(
                                             scheme.onSurface
                                         },
                                     ),
-                                    border = BorderStroke(
-                                        width = 0.85.dp,
-                                        color = if (artist.isSubscribed) {
-                                            scheme.primary.copy(alpha = 0.45f)
-                                        } else {
-                                            scheme.outlineVariant
-                                        },
-                                    ),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .heightIn(min = 44.dp)
+                                        .heightIn(min = 48.dp)
                                         .semantics { contentDescription = followCd },
                                 ) {
                                     Icon(
@@ -943,6 +911,7 @@ internal fun Material3ArtistScreen(
 
         CompositionLocalProvider(LocalAppBackdrop provides localBackdrop) {
             // Sibling floating top bar outside artist backdrop
+            val glassOn = LocalLiquidGlassEnabled.current && isGlassSupported() && !LocalReduceDynamicBlur.current
             Row(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -951,28 +920,60 @@ internal fun Material3ArtistScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .adaptiveLiquidGlass(shape = CircleShape, fallbackColor = scheme.surfaceContainerHigh)
-                        .clip(CircleShape)
-                        .clickable(onClick = onBack),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(SonataIcons.ChevronLeft, contentDescription = strings.back, tint = scheme.onSurface, modifier = Modifier.size(20.dp))
+                if (glassOn) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .adaptiveLiquidGlass(shape = CircleShape, fallbackColor = scheme.surfaceContainerHigh),
+                    ) {
+                        Icon(
+                            SonataIcons.ChevronLeft,
+                            contentDescription = strings.back,
+                            tint = scheme.onSurface,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                } else {
+                    FilledTonalIconButton(
+                        onClick = onBack,
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = scheme.surfaceContainerHigh,
+                            contentColor = scheme.onSurface,
+                        ),
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(SonataIcons.ChevronLeft, contentDescription = strings.back, modifier = Modifier.size(20.dp))
+                    }
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (artist != null) {
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .adaptiveLiquidGlass(shape = CircleShape, fallbackColor = scheme.surfaceContainerHigh)
-                                .clip(CircleShape)
-                                .clickable { onShareArtist(artist) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(DetailShareIcon, contentDescription = strings.shareArtist, tint = scheme.onSurface, modifier = Modifier.size(18.dp))
+                        if (glassOn) {
+                            IconButton(
+                                onClick = { onShareArtist(artist) },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .adaptiveLiquidGlass(shape = CircleShape, fallbackColor = scheme.surfaceContainerHigh),
+                            ) {
+                                Icon(
+                                    DetailShareIcon,
+                                    contentDescription = strings.shareArtist,
+                                    tint = scheme.onSurface,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        } else {
+                            FilledTonalIconButton(
+                                onClick = { onShareArtist(artist) },
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = scheme.surfaceContainerHigh,
+                                    contentColor = scheme.onSurface,
+                                ),
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Icon(DetailShareIcon, contentDescription = strings.shareArtist, modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
                     AvatarCircleContent(

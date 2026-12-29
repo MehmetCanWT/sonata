@@ -4,7 +4,7 @@
 package dev.sonata.android
 
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -76,7 +76,9 @@ import dev.sonata.android.ui.SonataIcons
 import dev.sonata.android.ui.SonataShimmerHost
 import dev.sonata.android.data.DesignTheme
 import dev.sonata.android.ui.i18n.homeChart
+import dev.sonata.android.ui.theme.BasicPalette
 import dev.sonata.android.ui.theme.LocalLunariaColors
+import dev.sonata.android.ui.theme.SonataMotion
 import dev.sonata.android.ui.themes.crimson.CrimsonHomeScreen
 import dev.sonata.android.ui.themes.material3.Material3HomeScreen
 import dev.sonata.android.ui.TopPickMood
@@ -724,7 +726,11 @@ internal fun HomeTabContent(
     ) {
         Crossfade(
             targetState = showSkeleton,
-            animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+            animationSpec = if (LocalReduceAnimation.current) {
+                snap()
+            } else {
+                tween(durationMillis = SonataMotion.StandardMs, easing = SonataMotion.SignatureEasing)
+            },
             label = "homeSkeletonCrossfade",
             modifier = Modifier.fillMaxSize(),
         ) { loadingSkeleton ->
@@ -1023,9 +1029,9 @@ internal fun HomeTabContent(
                                                         Text(
                                                             text = strings.personalizedStationEyebrow,
                                                             style = MaterialTheme.typography.labelSmall.copy(
-                                                                fontSize = 10.sp,
-                                                                fontWeight = FontWeight.Bold,
-                                                                letterSpacing = 0.9.sp,
+                                                                fontSize = 11.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                letterSpacing = 0.1.sp,
                                                             ),
                                                             color = Color.White.copy(alpha = 0.92f),
                                                         )
@@ -1090,9 +1096,9 @@ internal fun HomeTabContent(
                                                         Text(
                                                             text = strings.curatedForYou,
                                                             style = MaterialTheme.typography.labelSmall.copy(
-                                                                fontSize = 10.sp,
-                                                                fontWeight = FontWeight.Bold,
-                                                                letterSpacing = 0.9.sp,
+                                                                fontSize = 11.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                letterSpacing = 0.1.sp,
                                                             ),
                                                             color = Color.White.copy(alpha = 0.92f),
                                                         )
@@ -1415,7 +1421,7 @@ internal fun HomeTabContent(
                                                     isPlaying = current && isPlaying,
                                                     onClick = { onOpenCard(dispatchCard, shelf.tracks) },
                                                     onLongClick = { bounds ->
-                                                        onCardLongClick(dispatchCard, strings.videos.uppercase(), false, bounds)
+                                                        onCardLongClick(dispatchCard, strings.videos, false, bounds)
                                                     },
                                                     squareThumbnails = settings.squareVideoThumbnails,
                                                 )
@@ -1436,9 +1442,9 @@ internal fun HomeTabContent(
                                                         onCardLongClick(
                                                             card,
                                                             if (card.kind == AndroidHomeCardKind.ALBUM) {
-                                                                strings.albumLabel.uppercase()
+                                                                strings.albumLabel
                                                             } else {
-                                                                strings.playlistLabel.uppercase()
+                                                                strings.playlistLabel
                                                             },
                                                             false,
                                                             bounds,
@@ -1544,10 +1550,10 @@ internal fun SignInBanner(
     val palette = remember {
         MeshPalette(
             listOf(
-                Color(0xFF1C1C1E),
-                Color(0xFF2C2C2E),
-                Color(0xFF0D0D0F),
-                Color(0xFF242426),
+                BasicPalette.DarkSurface,
+                BasicPalette.DarkSurfaceElevated,
+                BasicPalette.DarkLowest,
+                BasicPalette.LuminousCyanContainer,
             )
         )
     }
@@ -1556,7 +1562,7 @@ internal fun SignInBanner(
             .fillMaxWidth()
             .padding(horizontal = PAGE_GUTTER, vertical = 6.dp)
             .clip(Shape22)
-            .border(0.75.dp, Color.White.copy(alpha = 0.14f), Shape22)
+            .border(0.5.dp, Color.White.copy(alpha = 0.14f), Shape22)
             .clickable(onClick = onSignIn),
     ) {
         MeshGradientBackground(

@@ -4,10 +4,13 @@ use std::hash::Hash;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use artwork::{ArtworkQuery, ArtworkSearch};
-use discord_rich_presence::{DiscordIpc, activity};
 use gpui::{App, Context, Entity, Task};
 use music::features::PublicService;
 use music::{ItemId, MediaKind, MusicProvider, Track, TrackId};
+use sonata_runtime::discord::{
+    DiscordActivity, DiscordAssets, DiscordButton, DiscordConfig, DiscordRpcHandle,
+    DiscordRpcStatus, DiscordTimestamps,
+};
 use tokio::sync::watch;
 
 use crate::{
@@ -16,19 +19,6 @@ use crate::{
     join,
 };
 
-#[cfg(unix)]
-mod socket;
-
-#[cfg(not(unix))]
-use discord_rich_presence::DiscordIpcClient as Client;
-#[cfg(unix)]
-use socket::Socket as Client;
-
-const APPLICATION_ID: &str = "1520387624861438002";
-const RETRY_DELAY: Duration = Duration::from_secs(3);
-/// The longest wait between connection attempts while Discord is closed.
-const RETRY_CAP: Duration = Duration::from_secs(30);
-const SWITCH_DEBOUNCE: Duration = Duration::from_secs(1);
 const MAX_START_DRIFT_SECONDS: u64 = 2;
 const MAX_TEXT_UTF16_UNITS: usize = 128;
 const MAX_IMAGE_UTF16_UNITS: usize = 300;
@@ -51,13 +41,17 @@ const UPLOAD_FRESH: Duration = Duration::from_secs(150 * 60);
 /// comes round again is only looked up again.
 const KEPT_COVERS: usize = 128;
 
-/// Live connection state of the local Discord IPC worker.
+/// Live connection state of the Discord OAuth2 + Gateway v10 client.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum DiscordStatus {
     #[default]
     Off,
-    WaitingForDiscord,
-    Connected,
+    NotSignedIn,
+    Authorizing,
+    Connecting,
+    Connected(Option<String>),
+    Reconnecting,
+    AuthFailed,
     Error(String),
 }
 
@@ -145,15 +139,15 @@ impl Timing {
     }
 }
 
-/// Watches playback and settings, and hands each new presence to the worker.
+/// Watches playback and settings, and hands each new presence to the shared Gateway actor.
 pub struct Discord {
     playback: Entity<Playback>,
     settings: Entity<AppSettings>,
     session: Entity<Session>,
     cover: Entity<Cover>,
     portraits: Entity<Portraits>,
-    sender: watch::Sender<Desired>,
-    reconnect_tx: watch::Sender<u64>,
+    handle: DiscordRpcHandle,
+    last_desired: Desired,
     status: DiscordStatus,
     timing: Timing,
     io: Io,
@@ -180,7 +174,6 @@ pub struct Discord {
     portrait: Option<ItemId>,
     lookup: Option<Task<()>>,
     _status_task: Task<()>,
-    _worker: Task<()>,
 }
 
 /// What `look_up` is to fetch: a cover found by name, or failing that the provider's own one
@@ -212,18 +205,19 @@ impl Discord {
         cx: &mut Context<Self>,
     ) -> Self {
         let io = Io::global(cx);
-        let (sender, receiver) = watch::channel(Desired::default());
-        let (status_tx, mut status_rx) = watch::channel(DiscordStatus::Off);
-        let (reconnect_tx, reconnect_rx) = watch::channel(0u64);
-        let worker = io.spawn(run(receiver, status_tx, reconnect_rx));
-        let _worker = cx.spawn(async move |_, _| {
-            if let Err(error) = worker.await {
-                log::warn!("discord: the presence worker stopped: {error}");
-            }
-        });
+        let initial_enabled = settings.read(cx).discord_presence();
+        let handle = {
+            let _guard = io.handle().enter();
+            DiscordRpcHandle::spawn(DiscordConfig {
+                enabled: initial_enabled,
+                ..DiscordConfig::default()
+            })
+        };
+        let mut status_rx: watch::Receiver<DiscordRpcStatus> = handle.subscribe_status();
+        let initial_status = map_status(status_rx.borrow().clone());
         let _status_task = cx.spawn(async move |this, cx| {
             while status_rx.changed().await.is_ok() {
-                let next = status_rx.borrow().clone();
+                let next = map_status(status_rx.borrow().clone());
                 if this
                     .update(cx, |this, cx| {
                         if this.status != next {
@@ -272,9 +266,9 @@ impl Discord {
             session,
             cover,
             portraits,
-            sender,
-            reconnect_tx,
-            status: DiscordStatus::Off,
+            handle,
+            last_desired: Desired::default(),
+            status: initial_status,
             timing: Timing::default(),
             io,
             artwork: ArtworkSearch::new(),
@@ -288,7 +282,6 @@ impl Discord {
             portrait: None,
             lookup: None,
             _status_task,
-            _worker,
         };
         this.publish(cx);
         this
@@ -298,9 +291,34 @@ impl Discord {
         &self.status
     }
 
-    /// Wakes the IPC worker immediately to retry connecting and republishing.
+    /// Starts Discord OAuth2 PKCE (`S256`) sign-in in the default browser.
+    pub fn sign_in(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.read(cx).discord_presence() {
+            self.settings
+                .update(cx, |settings, cx| settings.set_discord_presence(true, cx));
+        }
+        let _guard = self.io.handle().enter();
+        if let Err(error) = self.handle.start_oauth_login() {
+            self.status = DiscordStatus::Error(error.to_string());
+            cx.notify();
+        }
+    }
+
+    /// Cancels an in-flight browser OAuth2 sign-in attempt.
+    pub fn cancel_sign_in(&mut self, cx: &mut Context<Self>) {
+        self.handle.cancel_oauth_login();
+        cx.notify();
+    }
+
+    /// Clears Rich Presence, removes saved OAuth2 credentials, and disconnects from Gateway.
+    pub fn sign_out(&mut self, cx: &mut Context<Self>) {
+        self.handle.sign_out();
+        cx.notify();
+    }
+
+    /// Wakes the Gateway worker immediately to retry connecting and republishing.
     pub fn reconnect(&mut self, cx: &mut Context<Self>) {
-        self.reconnect_tx.send_modify(|n| *n = n.wrapping_add(1));
+        self.handle.reconnect();
         self.publish(cx);
     }
 
@@ -319,7 +337,7 @@ impl Discord {
 
     /// Whether the start time shown for a playing track has drifted beyond the allowed slack.
     fn drifted(&self, cx: &App) -> bool {
-        let started_at = match &self.sender.borrow().shown {
+        let started_at = match &self.last_desired.shown {
             Shown::On(presence) => presence.started_at,
             Shown::Off => None,
         };
@@ -345,13 +363,14 @@ impl Discord {
 
     fn publish(&mut self, cx: &mut Context<Self>) {
         let desired = self.desired(cx);
-        self.sender.send_if_modified(|current| {
-            let changed = *current != desired;
-            if changed {
-                *current = desired;
-            }
-            changed
-        });
+        if self.last_desired != desired {
+            self.handle.try_update_config(DiscordConfig {
+                enabled: desired.enabled,
+                ..DiscordConfig::default()
+            });
+            self.handle.try_set_activity(gateway_activity(&desired.shown));
+            self.last_desired = desired;
+        }
         if let Some(artist) = self.portrait.take() {
             self.portraits
                 .update(cx, |portraits, cx| portraits.want(&artist, cx));
@@ -697,173 +716,17 @@ impl Discord {
     }
 }
 
-/// Why a presence did not land. A refused payload is permanent; an unreachable socket is
-/// worth trying again.
-enum Failure {
-    Unreachable(String),
-    Refused(String),
-}
-
-fn set_status(status_tx: &watch::Sender<DiscordStatus>, next: DiscordStatus) {
-    status_tx.send_if_modified(|current| {
-        if *current == next {
-            return false;
-        }
-        *current = next;
-        true
-    });
-}
-
-async fn run(
-    mut receiver: watch::Receiver<Desired>,
-    status_tx: watch::Sender<DiscordStatus>,
-    mut reconnect_rx: watch::Receiver<u64>,
-) {
-    let mut client = Client::new(APPLICATION_ID);
-    let mut shown = Shown::Off;
-    let mut reported: Option<String> = None;
-    let mut retry = RETRY_DELAY;
-
-    while let Some((desired, forced)) = next_presence(&mut receiver, &mut reconnect_rx, &shown).await
-    {
-        if !desired.enabled {
-            if matches!(shown, Shown::On(_)) {
-                let attempted = tokio::task::spawn_blocking(move || {
-                    let _ = send(&mut client, &Shown::Off);
-                    let _ = client.close();
-                    client
-                })
-                .await;
-                let Ok(used) = attempted else {
-                    log::warn!("discord: the presence thread went away");
-                    return;
-                };
-                client = used;
-            }
-            shown = Shown::Off;
-            reported = None;
-            retry = RETRY_DELAY;
-            set_status(&status_tx, DiscordStatus::Off);
-            continue;
-        }
-
-        if matches!(desired.shown, Shown::Off) && matches!(shown, Shown::Off) && !forced {
-            continue;
-        }
-
-        let wanted = desired.shown;
-        // the socket blocks on both halves of a round trip, so it gets a thread of its own
-        let attempted = tokio::task::spawn_blocking(move || {
-            let result = send(&mut client, &wanted);
-            (client, wanted, result)
-        })
-        .await;
-
-        let Ok((used, wanted, result)) = attempted else {
-            log::warn!("discord: the presence thread went away");
-            return;
-        };
-        client = used;
-
-        match result {
-            Ok(()) => {
-                shown = wanted;
-                reported = None;
-                retry = RETRY_DELAY;
-                set_status(&status_tx, DiscordStatus::Connected);
-            }
-            // Offering the same refused payload again would only reconnect forever, so it
-            // counts as shown and waits for the next change.
-            Err(Failure::Refused(message)) => {
-                complain(&mut reported, message.clone());
-                shown = wanted;
-                set_status(&status_tx, DiscordStatus::Error(message));
-            }
-            Err(Failure::Unreachable(message)) => {
-                complain(&mut reported, message.clone());
-                let waiting = message.contains("IPC socket") || message.contains("IPCNotFound");
-                set_status(
-                    &status_tx,
-                    if waiting {
-                        DiscordStatus::WaitingForDiscord
-                    } else {
-                        DiscordStatus::Error(message)
-                    },
-                );
-                tokio::select! {
-                    changed = receiver.changed() => {
-                        if changed.is_err() {
-                            return;
-                        }
-                    }
-                    reconnected = reconnect_rx.changed() => {
-                        if reconnected.is_err() {
-                            return;
-                        }
-                        retry = RETRY_DELAY;
-                    }
-                    () = tokio::time::sleep(retry) => {}
-                }
-                retry = backoff(retry);
-            }
-        }
+fn map_status(status: DiscordRpcStatus) -> DiscordStatus {
+    match status {
+        DiscordRpcStatus::Disabled => DiscordStatus::Off,
+        DiscordRpcStatus::NotSignedIn | DiscordRpcStatus::Disconnected => DiscordStatus::NotSignedIn,
+        DiscordRpcStatus::Authorizing => DiscordStatus::Authorizing,
+        DiscordRpcStatus::Connecting => DiscordStatus::Connecting,
+        DiscordRpcStatus::Connected { username } => DiscordStatus::Connected(username),
+        DiscordRpcStatus::Reconnecting => DiscordStatus::Reconnecting,
+        DiscordRpcStatus::AuthFailed => DiscordStatus::AuthFailed,
+        DiscordRpcStatus::Error(msg) => DiscordStatus::Error(msg),
     }
-}
-
-/// Returns the next useful presence along with whether a manual reconnect woke it.
-async fn next_presence(
-    receiver: &mut watch::Receiver<Desired>,
-    reconnect_rx: &mut watch::Receiver<u64>,
-    shown: &Shown,
-) -> Option<(Desired, bool)> {
-    loop {
-        let wanted = receiver.borrow_and_update().clone();
-        if !wanted.enabled {
-            if matches!(shown, Shown::On(_)) {
-                return Some((wanted, false));
-            }
-            tokio::select! {
-                changed = receiver.changed() => changed.ok()?,
-                reconnected = reconnect_rx.changed() => {
-                    reconnected.ok()?;
-                }
-            }
-            continue;
-        }
-        if &wanted.shown == shown {
-            tokio::select! {
-                changed = receiver.changed() => changed.ok()?,
-                reconnected = reconnect_rx.changed() => {
-                    reconnected.ok()?;
-                    return Some((receiver.borrow_and_update().clone(), true));
-                }
-            }
-            continue;
-        }
-        if matches!(wanted.shown, Shown::Off) {
-            return Some((wanted, false));
-        }
-
-        tokio::select! {
-            biased;
-
-            changed = receiver.changed() => {
-                changed.ok()?;
-            }
-            reconnected = reconnect_rx.changed() => {
-                reconnected.ok()?;
-                return Some((receiver.borrow_and_update().clone(), true));
-            }
-            () = tokio::time::sleep(SWITCH_DEBOUNCE) => {
-                return Some((wanted, false));
-            }
-        }
-    }
-}
-
-/// The wait before the next try after one more failed to reach Discord.
-fn backoff(retry: Duration) -> Duration {
-    (retry * 2).min(RETRY_CAP)
 }
 
 /// Puts `value` under `key`, first letting another entry go once `map` holds `KEPT_COVERS`.
@@ -883,139 +746,64 @@ fn drop_stale(uploaded: &mut HashMap<String, (String, Instant)>, now: Instant) {
     uploaded.retain(|_, (_, at)| now.saturating_duration_since(*at) < UPLOAD_FRESH);
 }
 
-/// Says what went wrong once, however long it goes on going wrong.
-fn complain(reported: &mut Option<String>, failure: String) {
-    if reported.as_ref() == Some(&failure) {
-        return;
-    }
-
-    log::warn!("discord: cannot show the presence: {failure}");
-    *reported = Some(failure);
-}
-
-/// Offers one presence to Discord, reconnecting once for a socket that has gone stale. The
-/// client connects lazily, so the first offer of a session always takes this second path.
-fn send(client: &mut Client, shown: &Shown) -> Result<(), Failure> {
-    match offer(client, shown) {
-        Err(Failure::Unreachable(_)) => {
-            let _ = client.close();
-            client
-                .connect()
-                .map_err(|error| Failure::Unreachable(error.to_string()))?;
-            let result = offer(client, shown);
-            if matches!(result, Err(Failure::Unreachable(_))) {
-                let _ = client.close();
-            }
-            result
-        }
-        result => result,
-    }
-}
-
-fn offer(client: &mut Client, shown: &Shown) -> Result<(), Failure> {
-    match activity(shown) {
-        Some(activity) => client.set_activity(activity),
-        None => client.clear_activity(),
-    }
-    .map_err(|error| Failure::Unreachable(error.to_string()))?;
-
-    let (_, answer) = client
-        .recv()
-        .map_err(|error| Failure::Unreachable(error.to_string()))?;
-    if answer.get("evt").and_then(|event| event.as_str()) != Some("ERROR") {
-        return Ok(());
-    }
-
-    let message = answer
-        .pointer("/data/message")
-        .and_then(|message| message.as_str())
-        .unwrap_or("discord turned the activity down");
-    Err(Failure::Refused(message.to_owned()))
-}
-
-/// The activity to send, or nothing when the presence is to be cleared.
-fn activity(shown: &Shown) -> Option<activity::Activity<'_>> {
+/// Converts GPUI's `Shown` presence into a shared `sonata_runtime::discord::DiscordActivity`
+/// ready for Discord Gateway v10 `op: 3` (with timestamps scaled to Unix milliseconds).
+fn gateway_activity(shown: &Shown) -> Option<DiscordActivity> {
     let Shown::On(presence) = shown else {
         return None;
     };
 
     let activity_type = match presence.activity_type {
-        DiscordActivityType::Listening => activity::ActivityType::Listening,
-        DiscordActivityType::Playing => activity::ActivityType::Playing,
-        DiscordActivityType::Watching => activity::ActivityType::Watching,
-        DiscordActivityType::Competing => activity::ActivityType::Competing,
+        DiscordActivityType::Listening => 2,
+        DiscordActivityType::Playing => 0,
+        DiscordActivityType::Watching => 3,
+        DiscordActivityType::Competing => 5,
     };
-    let display_type = match presence.display_type {
-        DiscordDisplayType::Name => activity::StatusDisplayType::Name,
-        DiscordDisplayType::State if presence.state.is_some() => {
-            activity::StatusDisplayType::State
-        }
-        DiscordDisplayType::Details => activity::StatusDisplayType::Details,
-        DiscordDisplayType::State => activity::StatusDisplayType::Name,
+    let status_display_type = match presence.display_type {
+        DiscordDisplayType::Name => 0,
+        DiscordDisplayType::State if presence.state.is_some() => 1,
+        DiscordDisplayType::Details => 2,
+        DiscordDisplayType::State => 0,
     };
-    let mut activity = activity::Activity::new()
-        .activity_type(activity_type)
-        .status_display_type(display_type)
-        .details(presence.details.as_str());
-    if let Some(listening) = presence.listening.as_deref() {
-        activity = activity.name(listening);
-    }
-    if let Some(url) = presence.links.track.as_deref() {
-        activity = activity.details_url(url);
-    }
-    if let Some(state) = presence.state.as_deref() {
-        activity = activity.state(state);
-        if let Some(url) = presence.links.artist.as_deref() {
-            activity = activity.state_url(url);
-        }
-    }
-    if let Some(assets) = assets(presence) {
-        activity = activity.assets(assets);
-    }
-    if let Some(buttons) = presence.buttons.as_deref() {
-        let buttons = buttons
-            .iter()
-            .map(|button| activity::Button::new(button.label.as_str(), button.url.as_str()))
-            .collect();
-        activity = activity.buttons(buttons);
-    }
-
-    let Some(started_at) = presence.started_at else {
-        return Some(activity);
+    let assets = if presence.image.is_some()
+        || presence.image_text.is_some()
+        || presence.badge.is_some()
+    {
+        Some(DiscordAssets {
+            large_image: presence.image.clone(),
+            large_text: presence.image_text.clone(),
+            small_image: presence.badge.as_ref().map(|b| b.image.clone()),
+            small_text: presence.badge.as_ref().map(|b| b.text.clone()),
+        })
+    } else {
+        None
     };
+    let buttons = presence
+        .buttons
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .map(|b| DiscordButton {
+            label: b.label.clone(),
+            url: b.url.clone(),
+        })
+        .collect();
+    let timestamps = presence.started_at.map(|start_s| DiscordTimestamps {
+        start: start_s.saturating_mul(1000),
+        end: presence.ends_at.map(|end_s| end_s.saturating_mul(1000)),
+    });
 
-    let mut timestamps = activity::Timestamps::new().start(started_at);
-    if let Some(ends_at) = presence.ends_at {
-        timestamps = timestamps.end(ends_at);
-    }
-    Some(activity.timestamps(timestamps))
-}
-
-/// The artwork half of an activity, when there is any.
-fn assets(presence: &Presence) -> Option<activity::Assets<'_>> {
-    let image = presence.image.as_deref();
-    let text = presence.image_text.as_deref();
-    let badge = presence.badge.as_ref();
-    if image.is_none() && text.is_none() && badge.is_none() {
-        return None;
-    }
-
-    let mut assets = activity::Assets::new();
-    if let Some(image) = image {
-        assets = assets.large_image(image);
-        if let Some(url) = presence.links.album.as_deref() {
-            assets = assets.large_url(url);
-        }
-    }
-    if let Some(text) = text {
-        assets = assets.large_text(text);
-    }
-    if let Some(badge) = badge {
-        assets = assets
-            .small_image(badge.image.as_str())
-            .small_text(badge.text.as_str());
-    }
-    Some(assets)
+    Some(DiscordActivity {
+        name: presence.listening.clone(),
+        activity_type,
+        details: Some(presence.details.clone()),
+        state: presence.state.clone(),
+        timestamps,
+        assets,
+        buttons,
+        status_display_type: Some(status_display_type),
+        instance: Some(false),
+    })
 }
 
 /// Always emits both mandatory buttons: "Listen on <Platform>" and "Get Sonata".
@@ -1359,18 +1147,22 @@ mod tests {
             ]),
             links: Links::default(),
         }));
-        let value = serde_json::to_value(activity(&shown).expect("activity")).expect("json");
-        assert_eq!(value["type"], 3);
-        assert_eq!(value["status_display_type"], 0);
-        assert_eq!(value["details"], "Blue Monday");
-        assert!(value.get("state").is_none());
-        assert_eq!(value["assets"]["large_text"], "Power, Corruption & Lies");
-        assert!(value["assets"].get("large_image").is_none());
-        assert_eq!(value["timestamps"]["start"], 1_700_000_000);
-        assert!(value["timestamps"].get("end").is_none());
-        assert_eq!(value["buttons"].as_array().map(Vec::len), Some(2));
-        assert_eq!(value["buttons"][0]["label"], "Listen on Deezer");
-        assert_eq!(value["buttons"][1]["label"], "Get Sonata");
+        let act = gateway_activity(&shown).expect("activity");
+        let value =
+            sonata_runtime::discord::build_gateway_presence_payload(Some(&act), None, "online");
+        let entry = &value["d"]["activities"][0];
+        assert_eq!(entry["type"], 3);
+        assert_eq!(entry["status_display_type"], 0);
+        assert_eq!(entry["details"], "Blue Monday");
+        assert!(entry.get("state").is_none());
+        assert_eq!(entry["assets"]["large_text"], "Power, Corruption & Lies");
+        assert!(entry["assets"].get("large_image").is_none());
+        assert_eq!(entry["timestamps"]["start"], 1_700_000_000_000i64);
+        assert!(entry["timestamps"].get("end").is_none());
+        assert_eq!(entry["buttons"].as_array().map(Vec::len), Some(2));
+        assert_eq!(entry["buttons"][0], "Listen on Deezer");
+        assert_eq!(entry["buttons"][1], "Get Sonata");
+        assert_eq!(entry["metadata"]["button_urls"][1], SONATA_URL);
     }
 
     #[test]
@@ -1398,10 +1190,17 @@ mod tests {
             ]),
             links: Links::default(),
         }));
-        let value = serde_json::to_value(activity(&shown).expect("activity")).expect("json");
-        assert_eq!(value["type"], 2);
-        assert_eq!(value["status_display_type"], 2);
-        assert_eq!(value["timestamps"]["end"], 1_700_000_240);
-        assert_eq!(value["buttons"].as_array().map(Vec::len), Some(2));
+        let act = gateway_activity(&shown).expect("activity");
+        let value = sonata_runtime::discord::build_gateway_presence_payload(
+            Some(&act),
+            Some("mp:external/cover.jpg"),
+            "online",
+        );
+        let entry = &value["d"]["activities"][0];
+        assert_eq!(entry["type"], 2);
+        assert_eq!(entry["status_display_type"], 2);
+        assert_eq!(entry["timestamps"]["end"], 1_700_000_240_000i64);
+        assert_eq!(entry["assets"]["large_image"], "mp:external/cover.jpg");
+        assert_eq!(entry["buttons"].as_array().map(Vec::len), Some(2));
     }
 }
